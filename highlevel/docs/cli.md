@@ -73,7 +73,19 @@ Shows what is built and what can run:
 
 ### `highlevel plan [--lang <lang>]` — v0.1
 
-Shows what `apply` would do and changes nothing. `+` create, `~` update, `-` delete, `!` escaped or in the way. Schema changes are listed separately; a change that loses data is marked.
+Shows what `apply` would do and changes nothing. `+` create, `~` update, `-` delete, `!` escaped or in the way. Schema changes are listed separately; a change that loses data is marked. API changes are listed too, compared with the app as last applied; a change that breaks existing clients is marked.
+
+`plan` stops if the stored state does not add up. See `highlevel state`.
+
+### `highlevel state [--repair]` — v0.1
+
+Checks the stored state in `highlevel/state/`:
+
+- each state file against its recorded hash;
+- `schema.json` against the batch records, by replaying them;
+- `app.json` against the spec.
+
+Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
 ### `highlevel routes` — v0.1
 
@@ -92,8 +104,8 @@ Generates code. In order:
 1. Checks the spec. Stops on any problem.
 2. Writes a stub in PHP, Go and Rust for every native function that has none.
 3. Stops if a native function has no real body in the target language, and lists them.
-4. Makes the plan. Stops if a generated file has escaped, or a change would lose data.
-5. Writes the files, the manifest, `schema.json` and the batch record in `highlevel/migrations/`.
+4. Makes the plan. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
+5. Writes the files and the state: `app.json`, `schema.json`, `files.json` and the batch record.
 6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there. This is the only hand-owned file Highlevel touches.
 
 | Option | Meaning |
@@ -101,6 +113,7 @@ Generates code. In order:
 | `--lang <php\|go\|rust>` | Language to generate. Default: the first of the app's targets. |
 | `--allow-stubs` | Generate although some native functions are stubs. A stub fails with "not written yet" when called. In later versions only `highlevel dev` allows this. |
 | `--allow-destructive` | Allow changes that drop a table or a column. |
+| `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
 
 ### `highlevel add …` — v0.1
@@ -154,11 +167,12 @@ Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a r
 | --- | --- |
 | `highlevel/*.hl` | The spec. Written by people, the console, or agents. |
 | `highlevel/native/` | Native function bodies and stubs. Written by people. |
-| `highlevel/manifest.json` | Every generated file with the hash of its content. A file whose content no longer matches has escaped. |
-| `highlevel/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. |
-| `highlevel/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
+| `highlevel/state/app.json` | The app manifest: the whole app as of the last apply, as data. Entities, fields, policies, routes, jobs, schedules and native functions, with defaults filled in. Language-neutral. |
+| `highlevel/state/files.json` | Every generated file with the hash of its content. A file whose content no longer matches has escaped. |
+| `highlevel/state/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. It can always be rebuilt from the batch records. |
+| `highlevel/state/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
 
-All of it belongs in version control.
+All of it belongs in version control. Everything in `state/` is written by the tool; a hand edit there is flagged like any other escaped file.
 
 ## Roadmap
 

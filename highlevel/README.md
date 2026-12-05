@@ -49,7 +49,9 @@ php artisan migrate
 - **Domains**: `domain Sales` groups a domain's models, policies, jobs and HTTP classes under `app/Domains/Sales/`.
 - **Check**: every problem in one run, with file, line and a suggested fix.
 - **Plan and apply**: shows the changes first; writes Eloquent models, policies, form requests, API resources, controllers, routes, queued jobs, scheduler entries and migrations.
-- **Schema as data**: the schema and every batch of changes are stored as JSON in `highlevel/`. Laravel's migrator runs the migrations.
+- **State as data**: `highlevel/state/` holds the whole app as JSON: the app manifest (entities, routes, jobs, schedules), the schema, every batch of schema changes, and the hash of every generated file. The state is checked before each plan and can be rebuilt from the batch records.
+- **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
+- **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them.
 - **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 

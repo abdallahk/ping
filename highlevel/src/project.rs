@@ -1,6 +1,7 @@
 //! The project on disk: the `highlevel/` folder, the manifest of generated
 //! files, the applied schema, and the plan/apply cycle.
 
+use crate::app::{self, ApiChange, AppManifest};
 use crate::ast::Spec;
 use crate::diag::Sources;
 use crate::gen::{self, GenFile};
@@ -13,9 +14,11 @@ use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DIR: &str = "highlevel";
+/// Everything the tool writes about the project lives here, as JSON.
+pub const STATE: &str = "highlevel/state";
 /// Folders under `highlevel/` that hold something other than spec files.
 const NOT_SPEC: [&str; 7] =
-    ["skills", "templates", "native", "ui", "plugins", "migrations", ".cache"];
+    ["skills", "templates", "native", "ui", "plugins", "state", ".cache"];
 
 pub struct Project {
     pub root: PathBuf,
@@ -26,6 +29,12 @@ pub fn hash(content: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
+    serde_json::to_string_pretty(value).map(|s| s + "\n").map_err(|e| e.to_string())
+}
+
+/// Every file Highlevel wrote, with the hash of its content.
+/// Stored in `highlevel/state/files.json`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Manifest {
     pub tool_version: String,
@@ -66,6 +75,7 @@ pub struct Plan {
     pub lang: String,
     pub files: Vec<FilePlan>,
     pub changes: Vec<Change>,
+    pub api_changes: Vec<ApiChange>,
     pub state: State,
 }
 
@@ -168,15 +178,50 @@ impl Project {
     }
 
     pub fn manifest(&self) -> Result<Manifest, String> {
-        self.json(&format!("{DIR}/manifest.json"))
+        self.json(&format!("{STATE}/files.json"))
+    }
+
+    /// The app as of the last apply.
+    pub fn app(&self) -> Result<AppManifest, String> {
+        self.json(&format!("{STATE}/app.json"))
     }
 
     pub fn state(&self) -> Result<State, String> {
-        self.json(&format!("{DIR}/schema.json"))
+        self.json(&format!("{STATE}/schema.json"))
+    }
+
+    /// How many batch records there are, counting up from the first.
+    pub fn batch_count(&self) -> u32 {
+        (1..).take_while(|n| self.root.join(Self::batch_path(*n)).is_file()).count() as u32
+    }
+
+    /// Check that the stored schema agrees with the batch records.
+    pub fn verify_state(&self) -> Result<(), String> {
+        let state = self.state()?;
+        let batches = self.batches(self.batch_count())?;
+        schema::verify(&state, &batches).map_err(|problem| {
+            format!(
+                "{STATE}/schema.json cannot be trusted: {problem}. Restore the state folder from \
+                 version control, or run `highlevel state --repair` to rebuild schema.json from the batch records."
+            )
+        })
+    }
+
+    /// Rebuild schema.json from the batch records, which are the source of truth.
+    pub fn repair_state(&self, spec: &Spec) -> Result<State, String> {
+        let mut state = schema::replay(&self.batches(self.batch_count())?);
+        state.schema.connections = schema::from_spec(spec).connections;
+        let content = to_json(&state)?;
+        let path = format!("{STATE}/schema.json");
+        self.write(&path, &content)?;
+        let mut manifest = self.manifest()?;
+        manifest.files.insert(path, Managed { hash: hash(&content), frozen: false });
+        self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)?;
+        Ok(state)
     }
 
     pub fn batch_path(batch: u32) -> String {
-        format!("{DIR}/migrations/{batch:06}.json")
+        format!("{STATE}/migrations/{batch:06}.json")
     }
 
     /// The recorded change batches, oldest first.
@@ -254,6 +299,8 @@ impl Project {
             )]);
         }
         let manifest = self.manifest().map_err(|e| vec![e])?;
+        // Nothing is planned on top of a state that does not add up.
+        self.verify_state().map_err(|e| vec![e])?;
         let state = self.state().map_err(|e| vec![e])?;
         let schema = schema::from_spec(spec);
         let changes = schema::diff(&state, &schema, spec.uses_roles())?;
@@ -261,15 +308,14 @@ impl Project {
         let mut generated: Vec<GenFile> = gen::php::generate(spec);
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
         // Every recorded batch becomes one migration in the target language.
-        let mut batches = self.batches(state.batch).map_err(|e| vec![e])?;
+        let mut batches = self.batches(self.batch_count()).map_err(|e| vec![e])?;
         if !changes.is_empty() {
             next.batch += 1;
             next.users_role = state.users_role || spec.uses_roles();
             let batch = Batch { batch: next.batch, changes: changes.clone() };
-            let json = serde_json::to_string_pretty(&batch).map_err(|e| vec![e.to_string()])?;
             generated.push(GenFile {
                 path: Self::batch_path(next.batch),
-                content: json + "\n",
+                content: to_json(&batch).map_err(|e| vec![e])?,
                 frozen: true,
             });
             batches.push(batch);
@@ -277,6 +323,11 @@ impl Project {
         for batch in &batches {
             generated.extend(gen::php::migrations(&batch.changes, batch.batch));
         }
+        // The state itself: the whole app and its schema, as data.
+        let app = app::build(spec);
+        let api_changes = app::api_changes(&self.app().map_err(|e| vec![e])?.routes, &app.routes);
+        generated.push(GenFile::new(format!("{STATE}/app.json"), to_json(&app).map_err(|e| vec![e])?));
+        generated.push(GenFile::new(format!("{STATE}/schema.json"), to_json(&next).map_err(|e| vec![e])?));
 
         let mut files = Vec::new();
         for file in &generated {
@@ -332,7 +383,7 @@ impl Project {
             files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Plan { lang: lang.to_string(), files, changes, state: next })
+        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next })
     }
 
     /// Carry out a plan and record what was written.
@@ -362,9 +413,6 @@ impl Project {
                 _ => {}
             }
         }
-        let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        self.write(&format!("{DIR}/manifest.json"), &(manifest_json + "\n"))?;
-        let state_json = serde_json::to_string_pretty(&plan.state).map_err(|e| e.to_string())?;
-        self.write(&format!("{DIR}/schema.json"), &(state_json + "\n"))
+        self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)
     }
 }

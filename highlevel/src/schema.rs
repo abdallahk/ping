@@ -53,7 +53,10 @@ pub struct Schema {
     pub tables: BTreeMap<String, Table>,
 }
 
-/// The schema as of the last `apply`. Stored in `highlevel/schema.json`.
+/// The schema as of the last `apply`. Stored in `highlevel/state/schema.json`.
+///
+/// The batch records are the source of truth: replaying them gives the same
+/// tables, so this file can always be checked against them and rebuilt.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     #[serde(flatten)]
@@ -64,7 +67,7 @@ pub struct State {
     pub users_role: bool,
 }
 
-/// One batch of changes. Stored in `highlevel/migrations/<number>.json`,
+/// One batch of changes. Stored in `highlevel/state/migrations/<number>.json`,
 /// written once and never changed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Batch {
@@ -121,6 +124,76 @@ impl Change {
             }
             Change::DropTable { table: t } => format!("drop table {}{}", t.name, on(&t.connection)),
         }
+    }
+}
+
+/// Rebuild the state by replaying every batch record in order.
+/// The connection list is not in the records; it comes from the spec.
+pub fn replay(batches: &[Batch]) -> State {
+    let mut state = State::default();
+    for batch in batches {
+        state.batch = batch.batch;
+        for change in &batch.changes {
+            match change {
+                Change::AddUsersRole => state.users_role = true,
+                Change::CreateTable { table } => {
+                    state.schema.tables.insert(table.name.clone(), table.clone());
+                }
+                Change::DropTable { table } => {
+                    state.schema.tables.remove(&table.name);
+                }
+                Change::AddColumn { table, column, .. } => {
+                    if let Some(t) = state.schema.tables.get_mut(table) {
+                        t.columns.push(column.clone());
+                    }
+                }
+                Change::DropColumn { table, column, .. } => {
+                    if let Some(t) = state.schema.tables.get_mut(table) {
+                        t.columns.retain(|c| c.name != column.name);
+                    }
+                }
+            }
+        }
+    }
+    state
+}
+
+/// Same tables with the same columns, whatever order the columns are listed in.
+fn same_tables(a: &Schema, b: &Schema) -> bool {
+    a.tables.len() == b.tables.len()
+        && a.tables.iter().all(|(name, table)| {
+            b.tables.get(name).is_some_and(|other| {
+                table.connection == other.connection
+                    && table.columns.len() == other.columns.len()
+                    && table.columns.iter().all(|c| other.columns.contains(c))
+            })
+        })
+}
+
+/// Check the stored schema against the batch records. Returns what is wrong.
+pub fn verify(state: &State, batches: &[Batch]) -> Result<(), String> {
+    let replayed = replay(batches);
+    if state.batch != batches.len() as u32 {
+        return Err(format!(
+            "schema.json records {} of changes, but there {} in state/migrations/",
+            plural(state.batch as usize),
+            match batches.len() {
+                1 => "is 1 batch record".to_string(),
+                n => format!("are {n} batch records"),
+            }
+        ));
+    }
+    if !same_tables(&state.schema, &replayed.schema) || state.users_role != replayed.users_role {
+        return Err("the tables in schema.json do not match what the batch records add up to".into());
+    }
+    Ok(())
+}
+
+fn plural(n: usize) -> String {
+    if n == 1 {
+        "1 batch".to_string()
+    } else {
+        format!("{n} batches")
     }
 }
 

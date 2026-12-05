@@ -25,11 +25,15 @@ highlevel/
   schedule.hl                  schedules
   native.hl                    native function declarations
   native/                      native function bodies: <name>.php, <name>.go, <name>.rs
-  schema.json                  the database schema as of the last apply (written by the tool)
-  migrations/*.json            one record per batch of schema changes (written by the tool)
-  manifest.json                every generated file and its hash (written by the tool)
   skills/                      this file
+  state/                       written by the tool, as JSON; never edited by hand
+    app.json                   the whole app as of the last apply: entities, routes, jobs, schedules
+    schema.json                the database schema as of the last apply
+    migrations/*.json          one record per batch of schema changes
+    files.json                 every generated file and its hash
 ```
+
+To learn what the app is, read `state/app.json` rather than parsing the `.hl` files. To change the app, edit the `.hl` files or use `highlevel add`; never edit anything in `state/`.
 
 ## app and primitives
 
@@ -266,7 +270,15 @@ Settings, each on its own line under the entry:
 
 Models, policies, jobs and HTTP classes are written under `app/`, or under `app/Domains/<Name>/` for a domain.
 
-Schema changes are worked out from the spec, saved as JSON in `highlevel/migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`.
+Schema changes are worked out from the spec, saved as JSON in `highlevel/state/migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`.
+
+## State
+
+Everything Highlevel knows about the app as applied is JSON in `highlevel/state/`, and belongs in version control.
+
+- `app.json` is the app manifest: every entity, field, policy, route, job, schedule and native function, with defaults filled in.
+- `plan` compares the spec with `app.json`. An API change that would break a client, such as a removed route or field, stops `apply` unless `--allow-breaking` is passed.
+- The batch records in `migrations/` are the source of truth for the schema. `schema.json` must agree with them. If it does not, `plan` and `apply` stop, and `highlevel state --repair` rebuilds it.
 
 ## Generated files are not edited
 

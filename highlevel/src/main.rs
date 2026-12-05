@@ -1,5 +1,6 @@
 //! Highlevel: a small spec in, ordinary Laravel code out.
 
+mod app;
 mod ast;
 mod check;
 mod diag;
@@ -11,7 +12,7 @@ mod project;
 mod schema;
 mod syntax;
 
-use ast::{Rule, Spec};
+use ast::Spec;
 use clap::{Args, Parser, Subcommand};
 use diag::{Diagnostic, Sources};
 use project::{Action, BodyState, Plan, Project, DIR, VERSION};
@@ -70,9 +71,18 @@ enum Cmd {
         /// Generate even though some native functions are still stubs
         #[arg(long)]
         allow_stubs: bool,
+        /// Allow API changes that would break existing clients
+        #[arg(long)]
+        allow_breaking: bool,
         /// Overwrite generated files that were edited by hand
         #[arg(long)]
         force: bool,
+    },
+    /// Check the stored state in highlevel/state, and rebuild it if asked
+    State {
+        /// Rebuild schema.json from the batch records
+        #[arg(long)]
+        repair: bool,
     },
     /// Add something to the spec
     #[command(subcommand)]
@@ -228,9 +238,12 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Check => with(cli, |l| check_cmd(cli, l)),
         Cmd::Status => with(cli, |l| status(cli, l)),
         Cmd::Plan(target) => with(cli, |l| plan_cmd(cli, l, target)),
-        Cmd::Apply { target, allow_destructive, allow_stubs, force } => {
-            with(cli, |l| apply(cli, l, target, *allow_destructive, *allow_stubs, *force))
+        Cmd::Apply { target, allow_destructive, allow_stubs, allow_breaking, force } => {
+            let consent =
+                Consent { destructive: *allow_destructive, stubs: *allow_stubs, breaking: *allow_breaking, force: *force };
+            with(cli, |l| apply(cli, l, target, consent))
         }
+        Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
@@ -473,6 +486,7 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
         "lang": plan.lang,
         "files": plan.files.iter().filter(|f| f.action != Action::Unchanged).collect::<Vec<_>>(),
         "schema": schema,
+        "api": plan.api_changes,
         "summary": {
             "create": plan.count(Action::Create),
             "update": plan.count(Action::Update),
@@ -500,6 +514,13 @@ fn print_plan(l: &Loaded, plan: &Plan) {
         for c in &plan.changes {
             let mark = if c.destructive() { "  ← loses data" } else { "" };
             println!("  {}{mark}", c.describe());
+        }
+    }
+    if !plan.api_changes.is_empty() {
+        println!("\nAPI:");
+        for c in &plan.api_changes {
+            let mark = if c.breaking { "  ← breaks existing clients" } else { "" };
+            println!("  {}{mark}", c.text);
         }
     }
     println!(
@@ -579,7 +600,17 @@ fn has_package(project: &Project, package: &str) -> bool {
     project.read("composer.json").is_some_and(|t| t.contains(&format!("\"{package}\"")))
 }
 
-fn apply(cli: &Cli, l: &Loaded, target: &Target, destructive: bool, stubs: bool, force: bool) -> u8 {
+/// What the person running `apply` has agreed to.
+#[derive(Clone, Copy)]
+struct Consent {
+    destructive: bool,
+    stubs: bool,
+    breaking: bool,
+    force: bool,
+}
+
+fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
+    let Consent { destructive, stubs, breaking, force } = consent;
     if let Err(code) = valid(cli, l) {
         return code;
     }
@@ -624,11 +655,20 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, destructive: bool, stubs: bool,
     let conflicts = plan.count(Action::Conflict);
     let losing: Vec<String> =
         plan.changes.iter().filter(|c| c.destructive()).map(|c| c.describe()).collect();
-    if conflicts > 0 || (!losing.is_empty() && !destructive) {
+    let broken: Vec<&str> =
+        plan.api_changes.iter().filter(|c| c.breaking).map(|c| c.text.as_str()).collect();
+    let unbroken = broken.is_empty() || breaking;
+    if conflicts > 0 || (!losing.is_empty() && !destructive) || !unbroken {
         if cli.json {
             let mut out = plan_json(&plan);
             out["ok"] = json!(false);
-            out["error"] = json!(if conflicts > 0 { "conflicts" } else { "destructive changes" });
+            out["error"] = json!(if conflicts > 0 {
+                "escaped files"
+            } else if !unbroken {
+                "breaking API changes"
+            } else {
+                "destructive changes"
+            });
             println!("{out}");
         } else {
             print_plan(l, &plan);
@@ -640,6 +680,12 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, destructive: bool, stubs: bool,
             }
             if !losing.is_empty() && !destructive {
                 eprintln!("\nerror: this would lose data: {}. Pass --allow-destructive to go ahead.", losing.join(", "));
+            }
+            if !unbroken {
+                eprintln!(
+                    "\nerror: this would break clients of the API as it was last applied: {}. Pass --allow-breaking to go ahead.",
+                    broken.join("; ")
+                );
             }
             eprintln!("Nothing was changed.");
         }
@@ -712,6 +758,89 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, destructive: bool, stubs: bool,
         println!("Next: {line}");
     }
     OK
+}
+
+// ------------------------------------------------------------ state
+
+/// The files in highlevel/state, each checked against its recorded hash,
+/// and the schema checked against the batch records.
+fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let p = &l.project;
+    let mut repaired = false;
+    if repair {
+        if let Err(e) = p.repair_state(&l.spec) {
+            return fail(cli, &e);
+        }
+        repaired = true;
+    }
+    let manifest = match p.manifest() {
+        Ok(m) => m,
+        Err(e) => return fail(cli, &e),
+    };
+    let escaped = p.escaped().unwrap_or_default();
+    let mut rows: Vec<(String, &str)> = vec![(format!("{}/files.json", project::STATE), "hashes of every generated file")];
+    for path in manifest.files.keys().filter(|f| f.starts_with(project::STATE)) {
+        let state = if p.read(path).is_none() {
+            "missing"
+        } else if escaped.contains(path) {
+            "edited by hand"
+        } else {
+            "intact"
+        };
+        rows.push((path.clone(), state));
+    }
+    let schema = p.verify_state();
+    let app = p.app().unwrap_or_default();
+    let in_step = app == app::build(&l.spec);
+    let ok = schema.is_ok() && rows.iter().all(|(_, s)| *s != "missing" && *s != "edited by hand");
+    if cli.json {
+        let files: Vec<_> = rows.iter().skip(1).map(|(f, s)| json!({ "file": f, "state": s })).collect();
+        println!(
+            "{}",
+            json!({
+                "ok": ok,
+                "repaired": repaired,
+                "files": files,
+                "schema_matches_batches": schema.is_ok(),
+                "problem": schema.as_ref().err(),
+                "batches": p.batch_count(),
+                "app_matches_spec": in_step,
+            })
+        );
+        return if ok { OK } else { FAILED };
+    }
+    if repaired {
+        println!("Rebuilt {}/schema.json from the batch records.\n", project::STATE);
+    }
+    if manifest.files.is_empty() {
+        println!("No state yet. `highlevel apply` writes it to {}/.", project::STATE);
+        return OK;
+    }
+    let width = rows.iter().map(|(f, _)| f.len()).max().unwrap_or(0);
+    for (file, state) in &rows {
+        println!("  {file:<width$}  {state}");
+    }
+    println!();
+    match &schema {
+        Ok(()) => println!(
+            "The schema matches its {}.",
+            count(p.batch_count() as usize, "batch record", "batch records")
+        ),
+        Err(e) => println!("error: {e}"),
+    }
+    if in_step {
+        println!("The app manifest matches the spec.");
+    } else {
+        println!("The spec has changed since the last apply. Run `highlevel plan` to see how.");
+    }
+    if ok {
+        OK
+    } else {
+        FAILED
+    }
 }
 
 // ------------------------------------------------------------ status
@@ -954,56 +1083,24 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
 
 // ------------------------------------------------------------ routes, schedules
 
-fn rule_text(rule: Option<&Rule>) -> String {
-    match rule {
-        None => "nobody".into(),
-        Some(Rule::Public) => "public".into(),
-        Some(Rule::Authenticated) => "authenticated".into(),
-        Some(Rule::Role(r)) => format!("role({r})"),
-        Some(Rule::Owner(f, _)) => format!("owner({f})"),
-        Some(Rule::Or(rules)) => {
-            rules.iter().map(|r| rule_text(Some(r))).collect::<Vec<_>>().join(" or ")
-        }
-    }
-}
-
 fn routes(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let mut rows: Vec<(String, String, String, String)> = Vec::new();
-    for api in &l.spec.apis {
-        for res in &api.resources {
-            let Some(e) = l.spec.entity(&res.entity) else { continue };
-            let base = format!("/api/{}/{}", api.version, names::url_segment(&res.entity));
-            for op in res.ops() {
-                let (method, path) = match op.as_str() {
-                    "list" => ("GET", base.clone()),
-                    "show" => ("GET", format!("{base}/{{id}}")),
-                    "create" => ("POST", base.clone()),
-                    "update" => ("PATCH", format!("{base}/{{id}}")),
-                    _ => ("DELETE", format!("{base}/{{id}}")),
-                };
-                rows.push((method.into(), path, format!("{} {op}", res.entity), rule_text(e.rule_for(&op))));
-            }
-        }
-    }
+    let rows = app::routes(&l.spec);
     if cli.json {
-        let list: Vec<_> = rows
-            .iter()
-            .map(|(m, p, what, who)| json!({ "method": m, "path": p, "operation": what, "allowed": who }))
-            .collect();
-        println!("{}", json!({ "ok": true, "routes": list }));
+        println!("{}", json!({ "ok": true, "routes": rows }));
         return OK;
     }
     if rows.is_empty() {
         println!("The spec defines no API endpoints. Add one with `highlevel add resource <Entity>`.");
         return OK;
     }
-    let width = rows.iter().map(|r| r.1.len()).max().unwrap_or(0);
-    let what = rows.iter().map(|r| r.2.len()).max().unwrap_or(0);
-    for (method, path, op, who) in &rows {
-        println!("{method:<6} {path:<width$}  {op:<what$}  {who}");
+    let width = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
+    let what = rows.iter().map(|r| r.entity.len() + r.operation.len() + 1).max().unwrap_or(0);
+    for r in &rows {
+        let op = format!("{} {}", r.entity, r.operation);
+        println!("{:<6} {:<width$}  {op:<what$}  {}", r.method, r.path, r.allowed);
     }
     OK
 }

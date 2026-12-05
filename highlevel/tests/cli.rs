@@ -69,7 +69,7 @@ fn check_plan_apply_cycle() {
     assert_eq!(plan.code, 0, "{}", plan.err);
     assert_eq!(json(&plan)["summary"]["update"], 0);
     assert!(!dir.join("app").exists());
-    assert!(!dir.join("highlevel/manifest.json").exists());
+    assert!(!dir.join("highlevel/state/files.json").exists());
 
     // Functions that are only stubs block generation, and the stubs get written.
     let blocked = highlevel(&dir, &["apply"]);
@@ -88,8 +88,18 @@ fn check_plan_apply_cycle() {
     assert!(dir.join("app/Domains/Sales/Jobs/SendReceipt.php").exists());
     assert!(dir.join("app/Domains/Analytics/Policies/PageViewPolicy.php").exists());
     assert!(dir.join("config/highlevel.php").exists());
-    assert!(dir.join("highlevel/schema.json").exists());
-    assert!(dir.join("highlevel/migrations/000001.json").exists());
+    // All state is JSON under highlevel/state.
+    for file in ["files.json", "app.json", "schema.json", "migrations/000001.json"] {
+        assert!(dir.join("highlevel/state").join(file).exists(), "{file}");
+    }
+    let app: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/app.json")).unwrap()).unwrap();
+    assert_eq!(app["domains"], serde_json::json!(["Analytics", "Sales"]));
+    assert_eq!(app["connections"]["analytics"], "sqlite");
+    assert_eq!(app["routes"].as_array().unwrap().len(), 17);
+    let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
+    assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
+    assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
     assert!(first.contains("Schema::create('orders'"));
@@ -173,14 +183,19 @@ fn destructive_changes_need_consent() {
     let api = dir.join("highlevel/api/v1.hl");
     fs::write(&api, fs::read_to_string(&api).unwrap().replace("total, note,", "total,")).unwrap();
 
+    // Dropping the field loses data, and removing it from the API breaks clients.
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains("drop column orders.note"), "{}", refused.err);
-    assert!(!dir.join("highlevel/migrations/000002.json").exists());
+    assert!(refused.err.contains("GET /api/v1/orders: remove field `note`"), "{}", refused.err);
+    let half = highlevel(&dir, &["apply", "--allow-destructive"]);
+    assert_eq!(half.code, 1);
+    assert!(half.err.contains("--allow-breaking"), "{}", half.err);
+    assert!(!dir.join("highlevel/state/migrations/000002.json").exists());
 
-    let allowed = highlevel(&dir, &["apply", "--allow-destructive"]);
+    let allowed = highlevel(&dir, &["apply", "--allow-destructive", "--allow-breaking"]);
     assert_eq!(allowed.code, 0, "{}", allowed.err);
-    assert!(dir.join("highlevel/migrations/000002.json").exists());
+    assert!(dir.join("highlevel/state/migrations/000002.json").exists());
 }
 
 #[test]
@@ -244,4 +259,38 @@ fn planned_commands_say_so() {
     let dev = highlevel(&dir, &["dev"]);
     assert_eq!(dev.code, 2);
     assert!(dev.err.contains("planned"));
+}
+
+#[test]
+fn state_is_checked_and_can_be_rebuilt() {
+    let dir = project("state");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["add", "field", "Order", "shipped_at:datetime?"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let healthy = json(&highlevel(&dir, &["state", "--json"]));
+    assert_eq!((healthy["ok"].as_bool(), healthy["batches"].as_u64()), (Some(true), Some(2)));
+
+    // A schema file that no longer agrees with the batch records is not trusted.
+    let schema = dir.join("highlevel/state/schema.json");
+    let good = fs::read_to_string(&schema).unwrap();
+    fs::write(&schema, good.replace("\"shipped_at\"", "\"sent_at\"")).unwrap();
+    let plan = highlevel(&dir, &["plan"]);
+    assert_eq!(plan.code, 1);
+    assert!(plan.err.contains("cannot be trusted"), "{}", plan.err);
+    assert_eq!(highlevel(&dir, &["apply", "--force"]).code, 1);
+    assert_eq!(highlevel(&dir, &["state"]).code, 1);
+
+    // The batch records are the source of truth, so the file can be rebuilt from them.
+    let repair = highlevel(&dir, &["state", "--repair"]);
+    assert_eq!(repair.code, 0, "{}{}", repair.out, repair.err);
+    assert_eq!(fs::read_to_string(&schema).unwrap(), good);
+    let plan = json(&highlevel(&dir, &["plan", "--json"]));
+    assert_eq!(plan["summary"]["update"], 0);
+    assert_eq!(plan["summary"]["conflict"], 0);
+
+    // So is a missing one.
+    fs::remove_file(&schema).unwrap();
+    assert_eq!(highlevel(&dir, &["plan"]).code, 1);
+    assert_eq!(highlevel(&dir, &["state", "--repair"]).code, 0);
+    assert_eq!(fs::read_to_string(&schema).unwrap(), good);
 }

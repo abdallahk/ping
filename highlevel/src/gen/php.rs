@@ -930,7 +930,7 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     };
     let schema = schema(connection);
     let content = format!(
-        "<?php\n\n// Written by Highlevel from highlevel/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n{property}    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        {schema}disableForeignKeyConstraints();\n\n{}\n        {schema}enableForeignKeyConstraints();\n    }}\n}};\n",
+        "<?php\n\n// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n{property}    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        {schema}disableForeignKeyConstraints();\n\n{}\n        {schema}enableForeignKeyConstraints();\n    }}\n}};\n",
         up.join("\n"),
         down.join("\n")
     );

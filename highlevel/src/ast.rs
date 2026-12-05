@@ -224,6 +224,17 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// The rule as the spec writes it.
+    pub fn text(&self) -> String {
+        match self {
+            Rule::Public => "public".into(),
+            Rule::Authenticated => "authenticated".into(),
+            Rule::Role(r) => format!("role({r})"),
+            Rule::Owner(f, _) => format!("owner({f})"),
+            Rule::Or(rules) => rules.iter().map(|r| r.text()).collect::<Vec<_>>().join(" or "),
+        }
+    }
+
     /// True when the rule lets in someone who is not signed in.
     pub fn allows_guests(&self) -> bool {
         match self {
