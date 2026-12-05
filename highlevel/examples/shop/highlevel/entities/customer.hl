@@ -1,0 +1,9 @@
+entity Customer
+  name text max(120)
+  email email unique
+  orders -> Order[]
+
+  policy
+    list, show: authenticated
+    create, update: role(admin) or role(staff)
+    delete: role(admin)

@@ -1,0 +1,15 @@
+entity Order
+  number text unique
+  status enum(draft, paid, shipped) = draft
+  total money min(0) = 0
+  note longtext?
+  customer -> Customer
+  owner -> User
+  items -> OrderItem[]
+
+  policy
+    list, create: authenticated
+    show, update: owner(owner) or role(admin)
+    delete: role(admin)
+
+  on created -> job SendReceipt

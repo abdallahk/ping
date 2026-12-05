@@ -1,0 +1,370 @@
+//! The project on disk: the `highlevel/` folder, the manifest of generated
+//! files, the applied schema, and the plan/apply cycle.
+
+use crate::ast::Spec;
+use crate::diag::Sources;
+use crate::gen::{self, GenFile};
+use crate::schema::{self, Batch, Change, State};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const DIR: &str = "highlevel";
+/// Folders under `highlevel/` that hold something other than spec files.
+const NOT_SPEC: [&str; 7] =
+    ["skills", "templates", "native", "ui", "plugins", "migrations", ".cache"];
+
+pub struct Project {
+    pub root: PathBuf,
+}
+
+pub fn hash(content: &str) -> String {
+    let digest = Sha256::digest(content.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Manifest {
+    pub tool_version: String,
+    pub lang: String,
+    pub files: BTreeMap<String, Managed>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Managed {
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub frozen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Create,
+    Update,
+    Delete,
+    Unchanged,
+    Conflict,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FilePlan {
+    pub path: String,
+    pub action: Action,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub content: Option<String>,
+    #[serde(skip)]
+    pub frozen: bool,
+}
+
+pub struct Plan {
+    pub lang: String,
+    pub files: Vec<FilePlan>,
+    pub changes: Vec<Change>,
+    pub state: State,
+}
+
+impl Plan {
+    pub fn count(&self, action: Action) -> usize {
+        self.files.iter().filter(|f| f.action == action).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.iter().all(|f| f.action == Action::Unchanged)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BodyState {
+    Written,
+    Stub,
+    Missing,
+}
+
+impl Project {
+    pub fn dir(&self) -> PathBuf {
+        self.root.join(DIR)
+    }
+
+    /// Find the project: the given folder, or the nearest parent holding `highlevel/app.hl`.
+    pub fn locate(explicit: Option<&Path>) -> Result<Project, String> {
+        if let Some(root) = explicit {
+            if root.join(DIR).is_dir() {
+                return Ok(Project { root: root.to_path_buf() });
+            }
+            return Err(format!(
+                "{} has no {DIR}/ folder. Run `highlevel init` there to create one.",
+                root.display()
+            ));
+        }
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        for dir in cwd.ancestors() {
+            if dir.join(DIR).join("app.hl").is_file() {
+                return Ok(Project { root: dir.to_path_buf() });
+            }
+        }
+        Err(format!(
+            "no {DIR}/ folder found here or in any parent folder. Run `highlevel init` to create one."
+        ))
+    }
+
+    /// Every `.hl` file, keyed by its path relative to the project root.
+    pub fn sources(&self) -> Result<Sources, String> {
+        let mut out = Sources::new();
+        self.collect(&self.dir(), &mut out)?;
+        Ok(out)
+    }
+
+    fn collect(&self, dir: &Path, out: &mut Sources) -> Result<(), String> {
+        let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !NOT_SPEC.contains(&name.as_str()) {
+                    self.collect(&path, out)?;
+                }
+            } else if name.ends_with(".hl") {
+                let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                out.insert(self.rel(&path), text);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn rel(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    pub fn read(&self, rel: &str) -> Option<String> {
+        fs::read_to_string(self.root.join(rel)).ok()
+    }
+
+    pub fn write(&self, rel: &str, content: &str) -> Result<(), String> {
+        let path = self.root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        // Write beside the target, then rename, so a file is never half-written.
+        let tmp = path.with_extension("highlevel-tmp");
+        fs::write(&tmp, content).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn json<T: for<'a> Deserialize<'a> + Default>(&self, rel: &str) -> Result<T, String> {
+        match self.read(rel) {
+            Some(text) => serde_json::from_str(&text).map_err(|e| format!("{rel}: {e}")),
+            None => Ok(T::default()),
+        }
+    }
+
+    pub fn manifest(&self) -> Result<Manifest, String> {
+        self.json(&format!("{DIR}/manifest.json"))
+    }
+
+    pub fn state(&self) -> Result<State, String> {
+        self.json(&format!("{DIR}/schema.json"))
+    }
+
+    pub fn batch_path(batch: u32) -> String {
+        format!("{DIR}/migrations/{batch:06}.json")
+    }
+
+    /// The recorded change batches, oldest first.
+    pub fn batches(&self, count: u32) -> Result<Vec<Batch>, String> {
+        (1..=count)
+            .map(|n| {
+                let path = Self::batch_path(n);
+                let text = self.read(&path).ok_or_else(|| {
+                    format!("{path} is missing. It records batch {n} of the schema history; restore it from version control.")
+                })?;
+                serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))
+            })
+            .collect()
+    }
+
+    // ------------------------------------------------------- native bodies
+
+    pub fn body_path(name: &str, lang: &str) -> String {
+        format!("{DIR}/native/{name}.{}", gen::stub_extension(lang))
+    }
+
+    pub fn body_state(&self, name: &str, lang: &str) -> BodyState {
+        match self.read(&Self::body_path(name, lang)) {
+            None => BodyState::Missing,
+            Some(text) if text.contains(gen::stub_marker(lang)) => BodyState::Stub,
+            Some(_) => BodyState::Written,
+        }
+    }
+
+    /// Native functions with no real body yet in this language.
+    pub fn unwritten(&self, spec: &Spec, lang: &str) -> Vec<String> {
+        spec.natives
+            .iter()
+            .filter(|n| self.body_state(&n.name, lang) != BodyState::Written)
+            .map(|n| n.name.clone())
+            .collect()
+    }
+
+    /// Reserve every declared function in all three languages by writing missing stubs.
+    pub fn ensure_stubs(&self, spec: &Spec) -> Result<Vec<String>, String> {
+        let mut created = Vec::new();
+        for n in &spec.natives {
+            for lang in crate::check::LANGUAGES {
+                let path = Self::body_path(&n.name, lang);
+                if self.read(&path).is_none() {
+                    self.write(&path, &gen::stub(lang, n))?;
+                    created.push(path);
+                }
+            }
+        }
+        Ok(created)
+    }
+
+    /// Generated files that were edited by hand: their content no longer
+    /// matches the hash recorded when Highlevel wrote them. While any file is
+    /// escaped, `apply` refuses to run without `--force`.
+    pub fn escaped(&self) -> Result<Vec<String>, String> {
+        let manifest = self.manifest()?;
+        Ok(manifest
+            .files
+            .iter()
+            .filter(|(path, managed)| self.read(path).is_some_and(|disk| hash(&disk) != managed.hash))
+            .map(|(path, _)| path.clone())
+            .collect())
+    }
+
+    // --------------------------------------------------------- plan/apply
+
+    /// Work out what `apply` would do, without touching anything.
+    pub fn plan(&self, spec: &Spec, lang: &str, force: bool) -> Result<Plan, Vec<String>> {
+        if !gen::has_emitter(lang) {
+            return Err(vec![format!(
+                "the {lang} emitter is not part of v0.1. This build generates php; \
+                 go and rust are planned for v0.5."
+            )]);
+        }
+        let manifest = self.manifest().map_err(|e| vec![e])?;
+        let state = self.state().map_err(|e| vec![e])?;
+        let schema = schema::from_spec(spec);
+        let changes = schema::diff(&state, &schema, spec.uses_roles())?;
+
+        let mut generated: Vec<GenFile> = gen::php::generate(spec);
+        let mut next = State { schema, batch: state.batch, users_role: state.users_role };
+        // Every recorded batch becomes one migration in the target language.
+        let mut batches = self.batches(state.batch).map_err(|e| vec![e])?;
+        if !changes.is_empty() {
+            next.batch += 1;
+            next.users_role = state.users_role || spec.uses_roles();
+            let batch = Batch { batch: next.batch, changes: changes.clone() };
+            let json = serde_json::to_string_pretty(&batch).map_err(|e| vec![e.to_string()])?;
+            generated.push(GenFile {
+                path: Self::batch_path(next.batch),
+                content: json + "\n",
+                frozen: true,
+            });
+            batches.push(batch);
+        }
+        for batch in &batches {
+            generated.push(gen::php::migration(&batch.changes, batch.batch));
+        }
+
+        let mut files = Vec::new();
+        for file in &generated {
+            let on_disk = self.read(&file.path);
+            let new_hash = hash(&file.content);
+            let (action, note) = match (manifest.files.get(&file.path), &on_disk) {
+                (Some(_), None) => (Action::Create, Some("was deleted; restoring".to_string())),
+                // The file no longer matches the hash recorded when it was written.
+                (Some(managed), Some(disk)) if hash(disk) != managed.hash => {
+                    if force {
+                        (Action::Update, Some("escaped; overwriting the hand edit".to_string()))
+                    } else {
+                        (Action::Conflict, Some("escaped: edited by hand since it was generated".to_string()))
+                    }
+                }
+                // Written once: an untouched migration is left exactly as it is.
+                (Some(_), Some(_)) if file.frozen => (Action::Unchanged, None),
+                (Some(managed), Some(_)) if managed.hash == new_hash => (Action::Unchanged, None),
+                (Some(_), Some(_)) => (Action::Update, None),
+                (None, None) => (Action::Create, None),
+                (None, Some(disk)) if hash(disk) == new_hash => (Action::Unchanged, None),
+                (None, Some(_)) => {
+                    if force {
+                        (Action::Update, Some("overwriting a file Highlevel did not write".to_string()))
+                    } else {
+                        (
+                            Action::Conflict,
+                            Some("already exists and was not written by Highlevel".to_string()),
+                        )
+                    }
+                }
+            };
+            files.push(FilePlan {
+                path: file.path.clone(),
+                action,
+                note,
+                content: Some(file.content.clone()),
+                frozen: file.frozen,
+            });
+        }
+        // Files generated before that the spec no longer calls for.
+        for (path, managed) in &manifest.files {
+            if managed.frozen || generated.iter().any(|g| &g.path == path) {
+                continue;
+            }
+            let (action, note) = match self.read(path) {
+                None => continue,
+                Some(disk) if hash(&disk) != managed.hash && !force => {
+                    (Action::Conflict, Some("escaped: no longer generated, but edited by hand".to_string()))
+                }
+                Some(_) => (Action::Delete, None),
+            };
+            files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false });
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Plan { lang: lang.to_string(), files, changes, state: next })
+    }
+
+    /// Carry out a plan and record what was written.
+    pub fn apply(&self, plan: &Plan) -> Result<(), String> {
+        let mut manifest = self.manifest()?;
+        manifest.tool_version = VERSION.to_string();
+        manifest.lang = plan.lang.clone();
+        for file in &plan.files {
+            match (file.action, &file.content) {
+                (Action::Create | Action::Update, Some(content)) => {
+                    self.write(&file.path, content)?;
+                    manifest
+                        .files
+                        .insert(file.path.clone(), Managed { hash: hash(content), frozen: file.frozen });
+                }
+                (Action::Unchanged, Some(content)) => {
+                    manifest
+                        .files
+                        .entry(file.path.clone())
+                        .or_insert(Managed { hash: hash(content), frozen: file.frozen });
+                }
+                (Action::Delete, _) => {
+                    let path = self.root.join(&file.path);
+                    fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                    manifest.files.remove(&file.path);
+                }
+                _ => {}
+            }
+        }
+        let manifest_json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+        self.write(&format!("{DIR}/manifest.json"), &(manifest_json + "\n"))?;
+        let state_json = serde_json::to_string_pretty(&plan.state).map_err(|e| e.to_string())?;
+        self.write(&format!("{DIR}/schema.json"), &(state_json + "\n"))
+    }
+}

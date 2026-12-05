@@ -1,0 +1,65 @@
+# Highlevel
+
+Describe an app in a small spec. Get ordinary Laravel code.
+
+This is the v0.1 prototype: a single Rust binary that reads the spec in a project's `highlevel/` folder, checks it, and generates the back end of a Laravel PHP app.
+
+```
+entity Order
+  number text unique
+  status enum(draft, paid, shipped) = draft
+  total money min(0) = 0
+  customer -> Customer
+  owner -> User
+
+  policy
+    list, create: authenticated
+    show, update: owner(owner) or role(admin)
+    delete: role(admin)
+
+  on created -> job SendReceipt
+```
+
+```
+schedule
+  daily at 02:00 -> job PruneDrafts
+```
+
+## Try it
+
+```
+cargo build --release
+./target/release/highlevel new shop          # a Laravel app with a highlevel/ folder
+cd shop
+highlevel add entity Order number:text:unique total:money
+highlevel add resource Order
+highlevel plan
+highlevel apply
+php artisan migrate
+```
+
+`examples/shop/highlevel/` is a complete spec: four entities, a second database connection, an API, two jobs, two schedules and two native functions.
+
+## What v0.1 does
+
+- **Spec**: entities, relations, policies, hooks, named database connections, API resources, native functions, jobs, schedules.
+- **Check**: every problem in one run, with file, line and a suggested fix.
+- **Plan and apply**: shows the changes first; writes Eloquent models, policies, form requests, API resources, controllers, routes, queued jobs, scheduler entries and migrations.
+- **Schema as data**: the schema and every batch of changes are stored as JSON in `highlevel/`. Laravel's migrator runs the migrations.
+- **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
+- **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
+
+Not yet: the logic language, UI generation, the console, `dev`, the agent interface over MCP, deploy, and the Go and Rust emitters. See the roadmap in `docs/cli.md`.
+
+## Documents
+
+- `docs/cli.md`: the command line, with what works now and what is planned.
+- `docs/spec.md`: the spec language. Also copied into each project as `highlevel/skills/spec.md` for agents.
+
+## Tests
+
+```
+cargo test
+```
+
+Unit tests cover the parser, the checker and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, and an escaped file.

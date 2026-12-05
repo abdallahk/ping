@@ -1,0 +1,10 @@
+# Lives on the second database connection.
+entity PageView
+  connection analytics
+  path text
+  seen_at datetime
+  customer -> Customer?
+
+  policy
+    list: role(admin)
+    create: public

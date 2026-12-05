@@ -1,0 +1,167 @@
+# The `highlevel` command line (draft)
+
+One binary, installed once per machine. It works on the project in the current folder, or the nearest parent folder that has `highlevel/app.hl`.
+
+Status of each command is marked **v0.1** (works in this prototype) or **planned** (designed, prints a notice and exits with code 2).
+
+```
+highlevel [-C <dir>] [--json] <command>
+```
+
+| Global option | Meaning |
+| --- | --- |
+| `-C`, `--project <dir>` | Run as if started in that folder. |
+| `--json` | Print one JSON object instead of text. Every command supports it. This is the interface for agents and scripts until `highlevel mcp` exists. |
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. |
+| 1 | The spec is invalid, or the command could not do what was asked. Nothing was changed. |
+| 2 | Wrong usage, or the command is planned and not part of this version. |
+
+## The loop
+
+```
+highlevel add …      change the spec (or edit the .hl files)
+highlevel check      is the spec valid?
+highlevel plan       what would change?
+highlevel apply      write the code
+php artisan migrate  Laravel applies the schema changes
+```
+
+## Starting
+
+### `highlevel new <name>` — v0.1
+
+Creates a Laravel app with `composer create-project laravel/laravel <name>` and adds a `highlevel/` folder to it.
+
+- `--bare`: create only the folder and the spec, without running Composer.
+
+### `highlevel init` — v0.1
+
+Adds a `highlevel/` folder to the app in the current folder: `app.hl`, and the spec reference in `skills/spec.md`.
+
+- `--name <name>`: the app name. Default: the folder name.
+
+## Reading
+
+### `highlevel check` — v0.1
+
+Parses and checks the whole spec. Reports every problem with file, line, column, the source line and a suggested fix. Changes nothing.
+
+```
+error[policy]: resource `Order` exposes `delete`, but the entity has no policy rule for it
+  --> highlevel/api/v1.hl:9:12
+   |
+ 9 |   resource Order
+   |            ^^^^^
+   = help: add `delete: <rule>` under `policy` in entity `Order`, or leave it out with `only`
+```
+
+### `highlevel status` — v0.1
+
+Shows what is built and what can run:
+
+- the spec's size and the app's targets;
+- for each language, whether it can be generated, or which native functions block it;
+- each native function's state in PHP, Go and Rust: `written`, `stub` or `missing`;
+- whether the folder is a Laravel app, whether the provider is registered, whether Sanctum is installed;
+- the database connections;
+- **escaped** files: generated files edited by hand;
+- what `apply` would change.
+
+### `highlevel plan [--lang <lang>]` — v0.1
+
+Shows what `apply` would do and changes nothing. `+` create, `~` update, `-` delete, `!` escaped or in the way. Schema changes are listed separately; a change that loses data is marked.
+
+### `highlevel routes` — v0.1
+
+Lists every API endpoint, the operation behind it and who is allowed to call it.
+
+### `highlevel schedule list` — v0.1
+
+Lists every schedule: the cadence as written, its cron form, the job, the run mode, the timezone, and notes such as `paused`.
+
+## Writing
+
+### `highlevel apply [--lang <lang>]` — v0.1
+
+Generates code. In order:
+
+1. Checks the spec. Stops on any problem.
+2. Writes a stub in PHP, Go and Rust for every native function that has none.
+3. Stops if a native function has no real body in the target language, and lists them.
+4. Makes the plan. Stops if a generated file has escaped, or a change would lose data.
+5. Writes the files, the manifest, `schema.json` and the batch record in `highlevel/migrations/`.
+6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there. This is the only hand-owned file Highlevel touches.
+
+| Option | Meaning |
+| --- | --- |
+| `--lang <php\|go\|rust>` | Language to generate. Default: the first of the app's targets. |
+| `--allow-stubs` | Generate although some native functions are stubs. A stub fails with "not written yet" when called. In later versions only `highlevel dev` allows this. |
+| `--allow-destructive` | Allow changes that drop a table or a column. |
+| `--force` | Overwrite escaped files. |
+
+### `highlevel add …` — v0.1
+
+Each `add` builds the new spec text, checks the whole spec with it, and writes only if the result is valid. The console and the agent interface will call the same operations.
+
+```
+highlevel add entity Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer
+highlevel add field Order note:longtext?
+highlevel add resource Order --fields id,number,total --filter status --sort total
+highlevel add native send_receipt --param order:Order --uses mail
+highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt(order)"
+highlevel add schedule "daily at 02:00" PruneDrafts
+```
+
+Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`.
+
+| Command | Options |
+| --- | --- |
+| `add entity <Name> [fields…]` | |
+| `add field <Entity> <field>` | |
+| `add resource <Entity>` | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
+| `add native <name>` | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
+| `add job <Name>` | `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
+| `add schedule "<cadence>" <Job>` | `--sync`, `--timezone tz` |
+
+Planned: `add policy`, `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
+
+## Planned commands
+
+| Command | Version | Purpose |
+| --- | --- | --- |
+| `highlevel fn test <name>` | v0.2 | Run a function's examples, or call it with arguments. |
+| `highlevel mcp` | v0.3 | Serve the operations to coding agents over MCP. |
+| `highlevel dev` | v0.4 | Run the app server, front-end server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
+| `highlevel console` | v0.4 | The visual builder: entities, API endpoints, schedules, and functions without code. |
+| `highlevel schedule run <Job>` | v0.4 | Run a schedule's job once, now. |
+| `highlevel diff` | v0.4 | Show how the spec changed since the last apply. |
+| `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
+| `highlevel deploy <platform>` | v0.6 | Deploy the generated app. |
+
+`hl` will be installed as a short alias of `highlevel`.
+
+## What Highlevel keeps in the project
+
+| File | Content |
+| --- | --- |
+| `highlevel/*.hl` | The spec. Written by people, the console, or agents. |
+| `highlevel/native/` | Native function bodies and stubs. Written by people. |
+| `highlevel/manifest.json` | Every generated file with the hash of its content. A file whose content no longer matches has escaped. |
+| `highlevel/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. |
+| `highlevel/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into a migration for that language's Laravel migrator. |
+
+All of it belongs in version control.
+
+## Roadmap
+
+| Version | Scope |
+| --- | --- |
+| **v0.1** (this prototype) | Spec, check, plan, apply. PHP back end: entities, policies, named database connections, API resources, native functions, jobs, hooks, schedules, migrations. |
+| v0.2 | The logic language: `fn`, `action`, conditions and loops in jobs; `highlevel fn test`. |
+| v0.3 | `highlevel mcp`, and skills for agents. |
+| v0.4 | `highlevel dev` with hot reload; the console. |
+| v0.5 | A second language, and a conformance suite that runs the same tests against each. |
+| v0.6 | `highlevel deploy`. |

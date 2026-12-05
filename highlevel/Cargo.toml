@@ -1,0 +1,16 @@
+[package]
+name = "highlevel"
+version = "0.1.0"
+edition = "2021"
+description = "Describe an app at a high level; generate the Laravel code for it."
+default-run = "highlevel"
+
+[[bin]]
+name = "highlevel"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"

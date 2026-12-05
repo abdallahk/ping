@@ -1,0 +1,14 @@
+# The app: its name, the languages it can be generated in, and what it runs on.
+app shop
+  targets php
+  timezone UTC
+
+# Primitives are the services the app uses.
+# `db` without a name is the app's default database; a named one is a second
+# connection, configured through DB_ANALYTICS_* in .env.
+primitives
+  db sqlite
+  db analytics sqlite
+  queue database
+  scheduler cron
+  mail log

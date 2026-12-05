@@ -1,0 +1,232 @@
+//! The database schema implied by the spec, as language-neutral data, and
+//! the difference between two versions of it.
+//!
+//! Highlevel has no migration engine of its own. It keeps the schema and each
+//! batch of changes as JSON in `highlevel/`, and each language's emitter turns
+//! a batch into a migration for that language's Laravel migrator to run.
+
+use crate::ast::{FieldType, Literal, Spec};
+use crate::names::table_name;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "t", content = "v")]
+pub enum Value {
+    Num(String),
+    Str(String),
+    Bool(bool),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Column {
+    pub name: String,
+    /// integer, decimal, money, text, longtext, boolean, date, datetime, email, enum,
+    /// `fk:<table>` (a foreign key), or `ref:<table>` (a reference to a table on
+    /// another connection, which the database cannot enforce).
+    pub kind: String,
+    pub nullable: bool,
+    pub unique: bool,
+    pub default: Option<Value>,
+}
+
+impl Column {
+    pub fn references(&self) -> Option<&str> {
+        self.kind.strip_prefix("fk:")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Table {
+    pub name: String,
+    /// The named connection the table lives on; absent for the default connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    pub columns: Vec<Column>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Schema {
+    /// Database connections by name, with their driver. `default` is the app's own.
+    #[serde(default)]
+    pub connections: BTreeMap<String, String>,
+    pub tables: BTreeMap<String, Table>,
+}
+
+/// The schema as of the last `apply`. Stored in `highlevel/schema.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(flatten)]
+    pub schema: Schema,
+    /// Number of migration batches written so far.
+    pub batch: u32,
+    /// Whether the `role` column on `users` has been added.
+    pub users_role: bool,
+}
+
+/// One batch of changes. Stored in `highlevel/migrations/<number>.json`,
+/// written once and never changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Batch {
+    pub batch: u32,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum Change {
+    AddUsersRole,
+    CreateTable { table: Table },
+    AddColumn {
+        table: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
+        column: Column,
+    },
+    DropColumn {
+        table: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
+        column: Column,
+    },
+    DropTable { table: Table },
+}
+
+impl Change {
+    /// A change that loses data and so needs explicit consent.
+    pub fn destructive(&self) -> bool {
+        matches!(self, Change::DropColumn { .. } | Change::DropTable { .. })
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Change::AddUsersRole => "add column users.role".into(),
+            Change::CreateTable { table: t } => format!("create table {}{}", t.name, on(&t.connection)),
+            Change::AddColumn { table, connection, column } => {
+                format!("add column {table}.{}{}", column.name, on(connection))
+            }
+            Change::DropColumn { table, connection, column } => {
+                format!("drop column {table}.{}{}", column.name, on(connection))
+            }
+            Change::DropTable { table: t } => format!("drop table {}{}", t.name, on(&t.connection)),
+        }
+    }
+}
+
+fn on(connection: &Option<String>) -> String {
+    connection.as_ref().map(|c| format!(" (connection {c})")).unwrap_or_default()
+}
+
+pub fn from_spec(spec: &Spec) -> Schema {
+    let mut schema = Schema::default();
+    for p in spec.primitives.iter().filter(|p| p.name == "db") {
+        let name = p.connection.clone().unwrap_or_else(|| "default".to_string());
+        schema.connections.insert(name, p.provider.clone());
+    }
+    for e in &spec.entities {
+        let connection = e.connection.as_ref().map(|(c, _)| c.clone());
+        let mut columns = Vec::new();
+        for f in &e.fields {
+            let Some(name) = f.column() else { continue };
+            let kind = match &f.ty {
+                FieldType::Scalar(s) => s.name().to_string(),
+                FieldType::Enum(_) => "enum".to_string(),
+                // A database can only enforce a key within one connection.
+                FieldType::BelongsTo(target) if spec.connection_of(target) == connection.as_deref() => {
+                    format!("fk:{}", table_name(target))
+                }
+                FieldType::BelongsTo(target) => format!("ref:{}", table_name(target)),
+                FieldType::HasMany(_) | FieldType::Unknown(_) => continue,
+            };
+            let default = f.default.as_ref().map(|(lit, _)| match lit {
+                Literal::Num(n) => Value::Num(n.clone()),
+                Literal::Str(s) | Literal::Ident(s) => Value::Str(s.clone()),
+                Literal::Bool(b) => Value::Bool(*b),
+            });
+            columns.push(Column { name, kind, nullable: f.optional, unique: f.unique, default });
+        }
+        let name = table_name(&e.name);
+        schema.tables.insert(name.clone(), Table { name, connection, columns });
+    }
+    schema
+}
+
+/// Compare the applied schema with the one the spec now implies.
+///
+/// Returns the changes to make, or the reasons the change cannot be made safely.
+pub fn diff(state: &State, new: &Schema, uses_roles: bool) -> Result<Vec<Change>, Vec<String>> {
+    let old = &state.schema;
+    let mut changes = Vec::new();
+    let mut errors = Vec::new();
+
+    if uses_roles && !state.users_role {
+        changes.push(Change::AddUsersRole);
+    }
+    for (name, table) in &new.tables {
+        if !old.tables.contains_key(name) {
+            changes.push(Change::CreateTable { table: table.clone() });
+        }
+    }
+    for (name, table) in &new.tables {
+        let Some(before) = old.tables.get(name) else { continue };
+        if before.connection != table.connection {
+            errors.push(format!(
+                "`{name}` moved to another database connection. Moving a table between \
+                 connections is not supported in v0.1; create a new entity and migrate the data."
+            ));
+            continue;
+        }
+        for column in &table.columns {
+            match before.columns.iter().find(|c| c.name == column.name) {
+                None => {
+                    if !column.nullable && column.default.is_none() {
+                        errors.push(format!(
+                            "new field `{name}.{}` is required but has no default, so existing \
+                             rows would have no value. Mark it optional with `?` or give it a \
+                             default.",
+                            column.name
+                        ));
+                    } else {
+                        changes.push(Change::AddColumn {
+                            table: name.clone(),
+                            connection: table.connection.clone(),
+                            column: column.clone(),
+                        });
+                    }
+                }
+                Some(prev) => {
+                    if prev.kind != column.kind
+                        || prev.nullable != column.nullable
+                        || prev.unique != column.unique
+                    {
+                        errors.push(format!(
+                            "`{name}.{}` changed its type or rules. Changing an existing column \
+                             is not supported in v0.1; add a new field and migrate the data.",
+                            column.name
+                        ));
+                    }
+                }
+            }
+        }
+        for column in &before.columns {
+            if !table.columns.iter().any(|c| c.name == column.name) {
+                changes.push(Change::DropColumn {
+                    table: name.clone(),
+                    connection: table.connection.clone(),
+                    column: column.clone(),
+                });
+            }
+        }
+    }
+    for (name, table) in &old.tables {
+        if !new.tables.contains_key(name) {
+            changes.push(Change::DropTable { table: table.clone() });
+        }
+    }
+
+    if errors.is_empty() {
+        Ok(changes)
+    } else {
+        Err(errors)
+    }
+}

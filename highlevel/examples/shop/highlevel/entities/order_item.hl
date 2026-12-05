@@ -1,0 +1,8 @@
+entity OrderItem
+  description text
+  quantity integer min(1) = 1
+  unit_price money min(0)
+  order -> Order
+
+  policy
+    list, show, create, update, delete: authenticated
