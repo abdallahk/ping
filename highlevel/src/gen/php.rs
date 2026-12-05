@@ -23,6 +23,33 @@ fn literal(lit: &Literal) -> String {
     }
 }
 
+/// The namespace and folder a domain's classes live in. Without a domain that
+/// is Laravel's own layout; with one, everything sits under `app/Domains/<Name>`.
+fn home(domain: &Option<String>) -> (String, String) {
+    match domain {
+        Some(d) => (format!("App\\Domains\\{d}"), format!("app/Domains/{d}")),
+        None => ("App".to_string(), "app".to_string()),
+    }
+}
+
+/// The full class name of an entity's model. `User` is Laravel's own.
+fn model_class(spec: &Spec, entity: &str) -> String {
+    let domain = spec.entity(entity).and_then(|e| e.domain.clone());
+    format!("{}\\Models\\{entity}", home(&domain).0)
+}
+
+fn job_class_name(job: &Job) -> String {
+    format!("{}\\Jobs\\{}", home(&job.domain).0, job.name)
+}
+
+/// How code in `namespace` names a class: bare when it is a neighbour, in full otherwise.
+fn refer(namespace: &str, class: &str) -> String {
+    match class.rsplit_once('\\') {
+        Some((ns, short)) if ns == namespace => short.to_string(),
+        _ => format!("\\{class}"),
+    }
+}
+
 fn list(items: &[String]) -> String {
     format!("[{}]", items.join(", "))
 }
@@ -31,7 +58,7 @@ pub fn generate(spec: &Spec) -> Vec<GenFile> {
     let mut files = Vec::new();
     for e in &spec.entities {
         files.push(model(spec, e));
-        files.push(policy(e));
+        files.push(policy(spec, e));
     }
     for api in &spec.apis {
         let v = studly(&api.version);
@@ -44,17 +71,18 @@ pub fn generate(spec: &Spec) -> Vec<GenFile> {
             if ops.iter().any(|o| o == "update") {
                 files.push(request(spec, e, &v, true));
             }
-            files.push(resource(e, res, &v));
-            files.push(controller(e, res, &v));
+            files.push(resource(spec, e, res, &v));
+            files.push(controller(spec, e, res, &v));
         }
-        files.push(routes(api, &v));
+        files.push(routes(spec, api, &v));
     }
     for job in &spec.jobs {
-        files.push(job_class(job));
+        files.push(job_class(spec, job));
     }
     files.push(native_class(spec));
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
     files.push(GenFile::new("app/Highlevel/ForceJson.php", FORCE_JSON));
+    files.push(GenFile::new("app/Highlevel/OptionalAuth.php", OPTIONAL_AUTH));
     if !spec.connections().is_empty() {
         files.push(config(spec));
     }
@@ -122,12 +150,14 @@ fn cast(s: &Scalar) -> Option<&'static str> {
 
 fn dispatch(job: &Job, mode: Option<RunMode>, args: &str) -> String {
     match mode.unwrap_or(job.mode) {
-        RunMode::Async => format!("\\App\\Jobs\\{}::dispatch({args})", job.name),
-        RunMode::Sync => format!("\\App\\Jobs\\{}::dispatchSync({args})", job.name),
+        RunMode::Async => format!("\\{}::dispatch({args})", job_class_name(job)),
+        RunMode::Sync => format!("\\{}::dispatchSync({args})", job_class_name(job)),
     }
 }
 
 fn model(spec: &Spec, e: &Entity) -> GenFile {
+    let (ns, dir) = home(&e.domain);
+    let namespace = format!("{ns}\\Models");
     let mut fillable = Vec::new();
     let mut casts = Vec::new();
     let mut defaults = Vec::new();
@@ -152,6 +182,7 @@ fn model(spec: &Spec, e: &Entity) -> GenFile {
                 relations.push_str(&format!(
                     "\n    public function {name}(): BelongsTo\n    {{\n        return $this->belongsTo({target}::class, {key});\n    }}\n",
                     name = f.name,
+                    target = refer(&namespace, &model_class(spec, target)),
                     key = q(&format!("{}_id", f.name)),
                 ));
             }
@@ -167,6 +198,7 @@ fn model(spec: &Spec, e: &Entity) -> GenFile {
                 relations.push_str(&format!(
                     "\n    public function {name}(): HasMany\n    {{\n        return $this->hasMany({target}::class, {key});\n    }}\n",
                     name = f.name,
+                    target = refer(&namespace, &model_class(spec, target)),
                     key = q(&key),
                 ));
             }
@@ -213,11 +245,11 @@ fn model(spec: &Spec, e: &Entity) -> GenFile {
         uses.push("use Illuminate\\Database\\Eloquent\\Relations\\HasMany;".into());
     }
     let content = format!(
-        "{HEADER}namespace App\\Models;\n\n{}\n\nclass {} extends Model\n{{\n{body}}}\n",
+        "{HEADER}namespace {namespace};\n\n{}\n\nclass {} extends Model\n{{\n{body}}}\n",
         uses.join("\n"),
         e.name
     );
-    GenFile::new(format!("app/Models/{}.php", e.name), content)
+    GenFile::new(format!("{dir}/Models/{}.php", e.name), content)
 }
 
 // ------------------------------------------------------------ policies
@@ -244,7 +276,8 @@ fn rule_php(rule: &Rule) -> String {
     }
 }
 
-fn policy(e: &Entity) -> GenFile {
+fn policy(spec: &Spec, e: &Entity) -> GenFile {
+    let (ns, dir) = home(&e.domain);
     let abilities = [
         ("list", "viewAny", false),
         ("show", "view", true),
@@ -267,12 +300,15 @@ fn policy(e: &Entity) -> GenFile {
             "    // {op}: {comment}\n    public function {ability}({params}): bool\n    {{\n        return {body};\n    }}\n"
         ));
     }
+    let mut uses = [format!("use {};", model_class(spec, &e.name)), "use App\\Models\\User;".to_string()];
+    uses.sort();
     let content = format!(
-        "{HEADER}namespace App\\Policies;\n\nuse App\\Models\\{name};\nuse App\\Models\\User;\n\nclass {name}Policy\n{{\n{}}}\n",
+        "{HEADER}namespace {ns}\\Policies;\n\n{}\n\nclass {name}Policy\n{{\n{}}}\n",
+        uses.join("\n"),
         methods.join("\n"),
         name = e.name
     );
-    GenFile::new(format!("app/Policies/{}Policy.php", e.name), content)
+    GenFile::new(format!("{dir}/Policies/{}Policy.php", e.name), content)
 }
 
 // ------------------------------------------------------------ requests
@@ -286,6 +322,7 @@ fn rule_table(spec: &Spec, entity: &str) -> String {
 }
 
 fn request(spec: &Spec, e: &Entity, v: &str, update: bool) -> GenFile {
+    let (ns, dir) = home(&e.domain);
     let table = rule_table(spec, &e.name);
     let mut rules = String::new();
     for f in &e.fields {
@@ -362,17 +399,18 @@ fn request(spec: &Spec, e: &Entity, v: &str, update: bool) -> GenFile {
         (format!("Store{}Request", e.name), format!("Gate::allows('create', {}::class)", e.name))
     };
     let content = fill(
-        "{{header}}namespace App\\Http\\Requests\\Api\\{{v}};\n\nuse App\\Models\\{{model}};\nuse Illuminate\\Foundation\\Http\\FormRequest;\nuse Illuminate\\Support\\Facades\\Gate;\nuse Illuminate\\Validation\\Rule;\n\nclass {{class}} extends FormRequest\n{\n    public function authorize(): bool\n    {\n        return {{gate}};\n    }\n\n    public function rules(): array\n    {\n        return [\n{{rules}}        ];\n    }\n}\n",
+        "{{header}}namespace {{ns}}\\Http\\Requests\\Api\\{{v}};\n\nuse {{model_class}};\nuse Illuminate\\Foundation\\Http\\FormRequest;\nuse Illuminate\\Support\\Facades\\Gate;\nuse Illuminate\\Validation\\Rule;\n\nclass {{class}} extends FormRequest\n{\n    public function authorize(): bool\n    {\n        return {{gate}};\n    }\n\n    public function rules(): array\n    {\n        return [\n{{rules}}        ];\n    }\n}\n",
         &[
             ("header", HEADER),
+            ("ns", &ns),
             ("v", v),
-            ("model", &e.name),
+            ("model_class", &model_class(spec, &e.name)),
             ("class", &class),
             ("gate", &gate),
             ("rules", &rules),
         ],
     );
-    GenFile::new(format!("app/Http/Requests/Api/{v}/{class}.php"), content)
+    GenFile::new(format!("{dir}/Http/Requests/Api/{v}/{class}.php"), content)
 }
 
 // ----------------------------------------------------------- resources
@@ -388,7 +426,8 @@ fn loaded_relations(res: &Resource) -> Vec<String> {
     out
 }
 
-fn resource(e: &Entity, res: &Resource, v: &str) -> GenFile {
+fn resource(spec: &Spec, e: &Entity, res: &Resource, v: &str) -> GenFile {
+    let (ns, dir) = home(&e.domain);
     let mut lines = String::new();
     let mut done: Vec<&str> = Vec::new();
     for path in &res.fields {
@@ -409,15 +448,23 @@ fn resource(e: &Entity, res: &Resource, v: &str) -> GenFile {
         }
     }
     let content = fill(
-        "{{header}}namespace App\\Http\\Resources\\Api\\{{v}};\n\nuse Illuminate\\Http\\Request;\nuse Illuminate\\Http\\Resources\\Json\\JsonResource;\n\n/** @mixin \\App\\Models\\{{model}} */\nclass {{model}}Resource extends JsonResource\n{\n    public function toArray(Request $request): array\n    {\n        return [\n{{lines}}        ];\n    }\n}\n",
-        &[("header", HEADER), ("v", v), ("model", &e.name), ("lines", &lines)],
+        "{{header}}namespace {{ns}}\\Http\\Resources\\Api\\{{v}};\n\nuse Illuminate\\Http\\Request;\nuse Illuminate\\Http\\Resources\\Json\\JsonResource;\n\n/** @mixin \\{{model_class}} */\nclass {{model}}Resource extends JsonResource\n{\n    public function toArray(Request $request): array\n    {\n        return [\n{{lines}}        ];\n    }\n}\n",
+        &[
+            ("header", HEADER),
+            ("ns", &ns),
+            ("v", v),
+            ("model_class", &model_class(spec, &e.name)),
+            ("model", &e.name),
+            ("lines", &lines),
+        ],
     );
-    GenFile::new(format!("app/Http/Resources/Api/{v}/{}Resource.php", e.name), content)
+    GenFile::new(format!("{dir}/Http/Resources/Api/{v}/{}Resource.php", e.name), content)
 }
 
 // --------------------------------------------------------- controllers
 
-fn controller(e: &Entity, res: &Resource, v: &str) -> GenFile {
+fn controller(spec: &Spec, e: &Entity, res: &Resource, v: &str) -> GenFile {
+    let (ns, dir) = home(&e.domain);
     let model = e.name.as_str();
     let ops = res.ops();
     let has = |op: &str| ops.iter().any(|o| o == op);
@@ -485,13 +532,13 @@ fn controller(e: &Entity, res: &Resource, v: &str) -> GenFile {
 
     let mut uses = vec!["use App\\Http\\Controllers\\Controller;".to_string()];
     if has("create") {
-        uses.push(format!("use App\\Http\\Requests\\Api\\{v}\\Store{model}Request;"));
+        uses.push(format!("use {ns}\\Http\\Requests\\Api\\{v}\\Store{model}Request;"));
     }
     if has("update") {
-        uses.push(format!("use App\\Http\\Requests\\Api\\{v}\\Update{model}Request;"));
+        uses.push(format!("use {ns}\\Http\\Requests\\Api\\{v}\\Update{model}Request;"));
     }
-    uses.push(format!("use App\\Http\\Resources\\Api\\{v}\\{model}Resource;"));
-    uses.push(format!("use App\\Models\\{model};"));
+    uses.push(format!("use {ns}\\Http\\Resources\\Api\\{v}\\{model}Resource;"));
+    uses.push(format!("use {};", model_class(spec, model)));
     if has("list") {
         uses.push("use Illuminate\\Http\\Request;".into());
     }
@@ -499,40 +546,51 @@ fn controller(e: &Entity, res: &Resource, v: &str) -> GenFile {
         uses.push("use Illuminate\\Support\\Facades\\Gate;".into());
     }
     let content = format!(
-        "{HEADER}namespace App\\Http\\Controllers\\Api\\{v};\n\n{}\n\nclass {model}Controller extends Controller\n{{\n{}}}\n",
+        "{HEADER}namespace {ns}\\Http\\Controllers\\Api\\{v};\n\n{}\n\nclass {model}Controller extends Controller\n{{\n{}}}\n",
         uses.join("\n"),
         methods.join("\n")
     );
-    GenFile::new(format!("app/Http/Controllers/Api/{v}/{model}Controller.php"), content)
+    GenFile::new(format!("{dir}/Http/Controllers/Api/{v}/{model}Controller.php"), content)
 }
 
-fn routes(api: &Api, v: &str) -> GenFile {
+fn routes(spec: &Spec, api: &Api, v: &str) -> GenFile {
     let mut uses = vec!["use App\\Highlevel\\ForceJson;".to_string()];
     let mut lines = String::new();
+    let mut guests = false;
     for res in &api.resources {
+        let Some(e) = spec.entity(&res.entity) else { continue };
         let c = format!("{}Controller", res.entity);
-        uses.push(format!("use App\\Http\\Controllers\\Api\\{v}\\{c};"));
+        uses.push(format!("use {}\\Http\\Controllers\\Api\\{v}\\{c};", home(&e.domain).0));
         let path = url_segment(&res.entity);
         for op in res.ops() {
-            let line = match op.as_str() {
-                "list" => format!("Route::get('{path}', [{c}::class, 'index']);"),
-                "create" => format!("Route::post('{path}', [{c}::class, 'store']);"),
-                "show" => format!("Route::get('{path}/{{record}}', [{c}::class, 'show']);"),
-                "update" => format!("Route::patch('{path}/{{record}}', [{c}::class, 'update']);"),
-                "delete" => format!("Route::delete('{path}/{{record}}', [{c}::class, 'destroy']);"),
+            let route = match op.as_str() {
+                "list" => format!("Route::get('{path}', [{c}::class, 'index'])"),
+                "create" => format!("Route::post('{path}', [{c}::class, 'store'])"),
+                "show" => format!("Route::get('{path}/{{record}}', [{c}::class, 'show'])"),
+                "update" => format!("Route::patch('{path}/{{record}}', [{c}::class, 'update'])"),
+                "delete" => format!("Route::delete('{path}/{{record}}', [{c}::class, 'destroy'])"),
                 _ => continue,
             };
-            lines.push_str(&format!("        {line}\n"));
+            // A rule that lets guests in must not sit behind the token check;
+            // a token that is sent still identifies the caller.
+            let auth = match api.auth {
+                Auth::None => "",
+                Auth::Token if e.rule_for(&op).is_some_and(|r| r.allows_guests()) => {
+                    guests = true;
+                    "->middleware(OptionalAuth::class.':sanctum')"
+                }
+                Auth::Token => "->middleware('auth:sanctum')",
+            };
+            lines.push_str(&format!("        {route}{auth};\n"));
         }
+    }
+    if guests {
+        uses.push("use App\\Highlevel\\OptionalAuth;".into());
     }
     uses.push("use Illuminate\\Support\\Facades\\Route;".into());
     uses.sort();
-    let middleware = match api.auth {
-        Auth::Token => "[ForceJson::class, 'api', 'auth:sanctum']",
-        Auth::None => "[ForceJson::class, 'api']",
-    };
     let content = format!(
-        "{HEADER}{}\n\nRoute::prefix('api/{}')\n    ->middleware({middleware})\n    ->group(function (): void {{\n{lines}    }});\n",
+        "{HEADER}{}\n\nRoute::prefix('api/{}')\n    ->middleware([ForceJson::class, 'api'])\n    ->group(function (): void {{\n{lines}    }});\n",
         uses.join("\n"),
         api.version
     );
@@ -541,13 +599,13 @@ fn routes(api: &Api, v: &str) -> GenFile {
 
 // ------------------------------------------------------ jobs and native
 
-fn php_type(ty: &TypeRef) -> String {
+fn php_type(spec: &Spec, ty: &TypeRef) -> String {
     let base = match &ty.name {
         TypeName::Scalar(Scalar::Integer) => "int".to_string(),
         TypeName::Scalar(Scalar::Boolean) => "bool".to_string(),
         TypeName::Scalar(Scalar::Date | Scalar::DateTime) => "\\DateTimeInterface".to_string(),
         TypeName::Scalar(_) => "string".to_string(),
-        TypeName::Entity(e) => format!("\\App\\Models\\{e}"),
+        TypeName::Entity(e) => format!("\\{}", model_class(spec, e)),
     };
     if ty.optional {
         format!("?{base}")
@@ -556,15 +614,16 @@ fn php_type(ty: &TypeRef) -> String {
     }
 }
 
-fn php_params(params: &[Param], prefix: &str) -> String {
+fn php_params(spec: &Spec, params: &[Param], prefix: &str) -> String {
     params
         .iter()
-        .map(|p| format!("{prefix}{} ${}", php_type(&p.ty), p.name))
+        .map(|p| format!("{prefix}{} ${}", php_type(spec, &p.ty), p.name))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn job_class(job: &Job) -> GenFile {
+fn job_class(spec: &Spec, job: &Job) -> GenFile {
+    let (ns, dir) = home(&job.domain);
     let mut props = format!("    public int $tries = {};\n", job.retries + 1);
     if let Some((seconds, _)) = job.timeout {
         props.push_str(&format!("\n    public int $timeout = {seconds};\n"));
@@ -577,7 +636,7 @@ fn job_class(job: &Job) -> GenFile {
         };
         ctor = format!(
             "\n    public function __construct({})\n{body}",
-            php_params(&job.params, "public ")
+            php_params(spec, &job.params, "public ")
         );
     }
     let mut steps = String::new();
@@ -593,9 +652,10 @@ fn job_class(job: &Job) -> GenFile {
         steps.push_str(&format!("        Native::{}({});\n", step.func, args.join(", ")));
     }
     let content = fill(
-        "{{header}}namespace App\\Jobs;\n\nuse App\\Highlevel\\Native;\nuse Illuminate\\Contracts\\Queue\\ShouldQueue;\nuse Illuminate\\Foundation\\Queue\\Queueable;\n\n/**\n * Run mode: {{mode}}.\n * ::dispatch() hands this job to the queue workers; ::dispatchSync() runs it in place.\n */\nclass {{name}} implements ShouldQueue\n{\n    use Queueable;\n\n{{props}}{{ctor}}\n    public function handle(): void\n    {\n{{steps}}    }\n}\n",
+        "{{header}}namespace {{ns}}\\Jobs;\n\nuse App\\Highlevel\\Native;\nuse Illuminate\\Contracts\\Queue\\ShouldQueue;\nuse Illuminate\\Foundation\\Queue\\Queueable;\n\n/**\n * Run mode: {{mode}}.\n * ::dispatch() hands this job to the queue workers; ::dispatchSync() runs it in place.\n */\nclass {{name}} implements ShouldQueue\n{\n    use Queueable;\n\n{{props}}{{ctor}}\n    public function handle(): void\n    {\n{{steps}}    }\n}\n",
         &[
             ("header", HEADER),
+            ("ns", &ns),
             ("mode", job.mode.name()),
             ("name", &job.name),
             ("props", &props),
@@ -603,7 +663,7 @@ fn job_class(job: &Job) -> GenFile {
             ("steps", &steps),
         ],
     );
-    GenFile::new(format!("app/Jobs/{}.php", job.name), content)
+    GenFile::new(format!("{dir}/Jobs/{}.php", job.name), content)
 }
 
 fn native_class(spec: &Spec) -> GenFile {
@@ -612,13 +672,13 @@ fn native_class(spec: &Spec) -> GenFile {
         let args: Vec<String> = n.params.iter().map(|p| format!("${}", p.name)).collect();
         let call = format!("self::body({})({})", q(&n.name), args.join(", "));
         let (ret, stmt) = match &n.ret {
-            Some(ty) => (php_type(ty), format!("return {call};")),
+            Some(ty) => (php_type(spec, ty), format!("return {call};")),
             None => ("void".to_string(), format!("{call};")),
         };
         methods.push_str(&format!(
             "    public static function {}({}): {ret}\n    {{\n        {stmt}\n    }}\n\n",
             n.name,
-            php_params(&n.params, "")
+            php_params(spec, &n.params, "")
         ));
     }
     let content = fill(
@@ -629,6 +689,8 @@ fn native_class(spec: &Spec) -> GenFile {
 }
 
 const RUNTIME: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the spec in highlevel/ and run `highlevel apply`.\n\nnamespace Highlevel;\n\n/** Thrown when a native function is called before its body has been written. */\nfinal class NotWritten extends \\RuntimeException\n{\n}\n\nif (! function_exists('Highlevel\\\\not_written')) {\n    /** The whole body of a stub: reports that the function is not written yet. */\n    function not_written(string $name): never\n    {\n        throw new NotWritten(\n            \"Native function {$name} is not written yet in PHP. Write it in highlevel/native/{$name}.php.\"\n        );\n    }\n}\n";
+
+const OPTIONAL_AUTH: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the spec in highlevel/ and run `highlevel apply`.\n\nnamespace App\\Highlevel;\n\nuse Closure;\nuse Illuminate\\Http\\Request;\nuse Illuminate\\Support\\Facades\\Auth;\n\n/**\n * For endpoints whose policy lets guests in: a valid token still identifies\n * the caller, and a missing one is not an error.\n */\nfinal class OptionalAuth\n{\n    public function handle(Request $request, Closure $next, string $guard)\n    {\n        if (Auth::guard($guard)->check()) {\n            Auth::shouldUse($guard);\n        }\n\n        return $next($request);\n    }\n}\n";
 
 const FORCE_JSON: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the spec in highlevel/ and run `highlevel apply`.\n\nnamespace App\\Highlevel;\n\nuse Closure;\nuse Illuminate\\Http\\Request;\n\n/** API routes always answer in JSON, including errors. */\nfinal class ForceJson\n{\n    public function handle(Request $request, Closure $next)\n    {\n        $request->headers->set('Accept', 'application/json');\n\n        return $next($request);\n    }\n}\n";
 
@@ -642,6 +704,18 @@ fn provider(spec: &Spec) -> GenFile {
             api.version
         ));
     }
+    // Policies are registered by name, so they are found wherever their domain puts them.
+    if !spec.entities.is_empty() {
+        boot.push('\n');
+    }
+    for e in &spec.entities {
+        let model = model_class(spec, &e.name);
+        boot.push_str(&format!(
+            "        Gate::policy(\\{model}::class, \\{}\\Policies\\{}Policy::class);\n",
+            home(&e.domain).0,
+            e.name
+        ));
+    }
     let app_tz = spec.app.as_ref().and_then(|a| a.timezone.clone());
     let mut entries = String::new();
     for (i, s) in spec.schedules.iter().enumerate() {
@@ -651,9 +725,9 @@ fn provider(spec: &Spec) -> GenFile {
             continue;
         }
         let start = match s.mode.unwrap_or(job.mode) {
-            RunMode::Async => format!("$schedule->job(new \\App\\Jobs\\{})", job.name),
+            RunMode::Async => format!("$schedule->job(new \\{})", job_class_name(job)),
             RunMode::Sync => {
-                format!("$schedule->call(fn () => \\App\\Jobs\\{}::dispatchSync())", job.name)
+                format!("$schedule->call(fn () => \\{}::dispatchSync())", job_class_name(job))
             }
         };
         let mut chain = vec![
@@ -676,6 +750,9 @@ fn provider(spec: &Spec) -> GenFile {
         ));
     }
     let mut uses = vec!["use Illuminate\\Support\\ServiceProvider;".to_string()];
+    if !spec.entities.is_empty() {
+        uses.insert(0, "use Illuminate\\Support\\Facades\\Gate;".into());
+    }
     if !entries.is_empty() {
         uses.insert(0, "use Illuminate\\Console\\Scheduling\\Schedule;".into());
         boot.push_str(&format!(
@@ -768,14 +845,36 @@ fn foreign(c: &Column) -> Option<String> {
     })
 }
 
-/// One migration per `apply`: tables first, then columns, then foreign keys,
-/// so the order entities are declared in never matters.
-pub fn migration(changes: &[Change], batch: u32) -> GenFile {
+/// The migrations for one batch: one file per database connection, so a
+/// failure on one database never leaves another half-changed.
+pub fn migrations(changes: &[Change], batch: u32) -> Vec<GenFile> {
+    let mut connections: Vec<Option<String>> = Vec::new();
+    for change in changes {
+        let connection = change.connection().map(str::to_string);
+        if !connections.contains(&connection) {
+            connections.push(connection);
+        }
+    }
+    // The default connection first, then the named ones in name order.
+    connections.sort();
+    connections
+        .iter()
+        .map(|connection| {
+            let own: Vec<&Change> =
+                changes.iter().filter(|c| c.connection() == connection.as_deref()).collect();
+            migration(&own, batch, connection)
+        })
+        .collect()
+}
+
+/// Tables first, then columns, then foreign keys, so the order entities are
+/// declared in never matters.
+fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> GenFile {
     let mut up: Vec<String> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
     let mut down: Vec<String> = Vec::new();
 
-    for change in changes {
+    for change in changes.iter().copied() {
         match change {
             Change::AddUsersRole => up.push(
                 "        if (! Schema::hasColumn('users', 'role')) {\n            Schema::table('users', function (Blueprint $table): void {\n                $table->string('role')->nullable();\n            });\n        }\n"
@@ -822,13 +921,21 @@ pub fn migration(changes: &[Change], batch: u32) -> GenFile {
     up.extend(keys);
     down.reverse();
 
+    let (property, suffix) = match connection {
+        Some(c) => (
+            format!("    // Laravel's migrator runs this file against the `{c}` connection.\n    protected $connection = {};\n\n", q(c)),
+            format!("_{c}"),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let schema = schema(connection);
     let content = format!(
-        "<?php\n\n// Written by Highlevel from highlevel/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        Schema::disableForeignKeyConstraints();\n\n{}\n        Schema::enableForeignKeyConstraints();\n    }}\n}};\n",
+        "<?php\n\n// Written by Highlevel from highlevel/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n{property}    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        {schema}disableForeignKeyConstraints();\n\n{}\n        {schema}enableForeignKeyConstraints();\n    }}\n}};\n",
         up.join("\n"),
         down.join("\n")
     );
     GenFile {
-        path: format!("database/migrations/2026_01_01_{batch:06}_highlevel_batch_{batch}.php"),
+        path: format!("database/migrations/2026_01_01_{batch:06}_highlevel_batch_{batch}{suffix}.php"),
         content,
         frozen: true,
     }
@@ -837,9 +944,9 @@ pub fn migration(changes: &[Change], batch: u32) -> GenFile {
 // ---------------------------------------------------------------- stubs
 
 /// The stub body for a native function: one call that says "not written yet".
-pub fn stub(n: &NativeFn) -> String {
+pub fn stub(spec: &Spec, n: &NativeFn) -> String {
     let ret = match &n.ret {
-        Some(ty) => php_type(ty),
+        Some(ty) => php_type(spec, ty),
         None => "void".into(),
     };
     let call = if n.ret.is_some() {
@@ -851,7 +958,7 @@ pub fn stub(n: &NativeFn) -> String {
         "<?php\n\n// Native function `{name}`, PHP body. Declared in the spec as:\n//   {sig}\n// Replace the stub line below with the real implementation.\n\nreturn function ({params}): {ret} {{\n    {call}\n}};\n",
         name = n.name,
         sig = signature(n),
-        params = php_params(&n.params, ""),
+        params = php_params(spec, &n.params, ""),
     )
 }
 

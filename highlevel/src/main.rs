@@ -116,6 +116,9 @@ enum Add {
         name: String,
         /// Fields as name:type[:rule…][=default]
         fields: Vec<String>,
+        /// File the entity under a domain, for example Sales
+        #[arg(long)]
+        domain: Option<String>,
     },
     /// Add a field to an entity: `add field Order note:text?`
     Field { entity: String, field: String },
@@ -172,6 +175,9 @@ enum Add {
         /// Steps, in order, each a function call
         #[arg(long = "do", value_name = "CALL")]
         steps: Vec<String>,
+        /// File the job under a domain, for example Sales
+        #[arg(long)]
+        domain: Option<String>,
     },
     /// Run a job on a schedule: `add schedule "daily at 02:00" PruneDrafts`
     Schedule {
@@ -639,14 +645,37 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, destructive: bool, stubs: bool,
     };
 
     let mut next: Vec<String> = Vec::new();
-    if !plan.changes.is_empty() {
-        next.push("Run `php artisan migrate` to apply the schema changes.".into());
+    if uses_token_auth(&l.spec) {
+        if !has_package(&l.project, "laravel/sanctum") {
+            next.push("The API uses token auth: run `php artisan install:api` to add Laravel Sanctum.".into());
+        }
+        if l.project.read("app/Models/User.php").is_some_and(|t| !t.contains("HasApiTokens")) {
+            next.push("Add the `HasApiTokens` trait to App\\Models\\User so users can be issued tokens.".into());
+        }
     }
-    if uses_token_auth(&l.spec) && !has_package(&l.project, "laravel/sanctum") {
-        next.push("The API uses token auth: run `php artisan install:api` to add Laravel Sanctum.".into());
+    // A named connection needs its settings before the first migration runs.
+    let config_changed = plan
+        .files
+        .iter()
+        .any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
+    if config_changed {
+        for (name, driver) in l.spec.connections() {
+            let hint = if driver == "sqlite" {
+                format!(" (by default the file database/{name}.sqlite, which must exist)")
+            } else {
+                String::new()
+            };
+            next.push(format!(
+                "Set DB_{}_* in .env for the `{name}` connection{hint}.",
+                name.to_uppercase()
+            ));
+        }
     }
     if !l.project.root.join("artisan").exists() {
         next.push("This folder is not a Laravel app; the generated code needs one around it.".into());
+    }
+    if !plan.changes.is_empty() {
+        next.push("Run `php artisan migrate` to apply the schema changes.".into());
     }
     if cli.json {
         let mut out = plan_json(&plan);
@@ -740,6 +769,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "native_functions": natives,
                 "laravel": laravel,
                 "connections": schema::from_spec(s).connections,
+                "domains": s.domains(),
                 "escaped": escaped,
                 "pending": pending.as_ref().map(plan_json),
             })
@@ -797,6 +827,28 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         println!("  Sanctum installed (token auth) {}", yes_no(laravel["sanctum"] == json!(true)));
     }
 
+    if !s.domains().is_empty() {
+        println!("\nDomains");
+        let mut names: Vec<Option<&str>> = s.domains().into_iter().map(Some).collect();
+        names.push(None);
+        for domain in names {
+            let entities = s.entities.iter().filter(|e| e.domain.as_deref() == domain).count();
+            let jobs = s.jobs.iter().filter(|j| j.domain.as_deref() == domain).count();
+            if domain.is_none() && entities + jobs == 0 {
+                continue;
+            }
+            let (name, folder) = match domain {
+                Some(d) => (d, format!("app/Domains/{d}/")),
+                None => ("(none)", "app/".to_string()),
+            };
+            println!(
+                "  {name:<12} {:<12} {:<8} {folder}",
+                count(entities, "entity", "entities"),
+                count(jobs, "job", "jobs")
+            );
+        }
+    }
+
     let connections = schema::from_spec(s).connections;
     if connections.len() > 1 {
         println!("\nDatabase connections");
@@ -838,7 +890,7 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
     }
     let ctx = ops::Ctx { project: &l.project, sources: &l.sources, spec: &l.spec };
     let edit = match add {
-        Add::Entity { name, fields } => ops::add_entity(&ctx, name, fields),
+        Add::Entity { name, fields, domain } => ops::add_entity(&ctx, name, domain.as_deref(), fields),
         Add::Field { entity, field } => ops::add_field(&ctx, entity, field),
         Add::Resource { entity, api, fields, only, filter, sort } => ops::add_resource(
             &ctx,
@@ -848,10 +900,11 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
             &ctx,
             &ops::NativeArgs { name, params, returns: returns.as_deref(), uses },
         ),
-        Add::Job { name, params, sync, timeout, queue, retries, steps } => ops::add_job(
+        Add::Job { name, params, sync, timeout, queue, retries, steps, domain } => ops::add_job(
             &ctx,
             &ops::JobArgs {
                 name,
+                domain: domain.as_deref(),
                 params,
                 sync: *sync,
                 timeout: *timeout,

@@ -222,7 +222,7 @@ impl Project {
             for lang in crate::check::LANGUAGES {
                 let path = Self::body_path(&n.name, lang);
                 if self.read(&path).is_none() {
-                    self.write(&path, &gen::stub(lang, n))?;
+                    self.write(&path, &gen::stub(lang, spec, n))?;
                     created.push(path);
                 }
             }
@@ -275,7 +275,7 @@ impl Project {
             batches.push(batch);
         }
         for batch in &batches {
-            generated.push(gen::php::migration(&batch.changes, batch.batch));
+            generated.extend(gen::php::migrations(&batch.changes, batch.batch));
         }
 
         let mut files = Vec::new();

@@ -45,6 +45,19 @@ impl Spec {
         self.entity(entity)?.connection.as_ref().map(|(c, _)| c.as_str())
     }
 
+    /// The domains the spec sorts its entities and jobs into, in name order.
+    pub fn domains(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self
+            .entities
+            .iter()
+            .filter_map(|e| e.domain.as_deref())
+            .chain(self.jobs.iter().filter_map(|j| j.domain.as_deref()))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn targets(&self) -> Vec<String> {
         match &self.app {
             Some(app) if !app.targets.is_empty() => {
@@ -63,6 +76,7 @@ impl Spec {
 #[derive(Debug)]
 pub struct App {
     pub name: String,
+    #[allow(dead_code)] // kept for diagnostics that point at the app line
     pub span: Span,
     pub targets: Vec<(String, Span)>,
     pub timezone: Option<String>,
@@ -81,6 +95,8 @@ pub struct Primitive {
 pub struct Entity {
     pub name: String,
     pub span: Span,
+    /// The domain the entity is filed under, from a `domain Sales` line above it.
+    pub domain: Option<String>,
     /// `connection analytics`: the database connection the entity lives on.
     pub connection: Option<(String, Span)>,
     pub fields: Vec<Field>,
@@ -206,6 +222,15 @@ pub enum Rule {
 }
 
 impl Rule {
+    /// True when the rule lets in someone who is not signed in.
+    pub fn allows_guests(&self) -> bool {
+        match self {
+            Rule::Public => true,
+            Rule::Or(rules) => rules.iter().any(|r| r.allows_guests()),
+            _ => false,
+        }
+    }
+
     pub fn uses_role(&self) -> bool {
         match self {
             Rule::Role(_) => true,
@@ -357,6 +382,8 @@ pub struct Step {
 pub struct Job {
     pub name: String,
     pub span: Span,
+    /// The domain the job is filed under, from a `domain Sales` line above it.
+    pub domain: Option<String>,
     pub params: Vec<Param>,
     pub mode: RunMode,
     pub queue: Option<String>,

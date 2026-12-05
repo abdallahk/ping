@@ -1,3 +1,5 @@
+domain Analytics
+
 # Lives on the second database connection.
 entity PageView
   connection analytics

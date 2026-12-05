@@ -52,6 +52,21 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Where a new declaration goes, and the line that files it under its domain.
+fn placed(domain: Option<&str>, folder: &str, name: &str) -> Result<(String, String), Failure> {
+    match domain {
+        None => Ok((format!("{DIR}/{folder}/{}.hl", snake(name)), String::new())),
+        Some(d) => {
+            let valid = d.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && d.chars().all(|c| c.is_ascii_alphanumeric());
+            if !valid {
+                return usage(format!("`{d}` is not a domain name. Use one capitalised word, for example `Sales`."));
+            }
+            Ok((format!("{DIR}/domains/{}/{folder}/{}.hl", snake(d), snake(name)), format!("domain {d}\n\n")))
+        }
+    }
+}
+
 /// Text to append to a file, separated from what is there by one blank line.
 fn appended(existing: Option<&String>, block: &str) -> String {
     match existing {
@@ -111,15 +126,15 @@ fn params(args: &[String]) -> Result<String, Failure> {
     Ok(list?.join(", "))
 }
 
-pub fn add_entity(ctx: &Ctx, name: &str, fields: &[String]) -> Result<Edit, Failure> {
+pub fn add_entity(ctx: &Ctx, name: &str, domain: Option<&str>, fields: &[String]) -> Result<Edit, Failure> {
     if ctx.spec.entity(name).is_some() {
         return usage(format!("entity `{name}` already exists. Use `highlevel add field {name} …` to extend it."));
     }
-    let path = format!("{DIR}/entities/{}.hl", snake(name));
+    let (path, header) = placed(domain, "entities", name)?;
     if ctx.sources.contains_key(&path) {
         return usage(format!("{path} already exists."));
     }
-    let mut content = format!("entity {name}\n");
+    let mut content = format!("{header}entity {name}\n");
     for f in fields {
         content.push_str(&format!("  {}\n", field_line(f).map_err(Failure::Usage)?));
     }
@@ -173,6 +188,7 @@ pub fn add_native(ctx: &Ctx, args: &NativeArgs) -> Result<Edit, Failure> {
 
 pub struct JobArgs<'a> {
     pub name: &'a str,
+    pub domain: Option<&'a str>,
     pub params: &'a [String],
     pub sync: bool,
     pub timeout: Option<u32>,
@@ -185,11 +201,11 @@ pub fn add_job(ctx: &Ctx, args: &JobArgs) -> Result<Edit, Failure> {
     if ctx.spec.job(args.name).is_some() {
         return usage(format!("job `{}` already exists.", args.name));
     }
-    let path = format!("{DIR}/jobs/{}.hl", snake(args.name));
+    let (path, header) = placed(args.domain, "jobs", args.name)?;
     if ctx.sources.contains_key(&path) {
         return usage(format!("{path} already exists."));
     }
-    let mut content = format!("job {}", args.name);
+    let mut content = format!("{header}job {}", args.name);
     if !args.params.is_empty() {
         content.push_str(&format!("({})", params(args.params)?));
     }
@@ -244,9 +260,7 @@ pub fn add_schedule(ctx: &Ctx, args: &ScheduleArgs) -> Result<Edit, Failure> {
 
 /// True when the last top-level declaration in the text starts with `word`.
 fn ends_in_block(text: &str, word: &str) -> bool {
-    text.lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with(' ') && !l.starts_with('#'))
-        .last()
+    text.lines().rfind(|l| !l.trim().is_empty() && !l.starts_with(' ') && !l.starts_with('#'))
         .is_some_and(|l| l.split_whitespace().next() == Some(word))
 }
 

@@ -98,6 +98,17 @@ impl Change {
         matches!(self, Change::DropColumn { .. } | Change::DropTable { .. })
     }
 
+    /// The named connection the change is made on; `None` is the default connection.
+    pub fn connection(&self) -> Option<&str> {
+        match self {
+            Change::AddUsersRole => None,
+            Change::CreateTable { table } | Change::DropTable { table } => table.connection.as_deref(),
+            Change::AddColumn { connection, .. } | Change::DropColumn { connection, .. } => {
+                connection.as_deref()
+            }
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Change::AddUsersRole => "add column users.role".into(),

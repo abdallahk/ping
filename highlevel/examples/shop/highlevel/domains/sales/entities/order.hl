@@ -1,3 +1,5 @@
+domain Sales
+
 entity Order
   number text unique
   status enum(draft, paid, shipped) = draft

@@ -5,6 +5,8 @@ Describe an app in a small spec. Get ordinary Laravel code.
 This is the v0.1 prototype: a single Rust binary that reads the spec in a project's `highlevel/` folder, checks it, and generates the back end of a Laravel PHP app.
 
 ```
+domain Sales
+
 entity Order
   number text unique
   status enum(draft, paid, shipped) = draft
@@ -38,11 +40,12 @@ highlevel apply
 php artisan migrate
 ```
 
-`examples/shop/highlevel/` is a complete spec: four entities, a second database connection, an API, two jobs, two schedules and two native functions.
+`examples/shop/highlevel/` is a complete spec: two domains, four entities, a second database connection, an API, two jobs, two schedules and two native functions with their PHP bodies. `examples/shop/tests/HighlevelTest.php` is a Laravel feature test for the app it generates.
 
 ## What v0.1 does
 
-- **Spec**: entities, relations, policies, hooks, named database connections, API resources, native functions, jobs, schedules.
+- **Spec**: domains, entities, relations, policies, hooks, named database connections, API resources, native functions, jobs, schedules.
+- **Domains**: `domain Sales` groups a domain's models, policies, jobs and HTTP classes under `app/Domains/Sales/`.
 - **Check**: every problem in one run, with file, line and a suggested fix.
 - **Plan and apply**: shows the changes first; writes Eloquent models, policies, form requests, API resources, controllers, routes, queued jobs, scheduler entries and migrations.
 - **Schema as data**: the schema and every batch of changes are stored as JSON in `highlevel/`. Laravel's migrator runs the migrations.
@@ -62,4 +65,18 @@ Not yet: the logic language, UI generation, the console, `dev`, the agent interf
 cargo test
 ```
 
-Unit tests cover the parser, the checker and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, and an escaped file.
+Unit tests cover the parser, the checker and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, and a destructive change.
+
+To test the generated code itself, apply the example inside a Laravel app:
+
+```
+composer create-project laravel/laravel shop && cd shop
+php artisan install:api          # Sanctum; then add HasApiTokens to App\Models\User
+cp -r <this repo>/examples/shop/highlevel .
+cp <this repo>/examples/shop/tests/HighlevelTest.php tests/Feature/
+highlevel apply
+touch database/analytics.sqlite  # the second connection's database
+php artisan migrate
+```
+
+Add `<env name="DB_ANALYTICS_DATABASE" value=":memory:"/>` to `phpunit.xml`, then run `php artisan test --filter=HighlevelTest`.

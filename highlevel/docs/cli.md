@@ -66,6 +66,7 @@ Shows what is built and what can run:
 - for each language, whether it can be generated, or which native functions block it;
 - each native function's state in PHP, Go and Rust: `written`, `stub` or `missing`;
 - whether the folder is a Laravel app, whether the provider is registered, whether Sanctum is installed;
+- the domains, with what each holds and where its code is generated;
 - the database connections;
 - **escaped** files: generated files edited by hand;
 - what `apply` would change.
@@ -107,7 +108,7 @@ Generates code. In order:
 Each `add` builds the new spec text, checks the whole spec with it, and writes only if the result is valid. The console and the agent interface will call the same operations.
 
 ```
-highlevel add entity Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer
+highlevel add entity Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
 highlevel add field Order note:longtext?
 highlevel add resource Order --fields id,number,total --filter status --sort total
 highlevel add native send_receipt --param order:Order --uses mail
@@ -115,15 +116,17 @@ highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt
 highlevel add schedule "daily at 02:00" PruneDrafts
 ```
 
+`--domain Sales` files the entity or job under that domain: the spec file goes to `highlevel/domains/sales/`, and the code is generated under `app/Domains/Sales/`.
+
 Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`.
 
 | Command | Options |
 | --- | --- |
-| `add entity <Name> [fields…]` | |
+| `add entity <Name> [fields…]` | `--domain Name` |
 | `add field <Entity> <field>` | |
 | `add resource <Entity>` | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
 | `add native <name>` | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
-| `add job <Name>` | `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
+| `add job <Name>` | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
 | `add schedule "<cadence>" <Job>` | `--sync`, `--timezone tz` |
 
 Planned: `add policy`, `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
@@ -151,7 +154,7 @@ Planned: `add policy`, `add hook`, `add endpoint`, `add page`, `remove …`, `re
 | `highlevel/native/` | Native function bodies and stubs. Written by people. |
 | `highlevel/manifest.json` | Every generated file with the hash of its content. A file whose content no longer matches has escaped. |
 | `highlevel/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. |
-| `highlevel/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into a migration for that language's Laravel migrator. |
+| `highlevel/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
 
 All of it belongs in version control.
 
@@ -159,7 +162,7 @@ All of it belongs in version control.
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (this prototype) | Spec, check, plan, apply. PHP back end: entities, policies, named database connections, API resources, native functions, jobs, hooks, schedules, migrations. |
+| **v0.1** (this prototype) | Spec, check, plan, apply. PHP back end: domains, entities, policies, named database connections, API resources, native functions, jobs, hooks, schedules, migrations. |
 | v0.2 | The logic language: `fn`, `action`, conditions and loops in jobs; `highlevel fn test`. |
 | v0.3 | `highlevel mcp`, and skills for agents. |
 | v0.4 | `highlevel dev` with hot reload; the console. |

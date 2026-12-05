@@ -14,8 +14,10 @@ pub fn parse(sources: &Sources) -> (Spec, Vec<Diagnostic>) {
     let mut diags = Vec::new();
     for (file, text) in sources {
         let nodes = lex(file, text, &mut diags);
+        // A `domain` line files everything declared after it in the same file.
+        let mut domain: Option<String> = None;
         for node in &nodes {
-            if let Err(d) = top(node, &mut spec, &mut diags) {
+            if let Err(d) = top(node, &mut spec, &mut diags, &mut domain) {
                 diags.push(d);
             }
         }
@@ -30,17 +32,43 @@ fn first_word(line: &Line) -> &str {
     }
 }
 
-fn top(node: &Node, spec: &mut Spec, diags: &mut Vec<Diagnostic>) -> R<()> {
+fn top(
+    node: &Node,
+    spec: &mut Spec,
+    diags: &mut Vec<Diagnostic>,
+    domain: &mut Option<String>,
+) -> R<()> {
     match first_word(&node.line) {
+        "domain" => {
+            no_children(node, diags);
+            let mut cur = Cur::new(&node.line);
+            cur.expect_kw("domain")?;
+            let (name, span) = cur.ident("a domain name such as `Sales`")?;
+            cur.done()?;
+            let valid = name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric());
+            if !valid {
+                return Err(Diagnostic::new("name", &span, "domain names are one capitalised word")
+                    .help("for example `domain Sales` or `domain CustomerCare`"));
+            }
+            *domain = Some(name);
+            Ok(())
+        }
         "app" => app(node, spec, diags),
         "primitives" => primitives(node, spec, diags),
-        "entity" => entity(node, diags).map(|e| spec.entities.push(e)),
+        "entity" => entity(node, diags).map(|mut e| {
+            e.domain = domain.clone();
+            spec.entities.push(e)
+        }),
         "api" => api(node, diags).map(|a| spec.apis.push(a)),
         "native" => native(node, diags).map(|n| spec.natives.push(n)),
-        "job" => job(node, diags).map(|j| spec.jobs.push(j)),
+        "job" => job(node, diags).map(|mut j| {
+            j.domain = domain.clone();
+            spec.jobs.push(j)
+        }),
         "schedule" => schedule(node, spec, diags),
         _ => Err(Diagnostic::new("syntax", &node.line.tok_span(0), "unknown declaration")
-            .help("a file can declare: app, primitives, entity, api, native fn, job, schedule")),
+            .help("a file can declare: app, primitives, domain, entity, api, native fn, job, schedule")),
     }
 }
 
@@ -186,6 +214,7 @@ fn entity(node: &Node, diags: &mut Vec<Diagnostic>) -> R<Entity> {
     let mut entity = Entity {
         name,
         span,
+        domain: None,
         connection: None,
         fields: Vec::new(),
         policy: Vec::new(),
@@ -496,6 +525,7 @@ fn job(node: &Node, diags: &mut Vec<Diagnostic>) -> R<Job> {
     let mut job = Job {
         name,
         span,
+        domain: None,
         params,
         mode: RunMode::Async,
         queue: None,

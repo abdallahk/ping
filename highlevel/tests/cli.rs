@@ -49,25 +49,17 @@ fn json(run: &Run) -> serde_json::Value {
     serde_json::from_str(&run.out).unwrap_or_else(|e| panic!("not JSON ({e}): {}", run.out))
 }
 
-/// Replace the stub bodies with real ones, as a person would.
+/// Put the example's written PHP bodies in place, as a person would write them.
 fn write_bodies(dir: &Path) {
-    let native = dir.join("highlevel/native");
-    fs::create_dir_all(&native).unwrap();
-    fs::write(
-        native.join("send_receipt.php"),
-        "<?php\n\nuse App\\Models\\Order;\n\nreturn function (Order $order): void {\n    logger()->info('receipt', ['order' => $order->id]);\n};\n",
-    )
-    .unwrap();
-    fs::write(
-        native.join("prune_drafts.php"),
-        "<?php\n\nreturn function (int $older_than_days): int {\n    return 0;\n};\n",
-    )
-    .unwrap();
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/shop/highlevel/native");
+    copy(&from, &dir.join("highlevel/native"));
 }
 
 #[test]
 fn check_plan_apply_cycle() {
     let dir = project("cycle");
+    // Start as a project whose native functions have been declared but not written.
+    fs::remove_dir_all(dir.join("highlevel/native")).unwrap();
 
     let check = highlevel(&dir, &["check"]);
     assert_eq!(check.code, 0, "{}", check.err);
@@ -91,13 +83,28 @@ fn check_plan_apply_cycle() {
     write_bodies(&dir);
     let apply = highlevel(&dir, &["apply"]);
     assert_eq!(apply.code, 0, "{}", apply.err);
-    assert!(dir.join("app/Models/Order.php").exists());
+    // Each domain's code sits together under app/Domains.
+    assert!(dir.join("app/Domains/Sales/Models/Order.php").exists());
+    assert!(dir.join("app/Domains/Sales/Jobs/SendReceipt.php").exists());
+    assert!(dir.join("app/Domains/Analytics/Policies/PageViewPolicy.php").exists());
     assert!(dir.join("config/highlevel.php").exists());
     assert!(dir.join("highlevel/schema.json").exists());
     assert!(dir.join("highlevel/migrations/000001.json").exists());
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
-    assert!(first.contains("Schema::connection('analytics')->create('page_views'"));
+    assert!(first.contains("Schema::create('orders'"));
+    // The second connection gets a migration file of its own.
+    let analytics = fs::read_to_string(
+        dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1_analytics.php"),
+    )
+    .unwrap();
+    assert!(analytics.contains("protected $connection = 'analytics';"));
+    assert!(analytics.contains("Schema::connection('analytics')->create('page_views'"));
+    assert!(!first.contains("page_views"));
+    // A rule that lets guests in is not put behind the token check.
+    let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
+    assert!(routes.contains("Route::post('page-views', [PageViewController::class, 'store'])->middleware(OptionalAuth::class.':sanctum');"));
+    assert!(routes.contains("Route::get('customers', [CustomerController::class, 'index'])->middleware('auth:sanctum');"));
 
     // A second apply finds nothing to do.
     let again = highlevel(&dir, &["plan", "--json"]);
@@ -113,7 +120,11 @@ fn check_plan_apply_cycle() {
         fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
     assert!(second.contains("$table->dateTime('shipped_at')->nullable()"));
     assert_eq!(fs::read_to_string(&migration).unwrap(), first);
-    assert!(fs::read_to_string(dir.join("app/Models/Order.php")).unwrap().contains("'shipped_at'"));
+    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
+    assert!(model.contains("namespace App\\Domains\\Sales\\Models;"));
+    assert!(model.contains("'shipped_at'"));
+    // A model in another domain is named in full.
+    assert!(model.contains("belongsTo(\\App\\Models\\User::class, 'owner_id')"));
 }
 
 #[test]
@@ -123,12 +134,12 @@ fn escaped_files_stop_apply() {
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
 
     // A hand edit to a generated file changes its hash.
-    let model = dir.join("app/Models/Order.php");
+    let model = dir.join("app/Domains/Sales/Models/Order.php");
     let original = fs::read_to_string(&model).unwrap();
     fs::write(&model, format!("{original}\n// a hand edit\n")).unwrap();
 
     let status = json(&highlevel(&dir, &["status", "--json"]));
-    assert_eq!(status["escaped"], serde_json::json!(["app/Models/Order.php"]));
+    assert_eq!(status["escaped"], serde_json::json!(["app/Domains/Sales/Models/Order.php"]));
 
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
@@ -156,7 +167,7 @@ fn destructive_changes_need_consent() {
     write_bodies(&dir);
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
 
-    let entity = dir.join("highlevel/entities/order.hl");
+    let entity = dir.join("highlevel/domains/sales/entities/order.hl");
     let text = fs::read_to_string(&entity).unwrap().replace("  note longtext?\n", "");
     fs::write(&entity, text).unwrap();
     let api = dir.join("highlevel/api/v1.hl");
@@ -180,7 +191,7 @@ fn an_invalid_edit_writes_nothing() {
     let add = highlevel(&dir, &["add", "field", "Order", "warehouse:Warehouse"]);
     assert_eq!(add.code, 1);
     assert!(add.err.contains("Warehouse"), "{}", add.err);
-    let text = fs::read_to_string(dir.join("highlevel/entities/order.hl")).unwrap();
+    let text = fs::read_to_string(dir.join("highlevel/domains/sales/entities/order.hl")).unwrap();
     assert!(!text.contains("warehouse"));
 
     // A valid chain of operations builds on itself.
@@ -190,10 +201,17 @@ fn an_invalid_edit_writes_nothing() {
         vec!["add", "job", "Restock", "--param", "warehouse:Warehouse", "--do", "restock(warehouse)"],
         vec!["add", "job", "Nightly", "--sync", "--timeout", "30", "--do", "prune_drafts(7)"],
         vec!["add", "schedule", "daily at 03:30", "Nightly"],
+        vec!["add", "entity", "Invoice", "number:text:unique", "--domain", "Billing"],
     ] {
         let run = highlevel(&dir, &args);
         assert_eq!(run.code, 0, "{args:?}: {}", run.err);
     }
+    // With a domain the entity is filed under it; without one it uses Laravel's own layout.
+    let invoice = fs::read_to_string(dir.join("highlevel/domains/billing/entities/invoice.hl")).unwrap();
+    assert!(invoice.starts_with("domain Billing\n\nentity Invoice\n"));
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("+ app/Domains/Billing/Models/Invoice.php"), "{plan}");
+    assert!(plan.contains("+ app/Models/Warehouse.php"), "{plan}");
     // A resource needs a policy rule for everything it exposes.
     let resource = highlevel(&dir, &["add", "resource", "Warehouse"]);
     assert_eq!(resource.code, 1);

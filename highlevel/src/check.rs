@@ -49,7 +49,7 @@ fn suggest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<Str
     let mut best: Option<(usize, &str)> = None;
     for option in options {
         let dist = distance(&name.to_lowercase(), &option.to_lowercase());
-        if dist <= 2 && best.map_or(true, |(b, _)| dist < b) {
+        if dist <= 2 && best.is_none_or(|(b, _)| dist < b) {
             best = Some((dist, option));
         }
     }

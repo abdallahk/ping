@@ -38,7 +38,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 // writing a stub in each. A stub's whole body is one call that reports
 // "not written yet"; Highlevel recognises that call when it reads the file.
 
-use crate::ast::{NativeFn, Scalar, TypeName, TypeRef};
+use crate::ast::{NativeFn, Scalar, Spec, TypeName, TypeRef};
 use crate::names::studly;
 
 pub fn stub_extension(lang: &str) -> &'static str {
@@ -57,11 +57,11 @@ pub fn stub_marker(lang: &str) -> &'static str {
     }
 }
 
-pub fn stub(lang: &str, n: &NativeFn) -> String {
+pub fn stub(lang: &str, spec: &Spec, n: &NativeFn) -> String {
     match lang {
         "go" => go_stub(n),
         "rust" => rust_stub(n),
-        _ => php::stub(n),
+        _ => php::stub(spec, n),
     }
 }
 

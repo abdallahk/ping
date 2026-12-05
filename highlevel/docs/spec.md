@@ -17,17 +17,18 @@ A Highlevel project is a Laravel app with a `highlevel/` folder. The `.hl` files
 
 ```
 highlevel/
-  app.hl              the app, its targets and primitives
-  entities/*.hl       one entity per file
-  api/v1.hl           the API
-  jobs/*.hl           one job per file
-  schedule.hl         schedules
-  native.hl           native function declarations
-  native/             native function bodies: <name>.php, <name>.go, <name>.rs
-  schema.json         the database schema as of the last apply (written by the tool)
-  migrations/*.json   one record per batch of schema changes (written by the tool)
-  manifest.json       every generated file and its hash (written by the tool)
-  skills/             this file
+  app.hl                       the app, its targets and primitives
+  domains/sales/entities/*.hl  one entity per file, grouped by domain
+  domains/sales/jobs/*.hl      one job per file, grouped by domain
+  entities/*.hl, jobs/*.hl     entities and jobs that belong to no domain
+  api/v1.hl                    the API
+  schedule.hl                  schedules
+  native.hl                    native function declarations
+  native/                      native function bodies: <name>.php, <name>.go, <name>.rs
+  schema.json                  the database schema as of the last apply (written by the tool)
+  migrations/*.json            one record per batch of schema changes (written by the tool)
+  manifest.json                every generated file and its hash (written by the tool)
+  skills/                      this file
 ```
 
 ## app and primitives
@@ -57,6 +58,24 @@ Primitives are the services the app uses: `db`, `queue`, `scheduler`, `cache`, `
 `db <driver>` is the app's default database. It uses Laravel's own default connection, set in `.env`.
 
 `db <name> <driver>` declares a second connection that is open at the same time. Drivers: `sqlite`, `mysql`, `mariadb`, `pgsql`, `sqlsrv`. Its settings are generated into `config/highlevel.php` and read from `DB_<NAME>_*` variables in `.env` (`DB_ANALYTICS_HOST`, `DB_ANALYTICS_DATABASE`, and so on). No secret is written to a file.
+
+## domain
+
+```
+domain Sales
+
+entity Order
+  number text unique
+```
+
+A `domain` line files every entity and job declared after it, in the same file, under that domain. A domain name is one capitalised word: `Sales`, `CustomerCare`.
+
+Domains organise the generated code. They do not change behaviour: names stay unique across the whole app, tables and routes are the same, and an entity in one domain can relate to an entity in another.
+
+| Declared | Generated under | Namespace |
+| --- | --- | --- |
+| under `domain Sales` | `app/Domains/Sales/` | `App\Domains\Sales\Models`, `…\Policies`, `…\Jobs`, `…\Http` |
+| with no domain | `app/` | `App\Models`, `App\Policies`, `App\Jobs`, `App\Http` |
 
 ## entity
 
@@ -147,7 +166,8 @@ api v1
     sort total, created_at
 ```
 
-- `auth token` requires a bearer token (Laravel Sanctum). `auth none` does not. A `public` policy rule still lets anyone in.
+- `auth token` requires a bearer token (Laravel Sanctum). `auth none` does not.
+- An operation whose policy rule is `public` is reachable without a token, even under `auth token`. A token that is sent still identifies the caller.
 - `only` limits the operations. Without it all five are exposed.
 - `fields` is required. Nothing is exposed unless it is listed. `customer.name` reaches one relation deep.
 - `filter` lists fields a client may filter by: `?status=paid`, `?customer=3`.
@@ -237,12 +257,14 @@ Settings, each on its own line under the entry:
 
 | Spec | Laravel code |
 | --- | --- |
-| entity | `app/Models/X.php`, `app/Policies/XPolicy.php`, a migration |
-| named connection | `config/highlevel.php` |
-| resource | controller, API resource, form requests under `Api/V1`, routes in `routes/highlevel/api_v1.php` |
-| job | `app/Jobs/X.php` |
+| entity | `Models/X.php`, `Policies/XPolicy.php`, a migration |
+| named connection | `config/highlevel.php`, and a migration file of its own in each batch |
+| resource | controller, API resource and form requests under `Http/…/Api/V1`, routes in `routes/highlevel/api_v1.php` |
+| job | `Jobs/X.php` |
 | native fn | a typed wrapper in `app/Highlevel/Native.php` |
 | schedule, hooks, wiring | `app/Providers/HighlevelServiceProvider.php` |
+
+Models, policies, jobs and HTTP classes are written under `app/`, or under `app/Domains/<Name>/` for a domain.
 
 Schema changes are worked out from the spec, saved as JSON in `highlevel/migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`.
 
