@@ -1,4 +1,4 @@
-//! The database schema implied by the spec, as language-neutral data, and
+//! The database schema implied by the models, as language-neutral data, and
 //! the difference between two versions of it.
 //!
 //! Highlevel has no migration engine of its own. It keeps the schema and each
@@ -128,7 +128,7 @@ impl Change {
 }
 
 /// Rebuild the state by replaying every batch record in order.
-/// The connection list is not in the records; it comes from the spec.
+/// The connection list is not in the records; it comes from the app entry.
 pub fn replay(batches: &[Batch]) -> State {
     let mut state = State::default();
     for batch in batches {
@@ -230,7 +230,7 @@ pub fn from_app(app: &AppManifest) -> Schema {
     schema
 }
 
-/// Compare the applied schema with the one the spec now implies.
+/// Compare the applied schema with the one the models now imply.
 ///
 /// Returns the changes to make, or the reasons the change cannot be made safely.
 pub fn diff(state: &State, new: &Schema, uses_roles: bool) -> Result<Vec<Change>, Vec<String>> {

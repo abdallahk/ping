@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "OrderItemResource",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "OrderItem",
+  "fields": ["id", "description", "quantity", "unit_price"]
+}

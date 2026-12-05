@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "CustomerResource",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Customer",
+  "fields": ["id", "name", "email", "created_at"]
+}

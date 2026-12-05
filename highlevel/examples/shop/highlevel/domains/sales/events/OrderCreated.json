@@ -1,0 +1,7 @@
+{
+  "kind": "event",
+  "name": "OrderCreated",
+  "domain": "Sales",
+  "model": "Order",
+  "on": "created"
+}

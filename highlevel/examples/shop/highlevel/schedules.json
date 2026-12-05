@@ -1,0 +1,14 @@
+[
+  {
+    "kind": "schedule",
+    "when": "daily at 02:00",
+    "job": "PruneDrafts"
+  },
+  {
+    "kind": "schedule",
+    "when": "weekly on monday at 9:00",
+    "job": "PruneDrafts",
+    "run": "async",
+    "timezone": "Europe/London"
+  }
+]

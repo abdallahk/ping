@@ -1,6 +1,0 @@
-domain Sales
-
-job PruneDrafts
-  run sync
-  timeout 60
-  do prune_drafts(30)

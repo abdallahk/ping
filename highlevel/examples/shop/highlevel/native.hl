@@ -1,5 +1,0 @@
-# Native functions are written by hand in PHP, Go or Rust, in highlevel/native/.
-native fn send_receipt(order: Order)
-  uses mail
-
-native fn prune_drafts(older_than_days: integer) -> integer

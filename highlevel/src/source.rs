@@ -1,0 +1,426 @@
+//! The source of an app: JSON files in `highlevel/`.
+//!
+//! Every file holds one entry, or a list of entries. An entry says what it
+//! is with `"kind"`, so files can be laid out in any way; `highlevel add`
+//! writes one entry per file, grouped by domain and kind.
+//!
+//! The entries are the app's registries in their short, written form. The
+//! manifest in `highlevel/state/app.json` is the same app with every default
+//! filled in and everything that follows from the entries worked out.
+
+use crate::app::{
+    ApiInfo, CommandInfo, ControllerInfo, EventInfo, ParamInfo, RequestInfo, ResourceInfo, TypeInfo,
+};
+use crate::diag::{Diagnostic, Span};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::ops::Deref;
+
+/// Source files keyed by their path relative to the project root.
+pub type Files = BTreeMap<String, String>;
+
+pub const KINDS: [&str; 13] = [
+    "app", "model", "policy", "event", "listener", "job", "command", "service", "request", "resource",
+    "controller", "schedule", "glossary",
+];
+
+pub const SCALARS: [&str; 9] =
+    ["integer", "decimal", "money", "text", "longtext", "boolean", "date", "datetime", "email"];
+
+/// An entry and the file it was read from.
+#[derive(Debug)]
+pub struct Entry<T> {
+    pub file: String,
+    pub decl: T,
+}
+
+impl<T> Deref for Entry<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.decl
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Source {
+    pub app: Option<Entry<AppDecl>>,
+    pub models: Vec<Entry<ModelDecl>>,
+    pub policies: Vec<Entry<PolicyDecl>>,
+    pub events: Vec<Entry<EventInfo>>,
+    pub listeners: Vec<Entry<ListenerDecl>>,
+    pub jobs: Vec<Entry<JobDecl>>,
+    pub commands: Vec<Entry<CommandInfo>>,
+    pub services: Vec<Entry<ServiceDecl>>,
+    pub requests: Vec<Entry<RequestInfo>>,
+    pub resources: Vec<Entry<ResourceInfo>>,
+    pub controllers: Vec<Entry<ControllerInfo>>,
+    pub schedules: Vec<Entry<ScheduleDecl>>,
+    pub glossary: Vec<Entry<GlossaryDecl>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppDecl {
+    pub name: String,
+    /// The languages the app can be generated in.
+    #[serde(default)]
+    pub targets: Vec<String>,
+    pub timezone: Option<String>,
+    /// The infrastructure the app uses, by name, with its provider.
+    #[serde(default)]
+    pub primitives: BTreeMap<String, String>,
+    /// Database connections by name, with their driver. `default` is the app's own.
+    #[serde(default)]
+    pub connections: BTreeMap<String, String>,
+    #[serde(default)]
+    pub apis: Vec<ApiInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelDecl {
+    pub name: String,
+    pub domain: Option<String>,
+    pub connection: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<FieldDecl>,
+}
+
+impl ModelDecl {
+    pub fn field(&self, name: &str) -> Option<&FieldDecl> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldDecl {
+    pub name: String,
+    /// A scalar type, `enum`, `belongs_to` or `has_many`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The model a relation points to.
+    pub model: Option<String>,
+    /// The values of an enum.
+    #[serde(default)]
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub optional: bool,
+    #[serde(default)]
+    pub unique: bool,
+    pub min: Option<serde_json::Number>,
+    pub max: Option<serde_json::Number>,
+    pub default: Option<Value>,
+}
+
+impl FieldDecl {
+    /// The database column; a to-many relation has none.
+    pub fn column(&self) -> Option<String> {
+        match self.kind.as_str() {
+            "has_many" => None,
+            "belongs_to" => Some(format!("{}_id", self.name)),
+            _ => Some(self.name.clone()),
+        }
+    }
+
+    pub fn is_relation(&self) -> bool {
+        matches!(self.kind.as_str(), "belongs_to" | "has_many")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyDecl {
+    pub name: String,
+    pub domain: Option<String>,
+    pub model: String,
+    /// Who may do each operation; any one of the listed is enough. Each is
+    /// `public`, `authenticated`, `role:<name>` or `owner:<field>`.
+    #[serde(default)]
+    pub rules: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerDecl {
+    pub name: String,
+    pub domain: Option<String>,
+    pub event: String,
+    pub job: String,
+    /// `sync` or `async`; the job's own mode when absent.
+    pub run: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobDecl {
+    pub name: String,
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub params: Vec<ParamInfo>,
+    /// `async` (the default) or `sync`.
+    pub run: Option<String>,
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub retries: u32,
+    pub timeout: Option<u32>,
+    #[serde(default)]
+    pub steps: Vec<StepDecl>,
+}
+
+impl JobDecl {
+    pub fn mode(&self) -> &str {
+        self.run.as_deref().unwrap_or("async")
+    }
+}
+
+/// One function call.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepDecl {
+    /// A standard function (`mail.send`) or a native one (`send_receipt`).
+    pub call: String,
+    /// A string that starts with `$` refers to a parameter or an earlier
+    /// result, and may reach into it: `$order.customer.email`. Anything else
+    /// is the value itself. `$$` starts a text that begins with a dollar sign.
+    #[serde(default)]
+    pub args: Vec<Value>,
+    /// A name for what the call returns, for later steps.
+    #[serde(rename = "as")]
+    pub result: Option<String>,
+    /// Run the step only when this reference is true.
+    pub when: Option<String>,
+}
+
+/// A native function: declared here, written by hand in `highlevel/native/`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceDecl {
+    pub name: String,
+    #[serde(default)]
+    pub params: Vec<ParamInfo>,
+    pub returns: Option<TypeInfo>,
+    #[serde(default)]
+    pub uses: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduleDecl {
+    /// The cadence: `daily at 02:00`, `every 5 minutes`.
+    pub when: String,
+    pub job: String,
+    pub run: Option<String>,
+    pub timezone: Option<String>,
+    /// `skip` (the default) or `allow`.
+    pub overlap: Option<String>,
+    /// `one` (the default) or `all`.
+    pub servers: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+/// What things mean, by the same names the entries use. The emitters turn
+/// each into a docblock or a comment.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlossaryDecl {
+    pub terms: BTreeMap<String, String>,
+}
+
+impl Source {
+    pub fn model(&self, name: &str) -> Option<&Entry<ModelDecl>> {
+        self.models.iter().find(|m| m.name == name)
+    }
+
+    pub fn job(&self, name: &str) -> Option<&Entry<JobDecl>> {
+        self.jobs.iter().find(|j| j.name == name)
+    }
+
+    pub fn service(&self, name: &str) -> Option<&Entry<ServiceDecl>> {
+        self.services.iter().find(|s| s.name == name)
+    }
+
+    pub fn event(&self, name: &str) -> Option<&Entry<EventInfo>> {
+        self.events.iter().find(|e| e.name == name)
+    }
+
+    pub fn policy_of(&self, model: &str) -> Option<&Entry<PolicyDecl>> {
+        self.policies.iter().find(|p| p.model == model)
+    }
+
+    pub fn primitive(&self, name: &str) -> bool {
+        self.app.as_ref().is_some_and(|a| a.primitives.contains_key(name))
+    }
+
+    /// The path of the file an entry would be written to by convention.
+    pub fn path(domain: Option<&str>, registry: &str, api: Option<&str>, name: &str) -> String {
+        let mut path = String::from(crate::project::DIR);
+        if let Some(domain) = domain {
+            path.push_str(&format!("/domains/{}", crate::names::snake(domain)));
+        }
+        path.push_str(&format!("/{registry}"));
+        if let Some(api) = api {
+            path.push_str(&format!("/{api}"));
+        }
+        format!("{path}/{name}.json")
+    }
+}
+
+fn entry<T: DeserializeOwned>(file: &str, value: Value, d: &mut Vec<Diagnostic>) -> Option<Entry<T>> {
+    // Name the entry in the message when it has a name, since a file can hold several.
+    let name = value.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+    match serde_json::from_value::<T>(value) {
+        Ok(decl) => Some(Entry { file: file.to_string(), decl }),
+        Err(e) => {
+            d.push(Diagnostic::new("json", &Span::new(file, name), e.to_string()));
+            None
+        }
+    }
+}
+
+/// Read every source file. A file that cannot be read is reported and skipped.
+pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
+    let mut source = Source::default();
+    let mut d = Vec::new();
+    for (file, text) in files {
+        let value: Value = match serde_json::from_str(text) {
+            Ok(value) => value,
+            Err(e) => {
+                let span = Span { file: file.clone(), at: String::new(), line: e.line(), col: e.column().max(1) };
+                // The place is in the span, so it is left out of the message.
+                let text = e.to_string();
+                let what = text.split(" at line ").next().unwrap_or(&text);
+                d.push(Diagnostic::new("json", &span, format!("this is not valid JSON: {what}")));
+                continue;
+            }
+        };
+        let entries = match value {
+            Value::Array(items) => items,
+            other => vec![other],
+        };
+        for mut value in entries {
+            let kind = value
+                .as_object_mut()
+                .and_then(|o| o.shift_remove("kind"))
+                .and_then(|k| k.as_str().map(str::to_string));
+            let Some(kind) = kind else {
+                d.push(
+                    Diagnostic::new("json", &Span::new(file, ""), "an entry does not say what it is")
+                        .help(format!("add `\"kind\"`: one of {}", KINDS.join(", "))),
+                );
+                continue;
+            };
+            match kind.as_str() {
+                "app" => {
+                    if let Some(app) = entry::<AppDecl>(file, value, &mut d) {
+                        if let Some(first) = &source.app {
+                            d.push(Diagnostic::new(
+                                "app",
+                                &Span::new(file, ""),
+                                format!("the app is declared twice; it is already in {}", first.file),
+                            ));
+                        } else {
+                            source.app = Some(app);
+                        }
+                    }
+                }
+                "model" => source.models.extend(entry(file, value, &mut d)),
+                "policy" => source.policies.extend(entry(file, value, &mut d)),
+                "event" => source.events.extend(entry(file, value, &mut d)),
+                "listener" => source.listeners.extend(entry(file, value, &mut d)),
+                "job" => source.jobs.extend(entry(file, value, &mut d)),
+                "command" => source.commands.extend(entry(file, value, &mut d)),
+                "service" => source.services.extend(entry(file, value, &mut d)),
+                "request" => source.requests.extend(entry(file, value, &mut d)),
+                "resource" => source.resources.extend(entry(file, value, &mut d)),
+                "controller" => source.controllers.extend(entry(file, value, &mut d)),
+                "schedule" => source.schedules.extend(entry(file, value, &mut d)),
+                "glossary" => source.glossary.extend(entry(file, value, &mut d)),
+                other => {
+                    let diag = Diagnostic::new("json", &Span::new(file, ""), format!("unknown kind `{other}`"));
+                    d.push(diag.help(format!("kinds: {}", KINDS.join(", "))));
+                }
+            }
+        }
+    }
+    (source, d)
+}
+
+/// How source files are written: one key per line at the top of an entry,
+/// and anything short enough kept on one line, so a field or a step reads
+/// as a row.
+pub fn pretty(value: &Value) -> String {
+    let mut out = String::new();
+    write(value, 0, 0, true, &mut out);
+    out.push('\n');
+    out
+}
+
+const WIDTH: usize = 100;
+
+fn inline(value: &Value) -> String {
+    match value {
+        Value::Array(items) => format!("[{}]", items.iter().map(inline).collect::<Vec<_>>().join(", ")),
+        Value::Object(map) => {
+            let pairs: Vec<String> =
+                map.iter().map(|(k, v)| format!("{}: {}", Value::from(k.as_str()), inline(v))).collect();
+            format!("{{{}}}", pairs.join(", "))
+        }
+        scalar => scalar.to_string(),
+    }
+}
+
+/// `used` is what is already on the line before the value; `entry` is true
+/// for an entry itself, which is always spread out.
+fn write(value: &Value, indent: usize, used: usize, entry: bool, out: &mut String) {
+    let pad = "  ".repeat(indent + 1);
+    let fits = !entry && used + inline(value).len() <= WIDTH;
+    match value {
+        Value::Object(map) if !map.is_empty() && !fits => {
+            out.push_str("{\n");
+            for (i, (key, child)) in map.iter().enumerate() {
+                let key = format!("{pad}{}: ", Value::from(key.as_str()));
+                out.push_str(&key);
+                write(child, indent + 1, key.len(), false, out);
+                out.push_str(if i + 1 < map.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&format!("{}}}", "  ".repeat(indent)));
+        }
+        // A list of entries, or of rows such as fields and steps: one per line.
+        Value::Array(items) if !items.is_empty() && (!fits || items.iter().any(Value::is_object)) => {
+            out.push_str("[\n");
+            for (i, child) in items.iter().enumerate() {
+                out.push_str(&pad);
+                write(child, indent + 1, pad.len(), entry, out);
+                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&format!("{}]", "  ".repeat(indent)));
+        }
+        other => out.push_str(&inline(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn short_rows_stay_on_one_line() {
+        let entry = json!({"kind": "model", "name": "Order", "fields": [
+            {"name": "number", "type": "text", "unique": true},
+            {"name": "status", "type": "enum", "values": ["draft", "paid"], "default": "draft"}
+        ]});
+        let text = pretty(&entry);
+        assert_eq!(
+            text,
+            "{\n  \"kind\": \"model\",\n  \"name\": \"Order\",\n  \"fields\": [\n    {\"name\": \"number\", \"type\": \"text\", \"unique\": true},\n    {\"name\": \"status\", \"type\": \"enum\", \"values\": [\"draft\", \"paid\"], \"default\": \"draft\"}\n  ]\n}\n"
+        );
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), entry);
+        // A file that holds a list keeps each entry spread out.
+        assert!(pretty(&json!([{"kind": "schedule", "when": "hourly", "job": "A"}])).contains("\n    \"kind\": \"schedule\",\n"));
+    }
+}

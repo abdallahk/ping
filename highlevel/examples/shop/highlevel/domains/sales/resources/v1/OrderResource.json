@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "OrderResource",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Order",
+  "fields": ["id", "number", "status", "total", "note", "customer.name", "created_at"]
+}

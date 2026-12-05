@@ -1,5 +1,0 @@
-schedule
-  daily at 02:00 -> job PruneDrafts
-  weekly on monday at 9:00 -> job PruneDrafts
-    run async
-    timezone Europe/London

@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreOrderRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Order",
+  "operation": "create",
+  "fields": ["number", "status", "total", "note", "customer", "owner"]
+}

@@ -2,7 +2,7 @@
 //! files, the applied schema, and the plan/apply cycle.
 
 use crate::app::{self, ApiChange, AppManifest};
-use crate::diag::Sources;
+use crate::source::Files;
 use crate::gen::{self, GenFile};
 use crate::schema::{self, Batch, Change, State};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
-/// Folders under `highlevel/` that hold something other than spec files.
+/// Folders under `highlevel/` that hold something other than source entries.
 const NOT_SPEC: [&str; 7] =
     ["skills", "templates", "native", "ui", "plugins", "state", ".cache"];
 
@@ -107,7 +107,7 @@ impl Project {
         self.root.join(DIR)
     }
 
-    /// Find the project: the given folder, or the nearest parent holding `highlevel/app.hl`.
+    /// Find the project: the given folder, or the nearest parent holding `highlevel/app.json`.
     pub fn locate(explicit: Option<&Path>) -> Result<Project, String> {
         if let Some(root) = explicit {
             if root.join(DIR).is_dir() {
@@ -120,7 +120,7 @@ impl Project {
         }
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         for dir in cwd.ancestors() {
-            if dir.join(DIR).join("app.hl").is_file() {
+            if dir.join(DIR).join("app.json").is_file() {
                 return Ok(Project { root: dir.to_path_buf() });
             }
         }
@@ -129,14 +129,15 @@ impl Project {
         ))
     }
 
-    /// Every `.hl` file, keyed by its path relative to the project root.
-    pub fn sources(&self) -> Result<Sources, String> {
-        let mut out = Sources::new();
+    /// Every source file: the `.json` files in `highlevel/`, outside the
+    /// folders the tool keeps for other things. Keyed by path relative to the project root.
+    pub fn sources(&self) -> Result<Files, String> {
+        let mut out = Files::new();
         self.collect(&self.dir(), &mut out)?;
         Ok(out)
     }
 
-    fn collect(&self, dir: &Path, out: &mut Sources) -> Result<(), String> {
+    fn collect(&self, dir: &Path, out: &mut Files) -> Result<(), String> {
         let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for entry in entries.flatten() {
             let path = entry.path();
@@ -145,7 +146,7 @@ impl Project {
                 if !NOT_SPEC.contains(&name.as_str()) {
                     self.collect(&path, out)?;
                 }
-            } else if name.ends_with(".hl") {
+            } else if name.ends_with(".json") {
                 let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 out.insert(self.rel(&path), text);
             }
@@ -381,7 +382,7 @@ impl Project {
                 from: file.from.clone(),
             });
         }
-        // Files generated before that the spec no longer calls for.
+        // Files generated before that the app no longer calls for.
         for (path, managed) in &manifest.files {
             if managed.frozen || generated.iter().any(|g| &g.path == path) {
                 continue;

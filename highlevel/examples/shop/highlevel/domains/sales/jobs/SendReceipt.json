@@ -1,0 +1,15 @@
+{
+  "kind": "job",
+  "name": "SendReceipt",
+  "domain": "Sales",
+  "params": [
+    {"name": "order", "type": "Order"}
+  ],
+  "retries": 3,
+  "timeout": 30,
+  "steps": [
+    {"call": "send_receipt", "args": ["$order"]},
+    {"call": "str.join", "args": ["Receipt sent for order ", "$order.number"], "as": "message"},
+    {"call": "log.info", "args": ["$message"]}
+  ]
+}

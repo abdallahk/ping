@@ -1,17 +1,29 @@
-//! Diagnostics: every problem Highlevel reports points at a file, line and column.
+//! Diagnostics: every problem Highlevel reports names the file it is in and
+//! the place inside that file.
 
 use serde::Serialize;
-use std::collections::BTreeMap;
-
-/// Source files keyed by their path relative to the project root.
-pub type Sources = BTreeMap<String, String>;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 pub struct Span {
     pub file: String,
+    /// Where in the file: the entry and the key, such as `Order: fields.total.default`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub at: String,
+    /// Known only for JSON that could not be read at all.
+    #[serde(skip_serializing_if = "is_zero")]
     pub line: usize,
+    #[serde(skip_serializing_if = "is_zero")]
     pub col: usize,
-    pub len: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl Span {
+    pub fn new(file: &str, at: impl Into<String>) -> Span {
+        Span { file: file.to_string(), at: at.into(), line: 0, col: 0 }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,24 +46,14 @@ impl Diagnostic {
     }
 }
 
-/// Render a diagnostic with the offending source line and a caret under it.
-pub fn render(d: &Diagnostic, sources: &Sources) -> String {
+pub fn render(d: &Diagnostic) -> String {
     let mut out = format!("error[{}]: {}\n", d.code, d.message);
-    out.push_str(&format!("  --> {}:{}:{}\n", d.span.file, d.span.line, d.span.col));
-    let line = sources
-        .get(&d.span.file)
-        .and_then(|text| text.lines().nth(d.span.line.saturating_sub(1)));
-    if let Some(line) = line {
-        let gutter = d.span.line.to_string();
-        let pad = " ".repeat(gutter.len());
-        out.push_str(&format!(" {pad} |\n"));
-        out.push_str(&format!(" {gutter} | {line}\n"));
-        out.push_str(&format!(
-            " {pad} | {}{}\n",
-            " ".repeat(d.span.col.saturating_sub(1)),
-            "^".repeat(d.span.len.max(1))
-        ));
-    }
+    let place = match (d.span.line, d.span.at.is_empty()) {
+        (0, true) => d.span.file.clone(),
+        (0, false) => format!("{}: {}", d.span.file, d.span.at),
+        (line, _) => format!("{}:{}:{}", d.span.file, line, d.span.col),
+    };
+    out.push_str(&format!("  --> {place}\n"));
     if let Some(help) = &d.help {
         out.push_str(&format!("  = help: {help}\n"));
     }

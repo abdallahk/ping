@@ -1,0 +1,11 @@
+{
+  "kind": "model",
+  "name": "PageView",
+  "domain": "Analytics",
+  "connection": "analytics",
+  "fields": [
+    {"name": "path", "type": "text"},
+    {"name": "seen_at", "type": "datetime"},
+    {"name": "customer", "type": "belongs_to", "model": "Customer", "optional": true}
+  ]
+}

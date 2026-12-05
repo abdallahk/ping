@@ -1,47 +1,39 @@
 //! Validation: the rules that make whole classes of bugs impossible to express.
 //!
-//! Everything here runs before any code is generated. If `check` passes,
-//! the emitters can assume every name resolves and every rule holds.
+//! Everything here runs before any code is generated. The entries are
+//! written one by one and refer to each other by name, so most of the work
+//! is making sure every reference resolves. If `check` passes, the emitters
+//! can assume every name resolves and every rule holds.
 
-use crate::ast::*;
+use crate::cadence;
 use crate::diag::{Diagnostic, Span};
-use std::collections::HashSet;
+use crate::source::{Entry, JobDecl, ModelDecl, Source, StepDecl, SCALARS};
+use crate::stdlib;
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
 
 pub const LANGUAGES: [&str; 3] = ["php", "go", "rust"];
-const PRIMITIVES: [&str; 9] =
-    ["db", "queue", "scheduler", "cache", "storage", "mail", "auth", "realtime", "http"];
-const RESERVED_FIELDS: [&str; 6] = ["id", "created_at", "updated_at", "policy", "on", "connection"];
+pub const PRIMITIVES: [&str; 8] =
+    ["queue", "scheduler", "cache", "storage", "mail", "auth", "realtime", "http"];
+const RESERVED_FIELDS: [&str; 3] = ["id", "created_at", "updated_at"];
 /// Database drivers Laravel ships with.
 const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
-/// Names kept for the standard library, so a native function can never shadow one.
-const RESERVED_FUNCTIONS: [&str; 12] = [
-    "sum", "count", "min", "max", "avg", "round", "len", "today", "now", "lower", "upper",
-    "contains",
-];
+pub const OPERATIONS: [&str; 5] = ["list", "show", "create", "update", "delete"];
+const MOMENTS: [&str; 3] = ["created", "updated", "deleted"];
 
-pub fn check(spec: &Spec) -> Vec<Diagnostic> {
-    let mut d = Vec::new();
-    check_app(spec, &mut d);
-    check_entities(spec, &mut d);
-    check_apis(spec, &mut d);
-    check_natives(spec, &mut d);
-    check_jobs(spec, &mut d);
-    check_schedules(spec, &mut d);
-    d
-}
-
-fn err(d: &mut Vec<Diagnostic>, code: &'static str, span: &Span, msg: impl Into<String>) {
-    d.push(Diagnostic::new(code, span, msg));
-}
-
-fn err_help(
-    d: &mut Vec<Diagnostic>,
-    code: &'static str,
-    span: &Span,
-    msg: impl Into<String>,
-    help: impl Into<String>,
-) {
-    d.push(Diagnostic::new(code, span, msg).help(help));
+pub fn check(source: &Source) -> Vec<Diagnostic> {
+    let mut c = Ck { src: source, d: Vec::new() };
+    c.app();
+    c.models();
+    c.policies();
+    c.services();
+    c.jobs();
+    c.events_and_listeners();
+    c.commands();
+    c.api_entries();
+    c.schedules();
+    c.glossary();
+    c.d
 }
 
 /// "did you mean" for a mistyped name.
@@ -72,807 +64,1198 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-fn unknown(
-    d: &mut Vec<Diagnostic>,
-    code: &'static str,
-    span: &Span,
-    what: &str,
-    name: &str,
-    options: Vec<&str>,
-) {
-    let diag = Diagnostic::new(code, span, format!("unknown {what} `{name}`"));
-    d.push(match suggest(name, options.into_iter()) {
-        Some(hint) => diag.help(hint),
-        None => diag,
-    });
-}
-
 fn is_upper_name(name: &str) -> bool {
-    name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+    name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn dup<'a>(seen: &mut HashSet<&'a str>, name: &'a str) -> bool {
-    !seen.insert(name)
+fn is_lower_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-// ---------------------------------------------------------------- app
+/// One way to be allowed an operation, as a policy writes it.
+pub fn parse_who(text: &str) -> Result<crate::app::Allow, String> {
+    use crate::app::Allow;
+    match text.split_once(':') {
+        None if text == "public" => Ok(Allow::Public),
+        None if text == "authenticated" => Ok(Allow::Authenticated),
+        Some(("role", role)) if is_lower_name(role) => Ok(Allow::Role { role: role.to_string() }),
+        Some(("owner", field)) if is_lower_name(field) => Ok(Allow::Owner { field: field.to_string() }),
+        _ => Err(format!("`{text}` does not say who is allowed")),
+    }
+}
 
-fn check_app(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    let Some(app) = &spec.app else {
-        err_help(
-            d,
-            "app",
-            &Span { file: "highlevel/app.hl".into(), line: 1, col: 1, len: 1 },
-            "the project has no `app` declaration",
-            "add `app YourAppName` to highlevel/app.hl",
-        );
-        return;
-    };
-    for (target, span) in &app.targets {
-        if !LANGUAGES.contains(&target.as_str()) {
-            err_help(
-                d,
-                "app",
-                span,
-                format!("unknown target language `{target}`"),
-                "targets: php, go, rust",
-            );
+/// What a `$reference` or a value in a step's arguments is.
+pub enum Arg<'a> {
+    /// A parameter or an earlier result, and the fields reached into.
+    Ref(Vec<&'a str>),
+    Value(Value),
+}
+
+pub fn parse_arg(value: &Value) -> Arg<'_> {
+    match value {
+        Value::String(s) if s.starts_with("$$") => Arg::Value(Value::from(&s[1..])),
+        Value::String(s) if s.starts_with('$') => Arg::Ref(s[1..].split('.').collect()),
+        other => Arg::Value(other.clone()),
+    }
+}
+
+struct Ck<'a> {
+    src: &'a Source,
+    d: Vec<Diagnostic>,
+}
+
+impl<'a> Ck<'a> {
+    fn err(&mut self, code: &'static str, file: &str, at: impl Into<String>, msg: impl Into<String>) {
+        self.d.push(Diagnostic::new(code, &Span::new(file, at), msg));
+    }
+
+    fn err_help(
+        &mut self,
+        code: &'static str,
+        file: &str,
+        at: impl Into<String>,
+        msg: impl Into<String>,
+        help: impl Into<String>,
+    ) {
+        self.d.push(Diagnostic::new(code, &Span::new(file, at), msg).help(help));
+    }
+
+    fn unknown(&mut self, code: &'static str, file: &str, at: impl Into<String>, what: &str, name: &str, options: Vec<&str>) {
+        let diag = Diagnostic::new(code, &Span::new(file, at), format!("unknown {what} `{name}`"));
+        self.d.push(match suggest(name, options.into_iter()) {
+            Some(hint) => diag.help(hint),
+            None => diag,
+        });
+    }
+
+    fn model_names(&self) -> Vec<&'a str> {
+        let mut names: Vec<&str> = self.src.models.iter().map(|m| m.name.as_str()).collect();
+        names.push("User");
+        names
+    }
+
+    /// A class-like entry name: capitalised, and once only in its registry.
+    fn class_name(&mut self, seen: &mut HashSet<String>, what: &str, file: &str, name: &str, key: String) {
+        if !is_upper_name(name) {
+            self.err("name", file, name, format!("{what} names start with a capital letter and hold only letters and digits"));
+        }
+        if !seen.insert(key) {
+            self.err("name", file, name, format!("{what} `{name}` is declared twice"));
         }
     }
-    let mut seen = HashSet::new();
-    let mut connections: HashSet<&str> = HashSet::new();
-    for p in &spec.primitives {
-        if !PRIMITIVES.contains(&p.name.as_str()) {
-            unknown(d, "app", &p.span, "primitive", &p.name, PRIMITIVES.to_vec());
-        }
-        if p.name == "db" {
-            if !DB_DRIVERS.contains(&p.provider.as_str()) {
-                unknown(d, "app", &p.span, "database driver", &p.provider, DB_DRIVERS.to_vec());
-            }
-            if p.connection.as_deref() == Some("default") {
-                err_help(
-                    d,
-                    "app",
-                    &p.span,
-                    "`default` cannot be used as a connection name",
-                    "the `db` line without a name is the default connection",
+
+    fn domain(&mut self, file: &str, name: &str, domain: &Option<String>) {
+        if let Some(domain) = domain {
+            if !is_upper_name(domain) {
+                self.err_help(
+                    "name",
+                    file,
+                    format!("{name}: domain"),
+                    format!("`{domain}` is not a domain name"),
+                    "a domain is one capitalised word, such as `Sales` or `CustomerCare`",
                 );
             }
-        } else if p.connection.is_some() {
-            err_help(
-                d,
+        }
+    }
+
+    fn run_mode(&mut self, file: &str, at: String, run: &Option<String>) {
+        if let Some(run) = run {
+            if run != "sync" && run != "async" {
+                self.err_help("job", file, at, format!("unknown run mode `{run}`"), "run modes: sync, async");
+            }
+        }
+    }
+
+    /// Whatever starts a job may override its run mode; the result must still be runnable.
+    fn trigger_mode(&mut self, file: &str, at: String, run: &Option<String>, job: &JobDecl) {
+        let mode = run.as_deref().unwrap_or(job.mode());
+        if mode == "async" && !self.src.primitive("queue") {
+            self.err_help(
+                "job",
+                file,
+                at,
+                format!("`{}` is started async here, but the app has no `queue` primitive", job.name),
+                "add `\"queue\": \"database\"` to the app's primitives, or set `\"run\": \"sync\"`",
+            );
+        } else if mode == "sync" && job.timeout.is_none() {
+            self.err_help(
+                "job",
+                file,
+                at,
+                format!("`{}` is started sync here, but it declares no time limit", job.name),
+                format!("add `\"timeout\": 30` to job {}", job.name),
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------- app
+
+    fn app(&mut self) {
+        let Some(app) = &self.src.app else {
+            self.err_help(
                 "app",
-                &p.span,
-                format!("`{}` takes one provider", p.name),
-                "only `db` can be declared more than once, as `db <name> <driver>`",
+                "highlevel/app.json",
+                "",
+                "the project has no app entry",
+                "add `{\"kind\": \"app\", \"name\": \"your_app\"}` to highlevel/app.json",
             );
-        }
-        // Each named database connection is an entry of its own.
-        match (&p.connection, p.name.as_str()) {
-            (Some(c), "db") => {
-                if !connections.insert(c.as_str()) {
-                    err(d, "app", &p.span, format!("database connection `{c}` is declared twice"));
-                }
-            }
-            _ => {
-                if dup(&mut seen, &p.name) {
-                    let help = if p.name == "db" {
-                        "name the second database: `db <name> <driver>`, for example `db analytics pgsql`"
-                    } else {
-                        "remove one of them"
-                    };
-                    err_help(d, "app", &p.span, format!("primitive `{}` is declared twice", p.name), help);
-                }
-            }
-        }
-    }
-}
-
-// ----------------------------------------------------------- entities
-
-fn entity_names(spec: &Spec) -> Vec<&str> {
-    let mut names: Vec<&str> = spec.entities.iter().map(|e| e.name.as_str()).collect();
-    names.push("User");
-    names
-}
-
-fn check_entities(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for e in &spec.entities {
-        if e.name == "User" {
-            err_help(
-                d,
-                "name",
-                &e.span,
-                "`User` is built in and cannot be redeclared in v0.1",
-                "relate to it with `-> User`",
-            );
-        }
-        if !is_upper_name(&e.name) {
-            err(d, "name", &e.span, "entity names start with a capital letter");
-        }
-        if dup(&mut seen, &e.name) {
-            err(d, "name", &e.span, format!("entity `{}` is declared twice", e.name));
-        }
-        if let Some((name, span)) = &e.connection {
-            let known: Vec<&str> = spec.connections().iter().map(|(c, _)| *c).collect();
-            if !known.contains(&name.as_str()) {
-                let diag = Diagnostic::new("app", span, format!("unknown database connection `{name}`"));
-                d.push(match suggest(name, known.into_iter()) {
-                    Some(hint) => diag.help(hint),
-                    None => diag.help(format!(
-                        "declare it under `primitives`: `db {name} <driver>`, for example `db {name} pgsql`"
-                    )),
-                });
-            }
-        }
-        check_fields(spec, e, d);
-        check_policy(e, d);
-        check_hooks(spec, e, d);
-    }
-}
-
-fn check_fields(spec: &Spec, e: &Entity, d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for f in &e.fields {
-        if RESERVED_FIELDS.contains(&f.name.as_str()) {
-            err(d, "name", &f.span, format!("`{}` is a reserved field name", f.name));
-        }
-        if is_upper_name(&f.name) {
-            err(d, "name", &f.span, "field names start with a lowercase letter");
-        }
-        if dup(&mut seen, &f.name) {
-            err(d, "name", &f.span, format!("field `{}` is declared twice", f.name));
-        }
-        match &f.ty {
-            FieldType::Unknown(name) => {
-                if spec.entity(name).is_some() || name == "User" {
-                    err_help(
-                        d,
-                        "type",
-                        &f.ty_span,
-                        format!("`{name}` is an entity, not a field type"),
-                        format!("write a relation: `{} -> {name}`", f.name),
-                    );
-                } else {
-                    err_help(
-                        d,
-                        "type",
-                        &f.ty_span,
-                        format!("unknown type `{name}`"),
-                        format!("types: {}, enum(...), or a relation `-> Entity`", Scalar::ALL),
-                    );
-                }
-            }
-            FieldType::BelongsTo(target) => {
-                if target != "User" && spec.entity(target).is_none() {
-                    unknown(d, "type", &f.ty_span, "entity", target, entity_names(spec));
-                }
-                if f.default.is_some() || f.unique || f.min.is_some() || f.max.is_some() {
-                    err(d, "type", &f.span, "a relation cannot take a default or rules");
-                }
-            }
-            FieldType::HasMany(target) => match spec.entity(target) {
-                None => unknown(d, "type", &f.ty_span, "entity", target, entity_names(spec)),
-                Some(other) => {
-                    let has_inverse = other
-                        .fields
-                        .iter()
-                        .any(|of| of.ty == FieldType::BelongsTo(e.name.clone()));
-                    if !has_inverse {
-                        err_help(
-                            d,
-                            "type",
-                            &f.ty_span,
-                            format!("`{target}` has no relation back to `{}`", e.name),
-                            format!(
-                                "add `{} -> {}` to entity {target}",
-                                crate::names::snake(&e.name),
-                                e.name
-                            ),
-                        );
-                    }
-                    if f.optional
-                        || f.unique
-                        || f.default.is_some()
-                        || f.min.is_some()
-                        || f.max.is_some()
-                    {
-                        err(d, "type", &f.span, "a to-many relation takes no `?`, rules or default");
-                    }
-                }
-            },
-            FieldType::Enum(values) => {
-                let mut seen_values = HashSet::new();
-                for v in values {
-                    if dup(&mut seen_values, v) {
-                        err(d, "type", &f.ty_span, format!("enum value `{v}` is listed twice"));
-                    }
-                }
-                if f.min.is_some() || f.max.is_some() {
-                    err(d, "type", &f.span, "`min` and `max` do not apply to an enum");
-                }
-                if let Some((lit, span)) = &f.default {
-                    match lit {
-                        Literal::Ident(v) if values.contains(v) => {}
-                        _ => err_help(
-                            d,
-                            "type",
-                            span,
-                            "the default is not one of the enum's values",
-                            format!("values: {}", values.join(", ")),
-                        ),
-                    }
-                }
-            }
-            FieldType::Scalar(s) => {
-                if let Some((lit, span)) = &f.default {
-                    let ok = match (s, lit) {
-                        (Scalar::Integer, Literal::Num(n)) => !n.contains('.'),
-                        (Scalar::Decimal | Scalar::Money, Literal::Num(_)) => true,
-                        (Scalar::Text | Scalar::LongText | Scalar::Email, Literal::Str(_)) => true,
-                        (Scalar::Boolean, Literal::Bool(_)) => true,
-                        _ => false,
-                    };
-                    if !ok {
-                        err(
-                            d,
-                            "type",
-                            span,
-                            format!("this default does not fit the type `{}`", s.name()),
-                        );
-                    }
-                }
-                if matches!(s, Scalar::Boolean | Scalar::Date | Scalar::DateTime) {
-                    for rule in [&f.min, &f.max].into_iter().flatten() {
-                        err(
-                            d,
-                            "type",
-                            &rule.1,
-                            format!("`min` and `max` do not apply to `{}`", s.name()),
-                        );
-                    }
-                }
-                if f.unique && matches!(s, Scalar::LongText | Scalar::Boolean) {
-                    err(d, "type", &f.span, format!("a `{}` field cannot be unique", s.name()));
-                }
-            }
-        }
-    }
-}
-
-fn check_policy(e: &Entity, d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for rule in &e.policy {
-        for (op, span) in &rule.ops {
-            if !OPS.contains(&op.as_str()) {
-                err_help(
-                    d,
-                    "policy",
-                    span,
-                    format!("unknown operation `{op}`"),
-                    "operations: list, show, create, update, delete",
-                );
-            }
-            if dup(&mut seen, op) {
-                err(d, "policy", span, format!("`{op}` already has a policy rule"));
-            }
-        }
-        for (field, span) in rule.rule.owners() {
-            match e.field(field) {
-                Some(f) if f.ty == FieldType::BelongsTo("User".into()) => {}
-                Some(_) => err_help(
-                    d,
-                    "policy",
-                    span,
-                    format!("`{field}` is not a relation to User"),
-                    "owner(field) needs a field declared as `-> User`",
-                ),
-                None => unknown(
-                    d,
-                    "policy",
-                    span,
-                    "field",
-                    field,
-                    e.fields.iter().map(|f| f.name.as_str()).collect(),
-                ),
-            }
-            for (op, op_span) in &rule.ops {
-                if op == "list" || op == "create" {
-                    err_help(
-                        d,
-                        "policy",
-                        op_span,
-                        format!("`owner(...)` cannot guard `{op}`"),
-                        "there is no record to own yet; use authenticated or role(name)",
-                    );
-                }
-            }
-        }
-    }
-}
-
-fn check_hooks(spec: &Spec, e: &Entity, d: &mut Vec<Diagnostic>) {
-    for hook in &e.hooks {
-        if !["created", "updated", "deleted"].contains(&hook.event.as_str()) {
-            err_help(
-                d,
-                "job",
-                &hook.event_span,
-                format!("unknown event `{}`", hook.event),
-                "events: created, updated, deleted",
-            );
-        }
-        let Some(job) = spec.job(&hook.job) else {
-            unknown(
-                d,
-                "job",
-                &hook.job_span,
-                "job",
-                &hook.job,
-                spec.jobs.iter().map(|j| j.name.as_str()).collect(),
-            );
-            continue;
+            return;
         };
-        let fits = job.params.len() == 1
-            && job.params[0].ty.name == TypeName::Entity(e.name.clone());
-        if !fits {
-            err_help(
-                d,
-                "job",
-                &hook.job_span,
-                format!("job `{}` cannot be started by a hook on `{}`", job.name, e.name),
-                format!(
-                    "a hooked job takes the record as its only parameter: `job {}({}: {})`",
-                    job.name,
-                    crate::names::snake(&e.name),
-                    e.name
-                ),
-            );
+        let file = app.file.as_str();
+        if !is_lower_name(&app.name) {
+            self.err("name", file, "name", "the app name is lowercase with underscores");
         }
-        check_trigger_mode(spec, job, hook.mode, &hook.job_span, d);
-    }
-}
-
-/// A trigger may override the job's run mode; the same requirements then apply.
-fn check_trigger_mode(
-    spec: &Spec,
-    job: &Job,
-    mode: Option<RunMode>,
-    span: &Span,
-    d: &mut Vec<Diagnostic>,
-) {
-    match mode {
-        Some(RunMode::Async) if !spec.has_primitive("queue") => err_help(
-            d,
-            "job",
-            span,
-            format!("`{}` is started async here, but the app has no `queue` primitive", job.name),
-            "add `queue database` under `primitives`, or use `run sync`",
-        ),
-        Some(RunMode::Sync) if job.timeout.is_none() => err_help(
-            d,
-            "job",
-            span,
-            format!("`{}` is started sync here, but it declares no time limit", job.name),
-            format!("add `timeout 30` to job {}", job.name),
-        ),
-        _ => {}
-    }
-}
-
-// ---------------------------------------------------------------- api
-
-fn check_apis(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    let mut versions = HashSet::new();
-    for api in &spec.apis {
-        if dup(&mut versions, &api.version) {
-            err(d, "api", &api.span, format!("api `{}` is declared twice", api.version));
+        for target in &app.targets {
+            if !LANGUAGES.contains(&target.as_str()) {
+                self.err_help("app", file, "targets", format!("unknown target language `{target}`"), "targets: php, go, rust");
+            }
+        }
+        for name in app.primitives.keys() {
+            if name == "db" {
+                self.err_help(
+                    "app",
+                    file,
+                    "primitives.db",
+                    "databases are declared under `connections`, not `primitives`",
+                    "for example `\"connections\": {\"default\": \"sqlite\"}`",
+                );
+            } else if !PRIMITIVES.contains(&name.as_str()) {
+                self.unknown("app", file, format!("primitives.{name}"), "primitive", name, PRIMITIVES.to_vec());
+            }
+        }
+        for (name, driver) in &app.connections {
+            if !is_lower_name(name) {
+                self.err("name", file, format!("connections.{name}"), "connection names are lowercase with underscores");
+            }
+            if !DB_DRIVERS.contains(&driver.as_str()) {
+                self.unknown("app", file, format!("connections.{name}"), "database driver", driver, DB_DRIVERS.to_vec());
+            }
         }
         let mut seen = HashSet::new();
-        for res in &api.resources {
-            if dup(&mut seen, &res.entity) {
-                err(d, "api", &res.span, format!("`{}` is already a resource here", res.entity));
+        for api in &app.apis {
+            let at = format!("apis.{}", api.version);
+            let well_formed = api.version.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if !well_formed {
+                self.err_help("api", file, at.clone(), format!("`{}` is not an API version", api.version), "versions are written v1, v2, …");
             }
-            let Some(entity) = spec.entity(&res.entity) else {
-                if res.entity == "User" {
-                    err(d, "api", &res.span, "the built-in User cannot be a resource in v0.1");
-                } else {
-                    unknown(d, "api", &res.span, "entity", &res.entity, entity_names(spec));
-                }
-                continue;
-            };
-            check_resource(spec, entity, res, d);
-        }
-    }
-}
-
-fn check_resource(spec: &Spec, entity: &Entity, res: &Resource, d: &mut Vec<Diagnostic>) {
-    for (op, span) in &res.only {
-        if !OPS.contains(&op.as_str()) {
-            err_help(
-                d,
-                "api",
-                span,
-                format!("unknown operation `{op}`"),
-                "operations: list, show, create, update, delete",
-            );
-        }
-    }
-    // No endpoint without a policy: the rule that removes "forgot to protect it".
-    for op in res.ops() {
-        if OPS.contains(&op.as_str()) && entity.rule_for(&op).is_none() {
-            err_help(
-                d,
-                "policy",
-                &res.span,
-                format!("`{}` exposes `{op}` but has no policy rule for it", entity.name),
-                format!(
-                    "add `{op}: <rule>` under `policy` in entity {}, or leave `{op}` out with `only`",
-                    entity.name
-                ),
-            );
-        }
-    }
-    // Responses carry only the fields listed.
-    if res.fields.is_empty() {
-        err_help(
-            d,
-            "api",
-            &res.span,
-            format!("resource `{}` lists no fields", entity.name),
-            "add a `fields` line; a response only contains the fields it names",
-        );
-    }
-    let builtin = ["id", "created_at", "updated_at"];
-    let field_names: Vec<&str> = entity.fields.iter().map(|f| f.name.as_str()).collect();
-    for path in &res.fields {
-        let head = path.parts[0].as_str();
-        match (entity.field(head), path.parts.len()) {
-            (None, 1) if builtin.contains(&head) => {}
-            (None, _) => unknown(d, "api", &path.span, "field", head, field_names.clone()),
-            (Some(f), 1) => match &f.ty {
-                FieldType::BelongsTo(_) | FieldType::HasMany(_) => err_help(
-                    d,
-                    "api",
-                    &path.span,
-                    format!("`{head}` is a relation; name the field to expose"),
-                    format!("for example `{head}.id`"),
-                ),
-                _ => {}
-            },
-            (Some(f), 2) => match &f.ty {
-                FieldType::BelongsTo(target) => {
-                    let leaf = path.parts[1].as_str();
-                    let ok = builtin.contains(&leaf)
-                        || match spec.entity(target) {
-                            Some(t) => t.field(leaf).is_some_and(|tf| {
-                                !matches!(tf.ty, FieldType::BelongsTo(_) | FieldType::HasMany(_))
-                            }),
-                            None => target == "User" && ["name", "email"].contains(&leaf),
-                        };
-                    if !ok {
-                        err(
-                            d,
-                            "api",
-                            &path.span,
-                            format!("`{target}` has no plain field `{leaf}`"),
-                        );
-                    }
-                }
-                _ => err_help(
-                    d,
-                    "api",
-                    &path.span,
-                    format!("`{head}` is not a to-one relation"),
-                    "dotted paths go through a `-> Entity` field",
-                ),
-            },
-            (Some(_), _) => {
-                err(d, "api", &path.span, "paths can go one relation deep in v0.1");
+            if !seen.insert(api.version.as_str()) {
+                self.err("api", file, at.clone(), format!("API version `{}` is declared twice", api.version));
+            }
+            if api.auth != "token" && api.auth != "none" {
+                self.err_help("api", file, at, format!("unknown auth `{}`", api.auth), "auth: token, none");
             }
         }
     }
-    for (name, span) in &res.filters {
-        match entity.field(name) {
-            Some(f) if !matches!(f.ty, FieldType::HasMany(_)) => {}
-            Some(_) => err(d, "api", span, format!("cannot filter by the to-many relation `{name}`")),
-            None => unknown(d, "api", span, "field", name, field_names.clone()),
-        }
-    }
-    for (name, span) in &res.sorts {
-        let ok = builtin.contains(&name.as_str())
-            || entity
-                .field(name)
-                .is_some_and(|f| matches!(f.ty, FieldType::Scalar(_) | FieldType::Enum(_)));
-        if !ok {
-            let mut options = field_names.clone();
-            options.extend(builtin);
-            unknown(d, "api", span, "sortable field", name, options);
-        }
-    }
-}
 
-// ------------------------------------------------------------ natives
-
-fn check_type(spec: &Spec, ty: &TypeRef, d: &mut Vec<Diagnostic>) {
-    if let TypeName::Entity(name) = &ty.name {
-        if name != "User" && spec.entity(name).is_none() {
-            let diag = Diagnostic::new("type", &ty.span, format!("unknown type `{name}`"));
-            d.push(match suggest(name, entity_names(spec).into_iter()) {
+    fn api_exists(&mut self, file: &str, name: &str, api: &str) {
+        let versions: Vec<&str> =
+            self.src.app.iter().flat_map(|a| a.apis.iter().map(|v| v.version.as_str())).collect();
+        if !versions.contains(&api) {
+            let diag = Diagnostic::new("api", &Span::new(file, format!("{name}: api")), format!("unknown API version `{api}`"));
+            self.d.push(match suggest(api, versions.into_iter()) {
                 Some(hint) => diag.help(hint),
-                None => diag.help(format!("types: {}, or an entity name", Scalar::ALL)),
+                None => diag.help(format!("add `{{\"version\": \"{api}\", \"auth\": \"token\"}}` to `apis` in the app entry")),
             });
         }
     }
-}
 
-fn check_params(spec: &Spec, params: &[Param], d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for p in params {
-        if dup(&mut seen, &p.name) {
-            err(d, "name", &p.span, format!("parameter `{}` is declared twice", p.name));
+    /// The model an entry is about; `None` after reporting that it does not exist.
+    fn model_of(&mut self, file: &str, name: &str, model: &str) -> Option<&'a Entry<ModelDecl>> {
+        let found = self.src.model(model);
+        if found.is_none() {
+            if model == "User" {
+                self.err("type", file, format!("{name}: model"), "`User` is built in; this cannot be declared for it in v0.1");
+            } else {
+                self.unknown("type", file, format!("{name}: model"), "model", model, self.model_names());
+            }
         }
-        check_type(spec, &p.ty, d);
+        found
     }
-}
 
-fn check_natives(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for n in &spec.natives {
-        // One name, one signature, in every language.
-        if dup(&mut seen, &n.name) {
-            err_help(
-                d,
-                "native",
-                &n.span,
-                format!("native function `{}` is declared twice", n.name),
-                "a function name is reserved in every language once declared",
-            );
+    // ------------------------------------------------------------- models
+
+    fn models(&mut self) {
+        let mut seen = HashSet::new();
+        let connections: Vec<&str> =
+            self.src.app.iter().flat_map(|a| a.connections.keys().map(String::as_str)).collect();
+        for m in &self.src.models {
+            let file = m.file.as_str();
+            if m.name == "User" {
+                self.err_help(
+                    "name",
+                    file,
+                    "User",
+                    "`User` is built in and cannot be redeclared in v0.1",
+                    "relate to it with a `belongs_to` field whose model is `User`",
+                );
+            }
+            self.class_name(&mut seen, "model", file, &m.name, m.name.clone());
+            self.domain(file, &m.name, &m.domain);
+            if let Some(name) = &m.connection {
+                if !connections.contains(&name.as_str()) {
+                    let diag = Diagnostic::new(
+                        "app",
+                        &Span::new(file, format!("{}: connection", m.name)),
+                        format!("unknown database connection `{name}`"),
+                    );
+                    self.d.push(match suggest(name, connections.iter().copied()) {
+                        Some(hint) => diag.help(hint),
+                        None => diag.help(format!(
+                            "declare it in the app entry: `\"connections\": {{\"{name}\": \"pgsql\"}}`"
+                        )),
+                    });
+                }
+            }
+            self.fields(m);
         }
-        if RESERVED_FUNCTIONS.contains(&n.name.as_str()) {
-            err(
-                d,
-                "native",
-                &n.span,
-                format!("`{}` is reserved for the standard library", n.name),
-            );
-        }
-        if is_upper_name(&n.name) {
-            err(d, "native", &n.span, "function names are lowercase with underscores");
-        }
-        check_params(spec, &n.params, d);
-        if let Some(ret) = &n.ret {
-            check_type(spec, ret, d);
-        }
-        for (prim, span) in &n.uses {
-            if !PRIMITIVES.contains(&prim.as_str()) {
-                unknown(d, "native", span, "primitive", prim, PRIMITIVES.to_vec());
+    }
+
+    fn fields(&mut self, m: &'a Entry<ModelDecl>) {
+        let file = m.file.as_str();
+        let mut seen = HashSet::new();
+        for f in &m.fields {
+            let at = format!("{}: fields.{}", m.name, f.name);
+            if RESERVED_FIELDS.contains(&f.name.as_str()) {
+                self.err("name", file, at.clone(), format!("`{}` is a reserved field name; every model has it already", f.name));
+            }
+            if !is_lower_name(&f.name) {
+                self.err("name", file, at.clone(), "field names are lowercase with underscores");
+            }
+            if !seen.insert(f.name.as_str()) {
+                self.err("name", file, at.clone(), format!("field `{}` is declared twice", f.name));
+            }
+            let has_rules = f.unique || f.default.is_some() || f.min.is_some() || f.max.is_some();
+            match f.kind.as_str() {
+                "belongs_to" => {
+                    match f.model.as_deref() {
+                        None => self.err_help("type", file, at.clone(), "a relation needs the model it points to", "add `\"model\": \"Customer\"`"),
+                        Some(target) if target != "User" && self.src.model(target).is_none() => {
+                            self.unknown("type", file, at.clone(), "model", target, self.model_names());
+                        }
+                        Some(_) => {}
+                    }
+                    if has_rules || !f.values.is_empty() {
+                        self.err("type", file, at, "a relation cannot take a default, values or rules");
+                    }
+                }
+                "has_many" => {
+                    match f.model.as_deref() {
+                        None => self.err_help("type", file, at.clone(), "a relation needs the model it points to", "add `\"model\": \"OrderItem\"`"),
+                        Some(target) => match self.src.model(target) {
+                            None => self.unknown("type", file, at.clone(), "model", target, self.model_names()),
+                            Some(other) => {
+                                let inverse = other
+                                    .fields
+                                    .iter()
+                                    .any(|of| of.kind == "belongs_to" && of.model.as_deref() == Some(m.name.as_str()));
+                                if !inverse {
+                                    self.err_help(
+                                        "type",
+                                        file,
+                                        at.clone(),
+                                        format!("`{target}` has no relation back to `{}`", m.name),
+                                        format!(
+                                            "add a `belongs_to` field to {target}: `highlevel add field {target} {}:{}`",
+                                            crate::names::snake(&m.name),
+                                            m.name
+                                        ),
+                                    );
+                                }
+                            }
+                        },
+                    }
+                    if f.optional || has_rules || !f.values.is_empty() {
+                        self.err("type", file, at, "a to-many relation takes no `optional`, values, rules or default");
+                    }
+                }
+                "enum" => {
+                    if f.values.is_empty() {
+                        self.err_help("type", file, at.clone(), "an enum needs its values", "add `\"values\": [\"draft\", \"paid\"]`");
+                    }
+                    let mut seen_values = HashSet::new();
+                    for v in &f.values {
+                        if !seen_values.insert(v) {
+                            self.err("type", file, at.clone(), format!("enum value `{v}` is listed twice"));
+                        }
+                    }
+                    if f.min.is_some() || f.max.is_some() {
+                        self.err("type", file, at.clone(), "`min` and `max` do not apply to an enum");
+                    }
+                    if let Some(default) = &f.default {
+                        if !default.as_str().is_some_and(|v| f.values.iter().any(|x| x == v)) {
+                            self.err_help(
+                                "type",
+                                file,
+                                format!("{at}.default"),
+                                "the default is not one of the enum's values",
+                                format!("values: {}", f.values.join(", ")),
+                            );
+                        }
+                    }
+                }
+                scalar if SCALARS.contains(&scalar) => {
+                    if f.model.is_some() || !f.values.is_empty() {
+                        self.err("type", file, at.clone(), format!("`model` and `values` do not apply to `{scalar}`"));
+                    }
+                    if let Some(default) = &f.default {
+                        if !literal_fits(default, scalar) || matches!(scalar, "date" | "datetime") {
+                            self.err("type", file, format!("{at}.default"), format!("this default does not fit the type `{scalar}`"));
+                        }
+                    }
+                    if matches!(scalar, "boolean" | "date" | "datetime") && (f.min.is_some() || f.max.is_some()) {
+                        self.err("type", file, at.clone(), format!("`min` and `max` do not apply to `{scalar}`"));
+                    }
+                    if f.unique && matches!(scalar, "longtext" | "boolean") {
+                        self.err("type", file, at, format!("a `{scalar}` field cannot be unique"));
+                    }
+                }
+                other if other == "User" || self.src.model(other).is_some() => self.err_help(
+                    "type",
+                    file,
+                    at,
+                    format!("`{other}` is a model, not a field type"),
+                    format!("write a relation: `\"type\": \"belongs_to\", \"model\": \"{other}\"`"),
+                ),
+                other => self.err_help(
+                    "type",
+                    file,
+                    at,
+                    format!("unknown type `{other}`"),
+                    format!("types: {}, enum, belongs_to, has_many", SCALARS.join(", ")),
+                ),
             }
         }
     }
-}
 
-// --------------------------------------------------------------- jobs
+    // ----------------------------------------------------------- policies
 
-fn check_jobs(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    let mut seen = HashSet::new();
-    for job in &spec.jobs {
-        if dup(&mut seen, &job.name) {
-            err(d, "job", &job.span, format!("job `{}` is declared twice", job.name));
-        }
-        if !is_upper_name(&job.name) {
-            err(d, "job", &job.span, "job names start with a capital letter");
-        }
-        check_params(spec, &job.params, d);
-        match job.mode {
-            RunMode::Async if !spec.has_primitive("queue") => err_help(
-                d,
-                "job",
-                &job.span,
-                format!("job `{}` runs async, but the app has no `queue` primitive", job.name),
-                "add `queue database` under `primitives`, or add `run sync` to the job",
-            ),
-            RunMode::Sync if job.timeout.is_none() => err_help(
-                d,
-                "job",
-                &job.span,
-                format!("sync job `{}` declares no time limit", job.name),
-                "a sync job holds up whatever started it; add `timeout 30`",
-            ),
-            _ => {}
-        }
-        if job.steps.is_empty() {
-            err_help(
-                d,
-                "job",
-                &job.span,
-                format!("job `{}` does nothing", job.name),
-                "add a step: `do some_function()`",
-            );
-        }
-        for step in &job.steps {
-            check_step(spec, job, step, d);
-        }
-    }
-}
-
-fn check_step(spec: &Spec, job: &Job, step: &Step, d: &mut Vec<Diagnostic>) {
-    let Some(func) = spec.native(&step.func) else {
-        let diag = Diagnostic::new(
-            "job",
-            &step.func_span,
-            format!("unknown function `{}`", step.func),
-        );
-        let hint = suggest(&step.func, spec.natives.iter().map(|n| n.name.as_str()))
-            .unwrap_or_else(|| {
-                format!("declare it with `highlevel add native {}`", step.func)
-            });
-        d.push(diag.help(hint));
-        return;
-    };
-    if step.args.len() != func.params.len() {
-        err(
-            d,
-            "job",
-            &step.func_span,
-            format!(
-                "`{}` takes {} argument(s), but {} were given",
-                func.name,
-                func.params.len(),
-                step.args.len()
-            ),
-        );
-        return;
-    }
-    for (arg, param) in step.args.iter().zip(&func.params) {
-        match arg {
-            Arg::Ident(name, span) => match job.params.iter().find(|p| &p.name == name) {
-                None => unknown(
-                    d,
-                    "job",
-                    span,
-                    "job parameter",
-                    name,
-                    job.params.iter().map(|p| p.name.as_str()).collect(),
-                ),
-                Some(p) => {
-                    if p.ty.name != param.ty.name || (p.ty.optional && !param.ty.optional) {
-                        err(
-                            d,
-                            "type",
-                            span,
-                            format!(
-                                "`{}` is `{}`, but `{}` expects `{}` for `{}`",
-                                name,
-                                p.ty.describe(),
-                                func.name,
-                                param.ty.describe(),
-                                param.name
-                            ),
-                        );
+    fn policies(&mut self) {
+        let mut seen = HashSet::new();
+        let mut guarded = HashSet::new();
+        for p in &self.src.policies {
+            let file = p.file.as_str();
+            self.class_name(&mut seen, "policy", file, &p.name, p.name.clone());
+            self.domain(file, &p.name, &p.domain);
+            let Some(model) = self.model_of(file, &p.name, &p.model) else { continue };
+            if !guarded.insert(p.model.as_str()) {
+                self.err("policy", file, format!("{}: model", p.name), format!("`{}` already has a policy; a model has one", p.model));
+            }
+            for (op, who) in &p.rules {
+                let at = format!("{}: rules.{op}", p.name);
+                if !OPERATIONS.contains(&op.as_str()) {
+                    self.err_help("policy", file, at.clone(), format!("unknown operation `{op}`"), "operations: list, show, create, update, delete");
+                }
+                if who.is_empty() {
+                    self.err_help("policy", file, at.clone(), format!("`{op}` lists nobody"), "remove the line to deny it to everyone, or name who is allowed");
+                }
+                for text in who {
+                    match parse_who(text) {
+                        Err(message) => self.err_help(
+                            "policy",
+                            file,
+                            at.clone(),
+                            message,
+                            "write public, authenticated, role:<name> or owner:<field>",
+                        ),
+                        Ok(crate::app::Allow::Owner { field }) => {
+                            let to_user = model
+                                .field(&field)
+                                .is_some_and(|f| f.kind == "belongs_to" && f.model.as_deref() == Some("User"));
+                            if !to_user {
+                                self.err_help(
+                                    "policy",
+                                    file,
+                                    at.clone(),
+                                    format!("`{field}` is not a relation to User"),
+                                    "owner:<field> needs a `belongs_to` field whose model is `User`",
+                                );
+                            }
+                            if op == "list" || op == "create" {
+                                self.err_help(
+                                    "policy",
+                                    file,
+                                    at.clone(),
+                                    format!("`owner:…` cannot guard `{op}`"),
+                                    "there is no record to own yet; use authenticated or role:<name>",
+                                );
+                            }
+                        }
+                        Ok(_) => {}
                     }
                 }
-            },
-            Arg::Lit(lit, span) => {
-                let ok = match (&param.ty.name, lit) {
-                    (TypeName::Scalar(Scalar::Integer), Literal::Num(n)) => !n.contains('.'),
-                    (TypeName::Scalar(Scalar::Decimal | Scalar::Money), Literal::Num(_)) => true,
-                    (
-                        TypeName::Scalar(Scalar::Text | Scalar::LongText | Scalar::Email),
-                        Literal::Str(_),
-                    ) => true,
-                    (TypeName::Scalar(Scalar::Boolean), Literal::Bool(_)) => true,
-                    _ => false,
-                };
-                if !ok {
-                    err(
-                        d,
-                        "type",
-                        span,
-                        format!(
-                            "this value does not fit `{}`, the type of `{}`",
-                            param.ty.describe(),
-                            param.name
-                        ),
+            }
+        }
+    }
+
+    // ----------------------------------------------------- services, jobs
+
+    fn type_name(&mut self, file: &str, at: String, ty: &str) {
+        if !SCALARS.contains(&ty) && ty != "User" && self.src.model(ty).is_none() {
+            let mut options: Vec<&str> = SCALARS.to_vec();
+            options.extend(self.model_names());
+            let diag = Diagnostic::new("type", &Span::new(file, at), format!("unknown type `{ty}`"));
+            self.d.push(match suggest(ty, options.into_iter()) {
+                Some(hint) => diag.help(hint),
+                None => diag.help(format!("types: {}, or a model name", SCALARS.join(", "))),
+            });
+        }
+    }
+
+    fn params(&mut self, file: &str, owner: &str, params: &[crate::app::ParamInfo]) {
+        let mut seen = HashSet::new();
+        for p in params {
+            let at = format!("{owner}: params.{}", p.name);
+            if !is_lower_name(&p.name) {
+                self.err("name", file, at.clone(), "parameter names are lowercase with underscores");
+            }
+            if !seen.insert(p.name.as_str()) {
+                self.err("name", file, at.clone(), format!("parameter `{}` is declared twice", p.name));
+            }
+            self.type_name(file, at, &p.kind);
+        }
+    }
+
+    fn services(&mut self) {
+        let mut seen = HashSet::new();
+        for s in &self.src.services {
+            let file = s.file.as_str();
+            if !is_lower_name(&s.name) {
+                self.err_help(
+                    "name",
+                    file,
+                    s.name.clone(),
+                    "function names are lowercase with underscores",
+                    "a name with a dot, such as `mail.send`, is a standard function",
+                );
+            }
+            if !seen.insert(s.name.as_str()) {
+                self.err_help(
+                    "name",
+                    file,
+                    s.name.clone(),
+                    format!("native function `{}` is declared twice", s.name),
+                    "a function name is reserved in every language once declared",
+                );
+            }
+            self.params(file, &s.name, &s.params);
+            if let Some(returns) = &s.returns {
+                self.type_name(file, format!("{}: returns", s.name), &returns.kind);
+            }
+            for primitive in &s.uses {
+                let at = format!("{}: uses", s.name);
+                if !PRIMITIVES.contains(&primitive.as_str()) {
+                    self.unknown("app", file, at, "primitive", primitive, PRIMITIVES.to_vec());
+                } else if !self.src.primitive(primitive) {
+                    self.err_help(
+                        "app",
+                        file,
+                        at,
+                        format!("`{}` uses `{primitive}`, but the app does not declare it", s.name),
+                        format!("add `\"{primitive}\": \"<provider>\"` to the app's primitives"),
                     );
                 }
             }
         }
     }
-}
 
-// ---------------------------------------------------------- schedules
-
-fn check_schedules(spec: &Spec, d: &mut Vec<Diagnostic>) {
-    if let Some(first) = spec.schedules.first() {
-        if !spec.has_primitive("scheduler") {
-            err_help(
-                d,
-                "schedule",
-                &first.span,
-                "the app has schedules but no `scheduler` primitive",
-                "add `scheduler cron` under `primitives`, so a deploy knows to run one",
-            );
+    fn jobs(&mut self) {
+        let mut seen = HashSet::new();
+        for job in &self.src.jobs {
+            let file = job.file.as_str();
+            self.class_name(&mut seen, "job", file, &job.name, job.name.clone());
+            self.domain(file, &job.name, &job.domain);
+            self.params(file, &job.name, &job.params);
+            self.run_mode(file, format!("{}: run", job.name), &job.run);
+            if job.mode() == "async" && !self.src.primitive("queue") {
+                self.err_help(
+                    "job",
+                    file,
+                    job.name.clone(),
+                    format!("job `{}` runs async, but the app has no `queue` primitive", job.name),
+                    "add `\"queue\": \"database\"` to the app's primitives, or set `\"run\": \"sync\"` on the job",
+                );
+            }
+            if job.mode() == "sync" && job.timeout.is_none() {
+                self.err_help(
+                    "job",
+                    file,
+                    job.name.clone(),
+                    format!("sync job `{}` declares no time limit", job.name),
+                    "a sync job holds up whatever started it; add `\"timeout\": 30`",
+                );
+            }
+            if job.steps.is_empty() {
+                self.err_help(
+                    "job",
+                    file,
+                    job.name.clone(),
+                    format!("job `{}` does nothing", job.name),
+                    "add a step: `{\"call\": \"some_function\"}`",
+                );
+            }
+            // What later steps can refer to: the parameters, then each named result.
+            let mut scope: BTreeMap<&str, String> =
+                job.params.iter().map(|p| (p.name.as_str(), p.kind.clone())).collect();
+            for (i, step) in job.steps.iter().enumerate() {
+                self.step(job, i + 1, step, &mut scope);
+            }
         }
     }
-    for s in &spec.schedules {
-        // A schedule always runs a job that exists.
-        let Some(job) = spec.job(&s.job) else {
-            unknown(
-                d,
-                "schedule",
-                &s.job_span,
-                "job",
-                &s.job,
-                spec.jobs.iter().map(|j| j.name.as_str()).collect(),
-            );
-            continue;
+
+    /// The type a `$reference` comes to, following fields through relations.
+    fn ref_type(&mut self, file: &str, at: &str, path: &[&str], scope: &BTreeMap<&str, String>) -> Option<String> {
+        let Some(mut ty) = scope.get(path[0]).cloned() else {
+            let diag = Diagnostic::new("job", &Span::new(file, at), format!("unknown reference `${}`", path[0]));
+            self.d.push(match suggest(path[0], scope.keys().copied()) {
+                Some(hint) => diag.help(hint),
+                None => diag.help("a reference is one of the job's parameters, or the `as` name of an earlier step"),
+            });
+            return None;
         };
-        if !job.params.is_empty() {
-            err_help(
-                d,
-                "schedule",
-                &s.job_span,
-                format!("job `{}` takes parameters, so a schedule cannot start it", job.name),
-                "schedule a job with no parameters",
+        for segment in &path[1..] {
+            ty = match (ty.as_str(), *segment) {
+                (_, "id") => "integer".to_string(),
+                (_, "created_at" | "updated_at") => "datetime".to_string(),
+                ("User", "name") => "text".to_string(),
+                ("User", "email") => "email".to_string(),
+                ("User", _) | ("any", _) => "any".to_string(),
+                (model, field) => {
+                    let Some(m) = self.src.model(model) else {
+                        self.err("job", file, at, format!("`{segment}` cannot be read from a `{model}`; only a model has fields"));
+                        return None;
+                    };
+                    match m.field(field) {
+                        None => {
+                            let options: Vec<&str> = m.fields.iter().map(|f| f.name.as_str()).collect();
+                            self.unknown("job", file, at, &format!("field of {model}"), field, options);
+                            return None;
+                        }
+                        Some(f) if f.kind == "has_many" => {
+                            self.err("job", file, at, format!("`{field}` is a list of records and cannot be passed in v0.1"));
+                            return None;
+                        }
+                        Some(f) if f.kind == "belongs_to" => f.model.clone().unwrap_or_default(),
+                        Some(f) => f.kind.clone(),
+                    }
+                }
+            };
+        }
+        Some(ty)
+    }
+
+    fn step(&mut self, job: &'a Entry<JobDecl>, number: usize, step: &'a StepDecl, scope: &mut BTreeMap<&'a str, String>) {
+        let file = job.file.as_str();
+        let at = format!("{}: steps.{number}", job.name);
+        // (parameter name, type) of the function called, and what it returns.
+        let (params, returns): (Vec<(String, String)>, Option<String>) = if stdlib::is_standard_name(&step.call) {
+            let Some(function) = stdlib::find(&step.call) else {
+                self.unknown("job", file, at, "standard function", &step.call, stdlib::FUNCTIONS.iter().map(|f| f.name).collect());
+                return;
+            };
+            if let Some(primitive) = function.uses {
+                if !self.src.primitive(primitive) {
+                    self.err_help(
+                        "app",
+                        file,
+                        at.clone(),
+                        format!("`{}` uses `{primitive}`, but the app does not declare it", function.name),
+                        format!("add `\"{primitive}\": \"<provider>\"` to the app's primitives"),
+                    );
+                }
+            }
+            (
+                function.params.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect(),
+                function.returns.map(str::to_string),
+            )
+        } else {
+            let Some(service) = self.src.service(&step.call) else {
+                let options: Vec<&str> = self.src.services.iter().map(|s| s.name.as_str()).collect();
+                let diag = Diagnostic::new("job", &Span::new(file, at), format!("unknown function `{}`", step.call));
+                self.d.push(match suggest(&step.call, options.into_iter()) {
+                    Some(hint) => diag.help(hint),
+                    None => diag.help(format!(
+                        "declare it with `highlevel add native {}`, or see `highlevel functions` for the standard ones",
+                        step.call
+                    )),
+                });
+                return;
+            };
+            (
+                service.params.iter().map(|p| (p.name.clone(), p.kind.clone())).collect(),
+                service.returns.as_ref().map(|t| t.kind.clone()),
+            )
+        };
+        if params.len() != step.args.len() {
+            self.err(
+                "job",
+                file,
+                at.clone(),
+                format!("`{}` takes {} argument(s), but {} were given", step.call, params.len(), step.args.len()),
             );
         }
-        check_trigger_mode(spec, job, s.mode, &s.job_span, d);
+        for (value, (name, expected)) in step.args.iter().zip(&params) {
+            match parse_arg(value) {
+                Arg::Ref(path) => {
+                    if let Some(actual) = self.ref_type(file, &at, &path, scope) {
+                        if !stdlib::fits(&actual, expected) {
+                            self.err(
+                                "job",
+                                file,
+                                at.clone(),
+                                format!("`${}` is `{actual}`, but `{}` expects `{expected}` for `{name}`", path.join("."), step.call),
+                            );
+                        }
+                    }
+                }
+                Arg::Value(v) => {
+                    if !literal_fits(&v, expected) {
+                        self.err("job", file, at.clone(), format!("this value does not fit `{expected}`, the type of `{name}`"));
+                    }
+                }
+            }
+        }
+        if let Some(when) = &step.when {
+            match parse_arg(&Value::from(when.as_str())) {
+                Arg::Ref(path) => {
+                    if let Some(actual) = self.ref_type(file, &at, &path, scope) {
+                        if !stdlib::fits(&actual, "boolean") {
+                            self.err_help(
+                                "job",
+                                file,
+                                at.clone(),
+                                format!("`when` needs a boolean, but `${}` is `{actual}`", path.join(".")),
+                                "test a value in an earlier step, such as `is.greater`, and refer to its result",
+                            );
+                        }
+                    }
+                }
+                Arg::Value(_) => self.err_help("job", file, at.clone(), "`when` takes a reference", "for example `\"when\": \"$is_large\"`"),
+            }
+        }
+        if let Some(name) = &step.result {
+            if !is_lower_name(name) {
+                self.err("name", file, at.clone(), "result names are lowercase with underscores");
+            }
+            match returns {
+                None => self.err("job", file, at, format!("`{}` returns nothing, so there is no result to name", step.call)),
+                Some(_) if scope.contains_key(name.as_str()) => {
+                    self.err("name", file, at, format!("`{name}` is already a parameter or an earlier result"))
+                }
+                Some(ty) => {
+                    scope.insert(name.as_str(), ty);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------- events, listeners
+
+    fn events_and_listeners(&mut self) {
+        let mut seen = HashSet::new();
+        let mut moments = HashSet::new();
+        for e in &self.src.events {
+            let file = e.file.as_str();
+            self.class_name(&mut seen, "event", file, &e.name, e.name.clone());
+            self.domain(file, &e.name, &e.domain);
+            if !MOMENTS.contains(&e.on.as_str()) {
+                self.err_help("event", file, format!("{}: on", e.name), format!("unknown moment `{}`", e.on), "moments: created, updated, deleted");
+            }
+            if self.model_of(file, &e.name, &e.entity).is_some() && !moments.insert((e.entity.as_str(), e.on.as_str())) {
+                self.err("event", file, e.name.clone(), format!("`{}` already has an event for `{}`", e.entity, e.on));
+            }
+        }
+        let mut seen = HashSet::new();
+        for l in &self.src.listeners {
+            let file = l.file.as_str();
+            self.class_name(&mut seen, "listener", file, &l.name, l.name.clone());
+            self.domain(file, &l.name, &l.domain);
+            self.run_mode(file, format!("{}: run", l.name), &l.run);
+            let event = self.src.event(&l.event);
+            if event.is_none() {
+                let options: Vec<&str> = self.src.events.iter().map(|e| e.name.as_str()).collect();
+                self.unknown("event", file, format!("{}: event", l.name), "event", &l.event, options);
+            }
+            let Some(job) = self.src.job(&l.job) else {
+                let options: Vec<&str> = self.src.jobs.iter().map(|j| j.name.as_str()).collect();
+                self.unknown("job", file, format!("{}: job", l.name), "job", &l.job, options);
+                continue;
+            };
+            if let Some(event) = event {
+                let takes_record = job.params.len() == 1 && job.params[0].kind == event.entity && !job.params[0].optional;
+                if !takes_record {
+                    self.err_help(
+                        "event",
+                        file,
+                        format!("{}: job", l.name),
+                        format!("job `{}` cannot be started by `{}`", job.name, event.name),
+                        format!("a job started by an event takes the record as its only parameter, of type `{}`", event.entity),
+                    );
+                }
+            }
+            self.trigger_mode(file, format!("{}: run", l.name), &l.run, job);
+        }
+    }
+
+    fn commands(&mut self) {
+        let mut seen = HashSet::new();
+        let mut signatures = HashSet::new();
+        for c in &self.src.commands {
+            let file = c.file.as_str();
+            self.class_name(&mut seen, "command", file, &c.name, c.name.clone());
+            self.domain(file, &c.name, &c.domain);
+            let well_formed = c.signature.chars().next().is_some_and(|ch| ch.is_ascii_lowercase())
+                && c.signature.chars().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == ':' || ch == '-');
+            if !well_formed {
+                self.err_help("name", file, format!("{}: signature", c.name), "this is not a command signature", "for example `job:prune-drafts`");
+            }
+            if !signatures.insert(c.signature.as_str()) {
+                self.err("name", file, format!("{}: signature", c.name), format!("signature `{}` is used twice", c.signature));
+            }
+            match self.src.job(&c.job) {
+                None => {
+                    let options: Vec<&str> = self.src.jobs.iter().map(|j| j.name.as_str()).collect();
+                    self.unknown("job", file, format!("{}: job", c.name), "job", &c.job, options);
+                }
+                Some(job) if !job.params.is_empty() => self.err_help(
+                    "job",
+                    file,
+                    format!("{}: job", c.name),
+                    format!("job `{}` takes parameters, so a command cannot start it", job.name),
+                    "a command starts a job with no parameters",
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- API
+
+    fn api_entries(&mut self) {
+        let mut seen = HashSet::new();
+        for r in &self.src.requests {
+            let file = r.file.as_str();
+            self.class_name(&mut seen, "request", file, &r.name, format!("{}/{}", r.api, r.name));
+            self.domain(file, &r.name, &r.domain);
+            self.api_exists(file, &r.name, &r.api);
+            if r.operation != "create" && r.operation != "update" {
+                self.err_help("api", file, format!("{}: operation", r.name), format!("a request cannot check `{}`", r.operation), "operations with input: create, update");
+            }
+            let Some(model) = self.model_of(file, &r.name, &r.entity) else { continue };
+            for name in &r.fields {
+                let at = format!("{}: fields", r.name);
+                match model.field(name) {
+                    None => {
+                        let options: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
+                        self.unknown("api", file, at, &format!("field of {}", model.name), name, options);
+                    }
+                    Some(f) if f.kind == "has_many" => {
+                        self.err("api", file, at, format!("`{name}` is a to-many relation and cannot be written through a request"))
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        let mut seen = HashSet::new();
+        for r in &self.src.resources {
+            let file = r.file.as_str();
+            self.class_name(&mut seen, "resource", file, &r.name, format!("{}/{}", r.api, r.name));
+            self.domain(file, &r.name, &r.domain);
+            self.api_exists(file, &r.name, &r.api);
+            let Some(model) = self.model_of(file, &r.name, &r.entity) else { continue };
+            let at = format!("{}: fields", r.name);
+            if r.fields.is_empty() {
+                self.err_help(
+                    "api",
+                    file,
+                    at.clone(),
+                    format!("resource `{}` lists no fields", r.name),
+                    "add `fields`; a response only contains the fields it names",
+                );
+            }
+            for path in &r.fields {
+                let parts: Vec<&str> = path.split('.').collect();
+                let head = parts[0];
+                let plain = |m: &ModelDecl, name: &str| {
+                    RESERVED_FIELDS.contains(&name) || m.field(name).is_some_and(|f| !f.is_relation())
+                };
+                match (parts.len(), model.field(head)) {
+                    (1, _) if plain(model, head) => {}
+                    (1, Some(f)) if f.is_relation() => self.err_help(
+                        "api",
+                        file,
+                        at.clone(),
+                        format!("`{head}` is a relation; name the field to expose"),
+                        format!("for example `{head}.id`"),
+                    ),
+                    (2, Some(f)) if f.kind == "belongs_to" => {
+                        let target = f.model.as_deref().unwrap_or_default();
+                        let known = match self.src.model(target) {
+                            Some(other) => plain(other, parts[1]),
+                            // The built-in User: its own columns are not declared here.
+                            None => target == "User",
+                        };
+                        if !known {
+                            self.err("api", file, at.clone(), format!("`{target}` has no plain field `{}`", parts[1]));
+                        }
+                    }
+                    (2, Some(_)) => self.err_help(
+                        "api",
+                        file,
+                        at.clone(),
+                        format!("`{head}` is not a to-one relation"),
+                        "dotted paths go through a `belongs_to` field",
+                    ),
+                    (1 | 2, _) => {
+                        let options: Vec<&str> = model.fields.iter().map(|f| f.name.as_str()).collect();
+                        self.unknown("api", file, at.clone(), &format!("field of {}", model.name), head, options);
+                    }
+                    _ => self.err("api", file, at.clone(), format!("`{path}` reaches too far; a path goes one relation deep")),
+                }
+            }
+        }
+
+        let mut seen = HashSet::new();
+        let mut served = HashSet::new();
+        for c in &self.src.controllers {
+            let file = c.file.as_str();
+            self.class_name(&mut seen, "controller", file, &c.name, format!("{}/{}", c.api, c.name));
+            self.domain(file, &c.name, &c.domain);
+            self.api_exists(file, &c.name, &c.api);
+            let Some(model) = self.model_of(file, &c.name, &c.entity) else { continue };
+            if !served.insert((c.api.as_str(), c.entity.as_str())) {
+                self.err("api", file, c.name.clone(), format!("`{}` already has a controller in {}; their routes would collide", c.entity, c.api));
+            }
+            if c.operations.is_empty() {
+                self.err_help("api", file, format!("{}: operations", c.name), "the controller exposes no operations", "operations: list, show, create, update, delete");
+            }
+            let mut ops = HashSet::new();
+            for op in &c.operations {
+                let at = format!("{}: operations", c.name);
+                if !OPERATIONS.contains(&op.as_str()) {
+                    self.err_help("api", file, at, format!("unknown operation `{op}`"), "operations: list, show, create, update, delete");
+                    continue;
+                }
+                if !ops.insert(op.as_str()) {
+                    self.err("api", file, at.clone(), format!("operation `{op}` is listed twice"));
+                }
+                // The safety rule the whole design leans on: nothing is served unguarded.
+                let policy = self.src.policy_of(&c.entity);
+                if !policy.is_some_and(|p| p.rules.get(op).is_some_and(|who| !who.is_empty())) {
+                    let help = match policy {
+                        Some(p) => format!("add `\"{op}\": [\"authenticated\"]` (or another rule) to `rules` in policy {}, or leave `{op}` out of `operations`", p.name),
+                        None => format!("add a policy: `highlevel add policy {} {op}=authenticated`", c.entity),
+                    };
+                    self.err_help(
+                        "policy",
+                        file,
+                        at,
+                        format!("`{}` exposes `{op}`, but `{}` has no policy rule for it", c.name, c.entity),
+                        help,
+                    );
+                }
+            }
+            match self.src.resources.iter().find(|r| r.api == c.api && r.name == c.resource) {
+                None => {
+                    let options: Vec<&str> = self.src.resources.iter().filter(|r| r.api == c.api).map(|r| r.name.as_str()).collect();
+                    self.unknown("api", file, format!("{}: resource", c.name), &format!("resource in {}", c.api), &c.resource, options);
+                }
+                Some(r) if r.entity != c.entity => self.err(
+                    "api",
+                    file,
+                    format!("{}: resource", c.name),
+                    format!("`{}` shapes a `{}`, but this controller serves `{}`", r.name, r.entity, c.entity),
+                ),
+                Some(_) => {}
+            }
+            for op in ["create", "update"] {
+                let at = format!("{}: requests.{op}", c.name);
+                match (ops.contains(op), c.requests.get(op)) {
+                    (true, None) => self.err_help(
+                        "api",
+                        file,
+                        at,
+                        format!("`{op}` takes input, but the controller names no request to check it"),
+                        format!("add `\"{op}\": \"<request name>\"` to `requests`"),
+                    ),
+                    (true, Some(name)) => match self.src.requests.iter().find(|r| r.api == c.api && &r.name == name) {
+                        None => {
+                            let options: Vec<&str> = self.src.requests.iter().filter(|r| r.api == c.api).map(|r| r.name.as_str()).collect();
+                            self.unknown("api", file, at, &format!("request in {}", c.api), name, options);
+                        }
+                        Some(r) if r.entity != c.entity || r.operation != op => self.err(
+                            "api",
+                            file,
+                            at,
+                            format!("`{}` checks `{}` of a `{}`, not `{op}` of a `{}`", r.name, r.operation, r.entity, c.entity),
+                        ),
+                        Some(_) => {}
+                    },
+                    (false, Some(_)) => self.err("api", file, at, format!("a request is named for `{op}`, but the controller does not expose it")),
+                    (false, None) => {}
+                }
+            }
+            for key in c.requests.keys().filter(|k| *k != "create" && *k != "update") {
+                self.err_help("api", file, format!("{}: requests.{key}", c.name), format!("`{key}` takes no input"), "requests: create, update");
+            }
+            for name in &c.filters {
+                if !model.field(name).is_some_and(|f| f.kind != "has_many") {
+                    let options: Vec<&str> = model.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.as_str()).collect();
+                    self.unknown("api", file, format!("{}: filters", c.name), "filterable field", name, options);
+                }
+            }
+            for name in &c.sorts {
+                let sortable = RESERVED_FIELDS.contains(&name.as_str()) || model.field(name).is_some_and(|f| !f.is_relation());
+                if !sortable {
+                    let mut options: Vec<&str> = model.fields.iter().filter(|f| !f.is_relation()).map(|f| f.name.as_str()).collect();
+                    options.extend(RESERVED_FIELDS);
+                    self.unknown("api", file, format!("{}: sorts", c.name), "sortable field", name, options);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- schedules
+
+    fn schedules(&mut self) {
+        if let Some(first) = self.src.schedules.first() {
+            if !self.src.primitive("scheduler") {
+                self.err_help(
+                    "schedule",
+                    &first.file,
+                    "",
+                    "the app has schedules but no `scheduler` primitive",
+                    "add `\"scheduler\": \"cron\"` to the app's primitives, so a deploy knows to run one",
+                );
+            }
+        }
+        for s in &self.src.schedules {
+            let file = s.file.as_str();
+            let at = format!("{} -> {}", s.when, s.job);
+            if let Err(message) = cadence::cron(&s.when) {
+                self.err_help("schedule", file, at.clone(), message, cadence::HELP);
+            }
+            self.run_mode(file, at.clone(), &s.run);
+            for (value, allowed, what) in [(&s.overlap, ["skip", "allow"], "overlap"), (&s.servers, ["one", "all"], "servers")] {
+                if let Some(value) = value {
+                    if !allowed.contains(&value.as_str()) {
+                        self.err_help("schedule", file, at.clone(), format!("unknown `{what}` setting `{value}`"), format!("{what}: {}", allowed.join(", ")));
+                    }
+                }
+            }
+            match self.src.job(&s.job) {
+                None => {
+                    let options: Vec<&str> = self.src.jobs.iter().map(|j| j.name.as_str()).collect();
+                    self.unknown("job", file, at, "job", &s.job, options);
+                }
+                Some(job) => {
+                    if !job.params.is_empty() {
+                        self.err_help(
+                            "schedule",
+                            file,
+                            at.clone(),
+                            format!("job `{}` takes parameters, so a schedule cannot start it", job.name),
+                            "schedule a job with no parameters",
+                        );
+                    }
+                    self.trigger_mode(file, at, &s.run, job);
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- glossary
+
+    /// Every term must name something that exists, so the glossary cannot go stale.
+    fn glossary(&mut self) {
+        let src = self.src;
+        let mut known: Vec<String> = Vec::new();
+        for m in &src.models {
+            known.push(m.name.clone());
+            known.extend(m.fields.iter().map(|f| format!("{}.{}", m.name, f.name)));
+        }
+        for j in &src.jobs {
+            known.push(j.name.clone());
+            known.extend((1..=j.steps.len()).map(|n| format!("{}.{n}", j.name)));
+        }
+        known.extend(src.policies.iter().map(|e| e.name.clone()));
+        known.extend(src.events.iter().map(|e| e.name.clone()));
+        known.extend(src.listeners.iter().map(|e| e.name.clone()));
+        known.extend(src.commands.iter().map(|e| e.name.clone()));
+        known.extend(src.services.iter().map(|e| e.name.clone()));
+        known.extend(src.requests.iter().map(|e| e.name.clone()));
+        known.extend(src.resources.iter().map(|e| e.name.clone()));
+        known.extend(src.controllers.iter().map(|e| e.name.clone()));
+        let mut seen = HashSet::new();
+        for g in &src.glossary {
+            for (term, text) in &g.terms {
+                if !known.iter().any(|k| k == term) {
+                    let diag = Diagnostic::new("glossary", &Span::new(&g.file, term.clone()), format!("`{term}` names nothing in the app"));
+                    self.d.push(match suggest(term, known.iter().map(String::as_str)) {
+                        Some(hint) => diag.help(hint),
+                        None => diag.help("a term is an entry's name, `Model.field`, or `Job.1` for a job's first step"),
+                    });
+                }
+                if !seen.insert(term.as_str()) {
+                    self.err("glossary", &g.file, term.clone(), format!("`{term}` is explained twice"));
+                }
+                if text.trim().is_empty() || text.contains("*/") {
+                    self.err("glossary", &g.file, term.clone(), "an explanation cannot be empty or contain `*/`");
+                }
+            }
+        }
+    }
+}
+
+/// Whether a written value can be stored in, or passed as, a type.
+fn literal_fits(value: &Value, ty: &str) -> bool {
+    match (ty, value) {
+        ("any", _) => true,
+        ("integer", Value::Number(n)) => n.is_i64() || n.is_u64(),
+        ("decimal" | "money", Value::Number(_)) => true,
+        ("text" | "longtext" | "email" | "date" | "datetime", Value::String(_)) => true,
+        ("boolean", Value::Bool(_)) => true,
+        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::Sources;
-    use crate::parser::parse;
+    use crate::source::{load, Files};
 
-    fn messages(text: &str) -> Vec<String> {
-        let mut sources = Sources::new();
-        sources.insert("test.hl".into(), text.into());
-        let (spec, diags) = parse(&sources);
-        assert!(diags.is_empty(), "syntax: {diags:?}");
-        check(&spec).into_iter().map(|d| d.message).collect()
+    const APP: &str = r#"{"kind": "app", "name": "shop", "primitives": {"queue": "database"}, "apis": [{"version": "v1", "auth": "token"}]}"#;
+
+    fn messages(entries: &str) -> Vec<String> {
+        let mut files = Files::new();
+        files.insert("highlevel/app.json".into(), APP.into());
+        files.insert("highlevel/test.json".into(), entries.into());
+        let (source, diags) = load(&files);
+        assert!(diags.is_empty(), "json: {diags:?}");
+        check(&source).into_iter().map(|d| format!("{} | {}", d.message, d.help.unwrap_or_default())).collect()
+    }
+
+    const NOTE: &str = r#"{"kind": "model", "name": "Note", "fields": [{"name": "body", "type": "text"}, {"name": "owner", "type": "belongs_to", "model": "User"}]}"#;
+
+    #[test]
+    fn an_unguarded_operation_is_rejected() {
+        let msgs = messages(&format!(
+            r#"[{NOTE},
+            {{"kind": "policy", "name": "NotePolicy", "model": "Note", "rules": {{"list": ["public"]}}}},
+            {{"kind": "resource", "name": "NoteResource", "api": "v1", "model": "Note", "fields": ["id", "body", "owner.name"]}},
+            {{"kind": "controller", "name": "NoteController", "api": "v1", "model": "Note", "operations": ["list", "delete"], "resource": "NoteResource"}}]"#
+        ));
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        assert!(msgs[0].contains("exposes `delete`, but `Note` has no policy rule for it"), "{msgs:?}");
     }
 
     #[test]
-    fn endpoint_without_policy_is_rejected() {
+    fn references_between_entries_must_resolve() {
+        let msgs = messages(&format!(
+            r#"[{NOTE},
+            {{"kind": "policy", "name": "NotePolicy", "model": "Note", "rules": {{"create": ["owner:owner"], "show": ["admin"]}}}},
+            {{"kind": "controller", "name": "NoteController", "api": "v2", "model": "Note", "operations": ["create"], "resource": "NoteResorce"}},
+            {{"kind": "event", "name": "NoteCreated", "model": "Nite", "on": "created"}},
+            {{"kind": "listener", "name": "TellOnNoteCreated", "event": "NoteCreatd", "job": "Tell"}}]"#
+        ));
+        let all = msgs.join("\n");
+        for expected in [
+            "`owner:…` cannot guard `create`",
+            "`admin` does not say who is allowed",
+            "unknown API version `v2` | did you mean `v1`?",
+            "unknown resource in v2 `NoteResorce`",
+            "`create` takes input, but the controller names no request",
+            "unknown model `Nite` | did you mean `Note`?",
+            "unknown event `NoteCreatd`",
+            "unknown job `Tell`",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+    }
+
+    #[test]
+    fn steps_are_checked_against_the_functions_they_call() {
+        let msgs = messages(&format!(
+            r#"[{NOTE},
+            {{"kind": "service", "name": "archive", "params": [{{"name": "note", "type": "Note"}}], "returns": {{"type": "integer"}}}},
+            {{"kind": "job", "name": "Tidy", "params": [{{"name": "note", "type": "Note"}}], "steps": [
+                {{"call": "archive", "args": ["$note"], "as": "count"}},
+                {{"call": "str.uper", "args": ["$note.body"]}},
+                {{"call": "str.limit", "args": ["$note.body", "ten"]}},
+                {{"call": "num.add", "args": ["$note.body", 1]}},
+                {{"call": "mail.send", "args": ["$note.owner.email", "Tidied", "$nope"]}},
+                {{"call": "log.info", "args": ["$count"], "when": "$count"}},
+                {{"call": "archive", "args": []}}
+            ]}}]"#
+        ));
+        let all = msgs.join("\n");
+        for expected in [
+            "unknown standard function `str.uper` | did you mean `str.upper`?",
+            "this value does not fit `integer`, the type of `length`",
+            "`$note.body` is `text`, but `num.add` expects `decimal` for `a`",
+            "`mail.send` uses `mail`, but the app does not declare it",
+            "unknown reference `$nope` | did you mean `note`?",
+            "`$count` is `integer`, but `log.info` expects `text` for `message`",
+            "`when` needs a boolean, but `$count` is `integer`",
+            "`archive` takes 1 argument(s), but 0 were given",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+        assert_eq!(msgs.len(), 8, "{all}");
+    }
+
+    #[test]
+    fn jobs_need_a_way_to_run() {
         let msgs = messages(
-            "app Shop\nentity Note\n  body text\n  policy\n    list: public\napi v1\n  \
-             resource Note\n    only list, delete\n    fields id, body\n",
+            r#"[{"kind": "service", "name": "work"},
+            {"kind": "job", "name": "Slow", "run": "sync", "steps": [{"call": "work"}]},
+            {"kind": "job", "name": "Idle"},
+            {"kind": "schedule", "when": "daily at 02:00", "job": "Slow"}]"#,
         );
-        assert_eq!(msgs, ["`Note` exposes `delete` but has no policy rule for it"]);
+        let all = msgs.join("\n");
+        assert!(all.contains("sync job `Slow` declares no time limit"), "{all}");
+        assert!(all.contains("job `Idle` does nothing"), "{all}");
+        assert!(all.contains("the app has schedules but no `scheduler` primitive"), "{all}");
     }
 
     #[test]
-    fn async_job_needs_a_queue() {
+    fn a_to_many_relation_needs_the_way_back() {
         let msgs = messages(
-            "app Shop\nnative fn ping()\njob Ping\n  do ping()\n",
+            r#"[{"kind": "model", "name": "Order", "fields": [{"name": "items", "type": "has_many", "model": "Item"}, {"name": "state", "type": "enum", "values": ["a", "b"], "default": "c"}, {"name": "buyer", "type": "Customer"}]},
+            {"kind": "model", "name": "Item", "fields": [{"name": "name", "type": "text", "default": 5}]},
+            {"kind": "model", "name": "Customer"}]"#,
         );
-        assert_eq!(msgs, ["job `Ping` runs async, but the app has no `queue` primitive"]);
+        let all = msgs.join("\n");
+        for expected in [
+            "`Item` has no relation back to `Order`",
+            "the default is not one of the enum's values",
+            "`Customer` is a model, not a field type",
+            "this default does not fit the type `text`",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
     }
 
     #[test]
-    fn sync_job_needs_a_timeout() {
-        let msgs = messages("app Shop\nnative fn ping()\njob Ping\n  run sync\n  do ping()\n");
-        assert_eq!(msgs, ["sync job `Ping` declares no time limit"]);
+    fn a_glossary_term_must_name_something() {
+        let msgs = messages(&format!(
+            r#"[{NOTE}, {{"kind": "glossary", "terms": {{"Note": "A short text.", "Note.body": "What it says.", "Note.bady": "?", "Nothing": "?"}}}}]"#
+        ));
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(msgs[0].contains("`Note.bady` names nothing in the app | did you mean `Note.body`?"), "{msgs:?}");
     }
 
     #[test]
-    fn to_many_needs_an_inverse() {
-        let msgs = messages(
-            "app Shop\nentity Order\n  items -> Item[]\nentity Item\n  name text\n",
-        );
-        assert_eq!(msgs, ["`Item` has no relation back to `Order`"]);
-    }
-
-    #[test]
-    fn suggests_close_names() {
-        let mut sources = Sources::new();
-        sources.insert("t.hl".into(), "app Shop\nentity Order\n  buyer -> Custmer\nentity Customer\n  name text\n".into());
-        let (spec, _) = parse(&sources);
-        let diags = check(&spec);
-        assert_eq!(diags[0].help.as_deref(), Some("did you mean `Customer`?"));
+    fn unreadable_json_and_unknown_keys_are_reported() {
+        let mut files = Files::new();
+        files.insert("a.json".into(), "{\"kind\": \"model\",".into());
+        files.insert("b.json".into(), r#"{"kind": "model", "name": "Note", "feilds": []}"#.into());
+        files.insert("c.json".into(), r#"{"name": "Note"}"#.into());
+        files.insert("d.json".into(), r#"{"kind": "modle", "name": "Note"}"#.into());
+        let (_, diags) = load(&files);
+        assert_eq!(diags.len(), 4, "{diags:?}");
+        assert!(diags[0].span.line > 0);
+        assert!(diags[1].message.contains("unknown field `feilds`"), "{}", diags[1].message);
     }
 }

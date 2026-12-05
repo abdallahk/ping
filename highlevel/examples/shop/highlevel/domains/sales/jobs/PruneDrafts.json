@@ -1,0 +1,13 @@
+{
+  "kind": "job",
+  "name": "PruneDrafts",
+  "domain": "Sales",
+  "run": "sync",
+  "timeout": 60,
+  "steps": [
+    {"call": "prune_drafts", "args": [30], "as": "removed"},
+    {"call": "is.greater", "args": ["$removed", 0], "as": "any_removed"},
+    {"call": "str.join", "args": ["Draft orders removed: ", "$removed"], "as": "message"},
+    {"call": "log.info", "args": ["$message"], "when": "$any_removed"}
+  ]
+}

@@ -1,6 +1,0 @@
-domain Sales
-
-job SendReceipt(order: Order)
-  retries 3
-  timeout 30
-  do send_receipt(order)

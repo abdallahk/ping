@@ -1,0 +1,13 @@
+{
+  "kind": "policy",
+  "name": "CustomerPolicy",
+  "domain": "Sales",
+  "model": "Customer",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["authenticated"],
+    "create": ["role:admin", "role:staff"],
+    "update": ["role:admin", "role:staff"],
+    "delete": ["role:admin"]
+  }
+}

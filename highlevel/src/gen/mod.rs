@@ -1,5 +1,5 @@
 //! Code generation. One emitter per target language; each turns the app
-//! manifest into files. No emitter reads the spec. v0.1 ships the Laravel PHP emitter.
+//! manifest into files. No emitter reads the source entries. v0.1 ships the Laravel PHP emitter.
 
 pub mod php;
 
@@ -99,7 +99,7 @@ fn go_stub(n: &ServiceInfo) -> String {
         None => ("error".to_string(), format!("\treturn highlevel.NotWritten(\"{}\")", n.name)),
     };
     format!(
-        "package native\n\n// Native function `{name}`, Go body. Declared in the spec as:\n//   {sig}\n// Replace the stub line below with the real implementation.\n// The Go emitter is not part of v0.1, so this signature may still change.\n\nfunc {func}({params}) {ret} {{\n{body}\n}}\n",
+        "package native\n\n// Native function `{name}`, Go body. Declared in highlevel/ as:\n//   {sig}\n// Replace the stub line below with the real implementation.\n// The Go emitter is not part of v0.1, so this signature may still change.\n\nfunc {func}({params}) {ret} {{\n{body}\n}}\n",
         name = n.name,
         sig = php::signature(n),
         func = studly(&n.name),
@@ -132,7 +132,7 @@ fn rust_stub(n: &ServiceInfo) -> String {
         None => "()".to_string(),
     };
     format!(
-        "// Native function `{name}`, Rust body. Declared in the spec as:\n//   {sig}\n// Replace the stub line below with the real implementation.\n// The Rust emitter is not part of v0.1, so this signature may still change.\n\npub fn {name}({params}) -> highlevel::Result<{ret}> {{\n    highlevel::not_written(\"{name}\")\n}}\n",
+        "// Native function `{name}`, Rust body. Declared in highlevel/ as:\n//   {sig}\n// Replace the stub line below with the real implementation.\n// The Rust emitter is not part of v0.1, so this signature may still change.\n\npub fn {name}({params}) -> highlevel::Result<{ret}> {{\n    highlevel::not_written(\"{name}\")\n}}\n",
         name = n.name,
         sig = php::signature(n),
         params = params.join(", "),

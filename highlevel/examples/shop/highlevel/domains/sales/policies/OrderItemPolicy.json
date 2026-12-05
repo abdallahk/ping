@@ -1,0 +1,13 @@
+{
+  "kind": "policy",
+  "name": "OrderItemPolicy",
+  "domain": "Sales",
+  "model": "OrderItem",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["authenticated"],
+    "create": ["authenticated"],
+    "update": ["authenticated"],
+    "delete": ["authenticated"]
+  }
+}

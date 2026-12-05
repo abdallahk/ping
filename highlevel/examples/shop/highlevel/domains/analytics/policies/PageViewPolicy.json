@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "PageViewPolicy",
+  "domain": "Analytics",
+  "model": "PageView",
+  "rules": {"list": ["role:admin"], "create": ["public"]}
+}

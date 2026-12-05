@@ -1,0 +1,12 @@
+{
+  "kind": "controller",
+  "name": "OrderController",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Order",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "OrderResource",
+  "requests": {"create": "StoreOrderRequest", "update": "UpdateOrderRequest"},
+  "filters": ["status", "customer"],
+  "sorts": ["total", "created_at"]
+}

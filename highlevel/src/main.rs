@@ -1,21 +1,21 @@
-//! Highlevel: a small spec in, ordinary Laravel code out.
+//! Highlevel: an app described in JSON in, ordinary Laravel code out.
 
 mod app;
-mod ast;
+mod cadence;
 mod check;
 mod diag;
 mod gen;
 mod names;
 mod ops;
-mod parser;
 mod project;
 mod schema;
-mod syntax;
+mod source;
+mod stdlib;
 
 use app::AppManifest;
-use ast::Spec;
 use clap::{Args, Parser, Subcommand};
-use diag::{Diagnostic, Sources};
+use diag::Diagnostic;
+use source::{Files, Source};
 use project::{Action, BodyState, Plan, Project, DIR, VERSION};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
 #[command(
     name = "highlevel",
     version,
-    about = "Describe an app in a small spec; get ordinary Laravel code.",
+    about = "Describe an app as JSON entries; get ordinary Laravel code.",
     after_help = "Start with `highlevel init` inside a Laravel app, then `highlevel plan` and `highlevel apply`.\nCommands marked (planned) are part of the design but not of this version."
 )]
 struct Cli {
@@ -46,7 +46,7 @@ enum Cmd {
     /// Create a new Laravel app with a highlevel/ folder in it
     New {
         name: String,
-        /// Only create the folder and the spec; do not run `composer create-project`
+        /// Only create the highlevel/ folder; do not run `composer create-project`
         #[arg(long)]
         bare: bool,
     },
@@ -56,13 +56,15 @@ enum Cmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Check the spec and report every problem
+    /// Check the app's entries and report every problem
     Check,
+    /// Rewrite the source files in the standard layout, changing nothing they say
+    Format,
     /// Show what is built, what can be generated, and what is pending
     Status,
     /// Show what `apply` would change, without changing anything
     Plan(Target),
-    /// Generate code from the spec
+    /// Generate code from the app's entries
     Apply {
         #[command(flatten)]
         target: Target,
@@ -85,15 +87,20 @@ enum Cmd {
         #[arg(long)]
         repair: bool,
     },
-    /// Add something to the spec
+    /// Add something to the app
     #[command(subcommand)]
     Add(Add),
-    /// List the API endpoints the spec defines
+    /// List the API endpoints the app defines
     Routes,
     /// List a registry: models, policies, events, jobs, commands, services, …
     Registry {
         /// The registry to list. Without it, every registry and its size.
         kind: Option<String>,
+    },
+    /// List the functions a step can call: the standard ones and the app's own
+    Functions {
+        /// Only the functions whose name starts with this, such as `str`
+        prefix: Option<String>,
     },
     /// Work with schedules
     #[command(subcommand)]
@@ -127,27 +134,27 @@ struct Rest {
 
 #[derive(Subcommand)]
 enum Add {
-    /// Add an entity: `add entity Order total:money status:enum(draft,paid)=draft customer:Customer`
-    Entity {
+    /// Add a model: `add model Order total:money status:enum(draft,paid)=draft customer:Customer`
+    Model {
         name: String,
         /// Fields as name:type[:rule…][=default]
         fields: Vec<String>,
-        /// File the entity under a domain, for example Sales
+        /// File the model under a domain, for example Sales
         #[arg(long)]
         domain: Option<String>,
     },
-    /// Add a field to an entity: `add field Order note:text?`
-    Field { entity: String, field: String },
-    /// Say who may do what: `add policy Order "list, show: authenticated" "delete: role(admin)"`
+    /// Add a field to a model: `add field Order note:text?`
+    Field { model: String, field: String },
+    /// Say who may do what: `add policy Order list,show=authenticated delete=role:admin`
     Policy {
-        entity: String,
-        /// Rules as "operations: who"; who is public, authenticated, role(name) or owner(field)
+        model: String,
+        /// Rules as operations=who; who is public, authenticated, role:<name> or owner:<field>, several separated by commas
         #[arg(required = true)]
         rules: Vec<String>,
     },
-    /// Expose an entity through the API: `add resource Order --fields id,total,status`
+    /// Expose a model through the API: its requests, resource and controller
     Resource {
-        entity: String,
+        model: String,
         /// API version to add it to
         #[arg(long, default_value = "v1")]
         api: String,
@@ -195,12 +202,22 @@ enum Add {
         /// Times to retry after a failure
         #[arg(long)]
         retries: Option<u32>,
-        /// Steps, in order, each a function call
+        /// Steps, in order, each a call: "fn(arg)", "result = fn(arg)", "fn(arg) when result"
         #[arg(long = "do", value_name = "CALL")]
         steps: Vec<String>,
         /// File the job under a domain, for example Sales
         #[arg(long)]
         domain: Option<String>,
+    },
+    /// Start a job when a record is created, updated or deleted: `add hook Order created SendReceipt`
+    Hook {
+        model: String,
+        /// created, updated or deleted
+        on: String,
+        job: String,
+        /// Run the job in place instead of on a queue worker
+        #[arg(long)]
+        sync: bool,
     },
     /// Run a job on a schedule: `add schedule "daily at 02:00" PruneDrafts`
     Schedule {
@@ -213,6 +230,12 @@ enum Add {
         #[arg(long)]
         timezone: Option<String>,
     },
+    /// Explain something in the glossary: `add term Order.total "What the customer pays"`
+    Term {
+        /// An entry's name, `Model.field`, or `Job.1` for a job's first step
+        term: String,
+        text: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -224,7 +247,7 @@ enum ScheduleCmd {
 }
 
 const OK: u8 = 0;
-/// The spec is invalid, or the command could not do what was asked.
+/// The app's entries are invalid, or the command could not do what was asked.
 const FAILED: u8 = 1;
 /// The command is part of the design but not of this version.
 const PLANNED: u8 = 2;
@@ -251,8 +274,10 @@ fn run(cli: &Cli) -> u8 {
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
+        Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
+        Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
         Cmd::Schedule(ScheduleCmd::Run(_)) => planned("schedule run", "v0.4", "Run the job with `php artisan schedule:test` for now."),
         Cmd::Dev(_) => planned("dev", "v0.4", "Run `php artisan serve`, `queue:work` and `schedule:work` yourself for now."),
@@ -273,25 +298,26 @@ fn planned(command: &str, version: &str, meanwhile: &str) -> u8 {
 
 struct Loaded {
     project: Project,
-    sources: Sources,
-    spec: Spec,
-    /// The app manifest the spec comes to, read back from its JSON. Every
-    /// command past `check` works from this, not from the spec.
+    /// The source files as read.
+    files: Files,
+    source: Source,
+    /// The app manifest the entries come to, read back from its JSON. Every
+    /// command past `check` works from this, not from the source.
     app: AppManifest,
     diags: Vec<Diagnostic>,
 }
 
 fn with(cli: &Cli, f: impl FnOnce(&Loaded) -> u8) -> u8 {
     let loaded = Project::locate(cli.project.as_deref()).and_then(|project| {
-        let sources = project.sources()?;
-        let (spec, mut diags) = parser::parse(&sources);
-        // Later checks assume the spec parsed, so they run only when it did.
+        let files = project.sources()?;
+        let (source, mut diags) = source::load(&files);
+        // The checks assume every file could be read, so they run only when it could.
         if diags.is_empty() {
-            diags = check::check(&spec);
+            diags = check::check(&source);
         }
-        // An invalid spec has no manifest; commands stop at the diagnostics.
-        let app = if diags.is_empty() { app::from_spec(&spec)? } else { AppManifest::default() };
-        Ok(Loaded { project, sources, spec, app, diags })
+        // Invalid entries have no manifest; commands stop at the diagnostics.
+        let app = if diags.is_empty() { app::from_source(&source)? } else { AppManifest::default() };
+        Ok(Loaded { project, files, source, app, diags })
     });
     match loaded {
         Ok(loaded) => f(&loaded),
@@ -313,21 +339,20 @@ fn diag_json(d: &Diagnostic) -> serde_json::Value {
         "code": d.code,
         "message": d.message,
         "file": d.span.file,
-        "line": d.span.line,
-        "col": d.span.col,
+        "at": d.span.at,
         "help": d.help,
     })
 }
 
-fn print_diags(diags: &[Diagnostic], sources: &Sources) {
+fn print_diags(diags: &[Diagnostic]) {
     for d in diags {
-        eprintln!("{}", diag::render(d, sources));
+        eprintln!("{}", diag::render(d));
     }
     let n = diags.len();
-    eprintln!("{n} problem{} found. Nothing was changed.", if n == 1 { "" } else { "s" });
+    eprintln!("{} found. Nothing was changed.", count(n, "problem", "problems"));
 }
 
-/// Stop with the diagnostics if the spec is invalid.
+/// Stop with the diagnostics if the entries are invalid.
 fn valid(cli: &Cli, l: &Loaded) -> Result<(), u8> {
     if l.diags.is_empty() {
         return Ok(());
@@ -336,13 +361,13 @@ fn valid(cli: &Cli, l: &Loaded) -> Result<(), u8> {
         let list: Vec<_> = l.diags.iter().map(diag_json).collect();
         println!("{}", json!({ "ok": false, "diagnostics": list }));
     } else {
-        print_diags(&l.diags, &l.sources);
+        print_diags(&l.diags);
     }
     Err(FAILED)
 }
 
-fn app_name(spec: &Spec) -> &str {
-    spec.app.as_ref().map(|a| a.name.as_str()).unwrap_or("app")
+fn app_name(l: &Loaded) -> &str {
+    if l.app.name.is_empty() { "app" } else { &l.app.name }
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -373,7 +398,7 @@ fn new(cli: &Cli, name: &str, bare: bool) -> u8 {
             Err(_) => {
                 return fail(
                     cli,
-                    "composer was not found. Install Composer, or use `highlevel new --bare` to create only the spec.",
+                    "composer was not found. Install Composer, or use `highlevel new --bare` to create only the highlevel/ folder.",
                 )
             }
         }
@@ -383,8 +408,8 @@ fn new(cli: &Cli, name: &str, bare: bool) -> u8 {
 
 fn init(root: &Path, name: Option<&str>) -> u8 {
     let project = Project { root: root.to_path_buf() };
-    if project.dir().join("app.hl").exists() {
-        eprintln!("error: {DIR}/app.hl already exists here. This project is already set up.");
+    if project.dir().join("app.json").exists() {
+        eprintln!("error: {DIR}/app.json already exists here. This project is already set up.");
         return FAILED;
     }
     let folder = root
@@ -393,14 +418,16 @@ fn init(root: &Path, name: Option<&str>) -> u8 {
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "app".to_string());
     let name = names::snake(name.unwrap_or(&folder)).replace(['-', ' ', '.'], "_");
-    let app = format!(
-        "# The app: its name, the languages it can be generated in, and what it runs on.\n\
-         app {name}\n  targets php\n  timezone UTC\n\n\
-         # Primitives are the services the app uses. Jobs need `queue`; schedules need `scheduler`.\n\
-         primitives\n  db sqlite\n  queue database\n  scheduler cron\n"
-    );
+    let app = json!({
+        "kind": "app",
+        "name": name,
+        "targets": ["php"],
+        "timezone": "UTC",
+        "connections": { "default": "sqlite" },
+        "primitives": { "queue": "database", "scheduler": "cron" },
+    });
     let files = [
-        (format!("{DIR}/app.hl"), app),
+        (format!("{DIR}/app.json"), source::pretty(&app)),
         (format!("{DIR}/skills/spec.md"), SPEC_GUIDE.to_string()),
         (format!("{DIR}/.gitignore"), ".cache/\n".to_string()),
     ];
@@ -411,15 +438,15 @@ fn init(root: &Path, name: Option<&str>) -> u8 {
         }
     }
     println!("Created {DIR}/ in {}", root.display());
-    println!("  {DIR}/app.hl           the app, its targets and primitives");
-    println!("  {DIR}/skills/spec.md   the spec language, for people and agents");
+    println!("  {DIR}/app.json         the app, its targets, connections and primitives");
+    println!("  {DIR}/skills/spec.md   the entry reference, for people and agents");
     if !root.join("artisan").exists() {
         println!("\nThis folder is not a Laravel app yet. Generated code expects one: run");
         println!("`composer create-project laravel/laravel .` here, or use `highlevel new <name>`.");
     }
     println!("\nNext: describe something, then generate it.");
-    println!("  highlevel add entity Order total:money status:enum(draft,paid)=draft");
-    println!("  highlevel add policy Order \"list, show, create, update: authenticated\"");
+    println!("  highlevel add model Order total:money status:enum(draft,paid)=draft");
+    println!("  highlevel add policy Order list,show,create,update=authenticated");
     println!("  highlevel add resource Order --only list,show,create,update");
     println!("  highlevel plan");
     println!("  highlevel apply");
@@ -432,8 +459,7 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let s = &l.spec;
-    let resources: usize = s.apis.iter().map(|a| a.resources.len()).sum();
+    let a = &l.app;
     if cli.json {
         println!(
             "{}",
@@ -441,22 +467,22 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
                 "ok": true,
                 "diagnostics": [],
                 "counts": {
-                    "entities": s.entities.len(),
-                    "resources": resources,
-                    "jobs": s.jobs.len(),
-                    "schedules": s.schedules.len(),
-                    "native_functions": s.natives.len(),
+                    "models": a.entities.len(),
+                    "controllers": a.controllers.len(),
+                    "jobs": a.jobs.len(),
+                    "schedules": a.schedules.len(),
+                    "native_functions": a.services.len(),
                 },
             })
         );
     } else {
         println!(
-            "The spec is valid: {}, {}, {}, {}, {}.",
-            count(s.entities.len(), "entity", "entities"),
-            count(resources, "API resource", "API resources"),
-            count(s.jobs.len(), "job", "jobs"),
-            count(s.schedules.len(), "schedule", "schedules"),
-            count(s.natives.len(), "native function", "native functions"),
+            "The app is valid: {}, {}, {}, {}, {}.",
+            count(a.entities.len(), "model", "models"),
+            count(a.controllers.len(), "API controller", "API controllers"),
+            count(a.jobs.len(), "job", "jobs"),
+            count(a.schedules.len(), "schedule", "schedules"),
+            count(a.services.len(), "native function", "native functions"),
         );
     }
     OK
@@ -465,12 +491,12 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
 // ------------------------------------------------------------ plan, apply
 
 fn lang_for(l: &Loaded, target: &Target) -> Result<String, String> {
-    let targets = l.spec.targets();
+    let targets = l.app.targets.clone();
     match &target.lang {
         None => Ok(targets[0].clone()),
         Some(lang) if targets.contains(lang) => Ok(lang.clone()),
         Some(lang) if check::LANGUAGES.contains(&lang.as_str()) => Err(format!(
-            "`{lang}` is not one of this app's targets ({}). Add it to `targets` in {DIR}/app.hl first.",
+            "`{lang}` is not one of this app's targets ({}). Add it to `targets` in {DIR}/app.json first.",
             targets.join(", ")
         )),
         Some(lang) => Err(format!("`{lang}` is not a language Highlevel knows. Use php, go or rust.")),
@@ -510,9 +536,9 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
 }
 
 fn print_plan(l: &Loaded, plan: &Plan) {
-    println!("Plan for {} ({})\n", app_name(&l.spec), plan.lang);
+    println!("Plan for {} ({})\n", app_name(l), plan.lang);
     if plan.is_empty() {
-        println!("Nothing to do. The generated code matches the spec.");
+        println!("Nothing to do. The generated code matches the app's entries.");
         return;
     }
     for f in plan.files.iter().filter(|f| f.action != Action::Unchanged) {
@@ -604,8 +630,8 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
     Ok(true)
 }
 
-fn uses_token_auth(spec: &Spec) -> bool {
-    spec.apis.iter().any(|a| a.auth == ast::Auth::Token)
+fn uses_token_auth(app: &AppManifest) -> bool {
+    app.apis.iter().any(|a| a.auth == "token")
 }
 
 fn has_package(project: &Project, package: &str) -> bool {
@@ -687,7 +713,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
             if conflicts > 0 {
                 eprintln!(
                     "\nerror: {} (marked `!`) and would be overwritten. Move your changes out of generated files, or pass --force to overwrite them.",
-                    count(conflicts, "file has escaped the spec", "files have escaped the spec")
+                    count(conflicts, "file has been edited by hand", "files have been edited by hand")
                 );
             }
             if !losing.is_empty() && !destructive {
@@ -712,7 +738,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     };
 
     let mut next: Vec<String> = Vec::new();
-    if uses_token_auth(&l.spec) {
+    if uses_token_auth(&l.app) {
         if !has_package(&l.project, "laravel/sanctum") {
             next.push("The API uses token auth: run `php artisan install:api` to add Laravel Sanctum.".into());
         }
@@ -726,7 +752,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         .iter()
         .any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
     if config_changed {
-        for (name, driver) in l.spec.connections() {
+        for (name, driver) in l.app.named_connections() {
             let hint = if driver == "sqlite" {
                 format!(" (by default the file database/{name}.sqlite, which must exist)")
             } else {
@@ -819,7 +845,7 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
                 "schema_matches_batches": schema.is_ok(),
                 "problem": schema.as_ref().err(),
                 "batches": p.batch_count(),
-                "app_matches_spec": in_step,
+                "app_matches_source": in_step,
             })
         );
         return if ok { OK } else { FAILED };
@@ -844,9 +870,9 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
         Err(e) => println!("error: {e}"),
     }
     if in_step {
-        println!("The app manifest matches the spec.");
+        println!("The app manifest matches the entries in highlevel/.");
     } else {
-        println!("The spec has changed since the last apply. Run `highlevel plan` to see how.");
+        println!("The entries have changed since the last apply. Run `highlevel plan` to see how.");
     }
     if ok {
         OK
@@ -861,10 +887,10 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let s = &l.spec;
+    let s = &l.app;
     let p = &l.project;
-    let targets = s.targets();
-    let resources: usize = s.apis.iter().map(|a| a.resources.len()).sum();
+    let targets = s.targets.clone();
+    let resources = s.controllers.len();
     let manifest = p.manifest().unwrap_or_default();
 
     // A language can be generated when it has an emitter and no function is missing.
@@ -883,7 +909,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         })
         .collect();
     let natives: Vec<serde_json::Value> = s
-        .natives
+        .services
         .iter()
         .map(|n| {
             let mut row = json!({ "name": n.name });
@@ -906,20 +932,20 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             "{}",
             json!({
                 "ok": true,
-                "app": app_name(s),
+                "app": app_name(l),
                 "version": VERSION,
                 "root": p.root.display().to_string(),
                 "targets": targets,
                 "counts": {
-                    "entities": s.entities.len(), "resources": resources, "jobs": s.jobs.len(),
-                    "schedules": s.schedules.len(), "native_functions": s.natives.len(),
+                    "models": s.entities.len(), "controllers": resources, "jobs": s.jobs.len(),
+                    "schedules": s.schedules.len(), "native_functions": s.services.len(),
                 },
                 "generated_files": manifest.files.len(),
                 "languages": languages,
                 "native_functions": natives,
                 "laravel": laravel,
                 "connections": l.app.connections,
-                "domains": s.domains(),
+                "domains": s.domains,
                 "escaped": escaped,
                 "pending": pending.as_ref().map(plan_json),
             })
@@ -927,15 +953,15 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         return OK;
     }
 
-    println!("{} (Highlevel {VERSION})", app_name(s));
+    println!("{} (Highlevel {VERSION})", app_name(l));
     println!("  folder     {}", p.root.display());
     println!(
-        "  spec       {}, {}, {}, {}, {}",
-        count(s.entities.len(), "entity", "entities"),
-        count(resources, "API resource", "API resources"),
+        "  app        {}, {}, {}, {}, {}",
+        count(s.entities.len(), "model", "models"),
+        count(resources, "API controller", "API controllers"),
         count(s.jobs.len(), "job", "jobs"),
         count(s.schedules.len(), "schedule", "schedules"),
-        count(s.natives.len(), "native function", "native functions"),
+        count(s.services.len(), "native function", "native functions"),
     );
     println!("  targets    {}", targets.join(", "));
     println!("  generated  {}", count(manifest.files.len(), "file", "files"));
@@ -955,11 +981,11 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     }
     println!("  (* = a target of this app)");
 
-    if !s.natives.is_empty() {
-        let width = s.natives.iter().map(|n| n.name.len()).max().unwrap_or(0).max(8);
+    if !s.services.is_empty() {
+        let width = s.services.iter().map(|n| n.name.len()).max().unwrap_or(0).max(8);
         println!("\nNative functions");
         println!("  {:<width$}  {:<8} {:<8} {:<8}", "", "php", "go", "rust");
-        for n in &s.natives {
+        for n in &s.services {
             let cell = |lang| match p.body_state(&n.name, lang) {
                 BodyState::Written => "written",
                 BodyState::Stub => "stub",
@@ -977,9 +1003,9 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         println!("  Sanctum installed (token auth) {}", yes_no(laravel["sanctum"] == json!(true)));
     }
 
-    if !s.domains().is_empty() {
+    if !s.domains.is_empty() {
         println!("\nDomains");
-        let mut names: Vec<Option<&str>> = s.domains().into_iter().map(Some).collect();
+        let mut names: Vec<Option<&str>> = s.domains.iter().map(|d| Some(d.as_str())).collect();
         names.push(None);
         for domain in names {
             let entities = s.entities.iter().filter(|e| e.domain.as_deref() == domain).count();
@@ -993,7 +1019,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             };
             println!(
                 "  {name:<12} {:<12} {:<8} {folder}",
-                count(entities, "entity", "entities"),
+                count(entities, "model", "models"),
                 count(jobs, "job", "jobs")
             );
         }
@@ -1003,8 +1029,8 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     if connections.len() > 1 {
         println!("\nDatabase connections");
         for (name, driver) in connections {
-            let tables = s.entities.iter().filter(|e| e.connection.as_ref().map(|(c, _)| c.as_str()).unwrap_or("default") == name).count();
-            println!("  {name:<12} {driver:<8} {}", count(tables, "entity", "entities"));
+            let tables = s.entities.iter().filter(|e| &e.connection == name).count();
+            println!("  {name:<12} {driver:<8} {}", count(tables, "model", "models"));
         }
     }
 
@@ -1013,13 +1039,13 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         for path in &escaped {
             println!("  ! {path}");
         }
-        println!("  `apply` will not run while these differ. Move the changes into the spec or");
+        println!("  `apply` will not run while these differ. Move the changes into the entries or");
         println!("  into files of your own, or pass --force to overwrite them.");
     }
 
     println!("\nPending");
     match &pending {
-        Some(plan) if plan.is_empty() => println!("  Nothing. The generated code matches the spec."),
+        Some(plan) if plan.is_empty() => println!("  Nothing. The generated code matches the app's entries."),
         Some(plan) => println!(
             "  {} to create, {} to update, {} to delete, {} in conflict. Run `highlevel plan` to see them.",
             plan.count(Action::Create),
@@ -1038,14 +1064,14 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let ctx = ops::Ctx { project: &l.project, sources: &l.sources, spec: &l.spec };
+    let ctx = ops::Ctx { project: &l.project, files: &l.files, source: &l.source };
     let edit = match add {
-        Add::Entity { name, fields, domain } => ops::add_entity(&ctx, name, domain.as_deref(), fields),
-        Add::Field { entity, field } => ops::add_field(&ctx, entity, field),
-        Add::Policy { entity, rules } => ops::add_policy(&ctx, entity, rules),
-        Add::Resource { entity, api, fields, only, filter, sort } => ops::add_resource(
+        Add::Model { name, fields, domain } => ops::add_model(&ctx, name, domain.as_deref(), fields),
+        Add::Field { model, field } => ops::add_field(&ctx, model, field),
+        Add::Policy { model, rules } => ops::add_policy(&ctx, model, rules),
+        Add::Resource { model, api, fields, only, filter, sort } => ops::add_resource(
             &ctx,
-            &ops::ResourceArgs { entity, api, fields, only, filter, sort },
+            &ops::ResourceArgs { model, api, fields, only, filter, sort },
         ),
         Add::Native { name, params, returns, uses } => ops::add_native(
             &ctx,
@@ -1064,29 +1090,35 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
                 steps,
             },
         ),
+        Add::Hook { model, on, job, sync } => ops::add_hook(&ctx, model, on, job, *sync),
         Add::Schedule { cadence, job, sync, timezone } => ops::add_schedule(
             &ctx,
             &ops::ScheduleArgs { cadence, job, sync: *sync, timezone: timezone.as_deref() },
         ),
+        Add::Term { term, text } => ops::add_term(&ctx, term, text),
     };
     let result = edit.and_then(|edit| ops::commit(&ctx, &edit).map(|_| edit));
     match result {
         Ok(edit) => {
+            let files: Vec<&str> = edit.files.iter().map(|(path, _)| path.as_str()).collect();
             if cli.json {
-                println!("{}", json!({ "ok": true, "file": edit.path, "added": edit.summary }));
+                println!("{}", json!({ "ok": true, "files": files, "added": edit.summary }));
             } else {
-                println!("Added {} in {}", edit.summary, edit.path);
+                println!("Added {}", edit.summary);
+                for file in files {
+                    println!("  {file}");
+                }
                 println!("Run `highlevel plan` to see what it generates.");
             }
             OK
         }
         Err(ops::Failure::Usage(message)) => fail(cli, &message),
-        Err(ops::Failure::Invalid { diags, sources }) => {
+        Err(ops::Failure::Invalid { diags }) => {
             if cli.json {
                 let list: Vec<_> = diags.iter().map(diag_json).collect();
                 println!("{}", json!({ "ok": false, "diagnostics": list }));
             } else {
-                print_diags(&diags, &sources);
+                print_diags(&diags);
             }
             FAILED
         }
@@ -1105,7 +1137,7 @@ fn routes(cli: &Cli, l: &Loaded) -> u8 {
         return OK;
     }
     if rows.is_empty() {
-        println!("The spec defines no API endpoints. Add one with `highlevel add resource <Entity>`.");
+        println!("The app defines no API endpoints. Add some with `highlevel add resource <Model>`.");
         return OK;
     }
     let width = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
@@ -1192,30 +1224,96 @@ fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
     OK
 }
 
+/// Rewrite every source file the way `add` writes them.
+fn format_cmd(cli: &Cli, l: &Loaded) -> u8 {
+    let mut changed = Vec::new();
+    for (path, text) in &l.files {
+        // A file that is not JSON is left for `check` to report.
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { continue };
+        let formatted = source::pretty(&value);
+        if &formatted != text {
+            if let Err(e) = l.project.write(path, &formatted) {
+                return fail(cli, &e);
+            }
+            changed.push(path.as_str());
+        }
+    }
+    if cli.json {
+        println!("{}", json!({ "ok": true, "formatted": changed }));
+    } else if changed.is_empty() {
+        println!("Every source file is already in the standard layout.");
+    } else {
+        for path in &changed {
+            println!("  {path}");
+        }
+        println!("Formatted {}.", count(changed.len(), "file", "files"));
+    }
+    OK
+}
+
+/// What a step can call: the standard functions, and the app's native ones.
+fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let wanted = |name: &str| prefix.is_none_or(|p| name.starts_with(p));
+    let standard: Vec<&stdlib::StdFn> = stdlib::FUNCTIONS.iter().filter(|f| wanted(f.name)).collect();
+    let native: Vec<&app::ServiceInfo> = l.app.services.iter().filter(|s| wanted(&s.name)).collect();
+    if cli.json {
+        // One list, so a caller need not know where a function comes from to find it.
+        let mut rows: Vec<serde_json::Value> = standard
+            .iter()
+            .map(|f| {
+                let params: Vec<serde_json::Value> =
+                    f.params.iter().map(|(name, ty)| json!({ "name": name, "type": ty })).collect();
+                json!({ "name": f.name, "kind": "standard", "params": params, "returns": f.returns, "uses": f.uses, "about": f.about })
+            })
+            .collect();
+        for s in &native {
+            let params: Vec<serde_json::Value> =
+                s.params.iter().map(|p| json!({ "name": p.name, "type": p.ty().text() })).collect();
+            rows.push(json!({
+                "name": s.name, "kind": "native", "params": params,
+                "returns": s.returns.as_ref().map(|t| t.text()), "uses": s.uses, "about": l.app.term(&s.name),
+            }));
+        }
+        println!("{}", json!({ "ok": true, "functions": rows }));
+        return OK;
+    }
+    let signature = |params: Vec<String>, returns: Option<String>| {
+        format!("({}){}", params.join(", "), returns.map(|r| format!(" -> {r}")).unwrap_or_default())
+    };
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    for f in &standard {
+        let params = f.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+        let needs = f.uses.map(|u| format!(" (needs {u})")).unwrap_or_default();
+        rows.push((f.name.to_string(), signature(params, f.returns.map(str::to_string)), format!("{}{needs}", f.about)));
+    }
+    for s in &native {
+        let params = s.params.iter().map(|p| format!("{}: {}", p.name, p.ty().text())).collect();
+        rows.push((s.name.clone(), signature(params, s.returns.as_ref().map(|t| t.text())), format!("{} (native)", l.app.term(&s.name).unwrap_or("Written in highlevel/native/"))));
+    }
+    if rows.is_empty() {
+        println!("No function starts with `{}`.", prefix.unwrap_or_default());
+        return OK;
+    }
+    let (w_name, w_sig) = (
+        rows.iter().map(|r| r.0.len()).max().unwrap_or(0),
+        rows.iter().map(|r| r.1.len()).max().unwrap_or(0),
+    );
+    for (name, sig, about) in &rows {
+        println!("{name:<w_name$}  {sig:<w_sig$}  {about}");
+    }
+    println!("\nA step calls one by name: {{\"call\": \"str.upper\", \"args\": [\"$order.number\"], \"as\": \"code\"}}");
+    OK
+}
+
 fn schedule_list(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let zone = l.spec.app.as_ref().and_then(|a| a.timezone.clone()).unwrap_or_else(|| "UTC".into());
-    let rows: Vec<serde_json::Value> = l
-        .spec
-        .schedules
-        .iter()
-        .map(|s| {
-            // A schedule may override the job's own run mode.
-            let mode = s.mode.or(l.spec.job(&s.job).map(|j| j.mode)).unwrap_or(ast::RunMode::Async);
-            json!({
-                "when": s.text.trim(),
-                "cron": s.cron,
-                "job": s.job,
-                "run": mode.name(),
-                "timezone": s.timezone.clone().unwrap_or_else(|| zone.clone()),
-                "overlap": if s.overlap == ast::Overlap::Skip { "skip" } else { "allow" },
-                "servers": if s.one_server { "one" } else { "all" },
-                "paused": s.paused,
-            })
-        })
-        .collect();
+    let rows: Vec<serde_json::Value> =
+        l.app.schedules.iter().map(|s| serde_json::to_value(s).unwrap_or_default()).collect();
     if cli.json {
         println!("{}", json!({ "ok": true, "schedules": rows }));
         return OK;

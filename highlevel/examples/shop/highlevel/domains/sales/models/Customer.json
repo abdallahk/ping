@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "Customer",
+  "domain": "Sales",
+  "fields": [
+    {"name": "name", "type": "text", "max": 120},
+    {"name": "email", "type": "email", "unique": true},
+    {"name": "orders", "type": "has_many", "model": "Order"}
+  ]
+}

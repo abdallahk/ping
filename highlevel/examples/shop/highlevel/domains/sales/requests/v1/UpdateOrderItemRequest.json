@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateOrderItemRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "OrderItem",
+  "operation": "update",
+  "fields": ["description", "quantity", "unit_price", "order"]
+}

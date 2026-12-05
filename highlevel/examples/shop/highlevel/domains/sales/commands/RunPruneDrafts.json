@@ -1,0 +1,7 @@
+{
+  "kind": "command",
+  "name": "RunPruneDrafts",
+  "domain": "Sales",
+  "signature": "job:prune-drafts",
+  "job": "PruneDrafts"
+}

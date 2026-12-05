@@ -1,0 +1,11 @@
+{
+  "kind": "app",
+  "name": "shop",
+  "targets": ["php"],
+  "timezone": "UTC",
+  "connections": {"analytics": "sqlite", "default": "sqlite"},
+  "primitives": {"mail": "log", "queue": "database", "scheduler": "cron"},
+  "apis": [
+    {"version": "v1", "auth": "token"}
+  ]
+}

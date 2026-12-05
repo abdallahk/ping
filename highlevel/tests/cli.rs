@@ -24,7 +24,7 @@ fn highlevel(dir: &Path, args: &[&str]) -> Run {
     }
 }
 
-/// A fresh project folder holding a copy of the example spec.
+/// A fresh project folder holding a copy of the example app's entries.
 fn project(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&dir);
@@ -126,6 +126,18 @@ fn check_plan_apply_cycle() {
     }
     let order = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
     assert!(order.contains("#[ObservedBy(OrderObserver::class)]"));
+    // The glossary's terms become docblocks, under the same names the entries use.
+    assert!(order.contains("/**\n * A customer's purchase, from draft to shipped.\n"), "{order}");
+    assert!(order.contains(" * @property string $total What the customer pays, tax included.\n"), "{order}");
+    // A job's steps are calls: standard functions written out, native ones through the wrapper.
+    let job = fs::read_to_string(dir.join("app/Domains/Sales/Jobs/PruneDrafts.php")).unwrap();
+    assert!(job.contains("$removed = Native::prune_drafts(30);"), "{job}");
+    assert!(job.contains("$any_removed = $removed > 0;") && job.contains("use Illuminate\\Support\\Facades\\Log;"), "{job}");
+    // A step's term, keyed by its number, is the comment above it.
+    assert!(
+        job.contains("// Only worth a log line when something was removed.\n        if ($any_removed) {\n            Log::info($message);"),
+        "{job}"
+    );
     // `registry` lists one, with the files written from each entry.
     let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
     assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
@@ -185,7 +197,7 @@ fn escaped_files_stop_apply() {
 
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
-    assert!(refused.err.contains("escaped"), "{}", refused.err);
+    assert!(refused.err.contains("edited by hand"), "{}", refused.err);
     assert!(fs::read_to_string(&model).unwrap().contains("a hand edit"));
 
     // The same goes for a migration.
@@ -209,11 +221,19 @@ fn destructive_changes_need_consent() {
     write_bodies(&dir);
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
 
-    let entity = dir.join("highlevel/domains/sales/entities/order.hl");
-    let text = fs::read_to_string(&entity).unwrap().replace("  note longtext?\n", "");
-    fs::write(&entity, text).unwrap();
-    let api = dir.join("highlevel/api/v1.hl");
-    fs::write(&api, fs::read_to_string(&api).unwrap().replace("total, note,", "total,")).unwrap();
+    // Take `note` out of the model and out of everything that names it.
+    let sales = dir.join("highlevel/domains/sales");
+    let model = sales.join("models/Order.json");
+    let text = fs::read_to_string(&model).unwrap();
+    let line = "    {\"name\": \"note\", \"type\": \"longtext\", \"optional\": true},\n";
+    assert!(text.contains(line), "{text}");
+    fs::write(&model, text.replace(line, "")).unwrap();
+    for file in ["resources/v1/OrderResource.json", "requests/v1/StoreOrderRequest.json", "requests/v1/UpdateOrderRequest.json"] {
+        let path = sales.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"note\", "), "{file}: {text}");
+        fs::write(&path, text.replace("\"note\", ", "")).unwrap();
+    }
 
     // Dropping the field loses data, and removing it from the API breaks clients.
     let refused = highlevel(&dir, &["apply"]);
@@ -234,55 +254,126 @@ fn destructive_changes_need_consent() {
 fn an_invalid_edit_writes_nothing() {
     let dir = project("invalid");
 
-    // The entity does not exist, so the relation cannot be added.
+    // The model does not exist, so the relation cannot be added.
+    let order = dir.join("highlevel/domains/sales/models/Order.json");
+    let before = fs::read_to_string(&order).unwrap();
     let add = highlevel(&dir, &["add", "field", "Order", "warehouse:Warehouse"]);
     assert_eq!(add.code, 1);
     assert!(add.err.contains("Warehouse"), "{}", add.err);
-    let text = fs::read_to_string(dir.join("highlevel/domains/sales/entities/order.hl")).unwrap();
-    assert!(!text.contains("warehouse"));
+    assert_eq!(fs::read_to_string(&order).unwrap(), before);
+    // Nor can a step call a function nobody declared.
+    let job = highlevel(&dir, &["add", "job", "Broken", "--do", "restock()"]);
+    assert_eq!(job.code, 1);
+    assert!(job.err.contains("restock"), "{}", job.err);
+    assert!(!dir.join("highlevel/jobs/Broken.json").exists());
 
     // A valid chain of operations builds on itself.
     for args in [
-        vec!["add", "entity", "Warehouse", "name:text", "capacity:integer:min(0)=0"],
-        vec!["add", "native", "restock", "--param", "warehouse:Warehouse"],
-        vec!["add", "job", "Restock", "--param", "warehouse:Warehouse", "--do", "restock(warehouse)"],
+        vec!["add", "model", "Warehouse", "name:text", "capacity:integer:min(0)=0"],
+        vec!["add", "native", "restock", "--param", "warehouse:Warehouse", "--returns", "integer"],
+        vec![
+            "add", "job", "Restock", "--param", "warehouse:Warehouse",
+            "--do", "added = restock(warehouse)",
+            "--do", "name = str.upper(warehouse.name)",
+            "--do", "log.info(name)",
+        ],
+        vec!["add", "hook", "Warehouse", "created", "Restock"],
         vec!["add", "job", "Nightly", "--sync", "--timeout", "30", "--do", "prune_drafts(7)"],
         vec!["add", "schedule", "daily at 03:30", "Nightly"],
-        vec!["add", "entity", "Invoice", "number:text:unique", "--domain", "Billing"],
+        vec!["add", "model", "Invoice", "number:text:unique", "--domain", "Billing"],
+        vec!["add", "term", "Warehouse.capacity", "How many pallets fit."],
+        vec!["add", "term", "Restock.2", "Labels are printed in capitals."],
     ] {
         let run = highlevel(&dir, &args);
         assert_eq!(run.code, 0, "{args:?}: {}", run.err);
     }
-    // With a domain the entity is filed under it; without one it uses Laravel's own layout.
-    let invoice = fs::read_to_string(dir.join("highlevel/domains/billing/entities/invoice.hl")).unwrap();
-    assert!(invoice.starts_with("domain Billing\n\nentity Invoice\n"));
+    // Every entry is a JSON file that says what it is.
+    let entry = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
+    };
+    // With a domain the model is filed under it; without one it uses Laravel's own layout.
+    let invoice = entry("highlevel/domains/billing/models/Invoice.json");
+    assert_eq!((invoice["kind"].as_str(), invoice["domain"].as_str()), (Some("model"), Some("Billing")));
+    assert_eq!(entry("highlevel/models/Warehouse.json")["fields"][1], serde_json::json!({"name": "capacity", "type": "integer", "min": 0, "default": 0}));
+    let restock = entry("highlevel/jobs/Restock.json");
+    assert_eq!(restock["steps"][0], serde_json::json!({"call": "restock", "args": ["$warehouse"], "as": "added"}));
+    assert_eq!(restock["steps"][1], serde_json::json!({"call": "str.upper", "args": ["$warehouse.name"], "as": "name"}));
+    assert_eq!(entry("highlevel/listeners/RestockOnWarehouseCreated.json")["event"], "WarehouseCreated");
+    assert_eq!(entry("highlevel/glossary.json")["terms"]["Restock.2"], "Labels are printed in capitals.");
+    // A term has to name something.
+    let term = highlevel(&dir, &["add", "term", "Restock.9", "No such step."]);
+    assert_eq!(term.code, 1);
+    assert!(term.err.contains("Restock.9"), "{}", term.err);
+
     let plan = highlevel(&dir, &["plan"]).out;
     assert!(plan.contains("+ app/Domains/Billing/Models/Invoice.php"), "{plan}");
     assert!(plan.contains("+ app/Models/Warehouse.php"), "{plan}");
+    assert!(plan.contains("+ app/Listeners/RestockOnWarehouseCreated.php"), "{plan}");
     // A resource needs a policy rule for everything it exposes.
     let resource = highlevel(&dir, &["add", "resource", "Warehouse"]);
     assert_eq!(resource.code, 1);
     assert!(resource.err.contains("policy"), "{}", resource.err);
+    assert!(!dir.join("highlevel/controllers/v1/WarehouseController.json").exists());
     for args in [
-        vec!["add", "policy", "Warehouse", "list, show: authenticated", "create, update: role(admin)"],
-        vec!["add", "policy", "Warehouse", "delete: role(admin)"],
+        vec!["add", "policy", "Warehouse", "list,show=authenticated", "create,update=role:admin"],
+        vec!["add", "policy", "Warehouse", "delete=role:admin"],
         vec!["add", "resource", "Warehouse"],
-        // An entity that already has a policy block and a hook after it.
-        vec!["add", "policy", "PageView", "show: role(admin)"],
+        // A model that already has a policy gets the rule added to it.
+        vec!["add", "policy", "PageView", "show=role:admin"],
     ] {
         let run = highlevel(&dir, &args);
         assert_eq!(run.code, 0, "{args:?}: {}", run.err);
     }
-    let warehouse = fs::read_to_string(dir.join("highlevel/entities/warehouse.hl")).unwrap();
-    assert!(warehouse.ends_with(
-        "\n  policy\n    list, show: authenticated\n    create, update: role(admin)\n    delete: role(admin)\n"
-    ), "{warehouse}");
+    assert_eq!(
+        entry("highlevel/policies/WarehousePolicy.json")["rules"],
+        serde_json::json!({
+            "list": ["authenticated"], "show": ["authenticated"],
+            "create": ["role:admin"], "update": ["role:admin"], "delete": ["role:admin"]
+        })
+    );
+    assert_eq!(entry("highlevel/controllers/v1/WarehouseController.json")["model"], "Warehouse");
+    assert_eq!(entry("highlevel/domains/analytics/policies/PageViewPolicy.json")["rules"]["show"], serde_json::json!(["role:admin"]));
 
     let schedules = json(&highlevel(&dir, &["schedule", "list", "--json"]));
     let nightly = schedules["schedules"].as_array().unwrap().iter().find(|s| s["job"] == "Nightly").unwrap();
     assert_eq!(nightly["cron"], "30 3 * * *");
     assert_eq!(nightly["run"], "sync");
     assert_eq!(highlevel(&dir, &["check"]).code, 0);
+    // What `add` writes is already in the standard layout.
+    assert_eq!(json(&highlevel(&dir, &["format", "--json"]))["formatted"], serde_json::json!([]));
+}
+
+#[test]
+fn problems_point_into_the_entry() {
+    let dir = project("problems");
+    let job = dir.join("highlevel/domains/sales/jobs/SendReceipt.json");
+    let text = fs::read_to_string(&job).unwrap();
+    fs::write(&job, text.replace("\"$order.number\"", "\"$order.nmber\"").replace("\"log.info\"", "\"log.inf\"")).unwrap();
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 1);
+    // Every problem in one run, each with the file and the place inside it.
+    assert!(check.err.contains("highlevel/domains/sales/jobs/SendReceipt.json: SendReceipt: steps.2"), "{}", check.err);
+    assert!(check.err.contains("nmber"), "{}", check.err);
+    assert!(check.err.contains("log.inf"), "{}", check.err);
+    assert!(check.err.contains("log.info"), "{}", check.err);
+
+    // A file that is not JSON is reported by line and column.
+    fs::write(&job, "{\n  \"kind\": \"job\",\n").unwrap();
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 1);
+    assert!(check.err.contains("SendReceipt.json:3:1"), "{}", check.err);
+}
+
+#[test]
+fn functions_are_listed() {
+    let dir = project("functions");
+    let all = json(&highlevel(&dir, &["--json", "functions"]));
+    let names: Vec<&str> = all["functions"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+    for name in ["str.upper", "num.add", "log.info", "mail.send", "send_receipt", "prune_drafts"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    let text = highlevel(&dir, &["functions", "str."]).out;
+    assert!(text.contains("str.upper") && !text.contains("num.add"), "{text}");
 }
 
 #[test]

@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "PageViewResource",
+  "domain": "Analytics",
+  "api": "v1",
+  "model": "PageView",
+  "fields": ["id", "path", "seen_at"]
+}

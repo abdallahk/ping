@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StorePageViewRequest",
+  "domain": "Analytics",
+  "api": "v1",
+  "model": "PageView",
+  "operation": "create",
+  "fields": ["path", "seen_at", "customer"]
+}

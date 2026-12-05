@@ -1,0 +1,14 @@
+{
+  "kind": "model",
+  "name": "Order",
+  "domain": "Sales",
+  "fields": [
+    {"name": "number", "type": "text", "unique": true},
+    {"name": "status", "type": "enum", "values": ["draft", "paid", "shipped"], "default": "draft"},
+    {"name": "total", "type": "money", "min": 0, "default": 0},
+    {"name": "note", "type": "longtext", "optional": true},
+    {"name": "customer", "type": "belongs_to", "model": "Customer"},
+    {"name": "owner", "type": "belongs_to", "model": "User"},
+    {"name": "items", "type": "has_many", "model": "OrderItem"}
+  ]
+}

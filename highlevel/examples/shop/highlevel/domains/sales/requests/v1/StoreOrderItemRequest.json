@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreOrderItemRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "OrderItem",
+  "operation": "create",
+  "fields": ["description", "quantity", "unit_price", "order"]
+}

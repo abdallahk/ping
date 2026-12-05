@@ -10,13 +10,16 @@
 //! names are Laravel's own. Every entry has a name and says which domain it
 //! is filed under. An emitter walks a registry and writes one class per entry.
 //!
-//! The spec is only the front end. Parsing and checking produce this
-//! manifest; it is written as JSON and read back; and everything after that
-//! (the schema, the migrations, the generated code, the stubs) is worked out
-//! from what the JSON holds. An emitter never sees the spec.
+//! The source is JSON too: the entries in `highlevel/`, written in a short
+//! form. Reading and checking them produces this manifest; it is written as
+//! JSON and read back; and everything after that (the schema, the
+//! migrations, the generated code, the stubs) is worked out from what the
+//! JSON holds. An emitter never sees the source files.
 
-use crate::ast::{Arg, Auth, FieldType, Literal, Overlap, Rule, RunMode, Spec, TypeRef};
-use crate::names::{snake, studly, table_name, url_segment};
+use crate::check::{parse_arg, parse_who, Arg};
+use crate::names::{table_name, url_segment};
+use crate::source::Source;
+use crate::stdlib;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -59,7 +62,7 @@ pub struct AppManifest {
     pub apis: Vec<ApiInfo>,
 
     // The registries.
-    /// The data model: one model per entity in the spec.
+    /// The data model: one per model entry.
     #[serde(rename = "models")]
     pub entities: Vec<EntityInfo>,
     /// What watches each model and announces its events.
@@ -73,11 +76,11 @@ pub struct AppManifest {
     pub jobs: Vec<JobInfo>,
     /// What can be run by hand from the command line.
     pub commands: Vec<CommandInfo>,
-    /// Messages sent to users. Empty until the spec has a way to declare one.
+    /// Messages sent to users. Empty until there is an entry kind for them.
     pub notifications: Vec<NotificationInfo>,
     /// The functions that hold the app's own logic.
     pub services: Vec<ServiceInfo>,
-    /// Operations written in the logic language. Empty until the spec has `action`.
+    /// Reusable lists of steps. Empty until there is an entry kind for them.
     pub actions: Vec<ActionInfo>,
     /// What a request passes through before it reaches a controller.
     pub middleware: Vec<MiddlewareInfo>,
@@ -89,6 +92,10 @@ pub struct AppManifest {
     /// The API as served: one entry per endpoint.
     pub routes: Vec<Route>,
     pub schedules: Vec<ScheduleInfo>,
+    /// What things mean, keyed by entry name, `Model.field` or `Job.<step>`.
+    /// Emitters write these as docblocks and comments.
+    #[serde(default)]
+    pub glossary: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -124,6 +131,7 @@ pub struct PolicyInfo {
 
 /// Something that happens to an entity, announced so that listeners can react.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct EventInfo {
     pub name: String,
     #[serde(rename = "model")]
@@ -176,28 +184,18 @@ pub enum Allow {
 }
 
 impl Allow {
-    fn from_rule(rule: &Rule, out: &mut Vec<Allow>) {
-        match rule {
-            Rule::Public => out.push(Allow::Public),
-            Rule::Authenticated => out.push(Allow::Authenticated),
-            Rule::Role(role) => out.push(Allow::Role { role: role.clone() }),
-            Rule::Owner(field, _) => out.push(Allow::Owner { field: field.clone() }),
-            Rule::Or(rules) => rules.iter().for_each(|r| Allow::from_rule(r, out)),
-        }
-    }
-
-    /// The rule as the spec writes it.
+    /// The rule as a policy writes it.
     pub fn text(&self) -> String {
         match self {
             Allow::Public => "public".into(),
             Allow::Authenticated => "authenticated".into(),
-            Allow::Role { role } => format!("role({role})"),
-            Allow::Owner { field } => format!("owner({field})"),
+            Allow::Role { role } => format!("role:{role}"),
+            Allow::Owner { field } => format!("owner:{field}"),
         }
     }
 }
 
-/// A whole rule as the spec writes it: `owner(owner) or role(admin)`.
+/// A whole rule in words: `owner:owner or role:admin`.
 pub fn rule_text(rule: &[Allow]) -> String {
     rule.iter().map(Allow::text).collect::<Vec<_>>().join(" or ")
 }
@@ -216,6 +214,7 @@ pub struct ApiInfo {
 
 /// The validated input of one write endpoint.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct RequestInfo {
     pub name: String,
     pub api: String,
@@ -230,6 +229,7 @@ pub struct RequestInfo {
 
 /// The shape of an entity in API responses.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ResourceInfo {
     pub name: String,
     pub api: String,
@@ -241,6 +241,7 @@ pub struct ResourceInfo {
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ControllerInfo {
     pub name: String,
     pub api: String,
@@ -248,11 +249,14 @@ pub struct ControllerInfo {
     pub entity: String,
     pub domain: Option<String>,
     pub operations: Vec<String>,
+    #[serde(default)]
     pub filters: Vec<String>,
+    #[serde(default)]
     pub sorts: Vec<String>,
     /// The resource that shapes its responses.
     pub resource: String,
     /// The request that checks each write operation's input.
+    #[serde(default)]
     pub requests: BTreeMap<String, String>,
 }
 
@@ -311,6 +315,7 @@ pub struct ParamInfo {
     /// A scalar type or an entity name.
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default)]
     pub optional: bool,
 }
 
@@ -319,19 +324,12 @@ pub struct TypeInfo {
     /// A scalar type or an entity name.
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default)]
     pub optional: bool,
 }
 
 impl TypeInfo {
-    fn of(ty: &TypeRef) -> TypeInfo {
-        let mut whole = ty.describe();
-        if ty.optional {
-            whole.pop();
-        }
-        TypeInfo { kind: whole, optional: ty.optional }
-    }
-
-    /// The type as the spec writes it: `Order`, `integer?`.
+    /// The type in short: `Order`, `integer?`.
     pub fn text(&self) -> String {
         format!("{}{}", self.kind, if self.optional { "?" } else { "" })
     }
@@ -347,14 +345,23 @@ impl ParamInfo {
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct StepInfo {
     pub function: String,
+    /// `standard`: built into Highlevel. `native`: one of the app's services.
+    pub kind: String,
     pub args: Vec<ArgInfo>,
+    /// The name later steps use for what the call returns.
+    #[serde(rename = "as", skip_serializing_if = "Option::is_none", default)]
+    pub result: Option<String>,
+    /// The step runs only when this reference is true.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub when: Option<String>,
 }
 
-/// An argument: one of the job's own parameters, or a fixed value.
+/// An argument: a parameter or an earlier result (and the fields reached
+/// into, `order.customer.email`), or a fixed value.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ArgInfo {
-    Param(String),
+    Ref(String),
     Value(Value),
 }
 
@@ -385,6 +392,7 @@ pub struct ScheduleInfo {
 
 /// A way to run a job by hand.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct CommandInfo {
     pub name: String,
     pub domain: Option<String>,
@@ -440,6 +448,11 @@ impl AppManifest {
             .filter(|(name, _)| name.as_str() != "default")
             .map(|(name, driver)| (name.as_str(), driver.as_str()))
             .collect()
+    }
+
+    /// What the glossary says about a name, if anything.
+    pub fn term(&self, key: &str) -> Option<&str> {
+        self.glossary.get(key).map(String::as_str)
     }
 
     pub fn event(&self, name: &str) -> Option<&EventInfo> {
@@ -579,263 +592,214 @@ pub struct RegistryRow {
     pub about: String,
 }
 
-fn literal(lit: &Literal) -> Value {
-    match lit {
-        Literal::Num(n) => n
-            .parse::<i64>()
-            .map(Value::from)
-            .or_else(|_| n.parse::<f64>().map(Value::from))
-            .unwrap_or_else(|_| Value::from(n.as_str())),
-        Literal::Str(s) | Literal::Ident(s) => Value::from(s.as_str()),
-        Literal::Bool(b) => Value::from(*b),
-    }
-}
-
-fn params(list: &[crate::ast::Param]) -> Vec<ParamInfo> {
-    list.iter()
-        .map(|p| {
-            let ty = TypeInfo::of(&p.ty);
-            ParamInfo { name: p.name.clone(), kind: ty.kind, optional: ty.optional }
-        })
-        .collect()
-}
-
-/// The manifest for a spec, exactly as its JSON holds it.
+/// The manifest for the source, exactly as its JSON holds it.
 ///
 /// The built manifest is written out and read back before anything uses it,
 /// so nothing downstream can depend on something the JSON does not carry.
-pub fn from_spec(spec: &Spec) -> Result<AppManifest, String> {
-    AppManifest::from_json(&build(spec).to_json()?)
+pub fn from_source(source: &Source) -> Result<AppManifest, String> {
+    AppManifest::from_json(&build(source).to_json()?)
 }
 
-fn build(spec: &Spec) -> AppManifest {
-    let timezone =
-        spec.app.as_ref().and_then(|a| a.timezone.clone()).unwrap_or_else(|| "UTC".to_string());
-    let mut primitives = BTreeMap::new();
-    let mut connections = BTreeMap::new();
-    for p in &spec.primitives {
-        if p.name == "db" {
-            connections
-                .insert(p.connection.clone().unwrap_or_else(|| "default".into()), p.provider.clone());
-        } else {
-            primitives.insert(p.name.clone(), p.provider.clone());
-        }
-    }
+/// Expand checked source entries into the manifest: fill in every default
+/// and work out what follows from the entries (tables, columns, observers,
+/// routes, middleware).
+fn build(source: &Source) -> AppManifest {
+    let app = source.app.as_ref();
+    let timezone = app.and_then(|a| a.timezone.clone()).unwrap_or_else(|| "UTC".to_string());
+    let targets = match app {
+        Some(a) if !a.targets.is_empty() => a.targets.clone(),
+        _ => vec!["php".to_string()],
+    };
+    let mode_of = |job: &str| source.job(job).map(|j| j.mode().to_string()).unwrap_or_else(|| "async".into());
 
-    let entities: Vec<EntityInfo> = spec
-        .entities
+    let entities: Vec<EntityInfo> = source
+        .models
         .iter()
-        .map(|e| EntityInfo {
-            name: e.name.clone(),
-            domain: e.domain.clone(),
-            connection: e.connection.as_ref().map(|(c, _)| c.clone()).unwrap_or_else(|| "default".into()),
-            table: table_name(&e.name),
-            fields: e
+        .map(|m| EntityInfo {
+            name: m.name.clone(),
+            domain: m.domain.clone(),
+            connection: m.connection.clone().unwrap_or_else(|| "default".into()),
+            table: table_name(&m.name),
+            fields: m
                 .fields
                 .iter()
-                .map(|f| {
-                    let (kind, target, values) = match &f.ty {
-                        FieldType::Scalar(s) => (s.name().to_string(), None, Vec::new()),
-                        FieldType::Enum(values) => ("enum".to_string(), None, values.clone()),
-                        FieldType::BelongsTo(t) => ("belongs_to".to_string(), Some(t.clone()), Vec::new()),
-                        FieldType::HasMany(t) => ("has_many".to_string(), Some(t.clone()), Vec::new()),
-                        FieldType::Unknown(t) => (t.clone(), None, Vec::new()),
-                    };
-                    FieldInfo {
-                        name: f.name.clone(),
-                        kind,
-                        column: f.column(),
-                        target,
-                        values,
-                        optional: f.optional,
-                        unique: f.unique,
-                        min: f.min.as_ref().map(|(n, _)| n.clone()),
-                        max: f.max.as_ref().map(|(n, _)| n.clone()),
-                        default: f.default.as_ref().map(|(lit, _)| literal(lit)),
-                    }
+                .map(|f| FieldInfo {
+                    name: f.name.clone(),
+                    kind: f.kind.clone(),
+                    column: f.column(),
+                    target: f.model.clone(),
+                    values: f.values.clone(),
+                    optional: f.optional,
+                    unique: f.unique,
+                    min: f.min.as_ref().map(|n| n.to_string()),
+                    max: f.max.as_ref().map(|n| n.to_string()),
+                    default: f.default.clone(),
                 })
                 .collect(),
         })
         .collect();
 
-    let policies: Vec<PolicyInfo> = spec
-        .entities
+    let policies: Vec<PolicyInfo> = source
+        .policies
         .iter()
-        .map(|e| PolicyInfo {
-            name: format!("{}Policy", e.name),
-            entity: e.name.clone(),
-            domain: e.domain.clone(),
-            rules: e
-                .policy
+        .map(|p| PolicyInfo {
+            name: p.name.clone(),
+            entity: p.model.clone(),
+            domain: p.domain.clone(),
+            rules: p
+                .rules
                 .iter()
-                .flat_map(|p| {
-                    let mut rule = Vec::new();
-                    Allow::from_rule(&p.rule, &mut rule);
-                    p.ops.iter().map(move |(op, _)| (op.clone(), rule.clone()))
-                })
+                .map(|(op, who)| (op.clone(), who.iter().filter_map(|w| parse_who(w).ok()).collect()))
                 .collect(),
         })
         .collect();
 
-    // A hook is an event the model's observer announces, and a listener that
-    // starts the job. Hooks on the same entity and moment share one event.
-    let mut events: Vec<EventInfo> = Vec::new();
-    let mut listeners: Vec<ListenerInfo> = Vec::new();
+    let events: Vec<EventInfo> = source
+        .events
+        .iter()
+        .map(|e| EventInfo { name: e.name.clone(), entity: e.entity.clone(), domain: e.domain.clone(), on: e.on.clone() })
+        .collect();
+    // A model's observer follows from its events: it announces each one.
     let mut observers: Vec<ObserverInfo> = Vec::new();
-    for e in &spec.entities {
-        let mut announces = BTreeMap::new();
-        for h in &e.hooks {
-            let event = format!("{}{}", e.name, studly(&h.event));
-            if !events.iter().any(|ev| ev.name == event) {
-                events.push(EventInfo {
-                    name: event.clone(),
-                    entity: e.name.clone(),
-                    domain: e.domain.clone(),
-                    on: h.event.clone(),
-                });
-            }
-            announces.insert(h.event.clone(), event.clone());
-            let name = format!("{}On{event}", h.job);
-            if !listeners.iter().any(|l| l.name == name) {
-                listeners.push(ListenerInfo {
-                    name,
-                    domain: e.domain.clone(),
-                    event,
-                    job: h.job.clone(),
-                    run: run_mode(h.mode, spec, &h.job),
-                });
-            }
-        }
+    for m in &entities {
+        let announces: BTreeMap<String, String> =
+            events.iter().filter(|e| e.entity == m.name).map(|e| (e.on.clone(), e.name.clone())).collect();
         if !announces.is_empty() {
             observers.push(ObserverInfo {
-                name: format!("{}Observer", e.name),
-                entity: e.name.clone(),
-                domain: e.domain.clone(),
+                name: format!("{}Observer", m.name),
+                entity: m.name.clone(),
+                domain: m.domain.clone(),
                 announces,
             });
         }
     }
+    let listeners = source
+        .listeners
+        .iter()
+        .map(|l| ListenerInfo {
+            name: l.name.clone(),
+            domain: l.domain.clone(),
+            event: l.event.clone(),
+            job: l.job.clone(),
+            run: l.run.clone().unwrap_or_else(|| mode_of(&l.job)),
+        })
+        .collect();
 
-    let jobs = spec
+    let jobs = source
         .jobs
         .iter()
         .map(|j| JobInfo {
             name: j.name.clone(),
             domain: j.domain.clone(),
-            params: params(&j.params),
-            run: j.mode.name().to_string(),
+            params: j.params.clone(),
+            run: j.mode().to_string(),
             queue: j.queue.clone(),
             retries: j.retries,
-            timeout: j.timeout.as_ref().map(|(t, _)| *t),
+            timeout: j.timeout,
             steps: j
                 .steps
                 .iter()
                 .map(|s| StepInfo {
-                    function: s.func.clone(),
+                    function: s.call.clone(),
+                    kind: if stdlib::is_standard_name(&s.call) { "standard" } else { "native" }.to_string(),
                     args: s
                         .args
                         .iter()
-                        .map(|a| match a {
-                            Arg::Ident(name, _) => ArgInfo::Param(name.clone()),
-                            Arg::Lit(lit, _) => ArgInfo::Value(literal(lit)),
+                        .map(|a| match parse_arg(a) {
+                            Arg::Ref(path) => ArgInfo::Ref(path.join(".")),
+                            Arg::Value(value) => ArgInfo::Value(value),
                         })
                         .collect(),
+                    result: s.result.clone(),
+                    when: s.when.as_ref().map(|w| w.trim_start_matches('$').to_string()),
                 })
                 .collect(),
         })
         .collect();
 
-    // A job that takes nothing can be run by hand.
-    let commands = spec
-        .jobs
+    let commands = source
+        .commands
         .iter()
-        .filter(|j| j.params.is_empty())
-        .map(|j| CommandInfo {
-            name: format!("Run{}", j.name),
-            domain: j.domain.clone(),
-            signature: format!("job:{}", snake(&j.name).replace('_', "-")),
-            job: j.name.clone(),
+        .map(|c| CommandInfo {
+            name: c.name.clone(),
+            domain: c.domain.clone(),
+            signature: c.signature.clone(),
+            job: c.job.clone(),
         })
         .collect();
 
-    let schedules = spec
+    let schedules = source
         .schedules
         .iter()
         .map(|s| ScheduleInfo {
-            when: s.text.trim().to_string(),
-            cron: s.cron.clone(),
+            when: s.when.trim().to_string(),
+            cron: crate::cadence::cron(&s.when).unwrap_or_default(),
             job: s.job.clone(),
-            run: run_mode(s.mode, spec, &s.job),
+            run: s.run.clone().unwrap_or_else(|| mode_of(&s.job)),
             timezone: s.timezone.clone().unwrap_or_else(|| timezone.clone()),
-            overlap: if s.overlap == Overlap::Skip { "skip" } else { "allow" }.to_string(),
-            servers: if s.one_server { "one" } else { "all" }.to_string(),
+            overlap: s.overlap.clone().unwrap_or_else(|| "skip".into()),
+            servers: s.servers.clone().unwrap_or_else(|| "one".into()),
             paused: s.paused,
         })
         .collect();
 
-    let services = spec
-        .natives
+    let services = source
+        .services
         .iter()
         .map(|n| ServiceInfo {
             name: n.name.clone(),
             kind: "native".to_string(),
-            params: params(&n.params),
-            returns: n.ret.as_ref().map(TypeInfo::of),
-            uses: n.uses.iter().map(|(u, _)| u.clone()).collect(),
+            params: n.params.clone(),
+            returns: n.returns.clone(),
+            uses: n.uses.clone(),
         })
         .collect();
 
-    let apis: Vec<ApiInfo> = spec
-        .apis
+    let apis: Vec<ApiInfo> = app
+        .map(|a| a.apis.iter().map(|v| ApiInfo { version: v.version.clone(), auth: v.auth.clone() }).collect())
+        .unwrap_or_default();
+    let requests: Vec<RequestInfo> = source
+        .requests
         .iter()
-        .map(|a| ApiInfo {
-            version: a.version.clone(),
-            auth: if a.auth == Auth::Token { "token" } else { "none" }.to_string(),
+        .map(|r| RequestInfo {
+            name: r.name.clone(),
+            api: r.api.clone(),
+            entity: r.entity.clone(),
+            domain: r.domain.clone(),
+            operation: r.operation.clone(),
+            fields: r.fields.clone(),
         })
         .collect();
-
-    let (mut requests, mut resources, mut controllers) = (Vec::new(), Vec::new(), Vec::new());
-    for a in &spec.apis {
-        for r in &a.resources {
-            let Some(e) = entities.iter().find(|e| e.name == r.entity) else { continue };
-            let operations = r.ops();
-            let resource = format!("{}Resource", e.name);
-            let mut writes = BTreeMap::new();
-            for (op, prefix) in [("create", "Store"), ("update", "Update")] {
-                if !operations.iter().any(|o| o == op) {
-                    continue;
-                }
-                let name = format!("{prefix}{}Request", e.name);
-                requests.push(RequestInfo {
-                    name: name.clone(),
-                    api: a.version.clone(),
-                    entity: e.name.clone(),
-                    domain: e.domain.clone(),
-                    operation: op.to_string(),
-                    fields: e.fields.iter().filter(|f| f.column.is_some()).map(|f| f.name.clone()).collect(),
-                });
-                writes.insert(op.to_string(), name);
-            }
-            resources.push(ResourceInfo {
-                name: resource.clone(),
-                api: a.version.clone(),
-                entity: e.name.clone(),
-                domain: e.domain.clone(),
-                fields: r.fields.iter().map(|f| f.parts.join(".")).collect(),
-            });
-            controllers.push(ControllerInfo {
-                name: format!("{}Controller", e.name),
-                api: a.version.clone(),
-                entity: e.name.clone(),
-                domain: e.domain.clone(),
-                operations,
-                filters: r.filters.iter().map(|(f, _)| f.clone()).collect(),
-                sorts: r.sorts.iter().map(|(s, _)| s.clone()).collect(),
-                resource,
-                requests: writes,
-            });
-        }
-    }
+    let resources: Vec<ResourceInfo> = source
+        .resources
+        .iter()
+        .map(|r| ResourceInfo {
+            name: r.name.clone(),
+            api: r.api.clone(),
+            entity: r.entity.clone(),
+            domain: r.domain.clone(),
+            fields: r.fields.clone(),
+        })
+        .collect();
+    let controllers: Vec<ControllerInfo> = source
+        .controllers
+        .iter()
+        .map(|c| ControllerInfo {
+            name: c.name.clone(),
+            api: c.api.clone(),
+            entity: c.entity.clone(),
+            domain: c.domain.clone(),
+            operations: crate::check::OPERATIONS
+                .iter()
+                .filter(|op| c.operations.iter().any(|o| o == *op))
+                .map(|op| op.to_string())
+                .collect(),
+            filters: c.filters.clone(),
+            sorts: c.sorts.clone(),
+            resource: c.resource.clone(),
+            requests: c.requests.clone(),
+        })
+        .collect();
     let routes = routes(&apis, &controllers, &resources, &policies);
     let mut middleware = Vec::new();
     for (name, does) in [
@@ -847,14 +811,29 @@ fn build(spec: &Spec) -> AppManifest {
         }
     }
 
+    let mut domains: Vec<String> = [
+        entities.iter().filter_map(|e| e.domain.clone()).collect::<Vec<_>>(),
+        source.jobs.iter().filter_map(|j| j.domain.clone()).collect(),
+        policies.iter().filter_map(|e| e.domain.clone()).collect(),
+        events.iter().filter_map(|e| e.domain.clone()).collect(),
+        source.listeners.iter().filter_map(|e| e.domain.clone()).collect(),
+        source.commands.iter().filter_map(|e| e.domain.clone()).collect(),
+        requests.iter().filter_map(|e| e.domain.clone()).collect(),
+        resources.iter().filter_map(|e| e.domain.clone()).collect(),
+        controllers.iter().filter_map(|e| e.domain.clone()).collect(),
+    ]
+    .concat();
+    domains.sort();
+    domains.dedup();
+
     AppManifest {
         format: FORMAT,
-        name: spec.app.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
-        targets: spec.targets(),
+        name: app.map(|a| a.name.clone()).unwrap_or_default(),
+        targets,
         timezone,
-        primitives,
-        connections,
-        domains: spec.domains().into_iter().map(str::to_string).collect(),
+        primitives: app.map(|a| a.primitives.clone()).unwrap_or_default(),
+        connections: app.map(|a| a.connections.clone()).unwrap_or_default(),
+        domains,
         apis,
         entities,
         observers,
@@ -872,12 +851,8 @@ fn build(spec: &Spec) -> AppManifest {
         controllers,
         routes,
         schedules,
+        glossary: source.glossary.iter().flat_map(|g| g.terms.clone()).collect(),
     }
-}
-
-/// A trigger may override the job's own run mode.
-fn run_mode(mode: Option<RunMode>, spec: &Spec, job: &str) -> String {
-    mode.or(spec.job(job).map(|j| j.mode)).unwrap_or(RunMode::Async).name().to_string()
 }
 
 pub const FORCE_JSON: &str = "ForceJson";
@@ -941,7 +916,7 @@ fn routes(
     out
 }
 
-/// One difference between the API as applied and the API the spec now defines.
+/// One difference between the API as applied and the API the entries now define.
 #[derive(Debug, Serialize)]
 pub struct ApiChange {
     pub text: String,
@@ -990,17 +965,40 @@ pub fn api_changes(old: &[Route], new: &[Route]) -> Vec<ApiChange> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diag::Sources;
-    use crate::parser::parse;
+    use crate::source::{load, Files};
 
-    const SPEC: &str = "app shop\nprimitives\n  db sqlite\n  queue database\ndomain Sales\nentity Order\n  number text unique\n  total money = 0\n  owner -> User\n  policy\n    list: public\n    create: owner(owner) or role(admin)\n  on created -> job Bill\nnative fn bill(order: Order) -> integer?\njob Bill(order: Order)\n  do bill(order)\njob Sweep\n  do sweep(7, true)\nnative fn sweep(days: integer, hard: boolean)\napi v1\n  auth token\n  resource Order\n    only list, create\n    fields id, number, owner.name\n";
+    const ENTRIES: &str = r#"[
+        {"kind": "app", "name": "shop", "primitives": {"queue": "database"}, "connections": {"default": "sqlite"},
+         "apis": [{"version": "v1", "auth": "token"}]},
+        {"kind": "model", "name": "Order", "domain": "Sales", "fields": [
+            {"name": "number", "type": "text", "unique": true},
+            {"name": "total", "type": "money", "default": 0},
+            {"name": "owner", "type": "belongs_to", "model": "User"}]},
+        {"kind": "policy", "name": "OrderPolicy", "domain": "Sales", "model": "Order",
+         "rules": {"list": ["public"], "create": ["authenticated", "role:admin"]}},
+        {"kind": "event", "name": "OrderCreated", "domain": "Sales", "model": "Order", "on": "created"},
+        {"kind": "listener", "name": "BillOnOrderCreated", "domain": "Sales", "event": "OrderCreated", "job": "Bill"},
+        {"kind": "service", "name": "bill", "params": [{"name": "order", "type": "Order"}], "returns": {"type": "integer", "optional": true}},
+        {"kind": "job", "name": "Bill", "params": [{"name": "order", "type": "Order"}], "steps": [
+            {"call": "bill", "args": ["$order"], "as": "charged"},
+            {"call": "is.present", "args": ["$charged"], "as": "billed"},
+            {"call": "log.info", "args": ["$order.number"], "when": "$billed"},
+            {"call": "log.info", "args": ["$$5 off"]}]},
+        {"kind": "request", "name": "StoreOrderRequest", "domain": "Sales", "api": "v1", "model": "Order", "operation": "create", "fields": ["number", "owner"]},
+        {"kind": "resource", "name": "OrderResource", "domain": "Sales", "api": "v1", "model": "Order", "fields": ["id", "number", "owner.name"]},
+        {"kind": "controller", "name": "OrderController", "domain": "Sales", "api": "v1", "model": "Order",
+         "operations": ["create", "list"], "resource": "OrderResource", "requests": {"create": "StoreOrderRequest"}},
+        {"kind": "glossary", "terms": {"Order": "A purchase.", "Bill.1": "Charge the card."}}
+    ]"#;
 
     fn built() -> AppManifest {
-        let mut sources = Sources::new();
-        sources.insert("test.hl".into(), SPEC.into());
-        let (spec, diags) = parse(&sources);
-        assert!(diags.is_empty(), "syntax: {diags:?}");
-        build(&spec)
+        let mut files = Files::new();
+        files.insert("highlevel/all.json".into(), ENTRIES.into());
+        let (source, diags) = load(&files);
+        assert!(diags.is_empty(), "json: {diags:?}");
+        let diags = crate::check::check(&source);
+        assert!(diags.is_empty(), "check: {diags:?}");
+        build(&source)
     }
 
     #[test]
@@ -1014,38 +1012,45 @@ mod tests {
             assert!(value[registry].is_array(), "{registry}");
             assert!(app.registry(registry).is_some(), "{registry}");
         }
+        assert_eq!(app.term("Bill.1"), Some("Charge the card."));
     }
 
     #[test]
-    fn a_hook_becomes_an_observer_an_event_and_a_listener() {
+    fn what_follows_from_the_entries_is_worked_out() {
         let app = built();
+        // Tables, columns and defaults.
+        assert_eq!(app.entities[0].table, "orders");
+        assert_eq!(app.entities[0].field("owner").unwrap().column.as_deref(), Some("owner_id"));
+        assert_eq!(app.listeners[0].run, "async");
+        // An observer for each model that has events.
+        assert_eq!(app.observers[0].name, "OrderObserver");
         assert_eq!(app.observers[0].announces["created"], "OrderCreated");
-        assert_eq!((app.events[0].name.as_str(), app.events[0].on.as_str()), ("OrderCreated", "created"));
-        let listener = &app.listeners[0];
-        assert_eq!(listener.name, "BillOnOrderCreated");
-        assert_eq!((listener.event.as_str(), listener.job.as_str(), listener.run.as_str()), ("OrderCreated", "Bill", "async"));
-        assert_eq!(listener.domain.as_deref(), Some("Sales"));
-    }
-
-    #[test]
-    fn registries_name_what_each_endpoint_uses() {
-        let app = built();
-        // Only a job that takes nothing can be run by hand.
-        let commands: Vec<&str> = app.commands.iter().map(|c| c.signature.as_str()).collect();
-        assert_eq!(commands, ["job:sweep"]);
-        let controller = &app.controllers[0];
-        assert_eq!(controller.resource, "OrderResource");
-        assert_eq!(controller.requests["create"], "StoreOrderRequest");
-        assert!(!controller.requests.contains_key("update"));
+        // Operations in their standard order, whatever order they were written in.
+        assert_eq!(app.controllers[0].operations, ["list", "create"]);
         // `list: public` lets guests in, so that route alone passes through OptionalAuth.
         let list = app.routes.iter().find(|r| r.operation == "list").unwrap();
         let create = app.routes.iter().find(|r| r.operation == "create").unwrap();
         assert_eq!(list.middleware, ["ForceJson", "OptionalAuth"]);
         assert_eq!(create.middleware, ["ForceJson"]);
         assert_eq!((list.auth.as_str(), create.auth.as_str()), ("optional", "token"));
+        assert_eq!(create.allowed, "authenticated or role:admin");
         let names: Vec<&str> = app.middleware.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["ForceJson", "OptionalAuth"]);
         assert!(app.uses_roles());
+        assert_eq!(app.domains, ["Sales"]);
+    }
+
+    #[test]
+    fn steps_say_what_they_call_and_what_they_pass() {
+        let app = built();
+        let steps = &app.jobs[0].steps;
+        assert_eq!((steps[0].kind.as_str(), steps[1].kind.as_str()), ("native", "standard"));
+        assert_eq!(steps[0].args, [ArgInfo::Ref("order".into())]);
+        assert_eq!(steps[0].result.as_deref(), Some("charged"));
+        assert_eq!(steps[2].args, [ArgInfo::Ref("order.number".into())]);
+        assert_eq!(steps[2].when.as_deref(), Some("billed"));
+        // `$$` starts a text that begins with a dollar sign.
+        assert_eq!(steps[3].args, [ArgInfo::Value(Value::from("$5 off"))]);
     }
 
     #[test]

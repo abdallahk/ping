@@ -1,0 +1,10 @@
+{
+  "kind": "controller",
+  "name": "OrderItemController",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "OrderItem",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "OrderItemResource",
+  "requests": {"create": "StoreOrderItemRequest", "update": "UpdateOrderItemRequest"}
+}

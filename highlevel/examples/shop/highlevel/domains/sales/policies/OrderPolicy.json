@@ -1,0 +1,13 @@
+{
+  "kind": "policy",
+  "name": "OrderPolicy",
+  "domain": "Sales",
+  "model": "Order",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["owner:owner", "role:admin"],
+    "create": ["authenticated"],
+    "update": ["owner:owner", "role:admin"],
+    "delete": ["role:admin"]
+  }
+}

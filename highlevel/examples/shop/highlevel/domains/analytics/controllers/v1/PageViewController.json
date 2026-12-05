@@ -1,0 +1,10 @@
+{
+  "kind": "controller",
+  "name": "PageViewController",
+  "domain": "Analytics",
+  "api": "v1",
+  "model": "PageView",
+  "operations": ["list", "create"],
+  "resource": "PageViewResource",
+  "requests": {"create": "StorePageViewRequest"}
+}

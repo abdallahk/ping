@@ -1,0 +1,15 @@
+{
+  "kind": "glossary",
+  "terms": {
+    "Order": "A customer's purchase, from draft to shipped.",
+    "Order.number": "The reference printed on the receipt.",
+    "Order.total": "What the customer pays, tax included.",
+    "Order.owner": "The member of staff who took the order.",
+    "OrderPolicy": "Staff see and change their own orders; admins see all of them.",
+    "SendReceipt": "Emails the customer a receipt for a new order.",
+    "SendReceipt.1": "The email itself is hand-written, in highlevel/native/send_receipt.php.",
+    "PruneDrafts": "Removes draft orders nobody finished.",
+    "PruneDrafts.4": "Only worth a log line when something was removed.",
+    "prune_drafts": "Deletes draft orders older than a number of days and returns how many."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "service",
+  "name": "send_receipt",
+  "params": [
+    {"name": "order", "type": "Order"}
+  ],
+  "uses": ["mail"]
+}

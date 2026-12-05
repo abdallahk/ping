@@ -1,0 +1,7 @@
+{
+  "kind": "listener",
+  "name": "SendReceiptOnOrderCreated",
+  "domain": "Sales",
+  "event": "OrderCreated",
+  "job": "SendReceipt"
+}

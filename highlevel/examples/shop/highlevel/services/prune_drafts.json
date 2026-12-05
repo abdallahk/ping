@@ -1,0 +1,8 @@
+{
+  "kind": "service",
+  "name": "prune_drafts",
+  "params": [
+    {"name": "older_than_days", "type": "integer"}
+  ],
+  "returns": {"type": "integer"}
+}

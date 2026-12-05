@@ -1,0 +1,12 @@
+{
+  "kind": "controller",
+  "name": "CustomerController",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Customer",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "CustomerResource",
+  "requests": {"create": "StoreCustomerRequest", "update": "UpdateCustomerRequest"},
+  "filters": ["email"],
+  "sorts": ["name", "created_at"]
+}

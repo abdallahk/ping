@@ -1,6 +1,6 @@
 # The `highlevel` command line (draft)
 
-One binary, installed once per machine. It works on the project in the current folder, or the nearest parent folder that has `highlevel/app.hl`.
+One binary, installed once per machine. It works on the project in the current folder, or the nearest parent folder that has `highlevel/app.json`.
 
 Status of each command is marked **v0.1** (works in this prototype) or **planned** (designed, prints a notice and exits with code 2).
 
@@ -16,14 +16,14 @@ highlevel [-C <dir>] [--json] <command>
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Done. |
-| 1 | The spec is invalid, or the command could not do what was asked. Nothing was changed. |
+| 1 | The entries are invalid, or the command could not do what was asked. Nothing was changed. |
 | 2 | Wrong usage, or the command is planned and not part of this version. |
 
 ## The loop
 
 ```
-highlevel add …      change the spec (or edit the .hl files)
-highlevel check      is the spec valid?
+highlevel add …      change the entries (or edit the JSON files)
+highlevel check      are the entries valid?
 highlevel plan       what would change?
 highlevel apply      write the code
 php artisan migrate  Laravel applies the schema changes
@@ -35,11 +35,11 @@ php artisan migrate  Laravel applies the schema changes
 
 Creates a Laravel app with `composer create-project laravel/laravel <name>` and adds a `highlevel/` folder to it.
 
-- `--bare`: create only the folder and the spec, without running Composer.
+- `--bare`: create only the folder and its `highlevel/`, without running Composer.
 
 ### `highlevel init` — v0.1
 
-Adds a `highlevel/` folder to the app in the current folder: `app.hl`, and the spec reference in `skills/spec.md`.
+Adds a `highlevel/` folder to the app in the current folder: the app entry in `app.json`, and the entry reference in `skills/spec.md`.
 
 - `--name <name>`: the app name. Default: the folder name.
 
@@ -47,22 +47,37 @@ Adds a `highlevel/` folder to the app in the current folder: `app.hl`, and the s
 
 ### `highlevel check` — v0.1
 
-Parses and checks the whole spec. Reports every problem with file, line, column, the source line and a suggested fix. Changes nothing.
+Reads every JSON file in `highlevel/` and checks the entries against each other. Reports every problem with the file, the place inside the entry and a suggested fix. Changes nothing.
 
 ```
-error[policy]: resource `Order` exposes `delete`, but the entity has no policy rule for it
-  --> highlevel/api/v1.hl:9:12
-   |
- 9 |   resource Order
-   |            ^^^^^
-   = help: add `delete: <rule>` under `policy` in entity `Order`, or leave it out with `only`
+error[policy]: `OrderController` exposes `delete`, but `Order` has no policy rule for it
+  --> highlevel/domains/sales/controllers/v1/OrderController.json: OrderController: operations
+  = help: add `"delete": ["authenticated"]` (or another rule) to `rules` in policy OrderPolicy, or leave `delete` out of `operations`
 ```
+
+A file that is not valid JSON is reported with its line and column.
+
+### `highlevel format` — v0.1
+
+Rewrites every source file in the layout `add` uses: one key per line in an entry, and each field, step or other short row on a line of its own. It changes how the files look, never what they say.
+
+### `highlevel functions [prefix]` — v0.1
+
+Lists what a job's step can call: the standard functions, then the app's native ones, each with its parameters, what it returns and what it does. With a prefix it lists only the names that start with it.
+
+```
+$ highlevel functions str.s
+str.slug         (text: text) -> text                A URL-safe form: `Hello World` to `hello-world`
+str.starts_with  (text: text, part: text) -> boolean  Whether the text starts with the part
+```
+
+A standard function that needs a primitive says so (`needs mail`). A native function shows its glossary term.
 
 ### `highlevel status` — v0.1
 
 Shows what is built and what can run:
 
-- the spec's size and the app's targets;
+- the app's size and its targets;
 - for each language, whether it can be generated, or which native functions block it;
 - each native function's state in PHP, Go and Rust: `written`, `stub` or `missing`;
 - whether the folder is a Laravel app, whether the provider is registered, whether Sanctum is installed;
@@ -83,7 +98,7 @@ Checks the stored state in `highlevel/state/`:
 
 - each state file against its recorded hash;
 - `schema.json` against the batch records, by replaying them;
-- `app.json` against the spec.
+- `app.json` against the entries.
 
 Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
@@ -134,7 +149,7 @@ Lists every schedule: the cadence as written, its cron form, the job, the run mo
 
 Generates code. In order:
 
-1. Checks the spec. Stops on any problem.
+1. Checks the entries. Stops on any problem.
 2. Writes a stub in PHP, Go and Rust for every native function that has none.
 3. Stops if a native function has no real body in the target language, and lists them.
 4. Builds the app manifest and makes the plan from it. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
@@ -151,33 +166,39 @@ Generates code. In order:
 
 ### `highlevel add …` — v0.1
 
-Each `add` builds the new spec text, checks the whole spec with it, and writes only if the result is valid. The console and the agent interface will call the same operations.
+Each `add` builds the new or changed entry, checks the whole app with it, and writes only if the result is valid. It is a shorthand: everything it writes is plain JSON that can be written or edited by hand. The console and the agent interface will call the same operations.
 
 ```
-highlevel add entity Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
+highlevel add model Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
 highlevel add field Order note:longtext?
-highlevel add policy Order "list, show: authenticated" "delete: role(admin)"
+highlevel add policy Order list,show=authenticated delete=role:admin
 highlevel add resource Order --fields id,number,total --filter status --sort total
 highlevel add native send_receipt --param order:Order --uses mail
-highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt(order)"
+highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt(order)" --do "log.info(order.number)"
+highlevel add hook Order created SendReceipt
 highlevel add schedule "daily at 02:00" PruneDrafts
+highlevel add term Order.total "What the customer pays, tax included."
 ```
 
-`--domain Sales` files the entity or job under that domain: the spec file goes to `highlevel/domains/sales/`, and the code is generated under `app/Domains/Sales/`.
+`--domain Sales` files the entry under that domain: the JSON goes to `highlevel/domains/sales/`, and the code is generated under `app/Domains/Sales/`.
 
 Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`.
 
-| Command | Options |
-| --- | --- |
-| `add entity <Name> [fields…]` | `--domain Name` |
-| `add field <Entity> <field>` | |
-| `add policy <Entity> "<operations>: <who>"…` | Rules as in the spec; repeat for more |
-| `add resource <Entity>` | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
-| `add native <name>` | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
-| `add job <Name>` | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
-| `add schedule "<cadence>" <Job>` | `--sync`, `--timezone tz` |
+Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns, and `fn(a) when result` to run it only when an earlier result is true. A bare word is a reference to a parameter or an earlier result (`order`, `order.customer.email`); numbers, `true`, `false` and quoted text are values.
 
-Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
+| Command | Writes | Options |
+| --- | --- | --- |
+| `add model <Name> [fields…]` | a model | `--domain Name` |
+| `add field <Model> <field>` | a field on the model | |
+| `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
+| `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
+| `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
+| `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
+| `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
+| `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
+| `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for a job's first step |
+
+Planned: `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
 
 ## Planned commands
 
@@ -186,9 +207,9 @@ Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a r
 | `highlevel fn test <name>` | v0.2 | Run a function's examples, or call it with arguments. |
 | `highlevel mcp` | v0.3 | Serve the operations to coding agents over MCP. |
 | `highlevel dev` | v0.4 | Run the app server, front-end server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
-| `highlevel console` | v0.4 | The visual builder: entities, API endpoints, schedules, and functions without code. |
+| `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules and jobs, over the same entries. |
 | `highlevel schedule run <Job>` | v0.4 | Run a schedule's job once, now. |
-| `highlevel diff` | v0.4 | Show how the spec changed since the last apply. |
+| `highlevel diff` | v0.4 | Show how the entries changed since the last apply. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
 | `highlevel deploy <platform>` | v0.6 | Deploy the generated app. |
 
@@ -198,9 +219,9 @@ Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a r
 
 | File | Content |
 | --- | --- |
-| `highlevel/*.hl` | The spec. Written by people, the console, or agents. |
+| `highlevel/**/*.json` | The entries: the app, as JSON. Written by people, `highlevel add`, the console, or agents. |
 | `highlevel/native/` | Native function bodies and stubs. Written by people. |
-| `highlevel/state/app.json` | The app manifest: the whole app as of the last apply, as data, with defaults filled in. It is a set of registries (models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes, schedules). Language-neutral, and the only thing an emitter reads. |
+| `highlevel/state/app.json` | The app manifest: the entries as of the last apply, with defaults filled in and everything that follows from them worked out. It is a set of registries (models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes, schedules). Language-neutral, and the only thing an emitter reads. |
 | `highlevel/state/files.json` | Every generated file with the hash of its content and the registry entry it was written from. A file whose content no longer matches has escaped. |
 | `highlevel/state/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. It can always be rebuilt from the batch records. |
 | `highlevel/state/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
@@ -211,8 +232,8 @@ All of it belongs in version control. Everything in `state/` is written by the t
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (this prototype) | Spec, check, plan, apply. The app manifest and its registries. PHP back end: domains, models, policies, named database connections, API resources, native functions, jobs, commands, hooks as observers, events and listeners, schedules, migrations. |
-| v0.2 | The logic language: `fn`, `action`, conditions and loops in jobs; `highlevel fn test`. Notifications. These fill the `actions` and `notifications` registries. |
+| **v0.1** (this prototype) | JSON entries, check, plan, apply. The app manifest and its registries. Jobs as function calls, with the standard functions and native functions. The glossary. PHP back end: domains, models, policies, named database connections, API resources, jobs, commands, observers, events and listeners, schedules, migrations. |
+| v0.2 | More standard functions; loops and branches as steps; actions and notifications, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
 | v0.3 | `highlevel mcp`, and skills for agents. |
 | v0.4 | `highlevel dev` with hot reload; the console. |
 | v0.5 | A second language, and a conformance suite that runs the same tests against each. |

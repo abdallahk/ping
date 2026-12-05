@@ -1,0 +1,11 @@
+{
+  "kind": "model",
+  "name": "OrderItem",
+  "domain": "Sales",
+  "fields": [
+    {"name": "description", "type": "text"},
+    {"name": "quantity", "type": "integer", "min": 1, "default": 1},
+    {"name": "unit_price", "type": "money", "min": 0},
+    {"name": "order", "type": "belongs_to", "model": "Order"}
+  ]
+}

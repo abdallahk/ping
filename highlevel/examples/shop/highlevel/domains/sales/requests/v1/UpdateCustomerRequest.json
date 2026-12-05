@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateCustomerRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Customer",
+  "operation": "update",
+  "fields": ["name", "email"]
+}
