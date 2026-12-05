@@ -110,6 +110,7 @@ Each `add` builds the new spec text, checks the whole spec with it, and writes o
 ```
 highlevel add entity Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
 highlevel add field Order note:longtext?
+highlevel add policy Order "list, show: authenticated" "delete: role(admin)"
 highlevel add resource Order --fields id,number,total --filter status --sort total
 highlevel add native send_receipt --param order:Order --uses mail
 highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt(order)"
@@ -124,12 +125,13 @@ Fields are written `name:type`, then any rules, then an optional default: `sku:t
 | --- | --- |
 | `add entity <Name> [fields…]` | `--domain Name` |
 | `add field <Entity> <field>` | |
+| `add policy <Entity> "<operations>: <who>"…` | Rules as in the spec; repeat for more |
 | `add resource <Entity>` | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
 | `add native <name>` | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
 | `add schedule "<cadence>" <Job>` | `--sync`, `--timezone tz` |
 
-Planned: `add policy`, `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
+Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
 
 ## Planned commands
 

@@ -159,6 +159,44 @@ pub fn add_field(ctx: &Ctx, entity: &str, field: &str) -> Result<Edit, Failure> 
     Ok(Edit { path, content: lines.join("\n") + "\n", summary: format!("field {entity}.{line}") })
 }
 
+/// Add policy rules to an entity, each written as in the spec:
+/// `list, show: authenticated` or `delete: role(admin)`.
+pub fn add_policy(ctx: &Ctx, entity: &str, rules: &[String]) -> Result<Edit, Failure> {
+    let Some(e) = ctx.spec.entity(entity) else {
+        return usage(format!("there is no entity `{entity}`. Create it with `highlevel add entity {entity}`."));
+    };
+    if rules.is_empty() || rules.iter().any(|r| !r.contains(':')) {
+        return usage(
+            "give each rule as \"operations: who\", for example \"list, show: authenticated\" or \"delete: role(admin)\".",
+        );
+    }
+    let path = e.span.file.clone();
+    let mut lines: Vec<String> = ctx.sources[&path].lines().map(str::to_string).collect();
+    let last_rule = e.policy.iter().flat_map(|p| p.ops.iter()).map(|(_, span)| span).max_by_key(|s| s.line);
+    let (at, mut new) = match last_rule {
+        // Continue the entity's policy block, at its indentation.
+        Some(span) => {
+            let first = e.policy[0].ops[0].1.col.saturating_sub(1);
+            let pad = " ".repeat(first);
+            (span.line, rules.iter().map(|r| format!("{pad}{}", r.trim())).collect::<Vec<_>>())
+        }
+        None => {
+            let mut block = vec![String::new(), "  policy".to_string()];
+            block.extend(rules.iter().map(|r| format!("    {}", r.trim())));
+            (e.end_line, block)
+        }
+    };
+    let at = at.min(lines.len());
+    let tail = lines.split_off(at);
+    lines.append(&mut new);
+    lines.extend(tail);
+    Ok(Edit {
+        path,
+        content: lines.join("\n") + "\n",
+        summary: format!("{} to {entity}", if rules.len() == 1 { "a policy rule" } else { "policy rules" }),
+    })
+}
+
 pub struct NativeArgs<'a> {
     pub name: &'a str,
     pub params: &'a [String],

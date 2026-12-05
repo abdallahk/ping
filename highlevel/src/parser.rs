@@ -220,6 +220,7 @@ fn entity(node: &Node, diags: &mut Vec<Diagnostic>) -> R<Entity> {
         policy: Vec::new(),
         hooks: Vec::new(),
         last_field_line: node.line.no,
+        end_line: last_line(node),
     };
     each_child(node, diags, |child, diags| {
         let word = first_word(&child.line);
@@ -244,6 +245,11 @@ fn entity(node: &Node, diags: &mut Vec<Diagnostic>) -> R<Entity> {
         Ok(())
     });
     Ok(entity)
+}
+
+/// The last source line of a declaration, however deeply it nests.
+fn last_line(node: &Node) -> usize {
+    node.children.last().map(last_line).unwrap_or(node.line.no)
 }
 
 fn field(line: &Line) -> R<Field> {

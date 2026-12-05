@@ -122,6 +122,13 @@ enum Add {
     },
     /// Add a field to an entity: `add field Order note:text?`
     Field { entity: String, field: String },
+    /// Say who may do what: `add policy Order "list, show: authenticated" "delete: role(admin)"`
+    Policy {
+        entity: String,
+        /// Rules as "operations: who"; who is public, authenticated, role(name) or owner(field)
+        #[arg(required = true)]
+        rules: Vec<String>,
+    },
     /// Expose an entity through the API: `add resource Order --fields id,total,status`
     Resource {
         entity: String,
@@ -387,6 +394,8 @@ fn init(root: &Path, name: Option<&str>) -> u8 {
     }
     println!("\nNext: describe something, then generate it.");
     println!("  highlevel add entity Order total:money status:enum(draft,paid)=draft");
+    println!("  highlevel add policy Order \"list, show, create, update: authenticated\"");
+    println!("  highlevel add resource Order --only list,show,create,update");
     println!("  highlevel plan");
     println!("  highlevel apply");
     OK
@@ -892,6 +901,7 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
     let edit = match add {
         Add::Entity { name, fields, domain } => ops::add_entity(&ctx, name, domain.as_deref(), fields),
         Add::Field { entity, field } => ops::add_field(&ctx, entity, field),
+        Add::Policy { entity, rules } => ops::add_policy(&ctx, entity, rules),
         Add::Resource { entity, api, fields, only, filter, sort } => ops::add_resource(
             &ctx,
             &ops::ResourceArgs { entity, api, fields, only, filter, sort },

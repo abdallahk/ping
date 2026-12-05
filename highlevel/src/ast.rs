@@ -104,6 +104,8 @@ pub struct Entity {
     pub hooks: Vec<Hook>,
     /// Line after which `highlevel add field` inserts a new field.
     pub last_field_line: usize,
+    /// The last line of the entity's block.
+    pub end_line: usize,
 }
 
 impl Entity {

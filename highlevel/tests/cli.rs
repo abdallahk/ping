@@ -216,6 +216,20 @@ fn an_invalid_edit_writes_nothing() {
     let resource = highlevel(&dir, &["add", "resource", "Warehouse"]);
     assert_eq!(resource.code, 1);
     assert!(resource.err.contains("policy"), "{}", resource.err);
+    for args in [
+        vec!["add", "policy", "Warehouse", "list, show: authenticated", "create, update: role(admin)"],
+        vec!["add", "policy", "Warehouse", "delete: role(admin)"],
+        vec!["add", "resource", "Warehouse"],
+        // An entity that already has a policy block and a hook after it.
+        vec!["add", "policy", "PageView", "show: role(admin)"],
+    ] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.err);
+    }
+    let warehouse = fs::read_to_string(dir.join("highlevel/entities/warehouse.hl")).unwrap();
+    assert!(warehouse.ends_with(
+        "\n  policy\n    list, show: authenticated\n    create, update: role(admin)\n    delete: role(admin)\n"
+    ), "{warehouse}");
 
     let schedules = json(&highlevel(&dir, &["schedule", "list", "--json"]));
     let nightly = schedules["schedules"].as_array().unwrap().iter().find(|s| s["job"] == "Nightly").unwrap();

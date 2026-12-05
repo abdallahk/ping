@@ -34,6 +34,7 @@ cargo build --release
 ./target/release/highlevel new shop          # a Laravel app with a highlevel/ folder
 cd shop
 highlevel add entity Order number:text:unique total:money
+highlevel add policy Order "list, show, create, update: authenticated" "delete: role(admin)"
 highlevel add resource Order
 highlevel plan
 highlevel apply
