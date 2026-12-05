@@ -48,8 +48,9 @@ php artisan migrate
 - **Spec**: domains, entities, relations, policies, hooks, named database connections, API resources, native functions, jobs, schedules.
 - **Domains**: `domain Sales` groups a domain's models, policies, jobs and HTTP classes under `app/Domains/Sales/`.
 - **Check**: every problem in one run, with file, line and a suggested fix.
-- **Plan and apply**: shows the changes first; writes Eloquent models, policies, form requests, API resources, controllers, routes, queued jobs, scheduler entries and migrations.
-- **State as data**: `highlevel/state/` holds the whole app as JSON: the app manifest (entities, routes, jobs, schedules), the schema, every batch of schema changes, and the hash of every generated file. The state is checked before each plan and can be rebuilt from the batch records.
+- **Plan and apply**: shows the changes first; writes Eloquent models, observers, policies, events, listeners, queued jobs, console commands, middleware, form requests, API resources, controllers, routes, scheduler entries and migrations.
+- **State as data**: `highlevel/state/` holds the whole app as JSON: the app manifest, the schema, every batch of schema changes, and the hash of every generated file. The state is checked before each plan and can be rebuilt from the batch records.
+- **Registries**: the app manifest, `app.json`, is a set of registries named in Laravel's words (models, policies, events, listeners, jobs, commands, services, middleware, requests, resources, controllers, routes, schedules and more). The spec is only the front end: the code generators read nothing but the manifest, one class per registry entry. `highlevel registry` lists them.
 - **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
 - **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them.
 - **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
@@ -68,7 +69,7 @@ Not yet: the logic language, UI generation, the console, `dev`, the agent interf
 cargo test
 ```
 
-Unit tests cover the parser, the checker and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, and a destructive change.
+Unit tests cover the parser, the checker, the app manifest and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, and a destructive change.
 
 To test the generated code itself, apply the example inside a Laravel app:
 

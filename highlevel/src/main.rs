@@ -12,6 +12,7 @@ mod project;
 mod schema;
 mod syntax;
 
+use app::AppManifest;
 use ast::Spec;
 use clap::{Args, Parser, Subcommand};
 use diag::{Diagnostic, Sources};
@@ -89,6 +90,11 @@ enum Cmd {
     Add(Add),
     /// List the API endpoints the spec defines
     Routes,
+    /// List a registry: models, policies, events, jobs, commands, services, …
+    Registry {
+        /// The registry to list. Without it, every registry and its size.
+        kind: Option<String>,
+    },
     /// Work with schedules
     #[command(subcommand)]
     Schedule(ScheduleCmd),
@@ -246,6 +252,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
+        Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
         Cmd::Schedule(ScheduleCmd::Run(_)) => planned("schedule run", "v0.4", "Run the job with `php artisan schedule:test` for now."),
         Cmd::Dev(_) => planned("dev", "v0.4", "Run `php artisan serve`, `queue:work` and `schedule:work` yourself for now."),
@@ -268,6 +275,9 @@ struct Loaded {
     project: Project,
     sources: Sources,
     spec: Spec,
+    /// The app manifest the spec comes to, read back from its JSON. Every
+    /// command past `check` works from this, not from the spec.
+    app: AppManifest,
     diags: Vec<Diagnostic>,
 }
 
@@ -279,7 +289,9 @@ fn with(cli: &Cli, f: impl FnOnce(&Loaded) -> u8) -> u8 {
         if diags.is_empty() {
             diags = check::check(&spec);
         }
-        Ok(Loaded { project, sources, spec, diags })
+        // An invalid spec has no manifest; commands stop at the diagnostics.
+        let app = if diags.is_empty() { app::from_spec(&spec)? } else { AppManifest::default() };
+        Ok(Loaded { project, sources, spec, app, diags })
     });
     match loaded {
         Ok(loaded) => f(&loaded),
@@ -535,7 +547,7 @@ fn print_plan(l: &Loaded, plan: &Plan) {
 fn make_plan(cli: &Cli, l: &Loaded, target: &Target, force: bool) -> Result<Plan, u8> {
     valid(cli, l)?;
     let lang = lang_for(l, target).map_err(|e| fail(cli, &e))?;
-    l.project.plan(&l.spec, &lang, force).map_err(|errors| {
+    l.project.plan(&l.app, &lang, force).map_err(|errors| {
         if cli.json {
             println!("{}", json!({ "ok": false, "errors": errors }));
         } else {
@@ -556,7 +568,7 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
         println!("{}", plan_json(&plan));
     } else {
         print_plan(l, &plan);
-        let unwritten = l.project.unwritten(&l.spec, &plan.lang);
+        let unwritten = l.project.unwritten(&l.app, &plan.lang);
         if !unwritten.is_empty() {
             println!(
                 "\nNote: {} not written in {} yet: {}. `apply` will refuse until they are.",
@@ -619,16 +631,16 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         Err(e) => return fail(cli, &e),
     };
     // Every declared function exists in every language, at least as a stub.
-    let new_stubs = match l.project.ensure_stubs(&l.spec) {
+    let new_stubs = match l.project.ensure_stubs(&l.app) {
         Ok(created) => created,
         Err(e) => return fail(cli, &e),
     };
-    let unwritten = l.project.unwritten(&l.spec, &lang);
+    let unwritten = l.project.unwritten(&l.app, &lang);
     if !unwritten.is_empty() && !stubs {
         let ready: Vec<&str> = check::LANGUAGES
             .iter()
             .copied()
-            .filter(|lang| l.project.unwritten(&l.spec, lang).is_empty())
+            .filter(|lang| l.project.unwritten(&l.app, lang).is_empty())
             .collect();
         if cli.json {
             println!(
@@ -771,7 +783,7 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
     let p = &l.project;
     let mut repaired = false;
     if repair {
-        if let Err(e) = p.repair_state(&l.spec) {
+        if let Err(e) = p.repair_state(&l.app) {
             return fail(cli, &e);
         }
         repaired = true;
@@ -794,7 +806,7 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
     }
     let schema = p.verify_state();
     let app = p.app().unwrap_or_default();
-    let in_step = app == app::build(&l.spec);
+    let in_step = app == l.app;
     let ok = schema.is_ok() && rows.iter().all(|(_, s)| *s != "missing" && *s != "edited by hand");
     if cli.json {
         let files: Vec<_> = rows.iter().skip(1).map(|(f, s)| json!({ "file": f, "state": s })).collect();
@@ -859,7 +871,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     let languages: Vec<serde_json::Value> = check::LANGUAGES
         .iter()
         .map(|lang| {
-            let unwritten = p.unwritten(s, lang);
+            let unwritten = p.unwritten(&l.app, lang);
             let emitter = gen::has_emitter(lang);
             json!({
                 "lang": lang,
@@ -881,7 +893,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             row
         })
         .collect();
-    let pending = p.plan(s, &targets[0], false).ok();
+    let pending = p.plan(&l.app, &targets[0], false).ok();
     let escaped = p.escaped().unwrap_or_default();
     let laravel = json!({
         "app": p.root.join("artisan").exists(),
@@ -906,7 +918,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "languages": languages,
                 "native_functions": natives,
                 "laravel": laravel,
-                "connections": schema::from_spec(s).connections,
+                "connections": l.app.connections,
                 "domains": s.domains(),
                 "escaped": escaped,
                 "pending": pending.as_ref().map(plan_json),
@@ -930,7 +942,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
 
     println!("\nLanguages");
     for lang in check::LANGUAGES {
-        let unwritten = p.unwritten(s, lang);
+        let unwritten = p.unwritten(&l.app, lang);
         let state = if !gen::has_emitter(lang) {
             "emitter planned for v0.5".to_string()
         } else if unwritten.is_empty() {
@@ -987,10 +999,10 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         }
     }
 
-    let connections = schema::from_spec(s).connections;
+    let connections = &l.app.connections;
     if connections.len() > 1 {
         println!("\nDatabase connections");
-        for (name, driver) in &connections {
+        for (name, driver) in connections {
             let tables = s.entities.iter().filter(|e| e.connection.as_ref().map(|(c, _)| c.as_str()).unwrap_or("default") == name).count();
             println!("  {name:<12} {driver:<8} {}", count(tables, "entity", "entities"));
         }
@@ -1087,7 +1099,7 @@ fn routes(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let rows = app::routes(&l.spec);
+    let rows = &l.app.routes;
     if cli.json {
         println!("{}", json!({ "ok": true, "routes": rows }));
         return OK;
@@ -1098,9 +1110,84 @@ fn routes(cli: &Cli, l: &Loaded) -> u8 {
     }
     let width = rows.iter().map(|r| r.path.len()).max().unwrap_or(0);
     let what = rows.iter().map(|r| r.entity.len() + r.operation.len() + 1).max().unwrap_or(0);
-    for r in &rows {
+    for r in rows {
         let op = format!("{} {}", r.entity, r.operation);
         println!("{:<6} {:<width$}  {op:<what$}  {}", r.method, r.path, r.allowed);
+    }
+    OK
+}
+
+/// What a registry holds, and where each entry's code was written.
+fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(kind) = kind else {
+        let sizes: Vec<(&str, usize)> = app::REGISTRIES
+            .iter()
+            .map(|k| (*k, l.app.registry(k).map(|rows| rows.len()).unwrap_or(0)))
+            .collect();
+        if cli.json {
+            let map: serde_json::Map<String, serde_json::Value> =
+                sizes.iter().map(|(k, n)| (k.to_string(), json!(n))).collect();
+            println!("{}", json!({ "ok": true, "registries": map }));
+        } else {
+            for (k, n) in &sizes {
+                println!("{k:<14} {n}");
+            }
+            println!("\nList one with `highlevel registry <name>`.");
+        }
+        return OK;
+    };
+    let kind = if kind == "middlewares" { "middleware" } else { kind };
+    let Some(rows) = l.app.registry(kind) else {
+        return fail(
+            cli,
+            &format!("there is no `{kind}` registry. The registries are: {}.", app::REGISTRIES.join(", ")),
+        );
+    };
+    // The files written from each entry, as recorded by the last apply.
+    let written = l.project.manifest().unwrap_or_default();
+    let files_of = |name: &str| -> Vec<&str> {
+        let exact = format!("{kind}/{name}");
+        let whole = format!("{kind}/*");
+        written
+            .files
+            .iter()
+            .filter(|(_, m)| m.from.as_deref() == Some(exact.as_str()) || m.from.as_deref() == Some(whole.as_str()))
+            .map(|(path, _)| path.as_str())
+            .collect()
+    };
+    if cli.json {
+        // The entries exactly as app.json holds them, each with its files.
+        let stored = serde_json::to_value(&l.app).unwrap_or_default();
+        let entries: Vec<serde_json::Value> = stored[kind]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .zip(&rows)
+            .map(|(entry, row)| json!({ "name": row.name, "files": files_of(&row.name), "entry": entry }))
+            .collect();
+        println!("{}", json!({ "ok": true, "registry": kind, "entries": entries }));
+        return OK;
+    }
+    if rows.is_empty() {
+        println!("The `{kind}` registry is empty.");
+        return OK;
+    }
+    let width = rows.iter().map(|r| r.name.len()).max().unwrap_or(0);
+    let domains = rows.iter().any(|r| r.domain.is_some());
+    let dwidth = rows.iter().map(|r| r.domain.as_deref().unwrap_or("-").len()).max().unwrap_or(0);
+    for r in &rows {
+        let domain = if domains { format!("  {:<dwidth$}", r.domain.as_deref().unwrap_or("-")) } else { String::new() };
+        println!("{:<width$}{domain}  {}", r.name, r.about);
+        // The routes and services registries each go into one file; naming it per row adds nothing.
+        if !matches!(kind, "routes" | "services") {
+            for file in files_of(&r.name) {
+                println!("    {file}");
+            }
+        }
     }
     OK
 }

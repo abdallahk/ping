@@ -2,7 +2,6 @@
 //! files, the applied schema, and the plan/apply cycle.
 
 use crate::app::{self, ApiChange, AppManifest};
-use crate::ast::Spec;
 use crate::diag::Sources;
 use crate::gen::{self, GenFile};
 use crate::schema::{self, Batch, Change, State};
@@ -47,6 +46,9 @@ pub struct Managed {
     pub hash: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub frozen: bool,
+    /// The registry entry in `app.json` the file was written from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -69,6 +71,9 @@ pub struct FilePlan {
     pub content: Option<String>,
     #[serde(skip)]
     pub frozen: bool,
+    /// The registry entry the file is written from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 pub struct Plan {
@@ -183,7 +188,11 @@ impl Project {
 
     /// The app as of the last apply.
     pub fn app(&self) -> Result<AppManifest, String> {
-        self.json(&format!("{STATE}/app.json"))
+        let path = format!("{STATE}/app.json");
+        match self.read(&path) {
+            Some(text) => AppManifest::from_json(&text).map_err(|e| format!("{path}: {e}")),
+            None => Ok(AppManifest::default()),
+        }
     }
 
     pub fn state(&self) -> Result<State, String> {
@@ -208,14 +217,14 @@ impl Project {
     }
 
     /// Rebuild schema.json from the batch records, which are the source of truth.
-    pub fn repair_state(&self, spec: &Spec) -> Result<State, String> {
+    pub fn repair_state(&self, app: &AppManifest) -> Result<State, String> {
         let mut state = schema::replay(&self.batches(self.batch_count())?);
-        state.schema.connections = schema::from_spec(spec).connections;
+        state.schema.connections = app.connections.clone();
         let content = to_json(&state)?;
         let path = format!("{STATE}/schema.json");
         self.write(&path, &content)?;
         let mut manifest = self.manifest()?;
-        manifest.files.insert(path, Managed { hash: hash(&content), frozen: false });
+        manifest.files.insert(path, Managed { hash: hash(&content), frozen: false, from: None });
         self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)?;
         Ok(state)
     }
@@ -252,8 +261,8 @@ impl Project {
     }
 
     /// Native functions with no real body yet in this language.
-    pub fn unwritten(&self, spec: &Spec, lang: &str) -> Vec<String> {
-        spec.natives
+    pub fn unwritten(&self, app: &AppManifest, lang: &str) -> Vec<String> {
+        app.services
             .iter()
             .filter(|n| self.body_state(&n.name, lang) != BodyState::Written)
             .map(|n| n.name.clone())
@@ -261,13 +270,13 @@ impl Project {
     }
 
     /// Reserve every declared function in all three languages by writing missing stubs.
-    pub fn ensure_stubs(&self, spec: &Spec) -> Result<Vec<String>, String> {
+    pub fn ensure_stubs(&self, app: &AppManifest) -> Result<Vec<String>, String> {
         let mut created = Vec::new();
-        for n in &spec.natives {
+        for n in &app.services {
             for lang in crate::check::LANGUAGES {
                 let path = Self::body_path(&n.name, lang);
                 if self.read(&path).is_none() {
-                    self.write(&path, &gen::stub(lang, spec, n))?;
+                    self.write(&path, &gen::stub(lang, app, n))?;
                     created.push(path);
                 }
             }
@@ -291,7 +300,10 @@ impl Project {
     // --------------------------------------------------------- plan/apply
 
     /// Work out what `apply` would do, without touching anything.
-    pub fn plan(&self, spec: &Spec, lang: &str, force: bool) -> Result<Plan, Vec<String>> {
+    ///
+    /// The only description of the app this takes is the manifest: the
+    /// schema, the migrations and the code are all worked out from it.
+    pub fn plan(&self, app: &AppManifest, lang: &str, force: bool) -> Result<Plan, Vec<String>> {
         if !gen::has_emitter(lang) {
             return Err(vec![format!(
                 "the {lang} emitter is not part of v0.1. This build generates php; \
@@ -302,21 +314,22 @@ impl Project {
         // Nothing is planned on top of a state that does not add up.
         self.verify_state().map_err(|e| vec![e])?;
         let state = self.state().map_err(|e| vec![e])?;
-        let schema = schema::from_spec(spec);
-        let changes = schema::diff(&state, &schema, spec.uses_roles())?;
+        let schema = schema::from_app(app);
+        let changes = schema::diff(&state, &schema, app.uses_roles())?;
 
-        let mut generated: Vec<GenFile> = gen::php::generate(spec);
+        let mut generated: Vec<GenFile> = gen::php::generate(app);
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
         // Every recorded batch becomes one migration in the target language.
         let mut batches = self.batches(self.batch_count()).map_err(|e| vec![e])?;
         if !changes.is_empty() {
             next.batch += 1;
-            next.users_role = state.users_role || spec.uses_roles();
+            next.users_role = state.users_role || app.uses_roles();
             let batch = Batch { batch: next.batch, changes: changes.clone() };
             generated.push(GenFile {
                 path: Self::batch_path(next.batch),
                 content: to_json(&batch).map_err(|e| vec![e])?,
                 frozen: true,
+                from: None,
             });
             batches.push(batch);
         }
@@ -324,9 +337,8 @@ impl Project {
             generated.extend(gen::php::migrations(&batch.changes, batch.batch));
         }
         // The state itself: the whole app and its schema, as data.
-        let app = app::build(spec);
         let api_changes = app::api_changes(&self.app().map_err(|e| vec![e])?.routes, &app.routes);
-        generated.push(GenFile::new(format!("{STATE}/app.json"), to_json(&app).map_err(|e| vec![e])?));
+        generated.push(GenFile::new(format!("{STATE}/app.json"), app.to_json().map_err(|e| vec![e])?));
         generated.push(GenFile::new(format!("{STATE}/schema.json"), to_json(&next).map_err(|e| vec![e])?));
 
         let mut files = Vec::new();
@@ -366,6 +378,7 @@ impl Project {
                 note,
                 content: Some(file.content.clone()),
                 frozen: file.frozen,
+                from: file.from.clone(),
             });
         }
         // Files generated before that the spec no longer calls for.
@@ -380,7 +393,7 @@ impl Project {
                 }
                 Some(_) => (Action::Delete, None),
             };
-            files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false });
+            files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false, from: None });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next })
@@ -397,13 +410,14 @@ impl Project {
                     self.write(&file.path, content)?;
                     manifest
                         .files
-                        .insert(file.path.clone(), Managed { hash: hash(content), frozen: file.frozen });
+                        .insert(file.path.clone(), Managed { hash: hash(content), frozen: file.frozen, from: file.from.clone() });
                 }
                 (Action::Unchanged, Some(content)) => {
                     manifest
                         .files
                         .entry(file.path.clone())
-                        .or_insert(Managed { hash: hash(content), frozen: file.frozen });
+                        .or_insert(Managed { hash: hash(content), frozen: file.frozen, from: None })
+                        .from = file.from.clone();
                 }
                 (Action::Delete, _) => {
                     let path = self.root.join(&file.path);

@@ -1,5 +1,5 @@
-//! Code generation. One emitter per target language; each turns a checked
-//! spec into files. v0.1 ships the Laravel PHP emitter.
+//! Code generation. One emitter per target language; each turns the app
+//! manifest into files. No emitter reads the spec. v0.1 ships the Laravel PHP emitter.
 
 pub mod php;
 
@@ -10,11 +10,19 @@ pub struct GenFile {
     pub content: String,
     /// Written once and never regenerated (migrations).
     pub frozen: bool,
+    /// The registry entry the file was written from, as `registry/name`.
+    pub from: Option<String>,
 }
 
 impl GenFile {
     pub fn new(path: impl Into<String>, content: impl Into<String>) -> Self {
-        GenFile { path: path.into(), content: content.into(), frozen: false }
+        GenFile { path: path.into(), content: content.into(), frozen: false, from: None }
+    }
+
+    /// Record the registry entry this file was written from.
+    pub fn of(mut self, registry: &str, name: &str) -> Self {
+        self.from = Some(format!("{registry}/{name}"));
+        self
     }
 }
 
@@ -38,7 +46,7 @@ pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
 // writing a stub in each. A stub's whole body is one call that reports
 // "not written yet"; Highlevel recognises that call when it reads the file.
 
-use crate::ast::{NativeFn, Scalar, Spec, TypeName, TypeRef};
+use crate::app::{AppManifest, ServiceInfo, TypeInfo};
 use crate::names::studly;
 
 pub fn stub_extension(lang: &str) -> &'static str {
@@ -57,21 +65,21 @@ pub fn stub_marker(lang: &str) -> &'static str {
     }
 }
 
-pub fn stub(lang: &str, spec: &Spec, n: &NativeFn) -> String {
+pub fn stub(lang: &str, app: &AppManifest, n: &ServiceInfo) -> String {
     match lang {
         "go" => go_stub(n),
         "rust" => rust_stub(n),
-        _ => php::stub(spec, n),
+        _ => php::stub(app, n),
     }
 }
 
-fn go_type(ty: &TypeRef) -> String {
-    let base = match &ty.name {
-        TypeName::Scalar(Scalar::Integer) => "int64".to_string(),
-        TypeName::Scalar(Scalar::Boolean) => "bool".to_string(),
-        TypeName::Scalar(Scalar::Date | Scalar::DateTime) => "time.Time".to_string(),
-        TypeName::Scalar(_) => "string".to_string(),
-        TypeName::Entity(e) => return format!("*models.{e}"),
+fn go_type(ty: &TypeInfo) -> String {
+    let base = match ty.kind.as_str() {
+        "integer" => "int64".to_string(),
+        "boolean" => "bool".to_string(),
+        "date" | "datetime" => "time.Time".to_string(),
+        "decimal" | "money" | "text" | "longtext" | "email" => "string".to_string(),
+        entity => return format!("*models.{entity}"),
     };
     if ty.optional {
         format!("*{base}")
@@ -80,10 +88,10 @@ fn go_type(ty: &TypeRef) -> String {
     }
 }
 
-fn go_stub(n: &NativeFn) -> String {
+fn go_stub(n: &ServiceInfo) -> String {
     let params: Vec<String> =
-        n.params.iter().map(|p| format!("{} {}", p.name, go_type(&p.ty))).collect();
-    let (ret, body) = match &n.ret {
+        n.params.iter().map(|p| format!("{} {}", p.name, go_type(&p.ty()))).collect();
+    let (ret, body) = match &n.returns {
         Some(ty) => (
             format!("({}, error)", go_type(ty)),
             format!("\tvar zero {}\n\treturn zero, highlevel.NotWritten(\"{}\")", go_type(ty), n.name),
@@ -99,15 +107,15 @@ fn go_stub(n: &NativeFn) -> String {
     )
 }
 
-fn rust_type(ty: &TypeRef, param: bool) -> String {
-    let base = match &ty.name {
-        TypeName::Scalar(Scalar::Integer) => "i64".to_string(),
-        TypeName::Scalar(Scalar::Boolean) => "bool".to_string(),
-        TypeName::Scalar(Scalar::Date) => "chrono::NaiveDate".to_string(),
-        TypeName::Scalar(Scalar::DateTime) => "chrono::DateTime<chrono::Utc>".to_string(),
-        TypeName::Scalar(_) => "String".to_string(),
-        TypeName::Entity(e) if param => format!("&models::{e}"),
-        TypeName::Entity(e) => format!("models::{e}"),
+fn rust_type(ty: &TypeInfo, param: bool) -> String {
+    let base = match ty.kind.as_str() {
+        "integer" => "i64".to_string(),
+        "boolean" => "bool".to_string(),
+        "date" => "chrono::NaiveDate".to_string(),
+        "datetime" => "chrono::DateTime<chrono::Utc>".to_string(),
+        "decimal" | "money" | "text" | "longtext" | "email" => "String".to_string(),
+        entity if param => format!("&models::{entity}"),
+        entity => format!("models::{entity}"),
     };
     if ty.optional {
         format!("Option<{base}>")
@@ -116,10 +124,10 @@ fn rust_type(ty: &TypeRef, param: bool) -> String {
     }
 }
 
-fn rust_stub(n: &NativeFn) -> String {
+fn rust_stub(n: &ServiceInfo) -> String {
     let params: Vec<String> =
-        n.params.iter().map(|p| format!("{}: {}", p.name, rust_type(&p.ty, true))).collect();
-    let ret = match &n.ret {
+        n.params.iter().map(|p| format!("{}: {}", p.name, rust_type(&p.ty(), true))).collect();
+    let ret = match &n.returns {
         Some(ty) => rust_type(ty, false),
         None => "()".to_string(),
     };

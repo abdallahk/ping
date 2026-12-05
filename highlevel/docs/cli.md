@@ -91,6 +91,39 @@ Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.js
 
 Lists every API endpoint, the operation behind it and who is allowed to call it.
 
+### `highlevel registry [name]` — v0.1
+
+Lists what the app is made of, by kind. Without a name it prints every registry and its size:
+
+```
+models         4
+observers      1
+policies       4
+events         1
+listeners      1
+jobs           2
+commands       1
+notifications  0
+services       2
+actions        0
+middleware     2
+requests       7
+resources      4
+controllers    4
+routes         17
+schedules      2
+```
+
+With a name it lists that registry's entries, the domain each is filed under, and the file generated from it:
+
+```
+$ highlevel registry listeners
+SendReceiptOnOrderCreated  Sales  OrderCreated -> job SendReceipt, async
+    app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php
+```
+
+With `--json` each entry is given exactly as `app.json` holds it. `notifications` and `actions` are empty in v0.1.
+
 ### `highlevel schedule list` — v0.1
 
 Lists every schedule: the cadence as written, its cron form, the job, the run mode, the timezone, and notes such as `paused`.
@@ -104,7 +137,7 @@ Generates code. In order:
 1. Checks the spec. Stops on any problem.
 2. Writes a stub in PHP, Go and Rust for every native function that has none.
 3. Stops if a native function has no real body in the target language, and lists them.
-4. Makes the plan. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
+4. Builds the app manifest and makes the plan from it. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
 5. Writes the files and the state: `app.json`, `schema.json`, `files.json` and the batch record.
 6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there. This is the only hand-owned file Highlevel touches.
 
@@ -167,8 +200,8 @@ Planned: `add hook`, `add endpoint`, `add page`, `remove …`, `rename …` (a r
 | --- | --- |
 | `highlevel/*.hl` | The spec. Written by people, the console, or agents. |
 | `highlevel/native/` | Native function bodies and stubs. Written by people. |
-| `highlevel/state/app.json` | The app manifest: the whole app as of the last apply, as data. Entities, fields, policies, routes, jobs, schedules and native functions, with defaults filled in. Language-neutral. |
-| `highlevel/state/files.json` | Every generated file with the hash of its content. A file whose content no longer matches has escaped. |
+| `highlevel/state/app.json` | The app manifest: the whole app as of the last apply, as data, with defaults filled in. It is a set of registries (models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes, schedules). Language-neutral, and the only thing an emitter reads. |
+| `highlevel/state/files.json` | Every generated file with the hash of its content and the registry entry it was written from. A file whose content no longer matches has escaped. |
 | `highlevel/state/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. It can always be rebuilt from the batch records. |
 | `highlevel/state/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
 
@@ -178,8 +211,8 @@ All of it belongs in version control. Everything in `state/` is written by the t
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (this prototype) | Spec, check, plan, apply. PHP back end: domains, entities, policies, named database connections, API resources, native functions, jobs, hooks, schedules, migrations. |
-| v0.2 | The logic language: `fn`, `action`, conditions and loops in jobs; `highlevel fn test`. |
+| **v0.1** (this prototype) | Spec, check, plan, apply. The app manifest and its registries. PHP back end: domains, models, policies, named database connections, API resources, native functions, jobs, commands, hooks as observers, events and listeners, schedules, migrations. |
+| v0.2 | The logic language: `fn`, `action`, conditions and loops in jobs; `highlevel fn test`. Notifications. These fill the `actions` and `notifications` registries. |
 | v0.3 | `highlevel mcp`, and skills for agents. |
 | v0.4 | `highlevel dev` with hot reload; the console. |
 | v0.5 | A second language, and a conformance suite that runs the same tests against each. |

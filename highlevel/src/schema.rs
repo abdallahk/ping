@@ -5,7 +5,7 @@
 //! batch of changes as JSON in `highlevel/`, and each language's emitter turns
 //! a batch into a migration for that language's Laravel migrator to run.
 
-use crate::ast::{FieldType, Literal, Spec};
+use crate::app::AppManifest;
 use crate::names::table_name;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -201,36 +201,31 @@ fn on(connection: &Option<String>) -> String {
     connection.as_ref().map(|c| format!(" (connection {c})")).unwrap_or_default()
 }
 
-pub fn from_spec(spec: &Spec) -> Schema {
-    let mut schema = Schema::default();
-    for p in spec.primitives.iter().filter(|p| p.name == "db") {
-        let name = p.connection.clone().unwrap_or_else(|| "default".to_string());
-        schema.connections.insert(name, p.provider.clone());
-    }
-    for e in &spec.entities {
-        let connection = e.connection.as_ref().map(|(c, _)| c.clone());
+/// The schema the app manifest implies.
+pub fn from_app(app: &AppManifest) -> Schema {
+    let mut schema = Schema { connections: app.connections.clone(), ..Schema::default() };
+    for e in &app.entities {
+        let connection = e.named_connection().map(str::to_string);
         let mut columns = Vec::new();
         for f in &e.fields {
-            let Some(name) = f.column() else { continue };
-            let kind = match &f.ty {
-                FieldType::Scalar(s) => s.name().to_string(),
-                FieldType::Enum(_) => "enum".to_string(),
+            let Some(name) = f.column.clone() else { continue };
+            let kind = match (f.kind.as_str(), f.target.as_deref()) {
                 // A database can only enforce a key within one connection.
-                FieldType::BelongsTo(target) if spec.connection_of(target) == connection.as_deref() => {
+                ("belongs_to", Some(target)) if app.connection_of(target) == connection.as_deref() => {
                     format!("fk:{}", table_name(target))
                 }
-                FieldType::BelongsTo(target) => format!("ref:{}", table_name(target)),
-                FieldType::HasMany(_) | FieldType::Unknown(_) => continue,
+                ("belongs_to", Some(target)) => format!("ref:{}", table_name(target)),
+                (kind, _) => kind.to_string(),
             };
-            let default = f.default.as_ref().map(|(lit, _)| match lit {
-                Literal::Num(n) => Value::Num(n.clone()),
-                Literal::Str(s) | Literal::Ident(s) => Value::Str(s.clone()),
-                Literal::Bool(b) => Value::Bool(*b),
+            let default = f.default.as_ref().and_then(|value| match value {
+                serde_json::Value::Number(n) => Some(Value::Num(n.to_string())),
+                serde_json::Value::String(s) => Some(Value::Str(s.clone())),
+                serde_json::Value::Bool(b) => Some(Value::Bool(*b)),
+                _ => None,
             });
             columns.push(Column { name, kind, nullable: f.optional, unique: f.unique, default });
         }
-        let name = table_name(&e.name);
-        schema.tables.insert(name.clone(), Table { name, connection, columns });
+        schema.tables.insert(e.table.clone(), Table { name: e.table.clone(), connection, columns });
     }
     schema
 }

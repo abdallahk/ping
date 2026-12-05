@@ -48,7 +48,8 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     }
     ctx.project.write(&edit.path, &edit.content).map_err(Failure::Usage)?;
     // A new native function reserves its name in every language straight away.
-    ctx.project.ensure_stubs(&spec).map_err(Failure::Usage)?;
+    let app = crate::app::from_spec(&spec).map_err(Failure::Usage)?;
+    ctx.project.ensure_stubs(&app).map_err(Failure::Usage)?;
     Ok(())
 }
 

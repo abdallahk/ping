@@ -100,6 +100,38 @@ fn check_plan_apply_cycle() {
     let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
     assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
     assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
+    // The manifest is a set of registries, named in Laravel's words.
+    for registry in [
+        "models", "observers", "policies", "events", "listeners", "jobs", "commands", "notifications",
+        "services", "actions", "middleware", "requests", "resources", "controllers", "routes", "schedules",
+    ] {
+        assert!(app[registry].is_array(), "{registry}");
+    }
+    assert_eq!(app["listeners"][0]["name"], "SendReceiptOnOrderCreated");
+    assert_eq!(app["listeners"][0]["event"], "OrderCreated");
+    assert_eq!(app["policies"].as_array().unwrap().len(), 4);
+    // Each registry entry is one generated class, and files.json says which.
+    let files: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/files.json")).unwrap()).unwrap();
+    for (file, from) in [
+        ("app/Domains/Sales/Models/Order.php", "models/Order"),
+        ("app/Domains/Sales/Observers/OrderObserver.php", "observers/OrderObserver"),
+        ("app/Domains/Sales/Events/OrderCreated.php", "events/OrderCreated"),
+        ("app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php", "listeners/SendReceiptOnOrderCreated"),
+        ("app/Domains/Sales/Console/Commands/RunPruneDrafts.php", "commands/RunPruneDrafts"),
+        ("app/Domains/Sales/Http/Requests/Api/V1/StoreOrderRequest.php", "requests/v1/StoreOrderRequest"),
+        ("app/Highlevel/OptionalAuth.php", "middleware/OptionalAuth"),
+    ] {
+        assert_eq!(files["files"][file]["from"], from, "{file}");
+    }
+    let order = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
+    assert!(order.contains("#[ObservedBy(OrderObserver::class)]"));
+    // `registry` lists one, with the files written from each entry.
+    let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
+    assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
+    assert_eq!(listed["entries"][0]["files"][0], "app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php");
+    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 17);
+    assert_eq!(highlevel(&dir, &["registry", "nonsense"]).code, 1);
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
     assert!(first.contains("Schema::create('orders'"));

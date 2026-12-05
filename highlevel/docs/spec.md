@@ -27,13 +27,13 @@ highlevel/
   native/                      native function bodies: <name>.php, <name>.go, <name>.rs
   skills/                      this file
   state/                       written by the tool, as JSON; never edited by hand
-    app.json                   the whole app as of the last apply: entities, routes, jobs, schedules
+    app.json                   the whole app as of the last apply, as registries
     schema.json                the database schema as of the last apply
     migrations/*.json          one record per batch of schema changes
-    files.json                 every generated file and its hash
+    files.json                 every generated file, its hash and the registry entry it came from
 ```
 
-To learn what the app is, read `state/app.json` rather than parsing the `.hl` files. To change the app, edit the `.hl` files or use `highlevel add`; never edit anything in `state/`.
+To learn what the app is, read `state/app.json` or run `highlevel registry`, rather than parsing the `.hl` files. To change the app, edit the `.hl` files or use `highlevel add`; never edit anything in `state/`.
 
 ## app and primitives
 
@@ -157,6 +157,8 @@ Events: `created`, `updated`, `deleted`. The job must take exactly one parameter
     run sync
 ```
 
+A hook becomes three registry entries: the model's observer (`OrderObserver`), the event it announces (`OrderCreated`), and a listener that starts the job (`SendReceiptOnOrderCreated`). Code of your own can listen to the same event.
+
 ## api
 
 ```
@@ -220,6 +222,7 @@ job SendReceipt(order: Order)
 - A job runs `async` on a queue worker unless it says `run sync`. A sync job runs in the calling process and must set `timeout` (seconds).
 - `do` calls a native function. Steps run in order. Arguments are the job's parameters or literal values.
 - `retries` is the number of extra attempts after a failure.
+- A job with no parameters also gets a command, so it can be run by hand: `php artisan job:prune-drafts`. Add `--queue` to hand it to the queue workers instead.
 
 ## schedule
 
@@ -259,16 +262,20 @@ Settings, each on its own line under the entry:
 
 ## What gets generated (PHP)
 
-| Spec | Laravel code |
-| --- | --- |
-| entity | `Models/X.php`, `Policies/XPolicy.php`, a migration |
-| named connection | `config/highlevel.php`, and a migration file of its own in each batch |
-| resource | controller, API resource and form requests under `Http/…/Api/V1`, routes in `routes/highlevel/api_v1.php` |
-| job | `Jobs/X.php` |
-| native fn | a typed wrapper in `app/Highlevel/Native.php` |
-| schedule, hooks, wiring | `app/Providers/HighlevelServiceProvider.php` |
+| Spec | Registry | Laravel code |
+| --- | --- | --- |
+| entity | `models` | `Models/X.php`, and a migration |
+| policy | `policies` | `Policies/XPolicy.php` |
+| hook | `observers`, `events`, `listeners` | `Observers/XObserver.php`, `Events/XCreated.php`, `Listeners/JobOnXCreated.php` |
+| job | `jobs` | `Jobs/X.php` |
+| job with no parameters | `commands` | `Console/Commands/RunX.php` |
+| native fn | `services` | a typed wrapper in `app/Highlevel/Native.php` |
+| resource | `requests`, `resources`, `controllers` | form requests, API resource and controller under `Http/…/Api/V1` |
+| resource | `routes`, `middleware` | `routes/highlevel/api_v1.php`, `app/Highlevel/ForceJson.php`, `app/Highlevel/OptionalAuth.php` |
+| schedule | `schedules` | entries in `app/Providers/HighlevelServiceProvider.php` |
+| named connection | | `config/highlevel.php`, and a migration file of its own in each batch |
 
-Models, policies, jobs and HTTP classes are written under `app/`, or under `app/Domains/<Name>/` for a domain.
+The provider also registers the policies, the listeners of a domain and the commands. Classes are written under `app/`, or under `app/Domains/<Name>/` for a domain.
 
 Schema changes are worked out from the spec, saved as JSON in `highlevel/state/migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`.
 
@@ -276,7 +283,12 @@ Schema changes are worked out from the spec, saved as JSON in `highlevel/state/m
 
 Everything Highlevel knows about the app as applied is JSON in `highlevel/state/`, and belongs in version control.
 
-- `app.json` is the app manifest: every entity, field, policy, route, job, schedule and native function, with defaults filled in.
+- `app.json` is the app manifest, with defaults filled in. It is a set of registries, one list for each kind of thing the app has, named in Laravel's words:
+
+  `models`, `observers`, `policies`, `events`, `listeners`, `jobs`, `commands`, `notifications`, `services`, `actions`, `middleware`, `requests`, `resources`, `controllers`, `routes`, `schedules`.
+
+  Every entry has a name and the domain it is filed under, and refers to other entries by name: a route names its controller and middleware, a controller names its resource and requests, a listener names its event and job. `notifications` and `actions` are empty in v0.1; the spec has no way to declare one yet.
+- The manifest is the only thing the code generators read. The spec is parsed and checked, the manifest is built and written as JSON, and the schema, the migrations and every generated class are worked out from that JSON. `files.json` records which registry entry each file was written from.
 - `plan` compares the spec with `app.json`. An API change that would break a client, such as a removed route or field, stops `apply` unless `--allow-breaking` is passed.
 - The batch records in `migrations/` are the source of truth for the schema. `schema.json` must agree with them. If it does not, `plan` and `apply` stop, and `highlevel state --repair` rebuilds it.
 

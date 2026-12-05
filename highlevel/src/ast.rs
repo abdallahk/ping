@@ -40,11 +40,6 @@ impl Spec {
             .collect()
     }
 
-    /// The named connection an entity lives on; `None` is the default connection.
-    pub fn connection_of(&self, entity: &str) -> Option<&str> {
-        self.entity(entity)?.connection.as_ref().map(|(c, _)| c.as_str())
-    }
-
     /// The domains the spec sorts its entities and jobs into, in name order.
     pub fn domains(&self) -> Vec<&str> {
         let mut out: Vec<&str> = self
@@ -65,11 +60,6 @@ impl Spec {
             }
             _ => vec!["php".to_string()],
         }
-    }
-
-    /// True when any policy rule refers to a role, which needs a `role` column on users.
-    pub fn uses_roles(&self) -> bool {
-        self.entities.iter().any(|e| e.policy.iter().any(|p| p.rule.uses_role()))
     }
 }
 
@@ -224,34 +214,6 @@ pub enum Rule {
 }
 
 impl Rule {
-    /// The rule as the spec writes it.
-    pub fn text(&self) -> String {
-        match self {
-            Rule::Public => "public".into(),
-            Rule::Authenticated => "authenticated".into(),
-            Rule::Role(r) => format!("role({r})"),
-            Rule::Owner(f, _) => format!("owner({f})"),
-            Rule::Or(rules) => rules.iter().map(|r| r.text()).collect::<Vec<_>>().join(" or "),
-        }
-    }
-
-    /// True when the rule lets in someone who is not signed in.
-    pub fn allows_guests(&self) -> bool {
-        match self {
-            Rule::Public => true,
-            Rule::Or(rules) => rules.iter().any(|r| r.allows_guests()),
-            _ => false,
-        }
-    }
-
-    pub fn uses_role(&self) -> bool {
-        match self {
-            Rule::Role(_) => true,
-            Rule::Or(rules) => rules.iter().any(|r| r.uses_role()),
-            _ => false,
-        }
-    }
-
     pub fn owners(&self) -> Vec<(&str, &Span)> {
         match self {
             Rule::Owner(field, span) => vec![(field.as_str(), span)],
