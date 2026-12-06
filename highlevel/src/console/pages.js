@@ -372,6 +372,18 @@ function OutlineRow(node) {
 }
 
 /// What a block is, in a few words, for the outline.
+// The header's buttons as the app orders them: the rest, then the one that
+// leads, then delete, in a menu of its own beside other buttons.
+function pvButtons(buttons) {
+  const lead = buttons.find((x) => x.kind === 'create') || (buttons.length === 1 && buttons[0].kind === 'endpoint' ? buttons[0] : null);
+  const place = (x) => (x.kind === 'delete' ? 2 : x === lead ? 1 : 0);
+  return [...buttons].sort((a, c) => place(a) - place(c)).map((x) => {
+    if (x.kind === 'delete' && buttons.length > 1) return h('span', { class: 'pv-btn outline', title: x.label + ' is in this menu' }, '⋯');
+    const cls = x === lead ? 'primary' : x.kind === 'delete' ? 'outline danger' : 'outline';
+    return h('span', { class: 'pv-btn ' + cls }, x.kind === 'create' ? '+ ' + x.label : x.label);
+  });
+}
+
 function blockSummary(b) {
   const named = b.title || b.label;
   if (b.type === 'header') return named || '';
@@ -995,7 +1007,7 @@ const DRAW = {
           title: 'Read the page as it is over ' + (r === 'all' ? 'all time' : 'the last ' + rangeWords(r)),
           onclick: (e) => { e.stopPropagation(); pg().range = r; render(); },
         }, RANGE_LABEL[r]))),
-        (b.buttons || []).map((x) => h('span', { class: 'pv-btn ' + (x.kind === 'create' ? 'primary' : x.kind === 'delete' ? 'outline danger' : 'outline') }, x.kind === 'create' ? '+ ' + x.label : x.label))));
+        pvButtons(b.buttons || [])));
   },
   text: (b, d, ctx) => h('div', { class: 'pv-text' }, String(fill(b.body, ctx.record)).split(/\n\s*\n/).map((p) => h('p', {}, p))),
   callout: (b) => h('div', { class: 'pv-callout tone-' + (b.tone || 'info') },

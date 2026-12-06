@@ -381,12 +381,20 @@ function Grid({ block }: { block: GridBlock }) {
             </div>
         );
     }
+    // Panels side by side end together, but a form or a record's details
+    // keeps its own length: what it holds decides it.
+    const stretch = (b: Block) =>
+        b.type !== 'form' && b.type !== 'details' && b.type !== 'action';
     return (
         <div className={cn('grid gap-4', columns[block.columns])}>
             {block.blocks.map((b) => (
                 <div
                     key={b.id}
-                    className={cn('min-w-0', b.span && spans[b.span])}
+                    className={cn(
+                        'min-w-0',
+                        stretch(b) && 'grid',
+                        b.span && spans[b.span],
+                    )}
                 >
                     <One block={b} />
                 </div>

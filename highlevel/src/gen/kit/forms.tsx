@@ -4,6 +4,7 @@
 import { Form, Link, router } from '@inertiajs/react';
 import {
     CheckIcon,
+    EllipsisIcon,
     LoaderCircleIcon,
     PlusIcon,
     Trash2Icon,
@@ -19,6 +20,12 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
     Select,
@@ -303,7 +310,11 @@ function FieldRow({
                 </label>
             )}
             <Control field={field} value={value} invalid={!!error} />
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && (
+                <p className="text-sm text-red-600 dark:text-red-400">
+                    {error}
+                </p>
+            )}
         </div>
     );
 }
@@ -549,21 +560,57 @@ function EndpointButton({
     );
 }
 
-/** A record goes, once the user says so. */
-function DeleteButton({ button, to }: { button: ButtonSpec; to: Target }) {
+/**
+ * A record goes, once the user says so. Beside other buttons it waits in
+ * a menu of its own, so the page's work is what the header shows.
+ */
+function DeleteButton({
+    button,
+    to,
+    alone,
+}: {
+    button: ButtonSpec;
+    to: Target;
+    alone: boolean;
+}) {
     const [open, setOpen] = useState(false);
     const [running, setRunning] = useState(false);
     const what = button.what ?? 'record';
     return (
         <>
-            <Button
-                variant="ghost"
-                className="text-destructive hover:text-destructive"
-                onClick={() => setOpen(true)}
-            >
-                <Trash2Icon />
-                {button.label}
-            </Button>
+            {alone ? (
+                <Button
+                    variant="outline"
+                    className="text-red-600 hover:text-red-600 dark:text-red-400 dark:hover:text-red-400"
+                    onClick={() => setOpen(true)}
+                >
+                    <Trash2Icon />
+                    {button.label}
+                </Button>
+            ) : (
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <Button
+                                variant="outline"
+                                size="icon"
+                                aria-label="More"
+                            />
+                        }
+                    >
+                        <EllipsisIcon />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="min-w-44">
+                        <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => setOpen(true)}
+                        >
+                            <Trash2Icon />
+                            {button.label} {what}
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            )}
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent>
                     <DialogHeader>
@@ -602,7 +649,8 @@ function DeleteButton({ button, to }: { button: ButtonSpec; to: Target }) {
 
 /**
  * The page's buttons, as the server allowed them: a button the user may
- * not press is not there. A create button leads; the rest follow it.
+ * not press is not there. A create button leads, last of the buttons, and
+ * the menu that holds delete comes after it.
  */
 export function HeaderButtons({ block }: { block: HeaderBlock }) {
     const { links } = usePageState();
@@ -610,11 +658,9 @@ export function HeaderButtons({ block }: { block: HeaderBlock }) {
     const lead =
         shown.find((b) => b.kind === 'create') ??
         (shown.length === 1 && shown[0].kind === 'endpoint' ? shown[0] : null);
-    const order = [...shown].sort(
-        (a, b) =>
-            Number(a === lead) - Number(b === lead) ||
-            Number(b.kind === 'delete') - Number(a.kind === 'delete'),
-    );
+    const place = (b: ButtonSpec) =>
+        b.kind === 'delete' ? 2 : b === lead ? 1 : 0;
+    const order = [...shown].sort((a, b) => place(a) - place(b));
     return order.map((b) => {
         const key = `${block.id}.${b.key}`;
         switch (b.kind) {
@@ -635,7 +681,12 @@ export function HeaderButtons({ block }: { block: HeaderBlock }) {
             case 'delete': {
                 const to = target(links, key);
                 return to ? (
-                    <DeleteButton key={b.key} button={b} to={to} />
+                    <DeleteButton
+                        key={b.key}
+                        button={b}
+                        to={to}
+                        alone={shown.length === 1}
+                    />
                 ) : null;
             }
             default: {

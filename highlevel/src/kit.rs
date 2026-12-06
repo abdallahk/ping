@@ -12,7 +12,9 @@
 //!   settings offer only those modes;
 //! - where it draws its logo (the sidebar, the header, the sign-in pages),
 //!   the brand's mark is drawn instead, and its page head links the
-//!   brand's icon in place of the kit's.
+//!   brand's icon in place of the kit's;
+//! - its sidebar and its header lose the links to the kit's own repository
+//!   and documentation, which the kit leaves for an app to replace.
 //!
 //! A line is added once and taken out again when the pages go. The layout
 //! and the sidebar's look are set at every `apply`, so they follow the entry.
@@ -116,6 +118,10 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     let said = format!("Set the sidebar to `variant=\"{variant}\" collapsible=\"{collapsible}\"`");
     change(files, &mut out, SIDEBAR, &said, |t| sidebar_look(t, variant, collapsible))?;
     change(files, &mut out, HEADER, "Added the app's pages and the light and dark switch to the header", header)?;
+    for (path, name, folder) in KIT_LINKS {
+        let said = "Took out the kit's links to its own repository and documentation";
+        change(files, &mut out, path, said, |t| Ok(links_off(t, name, folder)))?;
+    }
     let said = format!("Drew the app in the kit's {} layout", ui.nav.layout);
     change(files, &mut out, LAYOUT, &said, |t| layout(t, &ui.nav.layout))?;
     change(files, &mut out, START, "Kept visitors in the modes the app has", start)?;
@@ -217,8 +223,75 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     for (path, done, f) in steps {
         change(files, &mut out, path, done, |t| Ok(Some(f(t))))?;
     }
+    for (path, name, folder) in KIT_LINKS {
+        change(files, &mut out, path, "Gave the kit back its links to its repository and documentation", |t| Ok(links_on(t, name, folder)))?;
+    }
     brand(files, &mut out, false, false, false)?;
     Ok(out)
+}
+
+/// Where the kit links to its own repository and documentation: the list
+/// it keeps them in, and the folder icon it draws the repository with.
+const KIT_LINKS: [(&str, &str, &str); 2] = [(SIDEBAR, "footerNavItems", "FolderGit2"), (HEADER, "rightNavItems", "Folder")];
+
+/// The kit's list of its two links, as it writes it.
+fn kit_links(name: &str, folder: &str) -> String {
+    format!(
+        "const {name}: NavItem[] = [\n    {{\n        title: 'Repository',\n        href: 'https://github.com/laravel/react-starter-kit',\n        icon: {folder},\n    }},\n    {{\n        title: 'Documentation',\n        href: 'https://laravel.com/docs/starter-kits#react',\n        icon: BookOpen,\n    }},\n];"
+    )
+}
+
+/// The kit's two links gone, and their icons from its imports. A list the
+/// app has made its own is left as it is.
+fn links_off(text: &str, name: &str, folder: &str) -> Option<String> {
+    let block = kit_links(name, folder);
+    if !text.contains(&block) {
+        return None;
+    }
+    let text = text.replacen(&block, &format!("const {name}: NavItem[] = [];"), 1);
+    // An icon the file draws elsewhere stays imported.
+    let used = |icon: &str| text.lines().filter(|l| !l.starts_with("import ")).any(|l| words_in(l).any(|w| w == icon));
+    let gone: Vec<&str> = [folder, "BookOpen"].into_iter().filter(|i| !used(i)).collect();
+    Some(lucide(&text, |names| names.retain(|n| !gone.contains(&n.as_str()))))
+}
+
+/// The kit's two links again, with their icons.
+fn links_on(text: &str, name: &str, folder: &str) -> Option<String> {
+    let empty = format!("const {name}: NavItem[] = [];");
+    if !text.contains(&empty) {
+        return None;
+    }
+    let text = text.replacen(&empty, &kit_links(name, folder), 1);
+    Some(lucide(&text, |names| {
+        for icon in [folder, "BookOpen"] {
+            if !names.iter().any(|n| n == icon) {
+                names.push(icon.to_string());
+            }
+        }
+        names.sort();
+    }))
+}
+
+fn words_in(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty())
+}
+
+/// The names imported from lucide-react, changed by `f`.
+fn lucide(text: &str, f: impl Fn(&mut Vec<String>)) -> String {
+    const FROM: &str = "lucide-react";
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some((start, end, _)) = statements(&lines).into_iter().find(|(_, _, m)| m == FROM) else { return text.to_string() };
+    let statement = lines[start..=end].join(" ");
+    let (Some(open), Some(close)) = (statement.find('{'), statement.rfind('}')) else { return text.to_string() };
+    let mut names: Vec<String> = statement[open + 1..close].split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    f(&mut names);
+    let mut out = lines[..start].to_vec();
+    if !names.is_empty() {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        out.extend(import_statement(&refs, FROM).lines().map(String::from));
+    }
+    out.extend(lines[end + 1..].iter().cloned());
+    joined(text, &out)
 }
 
 // -------------------------------------------------------------- each file
@@ -556,6 +629,10 @@ mod tests {
         let wired = files.0.borrow().clone();
         let sidebar = &wired[SIDEBAR];
         assert!(sidebar.contains("<HighlevelNav />") && sidebar.contains("from '@/components/highlevel/nav'"));
+        if before[SIDEBAR].contains("react-starter-kit") {
+            assert!(!sidebar.contains("react-starter-kit") && !sidebar.contains("FolderGit2"), "{sidebar}");
+            assert!(sidebar.contains("const footerNavItems: NavItem[] = [];"));
+        }
         if let Some(header) = wired.get(HEADER) {
             for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"] {
                 assert_eq!(header.matches(tag).count(), 1, "{tag}");

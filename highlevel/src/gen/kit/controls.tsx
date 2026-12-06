@@ -4,6 +4,7 @@
 import { useAsyncOptions } from '@ui-sdk/react/async-options';
 import * as CheckboxPrimitive from '@ui-sdk/react/checkbox';
 import * as ComboboxPrimitive from '@ui-sdk/react/combobox';
+import * as CommandPrimitive from '@ui-sdk/react/command';
 import * as PopoverPrimitive from '@ui-sdk/react/popover';
 import * as RadioPrimitive from '@ui-sdk/react/radio';
 import * as SegmentedPrimitive from '@ui-sdk/react/segmented-control';
@@ -12,6 +13,7 @@ import {
     CheckIcon,
     ChevronDownIcon,
     LoaderCircleIcon,
+    SearchIcon,
     XIcon,
 } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
@@ -181,7 +183,7 @@ export function Segmented({
             data-size={size}
             className="relative isolate inline-flex w-fit items-center rounded-md bg-muted p-0.5 data-[size=default]:h-9 data-[size=sm]:h-8 data-disabled:opacity-50"
         >
-            <SegmentedPrimitive.SegmentedControlIndicator className="absolute top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) -z-10 h-(--segmented-control-indicator-height) w-(--segmented-control-indicator-width) rounded-[calc(var(--radius)-3px)] bg-background shadow-xs ring-1 ring-foreground/5 transition-all duration-200 not-data-visible:opacity-0 data-[activation-direction=none]:transition-none dark:bg-input/60" />
+            <SegmentedPrimitive.SegmentedControlIndicator className="absolute top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) -z-10 h-(--segmented-control-indicator-height) w-(--segmented-control-indicator-width) rounded-[calc(var(--radius)-3px)] bg-background shadow-xs ring-1 ring-foreground/5 transition-all duration-200 not-data-visible:opacity-0 data-[activation-direction=none]:transition-none dark:bg-foreground/10" />
             {items.map((item) => (
                 <SegmentedPrimitive.SegmentedControlItem
                     key={item.value}
@@ -821,5 +823,141 @@ export function RecordCombobox({
                 </ComboboxPrimitive.ComboboxList>
             </ComboboxPrimitive.ComboboxContent>
         </ComboboxPrimitive.Combobox>
+    );
+}
+
+/**
+ * A filter by a record of another model: a button like the other filters,
+ * which opens a search of that model's records, read from the server.
+ */
+export function RecordFilter({
+    label,
+    url,
+    value,
+    onValueChange,
+}: {
+    label: string;
+    url: string;
+    value: string | null;
+    onValueChange: (value: string | null) => void;
+}) {
+    const [open, setOpen] = useState(false);
+    const [chosen, setChosen] = useState<Option | null>(null);
+    const found = useAsyncOptions(
+        async (search, { signal, page }) => {
+            const said = await look(
+                url,
+                new URLSearchParams({ search, page: String(page) }),
+                signal,
+            );
+            return {
+                items: said.options.map((o) => ({
+                    value: String(o.value),
+                    label: o.label,
+                })),
+                hasMore: said.more,
+            };
+        },
+        { debounce: 200 },
+    );
+    const what =
+        value !== null && chosen?.value === value ? chosen.label : undefined;
+    return (
+        <PopoverPrimitive.Popover
+            open={open}
+            onOpenChange={(next) => {
+                setOpen(next);
+                if (next && found.items.length === 0) {
+                    found.setQuery('');
+                }
+            }}
+        >
+            <PopoverPrimitive.PopoverTrigger className={trigger}>
+                <Said label={label} how="is" what={what} />
+                <ChevronDownIcon
+                    aria-hidden="true"
+                    className="size-3.5 text-muted-foreground"
+                />
+            </PopoverPrimitive.PopoverTrigger>
+            <PopoverPrimitive.PopoverContent
+                align="start"
+                className={cn(popup, 'w-64 p-0')}
+            >
+                <CommandPrimitive.Command
+                    filter={false}
+                    status={found.status}
+                    onQueryChange={(q) => found.setQuery(q)}
+                    onLoadMore={found.loadMore}
+                    onAction={(picked) => {
+                        const one = found.items.find((i) => i.value === picked);
+                        setChosen(one ?? null);
+                        onValueChange(picked);
+                        setOpen(false);
+                    }}
+                >
+                    <div className="flex h-9 items-center gap-2 border-b px-3">
+                        <SearchIcon
+                            aria-hidden="true"
+                            className="size-4 shrink-0 text-muted-foreground"
+                        />
+                        <CommandPrimitive.CommandInput
+                            aria-label={`Search ${label.toLowerCase()}`}
+                            placeholder="Search…"
+                            className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+                        />
+                        {found.status === 'loading' && (
+                            <LoaderCircleIcon
+                                aria-hidden="true"
+                                className="size-4 animate-spin text-muted-foreground"
+                            />
+                        )}
+                    </div>
+                    <CommandPrimitive.CommandEmpty className="px-2 py-6 text-center text-sm text-muted-foreground empty:hidden">
+                        {(s) => {
+                            if (!s.empty || s.loading) {
+                                return null;
+                            }
+                            return s.query
+                                ? `Nothing matches “${s.query}”.`
+                                : 'There is nothing to choose.';
+                        }}
+                    </CommandPrimitive.CommandEmpty>
+                    <CommandPrimitive.CommandList className="max-h-64 overflow-y-auto p-1 empty:hidden">
+                        {found.items.map((o) => (
+                            <CommandPrimitive.CommandItem
+                                key={o.value}
+                                value={o.value}
+                                label={o.label}
+                                className={row}
+                            >
+                                <span className="flex-1 truncate">
+                                    {o.label}
+                                </span>
+                                {o.value === value && (
+                                    <CheckIcon
+                                        aria-hidden="true"
+                                        className="absolute right-2 size-4"
+                                    />
+                                )}
+                            </CommandPrimitive.CommandItem>
+                        ))}
+                    </CommandPrimitive.CommandList>
+                    {value !== null && (
+                        <div className="border-t p-1">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    onValueChange(null);
+                                    setOpen(false);
+                                }}
+                                className="w-full rounded-sm px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                            >
+                                Clear
+                            </button>
+                        </div>
+                    )}
+                </CommandPrimitive.Command>
+            </PopoverPrimitive.PopoverContent>
+        </PopoverPrimitive.Popover>
     );
 }

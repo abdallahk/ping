@@ -1522,6 +1522,18 @@ fn pages_are_composed_block_by_block_and_read_from_samples() {
     let names: Vec<&str> = listed["pages"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
     assert!(names.contains(&"Overview") && names.contains(&"Order.list") && names.contains(&"Order.record"), "{names:?}");
 
+    // A record's page: named by its name, the form, and beside it only what
+    // the form does not ask; its orders without the column back to it.
+    let customer = json(&highlevel(&dir, &["--json", "page", "show", "Customer.record"]));
+    assert_eq!(customer["page"]["title"], "{name}");
+    let blocks = customer["page"]["blocks"].as_array().unwrap();
+    let main: Vec<&str> = blocks[1]["blocks"].as_array().unwrap().iter().filter_map(|b| b["type"].as_str()).collect();
+    assert_eq!(main, ["form", "details"]);
+    let keys = |b: &serde_json::Value| -> Vec<String> { b["columns"].as_array().unwrap().iter().filter_map(|c| c["key"].as_str().map(String::from)).collect() };
+    assert_eq!(keys(&blocks[1]["blocks"][1]), ["created_at"]);
+    assert!(!keys(&blocks[2]).iter().any(|k| k.starts_with("customer")), "{:?}", keys(&blocks[2]));
+    assert_eq!(json(&highlevel(&dir, &["--json", "page", "show", "Order.record"]))["page"]["title"], "Order {number}");
+
     // A custom page, then its blocks: into a grid, before another, from JSON.
     for args in [
         vec!["add", "page", "Sales", "--icon", "ChartLine", "--range", "90d"],

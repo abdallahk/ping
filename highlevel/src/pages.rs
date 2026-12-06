@@ -995,9 +995,12 @@ fn named_by(app: &AppManifest, model: &str) -> Option<String> {
         .find(|p| !p.contains('.') && entity.field(p).is_some_and(|f| matches!(f.kind.as_str(), "text" | "email")))
 }
 
-/// The record's page's title: `Order {number}`, or `Order #{id}`.
+/// The record's page's title: `{name}` when the record has a name of its
+/// own, else `Order {number}`, or `Order #{id}`. The breadcrumb above it
+/// already says what kind of record it is.
 pub fn record_title(app: &AppManifest, model: &str) -> String {
     match named_by(app, model) {
+        Some(field) if field == "name" || field == "title" || field.ends_with("_name") => format!("{{{field}}}"),
         Some(field) => format!("{} {{{field}}}", words(model)),
         None => format!("{} #{{id}}", words(model)),
     }
@@ -1045,17 +1048,32 @@ pub fn default_blocks(app: &AppManifest, c: &ControllerInfo, view: &str) -> Vec<
             }
             let mut blocks = vec![json!({ "type": "header", "buttons": buttons })];
             if has(c, "update") {
-                blocks.push(json!({ "type": "grid", "id": "main", "columns": 3, "blocks": [
-                    { "type": "form", "id": "edit", "mode": "update", "span": 2 },
-                    { "type": "details", "id": "details", "title": "Summary" },
-                ] }));
+                // The form shows what can be changed; beside it, only what it
+                // does not: when the record was made, what is worked out.
+                let asked = request_fields(app, model, "update");
+                let in_form = |path: &str| {
+                    let head = path.split('.').next().unwrap_or(path);
+                    asked.iter().any(|f| f.name == head || f.column.as_deref() == Some(head))
+                };
+                let rest: Vec<String> = shown_of(app, model).into_iter().filter(|p| !in_form(p)).collect();
+                let mut main = vec![json!({ "type": "form", "id": "edit", "mode": "update", "span": 2 })];
+                if !rest.is_empty() {
+                    main.push(json!({ "type": "details", "id": "details", "title": "Details", "columns": rest }));
+                }
+                blocks.push(json!({ "type": "grid", "id": "main", "columns": 3, "blocks": main }));
             } else {
                 blocks.push(json!({ "type": "details", "id": "details" }));
             }
             if let Some(e) = app.entity(model) {
                 for (relation, target, back) in related(app, e) {
                     if controller_of(app, &target).is_some_and(|tc| has(tc, "list")) {
-                        blocks.push(json!({ "type": "table", "id": relation, "title": words(&relation), "model": target, "where": { back: "$record" }, "search": false, "per_page": 10 }));
+                        // On the record's own page, the column that points back to it says nothing.
+                        let columns: Vec<String> = shown_of(app, &target)
+                            .into_iter()
+                            .filter(|p| p.split('.').next() != Some(back.as_str()))
+                            .take(6)
+                            .collect();
+                        blocks.push(json!({ "type": "table", "id": relation, "title": words(&relation), "model": target, "columns": columns, "where": { back: "$record" }, "search": false, "per_page": 10 }));
                     }
                 }
             }

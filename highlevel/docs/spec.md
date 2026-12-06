@@ -698,7 +698,7 @@ Highlevel records a hash of every file it writes. A generated file edited by han
 }
 ```
 
-One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react). The app is made from the kit. Each model with a controller in `api` gets a list, a form to create one and a record page with its endpoints as buttons, in the kit's navigation, through that controller's requests, resource and policy.
+One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react). The app is made from the kit. Each model with a controller in `api` gets a list, a form to create one and a record page with its endpoints as buttons, in the kit's navigation, through that controller's requests, resource and policy. A record's page is its form, with only what the form does not ask beside it (when it was made, what is worked out), then a table of each kind of record that belongs to it, without the column that points back.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -783,7 +783,7 @@ A page made of blocks, drawn when `ui` is on. One of its own has a `name`; a mod
 | --- | --- | --- |
 | `name` | | a page of its own, in StudlyCase |
 | `resource`, `view` | | a model's page instead: `list`, `create` or `record`. Without an entry, it has its default blocks; with one, the blocks given |
-| `title` | the name in words | the page's title; on a record's page `{field}` reads the record: `Order {number}` |
+| `title` | the name in words | the page's title; on a record's page `{field}` reads the record: `Order {number}`, or `{name}` alone for a record with a name, the breadcrumb above saying what it is |
 | `path` | the name in kebab case | where a page of its own is, under the `ui` prefix. A model's page is where its controller is |
 | `icon` | | its icon in the sidebar, a lucide-react name. A model's page takes one only on its list |
 | `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. A model's page follows the model's policy |

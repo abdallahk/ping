@@ -16,6 +16,7 @@ import {
     MinusIcon,
     SearchIcon,
     TableIcon,
+    XIcon,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -38,7 +39,7 @@ import {
     DateRange,
     Dot,
     options,
-    RecordCombobox,
+    RecordFilter,
     Segmented,
 } from './controls';
 import type { Query } from './data';
@@ -265,11 +266,9 @@ export function StatBlock({
                                 up={block.up}
                                 range={data.range}
                             />
-                        ) : (
+                        ) : data.range === 'all' ? null : (
                             <span className="text-muted-foreground">
-                                {data.range === 'all'
-                                    ? 'All time'
-                                    : `In ${rangeText(data.range)}`}
+                                In {rangeText(data.range)}
                             </span>
                         )}
                     </span>
@@ -410,7 +409,12 @@ export function ChartBlock({ block }: { block: ChartBlockSpec }) {
                 )}
             >
                 {legend}
-                {data === undefined ? (
+                {data === undefined && block.kind === 'share' && !byDate ? (
+                    <div className="grid gap-4" aria-busy="true">
+                        <Skeleton className="h-2 w-full" />
+                        <Lines count={3} />
+                    </div>
+                ) : data === undefined ? (
                     <div
                         className="flex h-54 items-end gap-2 pb-6"
                         aria-busy="true"
@@ -587,17 +591,12 @@ function FilterControl({
                 ? link(links, `options.${filter.options}`)
                 : null;
             return url ? (
-                <div className="w-52">
-                    <RecordCombobox
-                        url={url}
-                        label={filter.label}
-                        placeholder={`Any ${filter.label.toLowerCase()}`}
-                        defaultValue={
-                            Array.isArray(value) ? (value[0] ?? null) : null
-                        }
-                        onValueChange={(id) => onChange(id ? [id] : null)}
-                    />
-                </div>
+                <RecordFilter
+                    url={url}
+                    label={filter.label}
+                    value={Array.isArray(value) ? (value[0] ?? null) : null}
+                    onValueChange={(id) => onChange(id ? [id] : null)}
+                />
             ) : null;
         }
         default:
@@ -627,7 +626,7 @@ function Search({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [text]);
     return (
-        <label className="relative flex h-8 w-full items-center sm:w-64">
+        <div className="relative flex h-8 w-full items-center sm:w-64">
             <SearchIcon
                 aria-hidden="true"
                 className="pointer-events-none absolute left-2.5 size-4 text-muted-foreground"
@@ -638,9 +637,20 @@ function Search({
                 placeholder={label}
                 value={text}
                 onChange={(e) => setText(e.currentTarget.value)}
-                className="h-full w-full rounded-md border border-input bg-transparent pr-2 pl-8 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30"
+                onKeyDown={(e) => e.key === 'Escape' && setText('')}
+                className="h-full w-full rounded-md border border-input bg-transparent pr-8 pl-8 text-sm shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30 [&::-webkit-search-cancel-button]:appearance-none"
             />
-        </label>
+            {text !== '' && (
+                <button
+                    type="button"
+                    aria-label="Clear the search"
+                    onClick={() => setText('')}
+                    className="absolute right-1 flex size-6 items-center justify-center rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                    <XIcon className="size-3.5" />
+                </button>
+            )}
+        </div>
     );
 }
 
@@ -701,7 +711,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             {data && (
                 <span className="ml-auto text-sm text-muted-foreground tabular-nums">
                     {data.total === 0
-                        ? 'None'
+                        ? `0 ${many}s`
                         : `${data.from}–${data.to} of ${number(data.total)}`}
                 </span>
             )}
@@ -812,6 +822,9 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                                             key={c.key}
                                             className={cn(
                                                 'h-11 px-4 align-middle',
+                                                c.kind === 'longtext'
+                                                    ? 'max-w-md min-w-64'
+                                                    : 'whitespace-nowrap',
                                                 isNumeric(c.kind) &&
                                                     'text-right',
                                             )}
