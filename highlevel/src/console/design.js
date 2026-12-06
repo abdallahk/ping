@@ -13,7 +13,7 @@ const MODES = ['theme', 'light', 'dark'];
 
 /// The tokens as the screens use them, in groups a person thinks in.
 const TOKEN_GROUPS = [
-  { key: 'brand', label: 'Brand', about: 'The colour of buttons, links and what is chosen, and the text on it.', names: ['primary', 'primary-foreground', 'ring'] },
+  { key: 'brand', label: 'Brand colour', about: 'The colour of buttons, links and what is chosen, and the text on it.', names: ['primary', 'primary-foreground', 'ring'] },
   { key: 'surfaces', label: 'Surfaces', about: 'The page, and the cards and menus on it.', names: ['background', 'foreground', 'card', 'card-foreground', 'popover', 'popover-foreground'] },
   { key: 'quiet', label: 'Quiet colours', about: 'Secondary buttons, hovered rows, hints and labels.', names: ['secondary', 'secondary-foreground', 'muted', 'muted-foreground', 'accent', 'accent-foreground'] },
   { key: 'lines', label: 'Lines and danger', about: 'Borders, the edges of inputs, and what deletes.', names: ['border', 'input', 'destructive', 'destructive-foreground'] },
@@ -32,7 +32,12 @@ const PRESETS = [
   { name: 'Violet', light: 'oklch(0.541 0.281 293.009)', dark: 'oklch(0.702 0.183 293.541)' },
 ];
 const BRAND_TOKENS = ['primary', 'ring', 'sidebar-primary'];
-const RADII = ['0rem', '0.3rem', '0.5rem', '0.625rem', '0.75rem', '1rem'];
+/// Icons offered before a search: ones a mark is often made of.
+const MARK_ICONS = ['Sparkles', 'ShoppingBag', 'Store', 'Rocket', 'Zap', 'Leaf', 'Flame', 'Gem', 'Crown', 'Star', 'Heart', 'Globe',
+  'Box', 'Package', 'Layers', 'Hexagon', 'Triangle', 'Feather', 'Mountain', 'Sun', 'Cloud', 'Coffee', 'BookOpen', 'GraduationCap',
+  'Briefcase', 'Building2', 'Plane', 'Music', 'Camera', 'Palette', 'PenTool', 'Code', 'Terminal', 'Cpu', 'Database', 'Shield',
+  'Activity', 'Anchor', 'Aperture', 'Atom', 'Award', 'Bird', 'Compass', 'Cookie', 'Dna', 'Fish', 'Flower2', 'Wallet'];
+const DENSITIES = [['compact', 'Compact', 0.9], ['default', 'Default', 1], ['comfortable', 'Comfortable', 1.1]];
 const FONTS = [
   ['Kit', null],
   ['System', 'ui-sans-serif, system-ui, sans-serif'],
@@ -79,11 +84,13 @@ function stored() {
   return {
     kit: e.kit || 'react', api: e.api || '', prefix: e.prefix || '', tokens: { ...emptyTokens(), ...copy(e.tokens || {}) }, icons: copy(e.icons || {}),
     nav: { ...SHELL_NAV, ...copy(e.nav || {}) }, appearance: { ...SHELL_LOOK, ...copy(e.appearance || {}) },
+    brand: { ...SHELL_BRAND, ...copy(e.brand || {}) }, images: {},
   };
 }
 
 const draftKey = (d) => JSON.stringify([d.kit, d.api, d.prefix.replace(/^\/+|\/+$/g, ''), tokensKey(d.tokens), sorted(d.icons),
-  sorted(shellWritten(d.nav, SHELL_NAV)), sorted(shellWritten(lookFixed(d.appearance), SHELL_LOOK))]);
+  sorted(shellWritten(d.nav, SHELL_NAV)), sorted(shellWritten(lookFixed(d.appearance), SHELL_LOOK)), sorted(brandWritten(d.brand)),
+  (d.images && d.images.light) || '', (d.images && d.images.dark) || '']);
 
 /// Without a dark mode the app is light: a dark start goes with it.
 function lookFixed(look) {
@@ -130,7 +137,8 @@ function setToken(mode, name, value) {
 /// Where a token lives: the fonts hold in both modes, the radius is the kit's light one.
 function modeFor(name) {
   if (name.startsWith('font-')) return 'theme';
-  if (name === 'radius') return 'light';
+  if (name === 'radius' || name.startsWith('shadow-')) return 'light';
+  if (name === 'spacing') return 'theme';
   return S.design.mode;
 }
 
@@ -249,14 +257,25 @@ async function saveDesign() {
   if (Object.keys(nav).length) entry.nav = nav;
   const look = shellWritten(lookFixed(d.appearance), SHELL_LOOK);
   if (Object.keys(look).length) entry.appearance = look;
+  const brand = brandWritten(d.brand);
+  if (Object.keys(brand).length) entry.brand = brand;
   const icons = Object.fromEntries(Object.entries(d.icons).filter(([, v]) => v && v.trim()).map(([k, v]) => [k, v.trim()]));
   if (Object.keys(icons).length) entry.icons = icons;
   // Whatever else the entry says is kept as it is.
-  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'icons', 'nav', 'appearance'].includes(key)) entry[key] = value;
+  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'icons', 'nav', 'appearance', 'brand'].includes(key)) entry[key] = value;
+  // A new image is brought in first, as SVG in highlevel/brand/, so that the
+  // entry that names it is written beside it.
+  const images = d.images || {};
+  if (images.light || images.dark) {
+    const args = {};
+    if (images.light) args.image = images.light;
+    if (images.dark) args.image_dark = images.dark;
+    if (!(await act(tool('ui_brand', args)))) return;
+  }
   await saveEntries([[ref, entry]], () => {
     S.design.draft = stored();
     S.design.saved = draftKey(S.design.draft);
-    toast(S.state.app ? 'Saved. The running app takes the new look at the next build.' : 'Saved to highlevel/ui.json. Apply to write it into the app: the stylesheet, the navigation and the modes.');
+    toast(S.state.app ? 'Saved. The running app takes the new look at the next build.' : 'Saved to highlevel/ui.json. Apply to write it into the app.');
   });
 }
 
@@ -290,8 +309,10 @@ function DesignRail() {
     h('div', { class: 'rail-head' }, 'The app'),
     h('a', { class: 'rail-link', href: '#dz-nav', onclick: go('nav') }, 'Navigation', h('span', { class: 'sub' }, shellNav().layout === 'header' ? 'Across the top' : 'Down the side')),
     h('a', { class: 'rail-link', href: '#dz-look', onclick: go('look') }, 'Light and dark', h('span', { class: 'sub' }, shellLook().dark ? 'Both' : 'Light only')),
+    h('a', { class: 'rail-link', href: '#dz-mark', onclick: go('mark') }, 'Mark and name', h('span', { class: 'sub' }, { kit: 'The kit’s', letters: 'Letters', icon: 'Icon', image: 'Image' }[markOf(shellBrand())])),
+    h('a', { class: 'rail-link', href: '#dz-shape', onclick: go('shape') }, 'Shape', h('span', { class: 'sub' }, densityWord())),
     h('div', { class: 'rail-head' }, 'Tokens'),
-    [['presets', 'Presets'], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['shape', 'Shape and type'], ['more', 'Other tokens']]
+    [['presets', 'Presets'], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['type', 'Type'], ['more', 'Other tokens']]
       .map(([key, label]) => h('a', { class: 'rail-link', href: '#dz-' + key, onclick: (e) => { e.preventDefault(); designGo(key); } }, label)),
     h('div', { class: 'rail-head' }, 'Pages'),
     ui
@@ -337,10 +358,12 @@ function Design() {
       h('div', { class: 'dz-editor' },
         NavSettings(),
         LookSettings(),
+        MarkSettings(),
+        ShapeSettings(),
         ModeSwitch(),
         Presets(),
         TOKEN_GROUPS.map(TokenGroup),
-        ShapeAndType(),
+        TypeSettings(),
         OtherTokens(),
         ui && PagesSettings()),
       h('div', { class: 'dz-previews' },
@@ -521,14 +544,211 @@ function refreshSaved() {
   if (pill) { pill.className = 'pill ' + (dirty ? 'quiet' : 'ok'); pill.textContent = dirty ? 'Not saved' : 'Saved'; }
 }
 
-function ShapeAndType() {
-  const radius = valueOf('light', 'radius') || '0.625rem';
+// ---------------------------------------------------------------- the mark and the name
+
+function setBrand(changes) {
+  S.design.draft.brand = { ...S.design.draft.brand, ...changes };
+  render();
+}
+
+/// The mark's letters from the app's name: `shop` gives S, `my_shop` MS.
+function initials(name) {
+  const words = String(name || 'App').split(/[_\s-]+|(?=[A-Z])/).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : words[0].slice(0, 1)).toUpperCase();
+}
+
+/// The previews' mark and name, and the browser's tab, drawn again without
+/// the rest: so that typing goes on where it is.
+function repaintBrand() {
+  for (const el of root.querySelectorAll('.dz-preview .sh-brand')) el.replaceWith(ShellBrand());
+  const tab = root.querySelector('.dz-tabs');
+  if (tab) tab.replaceWith(BrowserTabs());
+  refreshSaved();
+}
+
+function MarkSettings() {
+  const d = S.design.draft;
+  const brand = shellBrand();
+  const shown = S.design.markTab && S.design.markTab !== markOf(brand) ? S.design.markTab : markOf(brand);
+  const clear = { letters: undefined, icon: undefined, image: undefined, image_dark: undefined };
+  const pickMark = (m) => {
+    S.design.markTab = m;
+    if (m === 'kit') return setBrand(clear);
+    if (m === 'letters') return setBrand({ ...clear, letters: S.design.lastLetters || initials(appEntry().name) });
+    if (m === 'icon') return setBrand({ ...clear, icon: S.design.lastIcon || 'Sparkles' });
+    // An image waits for one to be chosen, unless the app has one already.
+    const had = stored().brand;
+    if (had.image) return setBrand({ ...clear, image: had.image, image_dark: had.image_dark });
+    if (d.images && d.images.light) return setBrand({ ...clear, image: 'mark.svg', image_dark: d.images.dark ? 'mark-dark.svg' : undefined });
+    render();
+  };
+  const nameKind = typeof brand.name !== 'string' ? 'app' : brand.name === '' ? 'none' : 'own';
+  const tileAbout = brand.tile !== false ? 'On a square of the sidebar’s brand colour, rounded as the corners are.' : 'The mark alone, in the text colour.';
+  return section('mark', 'Mark and name', 'Where the kit draws its logo: the sidebar or the header, the menu on a phone, and the sign-in pages. The browser’s icon is drawn from it.',
+    h('div', { class: 'dz-options' },
+      option('Mark', { kit: 'The kit’s own logo.', letters: 'One or two letters, in the app’s type.', icon: 'One of lucide’s icons, as the pages use.', image: 'An SVG, PNG, JPEG, WebP or GIF of at most 1 MB.' }[shown],
+        Choice(shown, [['kit', 'Kit'], ['letters', 'Letters'], ['icon', 'Icon'], ['image', 'Image']], pickMark, 'Mark')),
+      shown === 'letters' && h('div', { class: 'dz-option dz-option-body' },
+        h('input', { type: 'text', class: 'dz-letters', maxlength: '2', value: brand.letters || '', 'aria-label': 'Letters', spellcheck: 'false', autocomplete: 'off',
+          oninput: (e) => { const v = e.target.value.replace(/\s/g, ''); S.design.lastLetters = v; d.brand = { ...d.brand, letters: v || undefined }; S.design.markTab = 'letters'; repaintBrand(); } }),
+        h('span', { class: 'dz-option-about' }, 'Without spaces: S, Nw, 42.')),
+      shown === 'icon' && h('div', { class: 'dz-option dz-option-body' }, IconPicker(brand.icon, (name) => { S.design.lastIcon = name; S.design.markTab = 'icon'; setBrand({ ...clear, icon: name }); })),
+      shown === 'image' && h('div', { class: 'dz-option dz-option-body' }, ImagePicker(brand)),
+      option('Name beside it', nameKind === 'app' ? 'The app’s name, as APP_NAME sets it.' : nameKind === 'none' ? 'The mark alone, as for a logo that holds the name.' : 'A name of its own, in place of the app’s.',
+        Choice(nameKind, [['app', 'The app’s'], ['own', 'Its own'], ['none', 'None']], (v) => setBrand({ name: v === 'app' ? undefined : v === 'none' ? '' : brand.name || title(appEntry().name || 'App') }), 'Name beside it')),
+      nameKind === 'own' && h('div', { class: 'dz-option dz-option-body' },
+        h('input', { type: 'text', class: 'dz-brand-name', maxlength: '60', value: brand.name, 'aria-label': 'Name', autocomplete: 'off',
+          oninput: (e) => { d.brand = { ...d.brand, name: e.target.value }; repaintBrand(); } })),
+      option('On a tile', tileAbout, Switch(brand.tile !== false, (v) => setBrand({ tile: v }), 'On a tile')),
+      option('The browser’s icon', markOf(brand) === 'kit' ? 'The kit’s, until the app has a mark of its own.' : brand.favicon !== false ? 'Drawn from the mark, in light and dark as the computer is.' : 'The kit’s own.',
+        Switch(brand.favicon !== false && markOf(brand) !== 'kit', (v) => setBrand({ favicon: v }), 'The browser’s icon', null, false, markOf(brand) === 'kit' ? 'The app has no mark of its own.' : null))),
+    BrowserTabs());
+}
+
+/// The browser's tab, with the icon it would show.
+function BrowserTabs() {
+  const brand = shellBrand();
+  const own = brand.favicon !== false && markOf(brand) !== 'kit';
+  const name = typeof brand.name === 'string' && brand.name ? brand.name : title(appEntry().name || 'App');
+  const tab = (mode) => h('div', { class: 'dz-tab dz-tab-' + mode, 'data-mode': mode, style: previewVars(mode) },
+    own ? BrandMark(brand, 'fav') : h('i', { class: 'sh-logo fav kit-fav' }),
+    h('span', {}, 'Dashboard - ' + name));
+  return h('div', { class: 'dz-tabs', 'aria-label': 'The browser’s tab' }, tab('light'), shellLook().dark && tab('dark'));
+}
+
+function IconPicker(current, onpick) {
+  const l = lucide();
+  if (l.names === undefined) return h('p', { class: 'muted' }, 'Reading lucide’s icons…');
+  if (l.names === null) {
+    return h('div', { class: 'dz-icons' },
+      h('input', { type: 'text', class: 'mono dz-icon-search', value: current || '', placeholder: 'ShoppingBag', 'aria-label': 'Icon',
+        onchange: (e) => { const v = e.target.value.trim(); if (/^[A-Z][A-Za-z0-9]*$/.test(v)) onpick(v); else toast('An icon is named as lucide-react exports it: ShoppingBag, Sparkles.', 'bad'); } }),
+      h('p', { class: 'hint' }, 'lucide-react is not installed in the app yet: run npm install to choose from its icons here. Until then, type a name as lucide.dev gives it.'));
+  }
+  return h('div', { class: 'dz-icons' },
+    h('input', { type: 'search', class: 'dz-icon-search', value: S.design.iconQuery || '', placeholder: `Search ${l.names.length.toLocaleString()} icons`, 'aria-label': 'Search the icons',
+      oninput: (e) => { S.design.iconQuery = e.target.value; const res = root.querySelector('.dz-icon-results'); if (res) res.replaceWith(IconResults(current, onpick)); } }),
+    IconResults(current, onpick));
+}
+
+function IconResults(current, onpick) {
+  const l = lucide();
+  const q = (S.design.iconQuery || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const found = q ? l.names.filter((n) => n.toLowerCase().includes(q)) : MARK_ICONS.filter((n) => l.names.includes(n));
+  if (!q && current && !found.includes(current)) found.unshift(current);
+  const shown = found.slice(0, 72);
+  return h('div', { class: 'dz-icon-results' },
+    h('div', { class: 'dz-icon-grid', role: 'listbox', 'aria-label': 'Icons' }, shown.map((n) => h('button', {
+      type: 'button', class: 'dz-icon-pick' + (n === current ? ' on' : ''), title: n, 'aria-label': n, role: 'option', 'aria-selected': n === current ? 'true' : 'false',
+      onclick: () => onpick(n),
+    }, LucideIcon(n)))),
+    h('p', { class: 'hint' }, !found.length ? 'No icon is called that.' : found.length > shown.length ? `${shown.length} of ${found.length.toLocaleString()}: narrow the search for the rest.` : current ? 'Chosen: ' + current + '.' : ''));
+}
+
+function ImagePicker(brand) {
+  const d = S.design.draft;
+  const choose = (which) => {
+    const input = h('input', { type: 'file', accept: 'image/svg+xml,image/png,image/jpeg,image/webp,image/gif' });
+    input.onchange = () => {
+      const file = input.files && input.files[0];
+      if (!file) return;
+      if (file.size > 1024 * 1024) return toast(`The image is ${Math.round(file.size / 1024)} KB; a mark may be at most 1024 KB.`, 'bad');
+      const reader = new FileReader();
+      reader.onload = () => {
+        d.images = { ...(d.images || {}), [which]: reader.result };
+        S.design.markTab = 'image';
+        setBrand(which === 'light'
+          ? { letters: undefined, icon: undefined, image: 'mark.svg', image_dark: brand.image_dark }
+          : { image_dark: 'mark-dark.svg' });
+      };
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  };
+  const light = brand.image && brandImage(brand.image);
+  const dark = brand.image_dark && brandImage(brand.image_dark);
+  const slot = (which, url, label, about) => h('div', { class: 'dz-image ' + which },
+    h('span', { class: 'dz-image-well' }, url ? h('img', { src: url, alt: '' }) : h('span', { class: 'muted' }, 'None')),
+    h('span', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, label), h('span', { class: 'dz-option-about' }, about)),
+    h('span', { class: 'dz-image-acts' },
+      button(url ? 'Replace' : 'Choose…', () => choose(which)),
+      which === 'dark' && url && button('Remove', () => { if (d.images) delete d.images.dark; setBrand({ image_dark: undefined }); })));
+  return h('div', { class: 'dz-images' },
+    slot('light', light, 'Image', 'Kept as SVG in highlevel/brand/. One that runs scripts or loads from elsewhere is refused.'),
+    brand.image && slot('dark', dark, 'In dark mode', dark ? 'Drawn where the page is dark.' : 'For when the image would not show on a dark sidebar.'));
+}
+
+// ---------------------------------------------------------------- shape
+
+const shapePresets = () => (uiState() && uiState().shape && uiState().shape.presets) || [];
+const shadowSteps = () => (uiState() && uiState().shape && uiState().shape.steps) || ['2xs', 'xs', 'sm', 'md', 'lg', 'xl', '2xl'];
+const remOf = (v) => { const n = parseFloat(v); return Number.isNaN(n) ? 0 : /px$/.test(String(v).trim()) ? n / 16 : n; };
+const num = (v, places) => String(Number(v.toFixed(places)));
+
+/// Spacing as a share of the kit's: 0.9 for 0.225rem.
+function densityNow() {
+  return Math.round((remOf(valueOf('theme', 'spacing') || '0.25rem') / 0.25) * 1000) / 1000;
+}
+
+function densityWord() {
+  const d = densityNow();
+  const named = DENSITIES.find(([, , r]) => Math.abs(r - d) < 1e-6);
+  return named ? named[1] : Math.round(d * 100) + '%';
+}
+
+/// The preset the shadows are, as the draft has them.
+function shadowPresetNow() {
+  const steps = shadowSteps();
+  return shapePresets().find((p) => steps.every((step, i) => {
+    const name = 'shadow-' + step;
+    const dark = draftTokens().dark[name];
+    return same(valueOf('light', name) || '', p.light[i]) && (p.dark ? dark !== undefined && same(dark, p.dark[i]) : dark === undefined);
+  }));
+}
+
+function applyShadows(p) {
+  shadowSteps().forEach((step, i) => {
+    const name = 'shadow-' + step;
+    setToken('light', name, same(kitOf('light', name) || '', p.light[i]) ? null : p.light[i]);
+    setToken('dark', name, p.dark ? p.dark[i] : null);
+    delete draftTokens().theme[name];
+  });
+  render();
+}
+
+/// A slider that moves the previews as it is dragged, and draws the rest
+/// when it is let go.
+function Slider(value, min, max, step, label, onmove) {
+  const out = h('output', { class: 'dz-slider-value mono' }, label(value));
+  const range = h('input', { type: 'range', min, max, step, value, class: 'dz-slider', 'aria-valuetext': label(value),
+    oninput: (e) => { const v = Number(e.target.value); onmove(v); out.textContent = label(v); e.target.setAttribute('aria-valuetext', label(v)); paintPreviews(); refreshSaved(); },
+    onchange: () => render() });
+  return h('span', { class: 'dz-slider-wrap' }, range, out);
+}
+
+function ShapeSettings() {
+  const r = remOf(valueOf('light', 'radius'));
+  const d = densityNow();
+  const preset = shadowPresetNow();
+  const corners = (v) => (v === 0 ? 'Square' : num(v, 4) + 'rem · ' + num(v * 16, 1) + 'px');
+  const named = DENSITIES.find(([, , ratio]) => Math.abs(ratio - d) < 1e-6);
+  return section('shape', 'Shape', 'How round the corners are, how close things sit, and how shadows fall: the radius, Tailwind’s spacing and its shadows, as tokens.',
+    h('div', { class: 'dz-options' },
+      option('Corners', 'Buttons and fields take this, less a little; cards and dialogs a little more.',
+        Slider(r, 0, 1.25, 0.0625, corners, (v) => setToken('light', 'radius', num(v, 4) + 'rem'))),
+      option('Density', named && named[0] !== 'default' ? `Every gap, padding and control height is ${Math.round(d * 100)}% of the kit’s; text keeps its size.` : 'How much room there is around everything: padding, gaps and the height of controls.',
+        h('span', { class: 'dz-inline' },
+          Choice(named ? named[0] : '', DENSITIES.map(([k, label]) => [k, label]), (k) => { const ratio = DENSITIES.find(([key]) => key === k)[2]; setToken('theme', 'spacing', ratio === 1 ? null : num(0.25 * ratio, 4) + 'rem'); render(); }, 'Density'),
+          Slider(d, 0.75, 1.25, 0.025, (v) => Math.round(v * 100) + '%', (v) => setToken('theme', 'spacing', Math.abs(v - 1) < 1e-6 ? null : num(0.25 * v, 4) + 'rem')))),
+      option('Shadows', preset ? preset.about.replace(/^./, (c) => c.toUpperCase()) + '.' : 'Shadows of their own, set below as tokens.',
+        h('span', { class: 'dz-shadows', role: 'radiogroup', 'aria-label': 'Shadows' }, shapePresets().map((p) => h('button', {
+          type: 'button', class: 'dz-shadow' + (preset === p ? ' on' : ''), role: 'radio', 'aria-checked': preset === p ? 'true' : 'false', onclick: () => applyShadows(p),
+        }, h('i', { style: `box-shadow:${p.light[2]}` }), p.name === 'kit' ? 'Kit' : p.name[0].toUpperCase() + p.name.slice(1)))))));
+}
+
+function TypeSettings() {
   const font = valueOf('theme', 'font-sans');
-  return section('shape', 'Shape and type', 'How round the corners are, and the type the pages are set in. Both hold in light and dark.',
-    h('div', { class: 'dz-chips' }, h('span', { class: 'muted' }, 'Corners'),
-      RADII.map((r) => h('button', { type: 'button', class: 'dz-chip' + (same(radius, r) ? ' on' : ''), onclick: () => { setToken('light', 'radius', r); render(); } },
-        h('i', { class: 'dz-corner', style: `border-top-left-radius:calc(${r} * 1.6)` }), r.replace(/rem$/, '')))),
-    h('div', { class: 'dz-rows' }, TokenRow('light', 'radius')),
+  return section('type', 'Type', 'The type the pages are set in, in light and dark.',
     h('div', { class: 'dz-chips' }, h('span', { class: 'muted' }, 'Type'),
       FONTS.map(([label, value]) => h('button', { type: 'button', class: 'dz-chip' + ((value ? same(font, value) : !isSet('theme', 'font-sans')) ? ' on' : ''), style: `font-family:${value || kitOf('theme', 'font-sans')}`, onclick: () => { setToken('theme', 'font-sans', value); render(); } }, label))),
     h('div', { class: 'dz-rows' }, ['font-sans', 'font-serif', 'font-mono'].map((n) => TokenRow('theme', n))),
@@ -536,7 +756,7 @@ function ShapeAndType() {
 }
 
 function OtherTokens() {
-  const known = new Set([...TOKEN_GROUPS.flatMap((g) => g.names), 'radius', 'font-sans', 'font-serif', 'font-mono']);
+  const known = new Set([...TOKEN_GROUPS.flatMap((g) => g.names), 'radius', 'spacing', 'font-sans', 'font-serif', 'font-mono', ...shadowSteps().map((s) => 'shadow-' + s)]);
   const rows = [];
   for (const mode of MODES) {
     for (const name of Object.keys(draftTokens()[mode] || {})) {
@@ -585,16 +805,18 @@ function PagesSettings() {
 function previewVars(mode) {
   const all = {};
   const kit = (S.design && S.design.kit) || {};
-  for (const m of ['theme', mode]) {
+  // As the stylesheet has it: dark mode is light mode with the dark tokens over it.
+  for (const m of mode === 'dark' ? ['theme', 'light', 'dark'] : ['theme', mode]) {
     for (const name of Object.keys(kit[m] || {})) all[name] = valueOf(m, name);
     for (const name of Object.keys(draftTokens()[m] || {})) all[name] = valueOf(m, name);
   }
-  if (all.radius === undefined) all.radius = valueOf('light', 'radius');
-  return Object.entries(all).filter(([, v]) => v != null).map(([n, v]) => `--t-${n}:${cssColour(v)}`).join(';');
+  const vars = Object.entries(all).filter(([, v]) => v != null).map(([n, v]) => `--t-${n}:${cssColour(v)}`);
+  vars.push('--d:' + densityNow());
+  return vars.join(';');
 }
 
 function paintPreviews() {
-  for (const pane of root.querySelectorAll('.dz-preview')) pane.setAttribute('style', previewVars(pane.dataset.mode));
+  for (const pane of root.querySelectorAll('.dz-preview, .dz-tab')) pane.setAttribute('style', previewVars(pane.dataset.mode));
 }
 
 /// Sample rows for the first page, from its model's fields.

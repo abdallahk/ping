@@ -306,6 +306,12 @@ pub fn lucide_icons(root: &Path, names: &[&str]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The elements lucide's icons are drawn with, and what they are given.
+const SHAPES: [&str; 7] = ["path", "circle", "rect", "line", "polyline", "polygon", "ellipse"];
+const ATTRIBUTES: [&str; 13] = ["d", "cx", "cy", "r", "rx", "ry", "x", "y", "x1", "y1", "x2", "y2", "points"];
+// `width` and `height` of a rect are kept too.
+const SIZES: [&str; 2] = ["width", "height"];
+
 /// The elements of `const __iconNode = [["path", { d: "…", key: "…" }], …]`.
 fn parse_node(text: &str) -> Option<String> {
     let start = text.find("__iconNode = [")? + "__iconNode = [".len();
@@ -320,7 +326,8 @@ fn parse_node(text: &str) -> Option<String> {
         rest = after;
         let tag_end = rest.find('"')?;
         let tag = &rest[..tag_end];
-        if !tag.chars().all(|c| c.is_ascii_alphabetic()) {
+        // Only the shapes lucide draws with: nothing that could run or load.
+        if !SHAPES.contains(&tag) {
             return None;
         }
         let attrs_start = rest.find('{')? + 1;
@@ -340,7 +347,7 @@ fn parse_node(text: &str) -> Option<String> {
             if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return None;
             }
-            if key != "key" {
+            if ATTRIBUTES.contains(&key) || SIZES.contains(&key) {
                 out.push_str(&format!(" {key}=\"{}\"", xml(value)));
             }
             a = &after[close + 1..];
@@ -493,6 +500,10 @@ mod tests {
         // A long element is broken over lines, as in `sparkles.js`.
         let js = "const __iconNode = [\n  [\n    \"path\",\n    {\n      d: \"M9.9 15.5A2 2 0 0 0 8.5 14z\",\n      key: \"4pj2yx\"\n    }\n  ],\n  [\"path\", { d: \"M20 3v4\", key: \"1olli1\" }]\n];\n";
         assert_eq!(parse_node(js).unwrap(), "<path d=\"M9.9 15.5A2 2 0 0 0 8.5 14z\"/><path d=\"M20 3v4\"/>");
+        // Nothing but shapes and their geometry comes through.
+        let js = "const __iconNode = [[\"rect\", { width: \"2\", height: \"2\", onload: \"alert(1)\", key: \"k\" }]];";
+        assert_eq!(parse_node(js).unwrap(), "<rect width=\"2\" height=\"2\"/>");
+        assert_eq!(parse_node("const __iconNode = [[\"script\", { src: \"x\" }]];"), None);
         assert_eq!(pascal("arrow-down-0-1"), "ArrowDown01");
         assert_eq!(pascal("shopping-bag"), "ShoppingBag");
     }

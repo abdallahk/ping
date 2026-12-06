@@ -627,14 +627,14 @@ async function main() {
   check('the previews start from the app’s tokens', (await previewVar('light', 'primary')) === ui().tokens.light.primary && (await previewVar('dark', 'background')) === 'oklch(0.145 0 0)');
   await page.click('.dz-preset:has-text("Rose")');
   check('a preset is seen at once in both modes, before it is saved', (await previewVar('light', 'primary')) === 'oklch(0.586 0.253 17.585)' && (await previewVar('dark', 'primary')) === 'oklch(0.712 0.194 13.428)' && !ui().tokens.light.primary.includes('17.585'));
-  await page.locator('.dz-row[data-token="light:radius"] .dz-value').fill('0.9rem');
-  check('a token is seen as it is typed', (await previewVar('light', 'radius')) === '0.9rem');
+  await page.locator('#dz-shape .dz-option:has-text("Corners") .dz-slider').fill('0.875');
+  check('the corners are seen as the slider moves', (await previewVar('light', 'radius')) === '0.875rem' && (await page.innerText('#dz-shape .dz-slider-value')).includes('14px'));
   await page.click('.dz-pane:not(.on)');
   await page.locator('.dz-row[data-token="dark:background"] .dz-value').fill('oklch(0.2 0.02 260)');
   await page.locator('.dz-row[data-token="dark:card"] .dz-value').fill('oklch(0.145 0 0)');
   await page.click('.dz-actions .btn.primary');
   await settled();
-  check('the tokens are saved, and what says the same as the kit is left out', ui().tokens.light.radius === '0.9rem' && ui().tokens.dark.background === 'oklch(0.2 0.02 260)' && ui().tokens.light.primary === 'oklch(0.586 0.253 17.585)' && !('card' in ui().tokens.dark) && ui().icons.Order === 'Receipt');
+  check('the tokens are saved, and what says the same as the kit is left out', ui().tokens.light.radius === '0.875rem' && ui().tokens.dark.background === 'oklch(0.2 0.02 260)' && ui().tokens.light.primary === 'oklch(0.586 0.253 17.585)' && !('card' in ui().tokens.dark) && ui().icons.Order === 'Receipt');
   await page.click('.rail-foot >> text=Import a shadcn theme');
   await page.fill('.dz-paste', ':root {\n  --radius: 0.5rem;\n  --primary: oklch(0.541 0.281 293.009);\n  --font-sans: Inter, sans-serif;\n}\n.dark {\n  --primary: 263.4 70% 50.4%;\n}\n@theme inline {\n  --color-primary: var(--primary);\n}');
   await page.click('.drawer-foot .btn.primary');
@@ -665,6 +665,30 @@ async function main() {
   await page.click('.dz-actions .btn.primary');
   await settled();
   check('and the kit’s are left out', !('nav' in ui()) && !('appearance' in ui()));
+  // The mark and the name beside it, and the shape.
+  await page.click('#dz-mark .pg-seg button:has-text("Letters")');
+  await page.fill('.dz-letters', 'Sh');
+  check('letters are drawn as the mark as they are typed, in both previews', (await page.locator('.dz-preview .sh-logo.m-letters:has-text("Sh")').count()) === 2);
+  await page.click('#dz-mark .pg-seg button:has-text("Icon")');
+  // Without lucide-react installed, the icon is named rather than picked.
+  await page.fill('.dz-icon-search', 'ShoppingBag');
+  await page.locator('.dz-icon-search').dispatchEvent('change');
+  await page.click('#dz-mark .dz-option:has-text("Name beside it") button:has-text("Its own")');
+  await page.fill('.dz-brand-name', 'Northwind');
+  check('the name is drawn beside the mark, and in the browser’s tab', (await page.innerText('.dz-preview.dz-light .sh-brand')).includes('Northwind') && (await page.innerText('.dz-tab-light')).includes('Northwind'));
+  await page.click('#dz-shape .pg-seg button:has-text("Compact")');
+  await page.click('#dz-shape .dz-shadow:has-text("Flat")');
+  check('density and shadows are seen at once', (await page.evaluate(() => getComputedStyle(document.querySelector('.dz-preview.dz-light')).getPropertyValue('--d').trim())) === '0.9' && (await previewVar('light', 'shadow-sm')) === '0 0 #0000');
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('the brand and the shape are saved', JSON.stringify(ui().brand) === '{"name":"Northwind","icon":"ShoppingBag"}' && ui().tokens.theme.spacing === '0.225rem' && ui().tokens.light['shadow-sm'] === '0 0 #0000' && !('shadow-md' in ui().tokens.light));
+  await page.click('#dz-mark .pg-seg button:has-text("Kit")');
+  await page.click('#dz-mark .dz-option:has-text("Name beside it") button:has-text("The app’s")');
+  await page.click('#dz-shape .pg-seg button:has-text("Default")');
+  await page.click('#dz-shape .dz-shadow:has-text("Kit")');
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('and the kit’s again leaves nothing of them', !('brand' in ui()) && !('spacing' in (ui().tokens.theme || {})) && !Object.keys(ui().tokens.light).some((n) => n.startsWith('shadow-')));
   await page.click('.rail-foot >> text=Storyboard');
   await page.waitForSelector('#lane-Order');
 

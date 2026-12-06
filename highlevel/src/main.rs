@@ -1373,7 +1373,19 @@ fn shape_json(tokens: &ui::Tokens) -> Value {
         "density": ui::density(tokens),
         "shadows": ui::shadow_preset(tokens),
         "densities": ops::DENSITIES.iter().map(|(name, ratio)| json!({ "name": name, "ratio": ratio })).collect::<Vec<_>>(),
-        "presets": ui::SHADOW_PRESETS.iter().map(|p| json!({ "name": p.name, "about": p.about })).collect::<Vec<_>>(),
+        "presets": ui::SHADOW_PRESETS
+            .iter()
+            .map(|p| {
+                // Each step's value, the kit's where the preset keeps it.
+                let light: Vec<&str> = ui::SHADOWS
+                    .iter()
+                    .zip(p.light)
+                    .map(|(step, v)| if v.is_empty() { ui::default_of("light", &format!("shadow-{step}")).unwrap_or_default() } else { v })
+                    .collect();
+                json!({ "name": p.name, "about": p.about, "light": light, "dark": p.dark })
+            })
+            .collect::<Vec<_>>(),
+        "steps": ui::SHADOWS,
     })
 }
 

@@ -7,6 +7,7 @@
 
 const SHELL_NAV = { layout: 'sidebar', variant: 'inset', collapsible: 'icon', groups: true };
 const SHELL_LOOK = { default: 'system', dark: true, toggle: true };
+const SHELL_BRAND = { tile: true, favicon: true };
 
 /// The navigation and light and dark: the Design view's draft, which
 /// follows the entry until it is changed.
@@ -18,6 +19,115 @@ function shellNav() {
 function shellLook() {
   const d = S.design && S.design.draft;
   return { ...SHELL_LOOK, ...((d && d.appearance) || (S.state.ui && S.state.ui.appearance) || {}) };
+}
+
+function shellBrand() {
+  const d = S.design && S.design.draft;
+  return { ...SHELL_BRAND, ...((d && d.brand) || (S.state.ui && S.state.ui.brand) || {}) };
+}
+
+/// The brand as the entry keeps it: the mark, the name when it is set (an
+/// empty one too), and the tile and the favicon when they are off.
+function brandWritten(brand) {
+  const b = brand || {};
+  const out = {};
+  if (typeof b.name === 'string') out.name = b.name;
+  for (const key of ['letters', 'icon', 'image', 'image_dark']) if (b[key]) out[key] = b[key];
+  if (b.tile === false) out.tile = false;
+  if (b.favicon === false) out.favicon = false;
+  return out;
+}
+
+/// What the mark is drawn from: letters, an icon, an image, or the kit's.
+function markOf(brand) {
+  if (brand.letters) return 'letters';
+  if (brand.icon) return 'icon';
+  if (brand.image) return 'image';
+  return 'kit';
+}
+
+// ---------------------------------------------------------------- lucide
+
+/// lucide-react's icons, as the app has them installed: the names once, and
+/// the lines of each icon as it is first drawn.
+function lucide() {
+  if (!S.lucide) {
+    S.lucide = { names: undefined, icons: {}, wanted: new Set() };
+    api('GET', '/api/lucide').then((r) => { S.lucide.names = (r && r.names) || null; render(); }, () => { S.lucide.names = null; });
+  }
+  return S.lucide;
+}
+
+/// An icon's lines, or null until they arrive.
+function lucideLines(name) {
+  const l = lucide();
+  if (name in l.icons) return l.icons[name];
+  if (!l.wanted.size) {
+    setTimeout(() => {
+      const names = [...l.wanted].slice(0, 200);
+      l.wanted.clear();
+      for (const n of names) l.icons[n] = l.icons[n] || null;
+      api('GET', '/api/lucide?names=' + names.join(',')).then((r) => { Object.assign(l.icons, (r && r.icons) || {}); render(); }, () => {});
+    }, 0);
+  }
+  l.wanted.add(name);
+  return null;
+}
+
+/// A lucide icon in lines, as lucide-react draws it.
+function LucideIcon(name, cls) {
+  const lines = lucideLines(name);
+  const el = svg('svg', { class: 'lu' + (cls ? ' ' + cls : ''), viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+  if (lines) el.innerHTML = lines;
+  else if (SHELL_ICONS[name]) el.appendChild(svg('path', { d: SHELL_ICONS[name] }));
+  return el;
+}
+
+// ---------------------------------------------------------------- the brand's images
+
+/// An image of the brand's as a data: URL: one chosen and not yet saved,
+/// or one in highlevel/brand/, read once.
+function brandImage(name) {
+  const d = S.design && S.design.draft;
+  const pending = d && d.images && (name === 'mark.svg' ? d.images.light : name === 'mark-dark.svg' ? d.images.dark : null);
+  if (pending) return pending;
+  if (!name) return null;
+  // Read again when the entries are, since a command may have replaced it.
+  if (!S.brandImages || S.brandImages.state !== S.state) S.brandImages = { state: S.state, urls: {} };
+  const urls = S.brandImages.urls;
+  if (!(name in urls)) {
+    urls[name] = null;
+    api('GET', '/api/brand/' + encodeURIComponent(name)).then((r) => {
+      if (r && r.svg) { urls[name] = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(r.svg))); render(); }
+    }, () => {});
+  }
+  return urls[name];
+}
+
+/// The mark, as the kit's places draw their logo: on its tile, or alone.
+function BrandMark(brand, cls) {
+  const mark = markOf(brand);
+  const tile = brand.tile !== false;
+  const c = 'sh-logo ' + (tile ? 'tile' : 'bare') + ' m-' + mark + (cls ? ' ' + cls : '');
+  if (mark === 'letters') return h('i', { class: c }, h('span', {}, brand.letters));
+  if (mark === 'icon') return h('i', { class: c }, LucideIcon(brand.icon));
+  if (mark === 'image') {
+    const light = brandImage(brand.image);
+    const dark = brand.image_dark ? brandImage(brand.image_dark) : null;
+    return h('i', { class: c },
+      light && h('img', { class: 'for-light', src: light, alt: '' }),
+      light && h('img', { class: 'for-dark', src: dark || light, alt: '' }));
+  }
+  // The kit's own: the Laravel mark, as a few lines.
+  return h('i', { class: c }, svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+    svg('path', { d: 'M5 6.5 9.5 4l4.5 2.5v5L19 9l-4.5 2.5v5L10 19 5 16.5z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linejoin': 'round' })));
+}
+
+/// The mark and the name beside it, where the kit draws its logo.
+function ShellBrand(cls) {
+  const brand = shellBrand();
+  const name = typeof brand.name === 'string' ? brand.name : appEntry().name || 'App';
+  return h('div', { class: 'sh-brand' + (cls ? ' ' + cls : '') }, BrandMark(brand), name && h('b', {}, name));
 }
 
 /// Only what differs from the kit, as the entry keeps it.
@@ -83,7 +193,6 @@ function AppShell(opts) {
   const nav = shellNav();
   const look = shellLook();
   const groups = shellGroups(nav);
-  const app = appEntry().name || 'App';
   const current = opts.current || '';
   const model = current.split('.')[0];
   const isOn = (item) => item.page === current || (current.includes('.') && item.page === model + '.list');
@@ -112,7 +221,7 @@ function AppShell(opts) {
     const tab = (item) => h('a', { href: '#', class: 'sh-tab' + (isOn(item) ? ' on' : ''), onclick: pick(item) }, ShellIcon(item.icon), item.title);
     return h('div', { class: 'sh sh-top' },
       h('header', { class: 'sh-head' },
-        h('span', { class: 'sh-brand' }, h('i', { class: 'sh-logo' }), h('b', {}, app)),
+        ShellBrand(),
         h('nav', { class: 'sh-tabs' },
           h('a', { href: '#', class: 'sh-tab', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), 'Dashboard'),
           groups.map((g) => (g.label && g.items.length > 1
@@ -132,7 +241,7 @@ function AppShell(opts) {
   const link = (item) => h('a', { href: '#', class: 'sh-link' + (isOn(item) ? ' on' : ''), title: shut ? item.title : item.url || null, onclick: pick(item) }, ShellIcon(item.icon), h('span', {}, item.title));
   return h('div', { class: 'sh sh-side v-' + nav.variant + (shut ? ' shut-' + nav.collapsible : '') },
     h('aside', { class: 'sh-bar' },
-      h('div', { class: 'sh-brand' }, h('i', { class: 'sh-logo' }), h('b', {}, app)),
+      ShellBrand(),
       h('div', { class: 'sh-group' }, h('span', { class: 'sh-label' }, 'Platform'), h('a', { href: '#', class: 'sh-link', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), h('span', {}, 'Dashboard'))),
       groups.map((g) => h('div', { class: 'sh-group' }, g.label && h('span', { class: 'sh-label' }, g.label), g.items.map(link))),
       h('div', { class: 'sh-foot' },
