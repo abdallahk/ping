@@ -521,10 +521,92 @@ async function main() {
   await page.waitForSelector('#lane-Order');
   check('the storyboard is where it was left', (await at())[1] > 400);
 
-  // Functions, settings, the raw entry.
-  await page.click('.rail-foot >> text=Functions');
+  // The function library: every function a step can call, called with arguments, and the tests of the app's own.
+  await page.click('.rail-foot >> text=Function library');
+  await page.waitForSelector('.library');
+  const shelf = async (kind) => page.locator('.fn-card.fn-' + kind).count();
+  check('the library lists the actions, the native functions and the standard ones', (await shelf('action')) === (await page.evaluate(() => actions().length)) && (await shelf('native')) === 2 && (await shelf('standard')) > 50);
+  await page.waitForSelector('.tests-sum:not([data-passed=""])');
+  const sum = async () => page.evaluate(() => { const el = document.querySelector('.tests-sum'); return [Number(el.dataset.passed), Number(el.dataset.failed)]; });
+  const first = await sum();
+  check('the tests of the actions are played as the library opens', first[0] + first[1] === 9 && (await page.locator('.test-chip.is-ok, .test-chip.is-bad').count()) === 4);
+  // Further up, a second trigger was added that starts SendReceipt when an order changes. A test of PayOrder expects it once.
+  check('and one of them has caught what an earlier edit changed', first[1] === 1 && (await page.innerText('#fn-PayOrder .test-chip')).includes('1 of 3 fails'));
+  await page.click('#fn-PayOrder');
+  await page.waitForSelector('.test-row.is-bad .test-problems');
+  check('saying what happened in place of what was expected', (await page.innerText('.test-row.is-bad .test-problems')) === 'it started SendReceipt, SendReceipt, where SendReceipt was expected');
+  await page.fill('.rail-filter', 'slug');
+  check('the library is filtered as it is typed in', (await page.locator('.fn-card:visible').count()) === 1);
+  await page.click('#fn-str\\.slug');
+  await page.fill('[data-arg=text]', 'Hello World');
+  await page.click('[data-call]');
+  await page.waitForSelector('.fn-result');
+  check('a standard function is called with arguments', (await page.innerText('.fn-result .fn-value')) === '"hello-world"');
+  await shot('function-call');
+  await page.fill('.rail-filter', '');
+  await page.click('#fn-prune_drafts');
+  await page.fill('[data-arg=older_than_days]', '30');
+  await page.fill('[data-arg-pretend]', '7');
+  await page.click('[data-call]');
+  await page.waitForSelector('.fn-result .fx-note');
+  check('a native function answers with what it is taken to return, and says it was not run', (await page.innerText('.fn-result .fn-value')) === '7' && (await page.innerText('.fn-result .fx-note')).includes('was not run'));
+
+  // A test for an action of the app: tried, kept as what is expected, and played.
+  const reopen = () => entry(shop, 'domains/sales/actions/ReopenOrder.json');
+  const row = (name, state) => '.test-row[data-test="' + name + '"]' + (state ? '[data-state=' + state + ']' : '');
+  check('an action with no test says so', (await page.innerText('#fn-ReopenOrder .test-chip')) === 'no tests');
+  await page.click('#fn-ReopenOrder');
+  await page.click('[data-test-new]');
+  await page.fill('[data-test-field=name]', 'a paid order is a draft again');
+  await page.fill('[data-given=order]', '1');
+  await page.fill('[data-test-field=records]', '{"Order": [{"id": 1, "status": "paid"}]}');
+  await page.click('[data-test-try]');
+  await page.waitForSelector('.test-tried .outcome');
+  check('a test is tried as a dry run before it is kept', (await page.innerText('.test-tried')).includes('status paid → draft'));
+  await page.click('[data-test-keep]');
+  check('what it did becomes what is expected', (await page.inputValue('[data-test-field=expect]')) === 'works'
+    && JSON.parse(await page.inputValue('[data-test-field=leaves]')).Order[0].status === 'draft' && (await page.inputValue('[data-test-field=tells]')) === 'none');
+  await shot('test-form');
+  await page.click('[data-test-save]');
+  await page.waitForSelector(row('a paid order is a draft again', 'ok'));
+  const kept = reopen().tests[0];
+  check('the test is written with the action, and passes', kept.given.order === 1 && kept.records.Order[0].status === 'paid' && kept.expect.returns === undefined && kept.expect.records.Order[0].status === 'draft' && kept.expect.tells.length === 0
+    && (await page.innerText('#fn-ReopenOrder .test-chip')).includes('1 test passes'));
+
+  // A test that does not hold says what happened in its place.
+  await page.click('[data-test-new]');
+  await page.fill('[data-test-field=name]', 'a draft is refused');
+  await page.fill('[data-given=order]', '1');
+  await page.fill('[data-test-field=records]', '{"Order": [{"id": 1, "status": "draft"}]}');
+  await page.selectOption('[data-test-field=expect]', 'fails');
+  await page.fill('[data-test-field=fails]', 'It is a draft already.');
+  await page.click('[data-test-save]');
+  await page.waitForSelector(row('a draft is refused', 'bad'));
+  check('a failing test says what happened instead', (await page.innerText(row('a draft is refused') + ' .test-problems')).includes('it did not refuse') && (await page.innerText('#fn-ReopenOrder .test-chip')).includes('1 of 2 fails')
+    && (await sum())[1] === first[1] + 1 && (await page.getAttribute('.tests-sum', 'class')).includes('is-bad'));
+  await shot('test-failing');
+  // The action is made to do what the test says: a step that refuses a draft, put in first.
+  const action = entry(shop, 'domains/sales/actions/ReopenOrder.json');
+  action.steps.unshift({ fail: 'It is a draft already.', when: { call: 'is.equal', args: ['$order.status', 'draft'] } });
+  fs.writeFileSync(path.join(shop, 'highlevel', 'domains/sales/actions/ReopenOrder.json'), JSON.stringify(action, null, 2));
+  await page.waitForSelector(row('a draft is refused', 'ok'), { timeout: 15000 });
+  check('the tests are played again when the steps change, wherever they are changed', (await page.innerText('#fn-ReopenOrder .test-chip')).includes('2 tests pass') && (await sum())[1] === first[1]);
+  await page.click(row('a draft is refused'));
+  await page.fill('[data-test-field=name]', 'a draft stays as it is');
+  await page.click('[data-test-save]');
+  await page.waitForSelector(row('a draft stays as it is', 'ok'));
+  check('a test is changed and renamed in place', reopen().tests.map((t) => t.name).join('|') === 'a paid order is a draft again|a draft stays as it is');
+  await page.click(row('a draft stays as it is') + ' .x');
+  await settled();
+  check('and removed', reopen().tests.length === 1 && (await page.locator('.test-row').count()) === 1);
+  await shot('library');
+
+  // Native functions, settings, the raw entry.
+  await page.click('.rail-foot >> text=Declare a native function');
   check('the native functions are listed as written', (await page.locator('.drawer .tag.ok').count()) === 2);
   await shot('functions');
+  await page.click('.rail-foot >> text=Storyboard');
+  await page.waitForSelector('#lane-Order');
   await page.click('.rail-foot >> text=App settings');
   await page.fill('.drawer input >> nth=1', 'Europe/London');
   await press('Save settings');

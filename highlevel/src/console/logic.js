@@ -667,6 +667,7 @@ DRAWERS.action = (d) => {
     title: d.action,
     body: [
       stepsSection(d, ref, 'Each step does one thing. An action that gives something back ends with “Give back a value”.'),
+      testsSection(d, ref),
       sec('Where it is used',
         h('ul', { class: 'list' },
           uses.served.map((s) => h('li', { class: 'pick-row', onclick: () => openPanel('endpoints', { model: s.model }) }, code((s.endpoint.method || 'post').toUpperCase() + ' ' + endpointPath(s.model, s.endpoint)), h('span', { class: 'about' }, 'an action of ' + s.model))),

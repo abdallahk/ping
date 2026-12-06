@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 8] = [
+const SCRIPTS: [(&str, &str); 9] = [
     ("/console.js", include_str!("console/console.js")),
     ("/editors.js", include_str!("console/editors.js")),
     ("/logic.js", include_str!("console/logic.js")),
@@ -25,6 +25,7 @@ const SCRIPTS: [(&str, &str); 8] = [
     ("/entry.js", include_str!("console/entry.js")),
     ("/play.js", include_str!("console/play.js")),
     ("/compose.js", include_str!("console/compose.js")),
+    ("/library.js", include_str!("console/library.js")),
     ("/wizard.js", include_str!("console/wizard.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");

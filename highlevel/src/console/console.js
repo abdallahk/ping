@@ -310,7 +310,7 @@ function TopBar() {
   return h('header', { class: 'top' },
     h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel'), h('span', { class: 'app-name' }, appEntry().name || st.folder)),
     h('div', { class: 'seg' }, VIEWS.map(([view, label]) => h('button', { class: view === S.view ? 'on' : '', onclick: () => switchView(view) },
-      label, view === 'entry' && h('span', { class: 'n' }, entryCount())))),
+      label, view === 'entry' && h('span', { class: 'n' }, entryCount()), view === 'library' && h('span', { class: 'n' }, functions().length)))),
     h('div', { class: 'top-mid' },
       bad
         ? h('button', { class: 'pill bad', onclick: () => openPanel('review') }, bad === 1 ? '1 problem' : bad + ' problems')
@@ -347,7 +347,7 @@ function Rail() {
     notifications().map((n) => link(n.entry.name, 'note-' + n.entry.name)),
     !notifications().length && h('p', { class: 'rail-empty' }, 'None yet.'),
     h('div', { class: 'rail-foot' },
-      h('button', { class: 'rail-link', onclick: () => openPanel('functions') }, 'Functions', h('span', { class: 'sub' }, natives ? natives + ' native' : '')),
+      h('button', { class: 'rail-link', onclick: () => switchView('library') }, 'Function library', h('span', { class: 'sub' }, natives ? natives + ' native' : '')),
       h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings'),
       h('button', { class: 'rail-link', onclick: () => startWizard() }, 'Setup wizard')));
 }
@@ -558,13 +558,19 @@ function render() {
   const filtering = document.activeElement && document.activeElement.classList.contains('rail-filter');
   let drawer = root.querySelector('.drawer');
   root.className = S.drawer ? 'with-drawer' : '';
-  const next = [TopBar(), h('div', { class: 'work' }, S.view === 'entry' ? EntryRail() : Rail(), Stage(), drawer || h('aside', { class: 'drawer', hidden: true }))];
+  const library = S.view === 'library';
+  const shelf = root.querySelector('.library');
+  const shelfAt = shelf ? shelf.scrollTop : 0;
+  const next = [TopBar(), h('div', { class: 'work' }, library ? LibraryRail() : S.view === 'entry' ? EntryRail() : Rail(), library ? Library() : Stage(), drawer || h('aside', { class: 'drawer', hidden: true }))];
   root.replaceChildren(...next);
   root.querySelector('.rail').scrollTop = railAt;
-  if (S.view === 'entry') {
+  if (library) {
+    root.querySelector('.library').scrollTop = shelfAt;
+    filterLibrary();
+  } else if (S.view === 'entry') {
     filterEntries();
-    if (filtering) root.querySelector('.rail-filter').focus();
   }
+  if (filtering && root.querySelector('.rail-filter')) root.querySelector('.rail-filter').focus();
   settleStage();
 }
 
