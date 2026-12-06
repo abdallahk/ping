@@ -225,6 +225,37 @@ fn screens<'a>(app: &'a AppManifest, ui: &UiInfo) -> Vec<Screen<'a>> {
         .collect()
 }
 
+/// The pages there are, for `ui show` and the console.
+pub fn describe(app: &AppManifest) -> Value {
+    let Some(ui) = &app.ui else { return json!([]) };
+    let base = ui.prefix.as_deref().map(|p| format!("/{p}")).unwrap_or_default();
+    let list: Vec<Value> = screens(app, ui)
+        .iter()
+        .map(|s| {
+            let mut pages: Vec<&str> = Vec::new();
+            if s.has("list") {
+                pages.push("table");
+            }
+            if s.has("create") {
+                pages.push("new");
+            }
+            if s.has_record_page() {
+                pages.push(if s.has("update") { "record (edit)" } else { "record" });
+            }
+            json!({
+                "model": s.c.entity,
+                "domain": s.c.domain,
+                "path": format!("{base}/{}", s.segment),
+                "title": s.many,
+                "pages": pages,
+                "endpoints": s.c.endpoints.iter().map(|e| json!({ "name": e.name, "label": words(&e.name), "on": e.on })).collect::<Vec<_>>(),
+                "icon": ui.icons.get(&s.c.entity).cloned().unwrap_or_else(|| "Table2".into()),
+            })
+        })
+        .collect();
+    Value::Array(list)
+}
+
 pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let Some(ui) = &app.ui else { return Vec::new() };
     let screens = screens(app, ui);

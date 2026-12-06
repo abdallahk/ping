@@ -17,7 +17,8 @@ const INSTRUCTIONS: &str = "Highlevel keeps an app as JSON entries in the projec
 Never edit generated files; change the entries. Use the add_*, remove, rename and change_field tools, or edit the JSON files and run `format`. \
 After any change: `check` reports every problem with the file and place, `plan` shows what `apply` would write, and `apply` writes it. \
 `apply` refuses changes that lose data or break API clients unless the matching allow flag is set; ask the user before setting one. \
-`status`, `diff`, `routes`, `registry`, `functions` and `openapi` only read. \
+`status`, `diff`, `routes`, `registry`, `functions`, `openapi`, `ui_show` and `ui_export` only read. \
+The app's own pages sit on the shadcn Laravel starter kit: `add_ui` turns them on, and `ui_token`, `ui_import` and `ui_icon` tweak their design tokens and icons. \
 `try` plays an endpoint, a job, an action or an event against sample records and changes nothing: use it to see that the logic does what was meant.";
 
 /// One argument of a tool, and where it goes on the command line.
@@ -285,6 +286,49 @@ const TOOLS: &[Tool] = &[
         required: &["cadence", "job"],
         reads: false,
     },
+    Tool {
+        name: "add_ui",
+        about: "Turn on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react): a list, a form to create and a record page per model of an API, with its endpoints as buttons. Or change the kit, API or path of pages there are. The app must be made from the kit.",
+        command: &["add", "ui"],
+        args: &[
+            Arg::Opt("kit", "--kit", "The kit: react (vue and svelte are planned)."),
+            Arg::Opt("api", "--api", "The API whose controllers, requests and resources the pages use (default: the first)."),
+            Arg::Opt("prefix", "--prefix", "A path to serve the pages under, such as admin; `/` for none."),
+        ],
+        required: &[],
+        reads: false,
+    },
+    Tool { name: "ui_show", about: "The app's pages (model, path, which pages and endpoints, icon) and every design token: its value, the kit's value, and whether the app sets it.", command: &["ui", "show"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "ui_token",
+        about: "Set a design token over the kit's, or give it back to the kit. Tokens are named as shadcn names them, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light token holds in dark mode too unless a dark one is set.",
+        command: &["ui", "token"],
+        args: &[
+            Arg::Pos("name", "The token, such as primary or radius."),
+            Arg::Pos("value", "Any CSS value: oklch(0.55 0.22 263), #2563eb, 0.5rem, 'Inter', sans-serif. Left out with `reset`."),
+            Arg::Opt("mode", "--mode", "light (the default), dark, or theme (fonts and other tokens that hold in both)."),
+            Arg::Flag("reset", "--reset", "Give the token back to the kit."),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "ui_import",
+        about: "Bring in a theme made for shadcn, such as one from tweakcn or ui.shadcn.com/themes: a registry item of type registry:theme, or its cssVars ({theme, light, dark}). What says the same as the kit is left out. It takes the place of the tokens there are, unless `merge`.",
+        command: &["ui", "import"],
+        args: &[Arg::Json("theme", "--theme", "The theme: a registry item or its cssVars."), Arg::Flag("merge", "--merge", "Keep the tokens there are and lay the theme's over them.")],
+        required: &["theme"],
+        reads: false,
+    },
+    Tool { name: "ui_export", about: "The design tokens as a shadcn registry item (registry:theme), whole, for `npx shadcn add` in another project.", command: &["ui", "export"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "ui_icon",
+        about: "The icon a model has in the sidebar: a lucide-react name, such as Receipt.",
+        command: &["ui", "icon"],
+        args: &[Arg::Pos("model", "The model."), Arg::Pos("icon", "The icon's name, in PascalCase. Left out with `reset`."), Arg::Flag("reset", "--reset", "Go back to the default icon.")],
+        required: &["model"],
+        reads: false,
+    },
     Tool { name: "add_term", about: "Say what something means. The text becomes a docblock or comment in the code and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
@@ -313,8 +357,8 @@ const TOOLS: &[Tool] = &[
         about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is reported.",
         command: &["remove"],
         args: &[
-            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test"]),
-            Arg::PosList("names", "What identifies it: model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]."),
+            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui"]),
+            Arg::PosList("names", "What identifies it: ui → [] (the pages; the tokens go with them); model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]."),
             Arg::Opt("api", "--api", "With resource or endpoint: the API version it is taken out of (default v1)."),
         ],
         required: &["what", "names"],

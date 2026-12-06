@@ -24,7 +24,7 @@ use clap::{Args, Parser, Subcommand};
 use diag::Diagnostic;
 use source::{Files, Source};
 use project::{Action, BodyState, Plan, Project, DIR, VERSION};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -174,6 +174,9 @@ enum Cmd {
     /// Run the tests of the app's actions, or call any function with arguments
     #[command(subcommand)]
     Fn(FnCmd),
+    /// The app's own pages and the design tokens they are drawn with
+    #[command(subcommand)]
+    Ui(UiCmd),
     /// (planned) Deploy to a platform
     Deploy(Rest),
     /// (planned) Move the project to a newer Highlevel version
@@ -274,6 +277,56 @@ enum FnCmd {
 }
 
 #[derive(Subcommand)]
+enum UiCmd {
+    /// What pages there are, where, and every design token with the kit's value beside it
+    Show,
+    /// Set a design token over the kit's: `ui token primary "oklch(0.55 0.22 263)"`
+    ///
+    /// Tokens are named as shadcn names them, without the `--`. A light token
+    /// holds in dark mode too unless a dark one is set; a theme token (fonts)
+    /// holds in both and is given to Tailwind's @theme.
+    Token {
+        /// The token: primary, background, radius, chart-1, sidebar-primary, font-sans, …
+        name: String,
+        /// Any CSS value: oklch(…), #2563eb, 0.5rem, 'Inter', sans-serif
+        #[arg(required_unless_present = "reset")]
+        value: Option<String>,
+        /// theme, light or dark
+        #[arg(long, default_value = "light")]
+        mode: String,
+        /// Give the token back to the kit
+        #[arg(long, conflicts_with = "value")]
+        reset: bool,
+    },
+    /// Bring in a theme made for shadcn: a registry item (`registry:theme`) or its `cssVars`
+    ///
+    /// From a file, from standard input with `-`, or given with --theme. What
+    /// says the same as the kit is left out. It takes the place of the tokens
+    /// there are, unless --merge.
+    Import {
+        /// A JSON file, or `-` for standard input
+        file: Option<String>,
+        /// The theme itself, as JSON
+        #[arg(long, value_name = "JSON", conflicts_with = "file")]
+        theme: Option<String>,
+        /// Keep the tokens there are, and lay the theme's over them
+        #[arg(long)]
+        merge: bool,
+    },
+    /// Print the tokens as a shadcn registry item, for `npx shadcn add` in another project
+    Export,
+    /// The icon a model has in the sidebar: a lucide-react name, such as `Receipt`
+    Icon {
+        model: String,
+        #[arg(required_unless_present = "reset")]
+        icon: Option<String>,
+        /// Give the model the default icon
+        #[arg(long, conflicts_with = "icon")]
+        reset: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Remove {
     /// Remove a model, with its policy, events and API entries
     Model { name: String },
@@ -293,6 +346,8 @@ enum Remove {
     },
     /// Remove an API version, with the controllers, resources and requests in it
     Api { version: String },
+    /// Turn the app's own pages off, with their design tokens
+    Ui,
     /// Remove a native function. A body written by hand is kept
     Native { name: String },
     /// Remove a job, with its command, listeners and schedules
@@ -397,6 +452,21 @@ enum Add {
         /// Close auth/register again
         #[arg(long)]
         no_register: bool,
+    },
+    /// Turn on the app's own pages, on top of a shadcn Laravel starter kit, or change them
+    ///
+    /// The app is made from the kit: `laravel new my-app --react`, then
+    /// `npx shadcn add shadcn/laravel-starter-kits/php-react`.
+    Ui {
+        /// The kit: react (vue and svelte are planned)
+        #[arg(long)]
+        kit: Option<String>,
+        /// The API whose controllers, requests and resources the pages use (default: the first)
+        #[arg(long)]
+        api: Option<String>,
+        /// A path to serve the pages under, such as admin; `/` for none
+        #[arg(long)]
+        prefix: Option<String>,
     },
     /// Declare a native function and reserve its name in PHP, Go and Rust
     Native {
@@ -645,6 +715,7 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Policy { model, operations } => ops::remove_policy(ctx, model, operations),
                 Remove::Resource { model, api } => ops::remove_resource(ctx, model, api),
                 Remove::Api { version } => ops::remove_api(ctx, version),
+                Remove::Ui => ops::remove_ui(ctx),
                 Remove::Native { name } => ops::remove_native(ctx, name),
                 Remove::Job { name } => ops::remove_job(ctx, name),
                 Remove::Action { name } => ops::remove_action(ctx, name),
@@ -685,9 +756,95 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Mcp => mcp::serve(cli.project.as_deref()),
         Cmd::Fn(FnCmd::Test { name }) => with(cli, |l| fn_test(cli, l, name.as_deref())),
         Cmd::Fn(FnCmd::Call { name, args, who, data, records, pretend, now }) => with(cli, |l| fn_call(cli, l, name, args, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
+        Cmd::Ui(UiCmd::Show) => with(cli, |l| ui_show(cli, l)),
+        Cmd::Ui(UiCmd::Export) => with(cli, |l| ui_export(cli, l)),
+        Cmd::Ui(UiCmd::Token { name, value, mode, reset: _ }) => {
+            with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_token(ctx, mode, name, value.as_deref())))
+        }
+        Cmd::Ui(UiCmd::Icon { model, icon, reset: _ }) => with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_icon(ctx, model, icon.as_deref()))),
+        Cmd::Ui(UiCmd::Import { file, theme, merge }) => with(cli, |l| match theme_input(file.as_deref(), theme.as_deref()) {
+            Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
+            Err(e) => fail(cli, &e),
+        }),
         Cmd::Deploy(_) => planned("deploy", "v0.5", "The generated app deploys like any Laravel app."),
         Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
     }
+}
+
+/// A theme to bring in: from --theme, a file, or standard input.
+fn theme_input(file: Option<&str>, theme: Option<&str>) -> Result<Value, String> {
+    let text = match (file, theme) {
+        (_, Some(json)) => json.to_string(),
+        (Some("-"), None) => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| e.to_string())?;
+            text
+        }
+        (Some(path), None) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?,
+        (None, None) => return Err("Give the theme: a file, `-` for standard input, or --theme with the JSON.".into()),
+    };
+    serde_json::from_str(&text).map_err(|e| format!("the theme is not valid JSON: {e}"))
+}
+
+/// What pages there are and the tokens they are drawn with.
+fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(ui) = &l.app.ui else {
+        if cli.json {
+            println!("{}", json!({ "ok": true, "ui": null }));
+        } else {
+            println!("The app has no pages of its own. Turn them on with `highlevel add ui`.");
+        }
+        return OK;
+    };
+    let screens = gen::screens::describe(&l.app);
+    if cli.json {
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "ui": {
+                    "kit": ui.kit, "api": ui.api, "prefix": ui.prefix, "screens": screens,
+                    "icons": ui.icons, "tokens": ui.tokens, "effective": ui::effective(&ui.tokens),
+                    "modes": ui::MODES,
+                },
+            })
+        );
+        return OK;
+    }
+    let at = ui.prefix.as_deref().map(|p| format!("/{p}")).unwrap_or_default();
+    println!("Pages for the {} starter kit, drawn from API {}, served at {at}/…", ui.kit, ui.api);
+    for s in screens.as_array().into_iter().flatten() {
+        let pages: Vec<&str> = s["pages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        println!("  {:<14} {:<24} {}", s["model"].as_str().unwrap_or_default(), s["path"].as_str().unwrap_or_default(), pages.join(", "));
+    }
+    if ui.tokens.is_empty() {
+        println!("\nDesign tokens: the kit's own. Set one with `highlevel ui token <name> <value>`.");
+        return OK;
+    }
+    println!("\nDesign tokens laid over the kit's:");
+    for mode in ui::MODES {
+        for (name, value) in ui.tokens.mode(mode).into_iter().flatten() {
+            let kit = ui::default_of(mode, name).map(|k| format!("   (kit: {k})")).unwrap_or_default();
+            println!("  {mode:<6} {name:<28} {value}{kit}");
+        }
+    }
+    OK
+}
+
+/// The tokens as a shadcn registry item.
+fn ui_export(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(ui) = &l.app.ui else {
+        return fail(cli, "The app has no pages yet, so no design tokens. Turn them on with `highlevel add ui`.");
+    };
+    let item = ui::registry_item(&format!("{}-theme", l.app.name.replace('_', "-")), &ui.tokens);
+    println!("{}", serde_json::to_string_pretty(&item).unwrap_or_default());
+    OK
 }
 
 fn planned(command: &str, version: &str, meanwhile: &str) -> u8 {
@@ -887,18 +1044,23 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
                     "notifications": a.notifications.len(),
                     "schedules": a.schedules.len(),
                     "native_functions": a.services.len(),
+                    "pages": a.ui.as_ref().map(|_| gen::screens::describe(a).as_array().map_or(0, Vec::len)),
                 },
             })
         );
     } else {
         println!(
-            "The app is valid: {}, {}, {}, {}, {}{}.",
+            "The app is valid: {}, {}, {}, {}, {}{}{}.",
             count(a.entities.len(), "model", "models"),
             count(a.controllers.len(), "API controller", "API controllers"),
             count(a.jobs.len(), "job", "jobs"),
             count(a.schedules.len(), "schedule", "schedules"),
             count(a.services.len(), "native function", "native functions"),
             more(a.actions.len(), a.notifications.len()),
+            match &a.ui {
+                Some(_) => format!(", pages for {}", count(gen::screens::describe(a).as_array().map_or(0, Vec::len), "model", "models")),
+                None => String::new(),
+            },
         );
     }
     OK
@@ -1425,6 +1587,17 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         .collect();
     let pending = p.plan(&l.app, &targets[0], false).ok();
     let escaped = p.escaped().unwrap_or_default();
+    let pages = l.app.ui.as_ref().map(|ui| {
+        let tokens: usize = ui::MODES.iter().filter_map(|m| ui.tokens.mode(m)).map(|m| m.len()).sum();
+        json!({
+            "kit": ui.kit,
+            "api": ui.api,
+            "prefix": ui.prefix,
+            "screens": gen::screens::describe(&l.app).as_array().map_or(0, Vec::len),
+            "tokens": tokens,
+            "kit_found": p.root.join("resources/js/components/app-sidebar.tsx").exists(),
+        })
+    });
     let laravel = json!({
         "app": p.root.join("artisan").exists(),
         "provider_registered": p.read("bootstrap/providers.php").is_some_and(|t| t.contains("HighlevelServiceProvider")),
@@ -1449,6 +1622,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "languages": languages,
                 "native_functions": natives,
                 "laravel": laravel,
+                "pages": pages,
                 "connections": l.app.connections,
                 "domains": s.domains,
                 "escaped": escaped,
@@ -1471,6 +1645,18 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     );
     println!("  targets    {}", targets.join(", "));
     println!("  generated  {}", count(manifest.files.len(), "file", "files"));
+    if let Some(pages) = &pages {
+        let at = pages["prefix"].as_str().map(|p| format!("/{p}")).unwrap_or_else(|| "/".into());
+        let screens = pages["screens"].as_u64().unwrap_or(0) as usize;
+        let tokens = pages["tokens"].as_u64().unwrap_or(0) as usize;
+        let kit = if pages["kit_found"].as_bool() == Some(true) { "" } else { " (the kit's files are not in the app yet)" };
+        println!(
+            "  pages      {} on the {} kit at {at}, {} over the kit's{kit}",
+            count(screens, "model", "models"),
+            pages["kit"].as_str().unwrap_or("react"),
+            count(tokens, "design token", "design tokens"),
+        );
+    }
 
     println!("\nLanguages");
     for lang in check::LANGUAGES {
@@ -1657,6 +1843,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             ctx,
             &ops::ResourceArgs { model, api, fields, only, filter, sort },
         ),
+        Add::Ui { kit, api, prefix } => ops::add_ui(ctx, &ops::UiArgs { kit: kit.as_deref(), api: api.as_deref(), prefix: prefix.as_deref() }),
         Add::Api { version, auth, register, no_register } => {
             let register = if *register { Some(true) } else if *no_register { Some(false) } else { None };
             ops::add_api(ctx, version, auth.as_deref(), register)

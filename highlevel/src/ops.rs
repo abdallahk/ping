@@ -7,7 +7,10 @@
 //! `artisan make:model -mcr`: `add resource` writes a request, a resource
 //! and a controller, each of which can then be edited on its own.
 
+mod screens;
 mod steps;
+
+pub use screens::{add_ui, import_theme, remove_ui, set_icon, set_token, UiArgs};
 
 use crate::check;
 use crate::diag::Diagnostic;
@@ -1257,7 +1260,7 @@ pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
         }
         // The pages are drawn from the first API left.
         if is(e, "ui") && text(e, "api") == version {
-            e.remove("api");
+            e.shift_remove("api");
         }
     });
     let mut summary = format!("API {version}");
