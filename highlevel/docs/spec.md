@@ -535,6 +535,6 @@ The tests are generated files. Your own tests go anywhere else under `tests/`.
 
 Highlevel records a hash of every file it writes. A generated file edited by hand has **escaped**: `highlevel status` flags it, and `highlevel apply` refuses to run until the change is moved out or `--force` is passed. Put custom code in files of your own, or in a native function.
 
-## Not in v0.1
+## Not yet
 
-Loops and branches in jobs, actions, notifications, custom endpoints, UI pages, the console, and the Go and Rust emitters.
+Loops and branches in jobs, actions, notifications, custom endpoints, UI pages, and the Go and Rust emitters.

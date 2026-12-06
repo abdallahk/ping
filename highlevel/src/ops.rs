@@ -109,6 +109,45 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Write entry files as given: each an entry or a list of entries, or
+/// nothing, which deletes the file. The app is checked as it would be with
+/// all of them, so several files that only make sense together go in one call.
+pub fn write_files(ctx: &Ctx, files: &[(String, Option<Value>)]) -> Result<Edit, Failure> {
+    if files.is_empty() {
+        return usage("Nothing to write.");
+    }
+    let mut edit = Edit::default();
+    let mut named = Vec::new();
+    for (path, content) in files {
+        if !Project::is_source(path) {
+            return usage(format!(
+                "`{path}` is not an entry file. Entry files are .json files under {DIR}/, outside skills/, native/ and state/."
+            ));
+        }
+        match content {
+            None => {
+                if !ctx.files.contains_key(path) {
+                    return usage(format!("{path} does not exist."));
+                }
+                edit.delete.push(path.clone());
+            }
+            Some(value) => {
+                let entries = value.is_object() || value.as_array().is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_object));
+                if !entries {
+                    return usage(format!("{path}: a file holds one entry, or a list of entries."));
+                }
+                let text = pretty(value);
+                if ctx.files.get(path) != Some(&text) {
+                    edit.files.push((path.clone(), text));
+                }
+            }
+        }
+        named.push(path.as_str());
+    }
+    edit.summary = named.join(", ");
+    Ok(edit)
+}
+
 /// A new entry in a file of its own.
 fn create(ctx: &Ctx, path: String, entry: Value) -> Result<(String, String), Failure> {
     if ctx.files.contains_key(&path) {

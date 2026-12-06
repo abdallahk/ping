@@ -1,0 +1,627 @@
+// The Highlevel console: the page. It draws the app from its entries and
+// changes it only by calling the same operations the command line runs.
+'use strict';
+
+const TOKEN = document.querySelector('meta[name="highlevel-token"]').content;
+const root = document.getElementById('app');
+
+const OPS = ['list', 'show', 'create', 'update', 'delete'];
+const TYPES = ['text', 'longtext', 'integer', 'decimal', 'money', 'boolean', 'date', 'datetime', 'email', 'enum', 'belongs_to', 'has_many'];
+const TYPE_WORDS = {
+  text: 'Text', longtext: 'Long text', integer: 'Whole number', decimal: 'Decimal', money: 'Money', boolean: 'Yes / no',
+  date: 'Date', datetime: 'Date and time', email: 'Email', enum: 'One of a list', belongs_to: 'Belongs to', has_many: 'Has many',
+};
+
+// S is everything the page knows. `state` is the server's answer; the rest is
+// what is open on the page.
+const S = { state: null, rev: null, entries: [], drawer: null, wizard: null, toast: null, busy: false, agent: null };
+
+// ---------------------------------------------------------------- elements
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else if (key === 'value') el.value = value;
+    else if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') el[key] = !!value;
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid != null && kid !== false) el.append(kid.nodeType ? kid : String(kid));
+  }
+  return el;
+}
+
+const button = (label, onclick, kind, more) => h('button', { type: 'button', class: 'btn ' + (kind || ''), onclick, ...(more || {}) }, label);
+const tag = (text, kind) => h('span', { class: 'tag ' + (kind || '') }, text);
+const code = (text) => h('code', {}, text);
+
+function select(value, options, onchange, more) {
+  return h('select', { onchange: (e) => onchange(e.target.value), ...(more || {}) },
+    options.map((o) => {
+      const [val, label] = Array.isArray(o) ? o : [o, o];
+      return h('option', { value: val, selected: String(val) === String(value) }, label);
+    }));
+}
+
+function input(value, oninput, more) {
+  return h('input', { type: 'text', value: value == null ? '' : value, oninput: (e) => oninput(e.target.value), spellcheck: 'false', autocomplete: 'off', ...(more || {}) });
+}
+
+function check(label, checked, onchange, more) {
+  return h('label', { class: 'check' }, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked), ...(more || {}) }), h('span', {}, label));
+}
+
+function field(label, control, hint) {
+  return h('label', { class: 'field' }, h('span', { class: 'field-label' }, label), control, hint && h('span', { class: 'hint' }, hint));
+}
+
+// ---------------------------------------------------------------- server
+
+async function api(method, path, body) {
+  const response = await fetch(path, {
+    method,
+    headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return response.json();
+}
+
+const tool = (name, args) => api('POST', '/api/tool/' + name, args || {});
+const writeFiles = (files) => api('POST', '/api/write', files);
+
+/// What a refused operation said, as lines a person can act on.
+function problems(result) {
+  const found = result && result.data && result.data.diagnostics;
+  if (found && found.length) {
+    return found.map((d) => ({ text: d.message, at: [d.file, d.at].filter(Boolean).join(' · '), help: d.help }));
+  }
+  const data = (result && result.data) || {};
+  // An apply that waits for consent says what it is waiting for.
+  if (data.error === 'native functions not written') {
+    return [{ text: 'Still a stub: ' + (data.missing || []).join(', ') + '.', help: 'Write the body in highlevel/native/, or tick the consent to generate with the stub in place.' }];
+  }
+  if (data.error === 'destructive changes') {
+    return [{ text: 'This would lose data: ' + (data.schema || []).filter((x) => x.destructive).map((x) => x.text).join(', ') + '.', help: 'Tick the consent to go ahead.' }];
+  }
+  if (data.error === 'breaking API changes') {
+    return [{ text: 'This would break clients of the API: ' + (data.api || []).filter((x) => x.breaking).map((x) => x.text).join('; ') + '.', help: 'Tick the consent to go ahead.' }];
+  }
+  if (data.error === 'escaped files') {
+    return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'Move the change into an entry or a native function. `highlevel apply --force` overwrites them.' }];
+  }
+  const text = data.error || (result && (result.text || result.error)) || 'It did not work, and nothing was changed.';
+  return [{ text: String(text).replace(/^error: /, '') }];
+}
+
+function Problems(list) {
+  return h('ul', { class: 'problems' }, list.map((p) => h('li', {},
+    h('strong', {}, p.text), p.at && h('span', { class: 'at' }, p.at), p.help && h('span', { class: 'help' }, p.help))));
+}
+
+function toast(text, kind) {
+  S.toast = { text, kind: kind || 'ok' };
+  drawToast();
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { S.toast = null; drawToast(); }, kind === 'bad' ? 9000 : 3500);
+}
+
+/// Run an operation. A refusal is shown where the person is working; a success
+/// redraws the app from the entries as they now are.
+async function act(promise, done) {
+  if (S.busy) return false;
+  S.busy = true;
+  document.body.classList.add('busy');
+  let result;
+  try {
+    result = await promise;
+  } catch (e) {
+    result = { ok: false, text: 'The console is not answering. Is `highlevel console` still running?' };
+  }
+  const settle = () => { S.busy = false; document.body.classList.remove('busy'); };
+  if (!result.ok) {
+    settle();
+    showError(problems(result));
+    return false;
+  }
+  showError(null);
+  const notes = (result.data && result.data.notes) || [];
+  try { await reload(); } catch (e) { /* the next poll reads it */ }
+  if (done) done(result);
+  render();
+  redrawDrawer();
+  settle();
+  if (notes.length) toast(notes.join(' '), 'note');
+  return true;
+}
+
+function showError(list) {
+  const slot = document.querySelector('.error-slot');
+  if (slot) {
+    slot.replaceChildren(list ? h('div', { class: 'refused' }, h('p', {}, 'Not done, and nothing was changed:'), Problems(list)) : '');
+    if (list) slot.scrollIntoView({ block: 'nearest' });
+  } else if (list) {
+    toast(list.map((p) => p.text).join(' '), 'bad');
+  }
+}
+
+// ---------------------------------------------------------------- entries
+
+/// Read the entry files into a flat list: each entry with the file it is in.
+function index(state) {
+  S.entries = [];
+  S.files = {};
+  for (const [file, text] of Object.entries(state.files || {})) {
+    let parsed;
+    try { parsed = JSON.parse(text); } catch (e) { continue; }
+    S.files[file] = parsed;
+    const list = Array.isArray(parsed);
+    (list ? parsed : [parsed]).forEach((entry, at) => {
+      if (entry && typeof entry === 'object' && entry.kind) S.entries.push({ file, list, at, entry });
+    });
+  }
+}
+
+const copy = (value) => JSON.parse(JSON.stringify(value));
+const ofKind = (kind) => S.entries.filter((e) => e.entry.kind === kind);
+const named = (kind, name) => S.entries.find((e) => e.entry.kind === kind && e.entry.name === name);
+const appEntry = () => (ofKind('app')[0] || { entry: {} }).entry;
+const models = () => ofKind('model');
+const jobs = () => ofKind('job');
+const modelNames = () => models().map((m) => m.entry.name);
+const policyOf = (model) => S.entries.find((e) => e.entry.kind === 'policy' && e.entry.model === model);
+const controllersOf = (model) => ofKind('controller').filter((c) => c.entry.model === model);
+const fieldsOf = (model) => (model === 'User' && !named('model', 'User')
+  ? [{ name: 'name', type: 'text' }, { name: 'email', type: 'email' }, { name: 'role', type: 'text' }]
+  : ((named('model', model) || { entry: {} }).entry.fields || []));
+const storedFields = (model) => fieldsOf(model).filter((f) => f.type !== 'has_many');
+const glossary = () => ((ofKind('glossary')[0] || { entry: {} }).entry.terms) || {};
+const functions = () => (S.state.functions && S.state.functions.functions) || [];
+const routes = () => (S.state.routes && S.state.routes.routes) || [];
+const routeOf = (model, api, op) => routes().find((r) => r.model === model && r.api === api && r.operation === op);
+
+/// What starts a job when a record of the model changes.
+function hooksOf(model) {
+  const out = [];
+  for (const event of ofKind('event').filter((e) => e.entry.model === model)) {
+    for (const listener of ofKind('listener').filter((l) => l.entry.event === event.entry.name)) {
+      out.push({ on: event.entry.on, job: listener.entry.job });
+    }
+  }
+  return out;
+}
+
+function startsOf(job) {
+  const hooks = [];
+  for (const listener of ofKind('listener').filter((l) => l.entry.job === job)) {
+    const event = named('event', listener.entry.event);
+    if (event) hooks.push({ model: event.entry.model, on: event.entry.on });
+  }
+  return {
+    hooks,
+    schedules: ofKind('schedule').filter((s) => s.entry.job === job).map((s) => s.entry),
+    commands: ofKind('command').filter((c) => c.entry.job === job).map((c) => c.entry),
+  };
+}
+
+/// The content of an entry's file with the entry replaced.
+function fileWith(ref, entry) {
+  if (!ref.list) return entry;
+  const all = copy(S.files[ref.file]);
+  all[ref.at] = entry;
+  return all;
+}
+
+/// Save entries that were changed in place: one checked write for all of them.
+function saveEntries(changes, done) {
+  const files = {};
+  for (const [ref, entry] of changes) {
+    files[ref.file] = ref.list && files[ref.file] ? Object.assign(files[ref.file], { [ref.at]: entry }) : fileWith(ref, entry);
+  }
+  return act(writeFiles(files), done);
+}
+
+const words = (name) => String(name).replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+const title = (name) => { const w = words(name); return w.charAt(0).toUpperCase() + w.slice(1); };
+const lower = (name) => words(name).toLowerCase();
+function plural(word) {
+  if (/(s|x|z|ch|sh)$/i.test(word)) return word + 'es';
+  if (/[^aeiou]y$/i.test(word)) return word.slice(0, -1) + 'ies';
+  return word + 's';
+}
+
+/// A value that looks like what the field would hold, for the drawn screens.
+function sample(model, path, row) {
+  const [first, ...rest] = String(path).split('.');
+  if (first === 'id') return String(row + 1);
+  if (first === 'created_at' || first === 'updated_at') return ['14 Mar, 09:12', '15 Mar, 16:40', '17 Mar, 11:05'][row % 3];
+  const f = fieldsOf(model).find((x) => x.name === first);
+  if (!f) return '—';
+  if (f.type === 'belongs_to') return rest.length ? sample(f.model, rest.join('.'), row) : sample(f.model, nameField(f.model), row);
+  if (f.type === 'has_many') return String([3, 1, 5][row % 3]);
+  if (f.type === 'enum') return (f.values || ['—'])[row % Math.max(1, (f.values || []).length)];
+  if (f.type === 'money') return ['120.00', '48.50', '1,299.00'][row % 3];
+  if (f.type === 'decimal') return ['4.5', '12.25', '0.8'][row % 3];
+  if (f.type === 'integer') return ['3', '12', '1'][row % 3];
+  if (f.type === 'boolean') return ['Yes', 'No', 'Yes'][row % 3];
+  if (f.type === 'date') return ['14 Mar 2026', '2 Apr 2026', '19 May 2026'][row % 3];
+  if (f.type === 'datetime') return ['14 Mar, 09:12', '2 Apr, 16:40', '19 May, 11:05'][row % 3];
+  if (f.type === 'email') return ['ada@example.com', 'grace@example.com', 'alan@example.com'][row % 3];
+  if (/name$/.test(f.name)) return ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'][row % 3];
+  if (/(number|code|sku|ref|slug)$/.test(f.name)) return ['A-1001', 'A-1002', 'A-1003'][row % 3];
+  if (f.type === 'longtext') return ['Leave at the side door.', 'Gift wrapped, please.', 'Call on arrival.'][row % 3];
+  return title(f.name) + ' ' + (row + 1);
+}
+
+/// The field that best names a record of a model to a person.
+function nameField(model) {
+  const fs = fieldsOf(model);
+  const found = fs.find((f) => /^(name|title|label)$/.test(f.name)) || fs.find((f) => /(name|title|number|email)$/.test(f.name)) || fs.find((f) => f.type === 'text');
+  return found ? found.name : 'id';
+}
+
+// ---------------------------------------------------------------- loading
+
+async function reload() {
+  const state = await api('GET', '/api/state');
+  S.state = state;
+  S.rev = state.rev || '';
+  index(state);
+}
+
+function pendingCount() {
+  const plan = S.state.status && S.state.status.pending;
+  const s = plan && plan.summary;
+  return s ? s.create + s.update + s.delete + (s.conflict || 0) : 0;
+}
+
+const diagnostics = () => (S.state.check && S.state.check.diagnostics) || [];
+
+// ---------------------------------------------------------------- the frame
+
+function openPanel(type, more) {
+  S.drawer = { type, ...(more || {}) };
+  redrawDrawer();
+  render();
+  if (type === 'agent') { agentStatus(); agentPoll(true); }
+  // Keep what is being changed in view beside the drawer.
+  const lane = more && document.getElementById(more.model ? 'lane-' + more.model : 'flow-' + more.job);
+  if (lane) lane.scrollIntoView({ block: 'nearest' });
+}
+
+function closeDrawer() {
+  S.drawer = null;
+  redrawDrawer();
+  render();
+}
+
+function TopBar() {
+  const st = S.state;
+  const bad = diagnostics().length;
+  const pending = pendingCount();
+  const live = !!st.app;
+  return h('header', { class: 'top' },
+    h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel'), h('span', { class: 'app-name' }, appEntry().name || st.folder)),
+    h('div', { class: 'top-mid' },
+      bad
+        ? h('button', { class: 'pill bad', onclick: () => openPanel('review') }, bad === 1 ? '1 problem' : bad + ' problems')
+        : h('span', { class: 'pill ok' }, 'The entries are valid'),
+      live
+        ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
+        : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
+    h('div', { class: 'top-end' },
+      h('button', { class: 'btn ' + (pending && !live ? 'primary' : ''), onclick: () => openPanel('review') },
+        pending ? (live ? 'Applying ' : 'Review and apply ') : 'Applied', pending ? h('b', { class: 'count' }, pending) : ''),
+      h('button', { class: 'btn agent-btn' + (S.drawer && S.drawer.type === 'agent' ? ' on' : ''), onclick: () => openPanel('agent') },
+        h('i', { class: 'spark' + (S.agent && S.agent.running ? ' working' : '') }), 'Agent')));
+}
+
+function Rail() {
+  const byDomain = {};
+  for (const m of models()) (byDomain[m.entry.domain || ''] = byDomain[m.entry.domain || ''] || []).push(m.entry.name);
+  const link = (label, target, sub) => h('a', { class: 'rail-link', href: '#' + target, onclick: (e) => { e.preventDefault(); const el = document.getElementById(target); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, label, sub && h('span', { class: 'sub' }, sub));
+  const natives = functions().filter((f) => f.kind === 'native').length;
+  return h('nav', { class: 'rail' },
+    h('div', { class: 'rail-head' }, 'Entities', h('button', { class: 'add', title: 'Add an entity', onclick: () => openPanel('new-entity') }, '+')),
+    Object.keys(byDomain).sort().map((domain) => [
+      domain && h('div', { class: 'rail-domain' }, domain),
+      byDomain[domain].map((name) => link(name, 'lane-' + name, fieldsOf(name).length || '')),
+    ]),
+    !models().length && h('p', { class: 'rail-empty' }, 'None yet.'),
+    h('div', { class: 'rail-head' }, 'Flows', h('button', { class: 'add', title: 'Add a job', onclick: () => openPanel('new-job') }, '+')),
+    jobs().map((j) => link(j.entry.name, 'flow-' + j.entry.name, (j.entry.steps || []).length || '')),
+    !jobs().length && h('p', { class: 'rail-empty' }, 'None yet.'),
+    h('div', { class: 'rail-foot' },
+      h('button', { class: 'rail-link', onclick: () => openPanel('functions') }, 'Functions', h('span', { class: 'sub' }, natives ? natives + ' native' : '')),
+      h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings'),
+      h('button', { class: 'rail-link', onclick: () => startWizard() }, 'Setup wizard')));
+}
+
+function Frame(number, label, target, body, note) {
+  const on = S.drawer && target && S.drawer.type === target.type && S.drawer.model === target.model && S.drawer.op === target.op && S.drawer.job === target.job && S.drawer.step === target.step;
+  return h('article', {
+    class: 'frame' + (on ? ' on' : ''), tabindex: '0', role: 'button',
+    onclick: () => target && openPanel(target.type, target),
+    onkeydown: (e) => { if (e.key === 'Enter' && target) openPanel(target.type, target); },
+  },
+    h('div', { class: 'cap' }, h('span', { class: 'no' }, number), h('span', { class: 'cap-label' }, label), note && h('span', { class: 'cap-note' }, note)),
+    h('div', { class: 'screen' }, body));
+}
+
+const Arrow = (label) => h('div', { class: 'arrow' }, label && h('span', {}, label));
+
+function typeText(f) {
+  if (f.type === 'belongs_to') return '→ ' + f.model;
+  if (f.type === 'has_many') return '⇉ ' + f.model;
+  if (f.type === 'enum') return (f.values || []).join(' · ');
+  return f.type;
+}
+
+function EntityScreen(name) {
+  const fs = fieldsOf(name);
+  const m = named('model', name).entry;
+  return [
+    h('table', { class: 'fields' },
+      h('tbody', {},
+        h('tr', { class: 'given' }, h('td', {}, 'id'), h('td', {}, 'given')),
+        fs.map((f) => h('tr', {},
+          h('td', {}, f.name, f.optional ? h('i', { class: 'opt', title: 'May be empty' }, '?') : '', f.unique ? h('i', { class: 'uniq', title: 'No two records share a value' }, 'unique') : ''),
+          h('td', { class: 'ty ty-' + f.type }, typeText(f), f.default !== undefined ? h('i', { class: 'def' }, ' = ' + f.default) : ''))),
+        h('tr', { class: 'given' }, h('td', {}, 'created_at, updated_at'), h('td', {}, 'given')))),
+    (m.searchable || []).length ? h('p', { class: 'foot' }, 'Search looks in ', m.searchable.join(', ')) : '',
+  ];
+}
+
+function TableScreen(name, ctrl) {
+  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'Not in the API yet.'), h('span', { class: 'link' }, 'Expose it'));
+  const c = ctrl.entry;
+  const res = named('resource', c.resource);
+  const columns = (res ? res.entry.fields : ['id']) || [];
+  const lists = (c.operations || []).includes('list');
+  const route = routeOf(name, c.api, 'list') || routeOf(name, c.api, 'show');
+  const searchable = ((named('model', name).entry.searchable) || []).length > 0;
+  const shown = columns.slice(0, 5);
+  return [
+    h('div', { class: 'screen-bar' }, h('strong', {}, plural(title(name))), searchable && h('span', { class: 'search' }, 'Search…')),
+    (c.filters || []).length ? h('div', { class: 'chips' }, c.filters.map((f) => h('span', { class: 'chip' }, title(f), ' ▾'))) : '',
+    h('table', { class: 'rows' },
+      h('thead', {}, h('tr', {}, shown.map((col) => h('th', {}, title(col.split('.').join(' ')), (c.sorts || []).includes(col) ? h('i', { class: 'sort' }, '⇅') : '')), columns.length > shown.length && h('th', {}, '+' + (columns.length - shown.length)))),
+      h('tbody', {}, [0, 1, 2].map((row) => h('tr', {}, shown.map((col) => h('td', {}, sample(name, col, row))), columns.length > shown.length && h('td', {}, '…'))))),
+    h('p', { class: 'foot' }, lists ? '' : 'No list: records are fetched one at a time. ', route ? code(route.method + ' ' + route.path.replace(/\/\{[^}]+\}$/, lists ? '' : '/{id}')) : ''),
+  ];
+}
+
+function Control(model, f) {
+  const label = h('span', { class: 'fl' }, title(f.name), !f.optional && f.default === undefined ? h('i', { class: 'req' }, '*') : '');
+  let box;
+  if (f.type === 'boolean') box = h('span', { class: 'toggle' + (f.default ? ' yes' : '') });
+  else if (f.type === 'enum') box = h('span', { class: 'box pick' }, String(f.default !== undefined ? f.default : (f.values || [''])[0]));
+  else if (f.type === 'belongs_to') box = h('span', { class: 'box pick' }, 'Choose ' + lower(f.model) + '…');
+  else if (f.type === 'longtext') box = h('span', { class: 'box tall' });
+  else if (f.type === 'date' || f.type === 'datetime') box = h('span', { class: 'box when' }, f.type === 'date' ? 'dd / mm / yyyy' : 'dd / mm / yyyy, --:--');
+  else box = h('span', { class: 'box' + (['money', 'integer', 'decimal'].includes(f.type) ? ' num' : '') }, f.default !== undefined ? String(f.default) : '');
+  return h('div', { class: 'ctl' }, label, box);
+}
+
+function FormScreen(name, ctrl, op) {
+  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'No form: not in the API yet.'));
+  const c = ctrl.entry;
+  if (!(c.operations || []).includes(op)) {
+    return h('div', { class: 'blank' }, h('p', {}, op === 'create' ? 'Records are not created through the API.' : 'Records are not changed through the API.'), h('span', { class: 'link' }, 'Allow it'));
+  }
+  const req = named('request', (c.requests || {})[op]);
+  const wanted = (req ? req.entry.fields : []) || [];
+  const fs = wanted.map((n) => fieldsOf(name).find((f) => f.name === n) || { name: n, type: 'text' });
+  const route = routeOf(name, c.api, op);
+  return [
+    h('div', { class: 'screen-bar' }, h('strong', {}, (op === 'create' ? 'New ' : 'Edit ') + lower(name))),
+    h('div', { class: 'form' }, fs.map((f) => Control(name, f)), !fs.length && h('p', { class: 'muted' }, 'No inputs.')),
+    h('div', { class: 'form-end' },
+      h('span', { class: 'fake-btn' }, op === 'create' ? 'Create' : 'Save'),
+      op === 'update' && (c.operations || []).includes('delete') && h('span', { class: 'fake-btn danger' }, 'Delete')),
+    route && h('p', { class: 'foot' }, code(route.method + ' ' + route.path)),
+  ];
+}
+
+function whoText(who) {
+  if (who === 'public') return 'anyone';
+  if (who === 'authenticated') return 'signed-in users';
+  if (who.startsWith('role:')) return who.slice(5) + 's';
+  if (who.startsWith('owner:')) return 'its ' + who.slice(6);
+  return who;
+}
+
+function AccessScreen(name) {
+  const policy = policyOf(name);
+  if (!policy) return h('div', { class: 'blank' }, h('p', {}, 'No rules: nobody may use it through the API.'), h('span', { class: 'link' }, 'Say who may'));
+  const rules = policy.entry.rules || {};
+  return h('table', { class: 'access' }, h('tbody', {}, OPS.map((op) => h('tr', {},
+    h('th', {}, op),
+    h('td', {}, (rules[op] || []).length ? rules[op].map((w) => h('span', { class: 'who who-' + w.split(':')[0] }, whoText(w))) : h('span', { class: 'who none' }, 'no one'))))));
+}
+
+function TriggersScreen(name) {
+  const hooks = hooksOf(name);
+  if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, 'Nothing starts when a record changes.'), h('span', { class: 'link' }, 'Start a job'));
+  return h('ul', { class: 'triggers' }, hooks.map((hook) => h('li', {},
+    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#flow-' + hook.job, onclick: (e) => e.stopPropagation() }, hook.job))));
+}
+
+function EntityLane(m) {
+  const name = m.entry.name;
+  const ctrls = controllersOf(name);
+  const ctrl = ctrls[0];
+  const meaning = glossary()[name];
+  const api = ctrl ? ctrl.entry.api : null;
+  return h('section', { class: 'lane', id: 'lane-' + name },
+    h('header', { class: 'lane-head' },
+      h('h2', {}, name), m.entry.domain && tag(m.entry.domain, 'domain'), api && tag('api ' + ctrls.map((c) => c.entry.api).join(', '), 'api'),
+      meaning && h('p', { class: 'meaning' }, meaning)),
+    h('div', { class: 'frames' },
+      Frame(1, 'Entity', { type: 'entity', model: name }, EntityScreen(name), fieldsOf(name).length + ' fields'),
+      Arrow('listed as'),
+      Frame(2, 'Table', { type: 'table', model: name }, TableScreen(name, ctrl)),
+      Arrow('filled in with'),
+      Frame(3, 'New form', { type: 'form', model: name, op: 'create' }, FormScreen(name, ctrl, 'create')),
+      Arrow(),
+      Frame(4, 'Edit form', { type: 'form', model: name, op: 'update' }, FormScreen(name, ctrl, 'update')),
+      Arrow('guarded by'),
+      Frame(5, 'Access', { type: 'access', model: name }, AccessScreen(name)),
+      Arrow('sets off'),
+      Frame(6, 'Triggers', { type: 'triggers', model: name }, TriggersScreen(name))));
+}
+
+function argText(arg) {
+  if (typeof arg === 'string') return arg.startsWith('$') ? h('span', { class: 'ref' }, arg.slice(1)) : h('span', { class: 'lit' }, '“' + arg + '”');
+  return h('span', { class: 'lit' }, JSON.stringify(arg));
+}
+
+function StepScreen(step) {
+  const fn = functions().find((f) => f.name === step.call);
+  const args = step.args || [];
+  return [
+    step.as && h('div', { class: 'as' }, h('span', { class: 'ref' }, step.as), ' ='),
+    h('div', { class: 'call' }, h('strong', {}, step.call), fn && fn.kind === 'native' ? tag('native', 'native') : ''),
+    h('ul', { class: 'args' }, args.map((arg, i) => h('li', {}, h('span', { class: 'pname' }, fn && fn.params[i] ? fn.params[i].name : 'arg ' + (i + 1)), argText(arg)))),
+    fn && h('p', { class: 'foot' }, fn.about || '', fn.returns ? ' Returns ' + fn.returns + '.' : ''),
+    !fn && h('p', { class: 'foot bad' }, 'There is no such function.'),
+  ];
+}
+
+function StartScreen(job) {
+  const j = job.entry;
+  const starts = startsOf(j.name);
+  const none = !starts.hooks.length && !starts.schedules.length && !starts.commands.length;
+  return [
+    h('ul', { class: 'starts' },
+      starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), 'when ', h('a', { class: 'jobref', href: '#lane-' + s.model, onclick: (e) => e.stopPropagation() }, s.model), ' is ' + s.on)),
+      starts.schedules.map((s) => h('li', {}, h('i', { class: 'ic clock' }), s.when, s.timezone ? ' (' + s.timezone + ')' : '')),
+      starts.commands.map((c) => h('li', {}, h('i', { class: 'ic term' }), code('php artisan ' + c.signature))),
+      none && h('li', { class: 'muted' }, 'Nothing starts it yet.')),
+    (j.params || []).length ? h('p', { class: 'foot' }, 'Given ', j.params.map((p, i) => [i ? ', ' : '', h('span', { class: 'ref' }, p.name), ' (' + p.type + ')'])) : '',
+  ];
+}
+
+function FlowLane(job) {
+  const j = job.entry;
+  const steps = j.steps || [];
+  const how = [j.run === 'sync' ? 'runs in place' : 'runs on the queue' + (j.queue ? ' “' + j.queue + '”' : ''), j.timeout && 'stops after ' + j.timeout + ' s', j.retries && 'tried ' + j.retries + ' times'].filter(Boolean).join(' · ');
+  const meaning = glossary()[j.name];
+  return h('section', { class: 'lane flow', id: 'flow-' + j.name },
+    h('header', { class: 'lane-head' }, h('h2', {}, j.name), j.domain && tag(j.domain, 'domain'), h('span', { class: 'how' }, how), meaning && h('p', { class: 'meaning' }, meaning)),
+    h('div', { class: 'frames' },
+      Frame('▸', 'Starts', { type: 'job', job: j.name }, StartScreen(job)),
+      steps.map((step, i) => [
+        Arrow(step.when ? 'if ' + String(step.when).replace(/^\$/, '') : ''),
+        Frame(i + 1, 'Step', { type: 'job', job: j.name, step: i }, StepScreen(step), glossary()[j.name + '.' + (i + 1)]),
+      ]),
+      Arrow(),
+      h('button', { class: 'frame add-frame', onclick: () => openPanel('job', { job: j.name, step: steps.length }) }, '+ step')));
+}
+
+function Notices() {
+  const st = S.state;
+  const out = [];
+  if (!st.laravel) {
+    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not a Laravel app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate and run it, create the app around it with ',
+      code('composer create-project laravel/laravel .'), ', then start ', code('highlevel dev'), '.'));
+  } else if (!st.app) {
+    out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
+  }
+  return out;
+}
+
+function Board() {
+  const ms = models();
+  const js = jobs();
+  return h('main', { class: 'board' },
+    Notices(),
+    h('h1', { class: 'section' }, 'Entities', h('span', {}, 'Each one as the screens it implies: its table, its forms, who may use them and what they set off.')),
+    ms.map(EntityLane),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Entity'),
+    h('h1', { class: 'section' }, 'Flows', h('span', {}, 'Jobs: what starts each one, then its steps in order.')),
+    js.map(FlowLane),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, '+ Job'));
+}
+
+// ---------------------------------------------------------------- drawing
+
+function drawToast() {
+  let el = document.querySelector('.toast');
+  if (el) el.remove();
+  if (S.toast) document.body.append(h('div', { class: 'toast ' + S.toast.kind, onclick: () => { S.toast = null; drawToast(); } }, S.toast.text));
+}
+
+/// Redraw everything but the drawer, which keeps what is being typed in it.
+function render() {
+  if (S.wizard) {
+    root.className = 'in-wizard';
+    root.replaceChildren(Wizard());
+    return;
+  }
+  const board = root.querySelector('.board');
+  const at = board ? [board.scrollLeft, board.scrollTop] : null;
+  let drawer = root.querySelector('.drawer');
+  root.className = S.drawer ? 'with-drawer' : '';
+  const next = [TopBar(), h('div', { class: 'work' }, Rail(), Board(), drawer || h('aside', { class: 'drawer', hidden: true }))];
+  root.replaceChildren(...next);
+  const fresh = root.querySelector('.board');
+  if (at) { fresh.scrollLeft = at[0]; fresh.scrollTop = at[1]; }
+}
+
+function redrawDrawer() {
+  const el = root.querySelector('.drawer');
+  if (!el) return;
+  if (!S.drawer) { el.hidden = true; el.replaceChildren(); root.className = ''; return; }
+  const made = (DRAWERS[S.drawer.type] || DRAWERS.missing)(S.drawer);
+  el.hidden = false;
+  root.className = 'with-drawer';
+  const body = el.querySelector('.drawer-body');
+  const at = body ? body.scrollTop : 0;
+  el.className = 'drawer drawer-' + S.drawer.type;
+  el.replaceChildren(...[
+    h('header', { class: 'drawer-head' }, h('div', {}, made.over && h('span', { class: 'over' }, made.over), h('h3', {}, made.title)),
+      h('button', { class: 'close', title: 'Close', onclick: closeDrawer }, '×')),
+    h('div', { class: 'drawer-body' }, made.body, h('div', { class: 'error-slot' })),
+    made.foot && h('footer', { class: 'drawer-foot' }, made.foot),
+  ].filter(Boolean));
+  el.querySelector('.drawer-body').scrollTop = at;
+  if (made.after) made.after(el);
+}
+
+const typing = () => {
+  const el = document.activeElement;
+  return el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.closest('.drawer, .wizard');
+};
+
+/// Something else changed the entries: an agent, an editor, `dev` applying.
+async function poll() {
+  if (S.busy || !S.state) return;
+  let now;
+  try { now = await api('GET', '/api/rev'); } catch (e) { return; }
+  if (S.busy || (now.rev === S.rev && now.project === S.state.project)) return;
+  if (S.wizard && S.wizard.running) return;
+  await reload();
+  if (S.wizard) return;
+  // A drawer about something that is gone closes; one being typed in is left alone.
+  if (S.drawer && S.drawer.model && !named('model', S.drawer.model)) S.drawer = null;
+  if (S.drawer && S.drawer.job && !named('job', S.drawer.job)) S.drawer = null;
+  render();
+  if (!typing()) redrawDrawer();
+}
+
+async function start() {
+  try {
+    await reload();
+  } catch (e) {
+    root.replaceChildren(h('p', { class: 'loading' }, 'The console is not answering. Start it again with `highlevel console`.'));
+    return;
+  }
+  const skipped = sessionStorage.getItem('highlevel-wizard-skipped');
+  if (!S.state.project || (!models().length && !skipped)) startWizard();
+  render();
+  setInterval(poll, 1500);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !S.wizard) closeDrawer(); });
+}

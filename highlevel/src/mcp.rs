@@ -8,7 +8,7 @@
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Protocol revisions this server speaks, newest first.
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -212,6 +212,18 @@ const TOOLS: &[Tool] = &[
         required: &["what", "names"],
         reads: false,
     },
+    Tool {
+        name: "write",
+        about: "Write an entry file as given, for an edit no other tool makes: a job's steps, a resource's fields, a policy's rules. The app is checked with the new content and nothing is written unless it is valid. Read the file first and send it back whole.",
+        command: &["write"],
+        args: &[
+            Arg::Pos("file", "The entry file, such as highlevel/models/Order.json."),
+            Arg::Opt("content", "--content", "The file's new content as JSON text: one entry, or a list of entries."),
+            Arg::Flag("delete", "--delete", "Delete the file instead."),
+        ],
+        required: &["file"],
+        reads: false,
+    },
     Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
 ];
 
@@ -327,31 +339,59 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
 }
 
 /// Run one tool: this binary, the same command, with `--json`.
-fn call(root: Option<&Path>, tool: &Tool, input: &Map<String, Value>) -> Value {
-    let args = match argv(tool, input) {
-        Ok(args) => args,
-        Err(message) => return json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
-    };
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return json!({ "content": [{ "type": "text", "text": format!("cannot start highlevel: {e}") }], "isError": true }),
-    };
+/// What a tool's command said, and whether it succeeded.
+pub struct Ran {
+    pub ok: bool,
+    pub out: String,
+    pub err: String,
+}
+
+/// Run this binary with a command line, in a project, with `--json`.
+pub fn run_command(root: Option<&Path>, args: &[String]) -> Result<Ran, String> {
+    run_with_input(root, args, &[])
+}
+
+/// The same, with something for the command to read on its standard input.
+pub fn run_with_input(root: Option<&Path>, args: &[String], input: &[u8]) -> Result<Ran, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot start highlevel: {e}"))?;
     let mut command = Command::new(exe);
     if let Some(root) = root {
         command.arg("-C").arg(root);
     }
-    let output = match command.arg("--json").args(&args).output() {
-        Ok(output) => output,
-        Err(e) => return json!({ "content": [{ "type": "text", "text": format!("cannot start highlevel: {e}") }], "isError": true }),
+    command.arg("--json").args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() });
+    let mut child = command.spawn().map_err(|e| format!("cannot start highlevel: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // The command reads all of it before it answers, so this cannot fill up and wait.
+        let _ = stdin.write_all(input);
+    }
+    let output = child.wait_with_output().map_err(|e| format!("cannot start highlevel: {e}"))?;
+    Ok(Ran {
+        ok: output.status.success(),
+        out: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        err: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    })
+}
+
+/// Run a tool by name: the same command, with `--json`. An unknown tool or a
+/// wrong argument is the `Err`.
+pub fn run(root: Option<&Path>, name: &str, input: &Map<String, Value>) -> Result<Ran, String> {
+    let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
+    run_command(root, &argv(tool, input)?)
+}
+
+fn call(root: Option<&Path>, tool: &Tool, input: &Map<String, Value>) -> Value {
+    let ran = match argv(tool, input).and_then(|args| run_command(root, &args)) {
+        Ok(ran) => ran,
+        Err(message) => return json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
     };
-    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let Ran { ok, out, err } = ran;
     let said = match (out.is_empty(), err.is_empty()) {
         (false, true) => out.clone(),
         (true, _) => err,
         (false, false) => format!("{out}\n{err}"),
     };
-    let mut result = json!({ "content": [{ "type": "text", "text": said }], "isError": !output.status.success() });
+    let mut result = json!({ "content": [{ "type": "text", "text": said }], "isError": !ok });
     // What the command printed is JSON; clients that read structured results get it as such.
     if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&out) {
         result["structuredContent"] = Value::Object(data);

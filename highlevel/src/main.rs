@@ -3,6 +3,8 @@
 mod app;
 mod cadence;
 mod check;
+mod agent;
+mod console;
 mod dev;
 mod diag;
 mod gen;
@@ -101,6 +103,17 @@ enum Cmd {
     /// Change something in place
     #[command(subcommand)]
     Change(Change),
+    /// Write an entry file as given, if the app is valid with it: `highlevel write highlevel/models/Order.json < Order.json`
+    Write {
+        /// The entry file. Without it, the content maps files to what each holds, and `null` deletes one
+        file: Option<String>,
+        /// The JSON to write (default: read from standard input)
+        #[arg(long)]
+        content: Option<String>,
+        /// Delete the file instead
+        #[arg(long, conflicts_with = "content", requires = "file")]
+        delete: bool,
+    },
     /// Show how the entries differ from the app as last applied
     Diff,
     /// List the API endpoints the app defines
@@ -126,8 +139,8 @@ enum Cmd {
     Schedule(ScheduleCmd),
     /// Run the app, a queue worker and the scheduler, applying the entries whenever they change
     Dev(DevArgs),
-    /// (planned) Open the visual console
-    Console(Rest),
+    /// Compose the app in the browser: a wizard to start, then storyboards of every entity
+    Console(ConsoleArgs),
     /// Serve the operations to coding agents over MCP, on standard input and output
     Mcp,
     /// (planned) Run a function's examples, or call it with arguments
@@ -165,6 +178,28 @@ struct DevArgs {
     /// Let a change drop tables and columns, and the data in them
     #[arg(long)]
     allow_destructive: bool,
+    /// Do not serve the console beside the app
+    #[arg(long)]
+    no_console: bool,
+    /// Port the console listens on; 0 picks a free one
+    #[arg(long, default_value_t = 7878)]
+    console_port: u16,
+    /// Open the console in the browser
+    #[arg(long)]
+    open: bool,
+}
+
+#[derive(Args)]
+struct ConsoleArgs {
+    /// Address the console listens on
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// Port the console listens on; 0 picks a free one
+    #[arg(long, default_value_t = 7878)]
+    port: u16,
+    /// Open the console in the browser
+    #[arg(long)]
+    open: bool,
 }
 
 #[derive(Args)]
@@ -380,9 +415,10 @@ const PLANNED: u8 = 2;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     // `highlevel routes | head` ends quietly when the reader has enough, as other tools do.
-    // `dev` keeps Rust's default: it has processes to stop before it ends.
+    // `dev` and `console` keep Rust's default: they have processes to stop before
+    // they end, and a browser that closes a connection early is not the end of them.
     #[cfg(unix)]
-    if !matches!(cli.command, Cmd::Dev(_)) {
+    if !matches!(cli.command, Cmd::Dev(_) | Cmd::Console(_)) {
         // SAFETY: sets how one signal is handled, before any thread is started.
         unsafe {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -434,6 +470,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Change(Change::Field { model, field }) => {
             with(cli, |l| edit_cmd(cli, l, "Changed", |ctx| ops::change_field(ctx, model, field)))
         }
+        Cmd::Write { file, content, delete } => with(cli, |l| write_cmd(cli, l, file.as_deref(), content.as_deref(), *delete)),
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
@@ -443,10 +480,10 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
         Cmd::Schedule(ScheduleCmd::Run { job, queue }) => with(cli, |l| schedule_run(cli, l, job, *queue)),
         Cmd::Dev(args) => with(cli, |l| dev_cmd(cli, l, args)),
-        Cmd::Console(_) => planned("console", "v0.4", "Edit the files in highlevel/ or use `highlevel add …`."),
+        Cmd::Console(args) => console_cmd(cli, args),
         Cmd::Mcp => mcp::serve(cli.project.as_deref()),
-        Cmd::Fn(_) => planned("fn", "v0.2", "It arrives with the logic language."),
-        Cmd::Deploy(_) => planned("deploy", "v0.6", "The generated app deploys like any Laravel app."),
+        Cmd::Fn(_) => planned("fn", "v0.3", "It arrives with the logic API."),
+        Cmd::Deploy(_) => planned("deploy", "v0.5", "The generated app deploys like any Laravel app."),
         Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
     }
 }
@@ -1248,6 +1285,41 @@ fn edit_cmd(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) -> 
     if let Err(code) = valid(cli, l) {
         return code;
     }
+    edit_with(cli, l, done, build)
+}
+
+/// What `write` is given: one file's content, or a map of files.
+fn written(file: Option<&str>, content: Option<&str>, delete: bool) -> Result<Vec<(String, Option<serde_json::Value>)>, String> {
+    if let (Some(file), true) = (file, delete) {
+        return Ok(vec![(file.to_string(), None)]);
+    }
+    let text = match content {
+        Some(text) => text.to_string(),
+        None => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|e| format!("cannot read standard input: {e}"))?;
+            text
+        }
+    };
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("the content is not JSON: {e}"))?;
+    match (file, value) {
+        (Some(file), value) => Ok(vec![(file.to_string(), Some(value))]),
+        (None, serde_json::Value::Object(map)) => {
+            Ok(map.into_iter().map(|(path, value)| (path, (!value.is_null()).then_some(value))).collect())
+        }
+        (None, _) => Err("Without a file, the content is an object that maps each file to what it holds.".into()),
+    }
+}
+
+/// `write` does not ask for valid entries first: it is also how invalid ones are put right.
+fn write_cmd(cli: &Cli, l: &Loaded, file: Option<&str>, content: Option<&str>, delete: bool) -> u8 {
+    match written(file, content, delete) {
+        Ok(files) => edit_with(cli, l, "Written", |ctx| ops::write_files(ctx, &files)),
+        Err(e) => fail(cli, &e),
+    }
+}
+
+fn edit_with(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) -> Result<ops::Edit, ops::Failure>) -> u8 {
     let ctx = ops::Ctx { project: &l.project, files: &l.files, source: &l.source };
     let result = build(&ctx).and_then(|edit| ops::commit(&ctx, &edit).map(|_| edit));
     match result {
@@ -1766,8 +1838,30 @@ fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
         schedule: !args.no_schedule,
         migrate: !args.no_migrate,
         destructive: args.allow_destructive,
+        console: (!args.no_console).then_some(args.console_port),
+        open: args.open,
     };
     match dev::run(&l.project.root, &l.project.dir(), &opts) {
+        Ok(()) => OK,
+        Err(e) => fail(cli, &e),
+    }
+}
+
+fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
+    // The console also starts a project: a folder without one is where its wizard begins.
+    let root = match Project::locate(cli.project.as_deref()) {
+        Ok(project) => project.root,
+        Err(_) => match &cli.project {
+            Some(dir) if dir.is_dir() => dir.clone(),
+            Some(dir) => return fail(cli, &format!("{} is not a folder.", dir.display())),
+            None => match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(e) => return fail(cli, &e.to_string()),
+            },
+        },
+    };
+    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false };
+    match console::serve(&root, &opts) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),
     }

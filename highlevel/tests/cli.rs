@@ -494,9 +494,9 @@ fn functions_are_listed() {
 #[test]
 fn planned_commands_say_so() {
     let dir = project("planned");
-    let console = highlevel(&dir, &["console"]);
-    assert_eq!(console.code, 2);
-    assert!(console.err.contains("planned"));
+    let deploy = highlevel(&dir, &["deploy"]);
+    assert_eq!(deploy.code, 2);
+    assert!(deploy.err.contains("planned"));
 }
 
 /// A folder holding a `php` that records how it was called. Servers stay up
@@ -606,7 +606,7 @@ fn dev_runs_the_app_and_applies_changes() {
     let mut dev = Command::new(env!("CARGO_BIN_EXE_highlevel"))
         .arg("-C")
         .arg(&dir)
-        .args(["dev", "--port", "8123"])
+        .args(["dev", "--port", "8123", "--console-port", "8124"])
         .env("PATH", with_path(&bin))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -620,6 +620,14 @@ fn dev_runs_the_app_and_applies_changes() {
     });
     assert!(calls().starts_with("--version\nartisan migrate --force\n"), "{}", calls());
     assert!(dir.join("app/Domains/Sales/Models/Order.php").exists());
+
+    // The console is served beside the app and knows where the app runs.
+    wait_for("the console", || std::net::TcpStream::connect("127.0.0.1:8124").is_ok());
+    let (_, page) = http("127.0.0.1:8124", "GET", "/", "", "");
+    let (_, state) = http("127.0.0.1:8124", "GET", "/api/state", &token_in(&page), "");
+    let state: serde_json::Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["app"], "http://127.0.0.1:8123");
+    assert_eq!(state["laravel"], true);
 
     // A changed entry is applied and migrated without a restart.
     assert_eq!(highlevel(&dir, &["add", "model", "Coupon", "code:text:unique"]).code, 0);
@@ -639,6 +647,7 @@ fn dev_runs_the_app_and_applies_changes() {
     assert_eq!(output.status.code(), Some(0));
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(said.contains("web   | serve is up"), "{said}");
+    assert!(said.contains("App      http://127.0.0.1:8123") && said.contains("Console  http://127.0.0.1:8124/"), "{said}");
     assert!(said.contains("models/Coupon.json changed"), "{said}");
     assert!(said.contains("unknown type `words`") || said.contains("words"), "{said}");
     assert!(said.contains("The app runs as it was last applied"), "{said}");
@@ -646,6 +655,192 @@ fn dev_runs_the_app_and_applies_changes() {
     if let Ok(left) = left {
         assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
     }
+}
+
+/// One request to the console, as a browser would make it.
+#[cfg(unix)]
+fn http(addr: &str, method: &str, path: &str, token: &str, body: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nX-Highlevel-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let status = answer.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    (status, answer.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default())
+}
+
+/// The token the console's page carries for its own calls.
+#[cfg(unix)]
+fn token_in(page: &str) -> String {
+    let at = page.find("highlevel-token\" content=\"").expect("the page carries a token") + "highlevel-token\" content=\"".len();
+    page[at..].split('"').next().unwrap().to_string()
+}
+
+#[test]
+fn entries_are_written_only_when_the_app_stays_valid() {
+    let dir = project("write");
+    let order = "highlevel/domains/sales/models/Order.json";
+    let before = fs::read_to_string(dir.join(order)).unwrap();
+
+    // One file, given on the command line.
+    let wider = before.replace("\"shipped\"]", "\"shipped\", \"returned\"]");
+    let run = highlevel(&dir, &["--json", "write", order, "--content", &wider]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(json(&run)["files"][0], order);
+    assert!(fs::read_to_string(dir.join(order)).unwrap().contains("returned"));
+
+    // Content the app is not valid with is refused, and the file stays.
+    let run = highlevel(&dir, &["--json", "write", order, "--content", &wider.replace("\"Customer\"", "\"Nobody\"")]);
+    assert_eq!(run.code, 1);
+    assert!(run.out.contains("unknown model `Nobody`") && json(&run)["ok"] == false, "{}", run.out);
+    assert!(fs::read_to_string(dir.join(order)).unwrap().contains("\"Customer\""));
+
+    // Only entry files, and only entries.
+    for (file, content) in [("highlevel/state/app.json", "{\"kind\": \"model\"}"), ("highlevel/native/x.json", "{}"), ("composer.json", "{}"), ("highlevel/../x.json", "{}"), ("highlevel/models/X.json", "[]"), ("highlevel/models/X.json", "7")] {
+        let run = highlevel(&dir, &["write", file, "--content", content]);
+        assert_ne!(run.code, 0, "{file} {content}");
+    }
+    assert!(!dir.join("highlevel/models/X.json").exists());
+
+    // Deleting is checked the same way: a model something relates to cannot just go.
+    let run = highlevel(&dir, &["write", "highlevel/domains/sales/models/Customer.json", "--delete"]);
+    assert_eq!(run.code, 1);
+    assert!(dir.join("highlevel/domains/sales/models/Customer.json").exists());
+    let run = highlevel(&dir, &["write", "highlevel/domains/sales/commands/RunPruneDrafts.json", "--delete"]);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert!(!dir.join("highlevel/domains/sales/commands/RunPruneDrafts.json").exists());
+}
+
+/// A stand-in for Claude Code that is signed in and answers in its format.
+#[cfg(unix)]
+fn fake_claude(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-claude");
+    let script = r#"#!/bin/sh
+case "$1" in
+  --version) echo "0.0.0 (stand-in)";;
+  auth) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}';;
+  *) prompt=$(cat)
+     echo "$@" > "$0.args"
+     resumed=no
+     for a in "$@"; do [ "$a" = "--resume" ] && resumed=yes; done
+     echo '{"type":"system","subtype":"init","session_id":"s1","model":"m","tools":["mcp__highlevel__check"],"mcp_servers":[{"name":"highlevel","status":"connected"}]}'
+     if [ "$prompt" = "wait" ]; then sleep 60; fi
+     echo "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"heard: $prompt, resumed: $resumed\"}]}}"
+     echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"s1","num_turns":1,"duration_ms":5}'
+  ;;
+esac
+"#;
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn the_console_serves_the_same_operations() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("console");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let claude = fake_claude(&dir);
+    let mut console = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .args(["console", "--port", "0"])
+        .env("HIGHLEVEL_CLAUDE", &claude)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(console.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let addr = first.trim().trim_start_matches("Highlevel console: http://").trim_end_matches('/').to_string();
+    let get = |path: &str, token: &str| http(&addr, "GET", path, token, "");
+    let value = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"));
+
+    // The page carries a token; nothing else reaches the API.
+    let (status, page) = get("/", "");
+    assert_eq!(status, 200);
+    let token = token_in(&page);
+    assert_eq!(get("/api/state", "").0, 403);
+    assert_eq!(get("/api/state", "guess").0, 403);
+    for script in ["/console.js", "/editors.js", "/wizard.js", "/console.css"] {
+        assert_eq!(get(script, "").0, 200, "{script}");
+    }
+    let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);
+
+    // An empty folder: the wizard's first step starts the project.
+    assert_eq!(value(&get("/api/state", &token).1)["project"], false);
+    assert_eq!(post("/api/tool/check", "{}")["ok"], false);
+    assert_eq!(post("/api/tool/init", r#"{"name": "desk"}"#)["ok"], true);
+    let state = value(&get("/api/state", &token).1);
+    assert_eq!(state["project"], true);
+    assert!(state["files"]["highlevel/app.json"].as_str().unwrap().contains("\"desk\""));
+    assert_eq!(state["check"]["ok"], true);
+
+    // Entries that name each other arrive in one checked write.
+    let models = r#"{
+        "highlevel/models/Desk.json": {"kind": "model", "name": "Desk", "fields": [{"name": "label", "type": "text"}, {"name": "bookings", "type": "has_many", "model": "Booking"}]},
+        "highlevel/models/Booking.json": {"kind": "model", "name": "Booking", "fields": [{"name": "day", "type": "date"}, {"name": "desk", "type": "belongs_to", "model": "Desk"}]}
+    }"#;
+    assert_eq!(post("/api/write", models)["ok"], true);
+    let refused = post("/api/write", r#"{"highlevel/models/Desk.json": null}"#);
+    assert_eq!(refused["ok"], false);
+    assert!(refused["data"]["diagnostics"][0]["message"].as_str().unwrap().contains("Desk"), "{refused}");
+    assert!(dir.join("highlevel/models/Desk.json").exists());
+
+    // The tools are the agent's tools, with the same refusals.
+    assert_eq!(post("/api/tool/add_policy", r#"{"model": "Desk", "rules": ["list,show=public"]}"#)["ok"], true);
+    let added = post("/api/tool/add_resource", r#"{"model": "Desk", "only": ["list", "show"]}"#);
+    assert_eq!(added["ok"], true, "{added}");
+    assert_eq!(post("/api/tool/add_field", r#"{"model": "Nope", "field": "x:text"}"#)["ok"], false);
+    assert_eq!(post("/api/tool/nothing", "{}")["ok"], false);
+    let rev = value(&get("/api/rev", &token).1)["rev"].as_str().unwrap().to_string();
+    assert_eq!(post("/api/tool/apply", "{}")["ok"], true);
+    assert!(dir.join("app/Models/Desk.php").exists());
+    assert_ne!(value(&get("/api/rev", &token).1)["rev"], rev.as_str());
+    let state = value(&get("/api/state", &token).1);
+    assert_eq!(state["routes"]["routes"].as_array().unwrap().iter().filter(|r| r["model"] == "Desk").count(), 2);
+    assert_eq!(state["status"]["pending"]["summary"]["create"], 0);
+
+    // The agent is the installed Claude Code, given Highlevel's MCP server.
+    let agent = value(&get("/api/agent", &token).1);
+    assert_eq!(agent["claude"]["signed_in"], true);
+    assert_eq!(agent["claude"]["method"], "with a Claude subscription");
+    assert_eq!(post("/api/agent/send", r#"{"prompt": ""}"#)["ok"], false);
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "hello"}"#)["ok"], true);
+    let events = |after: usize| value(&get(&format!("/api/agent/events?after={after}"), &token).1);
+    wait_for("the agent's answer", || events(0)["events"].as_array().unwrap().iter().any(|e| e["kind"] == "done"));
+    let first = events(0);
+    let kinds: Vec<&str> = first["events"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "start", "text", "done"]);
+    assert_eq!(first["events"][2]["text"], "heard: hello, resumed: no");
+    let args = fs::read_to_string(dir.join("fake-claude.args")).unwrap();
+    for part in ["-p --output-format stream-json --verbose", "--strict-mcp-config --mcp-config {\"mcpServers\":{\"highlevel\":", "--tools Read,Glob,Grep,Edit,Write", "--permission-mode dontAsk", "--allowedTools mcp__highlevel Edit(highlevel/native/**)"] {
+        assert!(args.contains(part), "{part} not in {args}");
+    }
+
+    // The next request carries the conversation on; a new conversation does not.
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "again"}"#)["ok"], true);
+    wait_for("the second answer", || events(4)["events"].as_array().unwrap().iter().any(|e| e["kind"] == "done"));
+    assert_eq!(events(4)["events"][2]["text"], "heard: again, resumed: yes");
+    assert_eq!(post("/api/agent/reset", "{}")["ok"], true);
+    assert_eq!(events(0)["next"], 0);
+
+    // An agent at work can be stopped, and only one works at a time.
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "wait"}"#)["ok"], true);
+    wait_for("the agent to start", || events(0)["events"].as_array().unwrap().len() >= 2);
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "more"}"#)["ok"], false);
+    assert_eq!(post("/api/agent/stop", "{}")["ok"], true);
+    wait_for("the agent to stop", || events(0)["running"] == false);
+    let stopped = events(0);
+    let last = stopped["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["ok"], false);
+    assert_eq!(last["text"], "The agent was stopped.");
+
+    assert!(Command::new("kill").args(["-TERM", &console.id().to_string()]).status().unwrap().success());
+    let _ = console.wait();
 }
 
 #[test]

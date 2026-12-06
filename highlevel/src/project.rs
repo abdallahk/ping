@@ -154,6 +154,18 @@ impl Project {
         Ok(())
     }
 
+    /// Whether a path names an entry file: a `.json` file under `highlevel/`,
+    /// outside the folders kept for other things, with nothing that climbs out.
+    pub fn is_source(rel: &str) -> bool {
+        let Some(inner) = rel.strip_prefix(DIR).and_then(|r| r.strip_prefix('/')) else { return false };
+        let parts: Vec<&str> = inner.split('/').collect();
+        let plain = |p: &&str| !p.is_empty() && *p != "." && *p != ".." && !p.contains('\\') && !p.contains(':');
+        inner.ends_with(".json")
+            && parts.iter().all(plain)
+            && parts.last().is_some_and(|name| name.len() > ".json".len())
+            && (parts.len() == 1 || !NOT_SPEC.contains(&parts[0]))
+    }
+
     pub fn rel(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .unwrap_or(path)

@@ -28,6 +28,10 @@ pub struct Options {
     pub migrate: bool,
     /// Let an apply drop tables and columns.
     pub destructive: bool,
+    /// Serve the console beside the app, on this port.
+    pub console: Option<u16>,
+    /// Open the console in the browser.
+    pub open: bool,
 }
 
 /// Every source file with when it was written and its size. The state and
@@ -227,6 +231,19 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             .map_err(|e| format!("cannot listen for Ctrl-C: {e}"))?;
     }
 
+    // The console first: a port that is taken is found out before anything is started.
+    let shown = if opts.host.contains(':') { format!("[{}]", opts.host) } else { opts.host.clone() };
+    let app = format!("http://{shown}:{}", opts.port);
+    let console = match opts.console {
+        Some(port) => {
+            let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate };
+            let console = crate::console::bind(root, &asked)
+                .map_err(|e| format!("{e}. Pass --console-port to serve the console on another port, or --no-console to leave it out."))?;
+            Some(Arc::new(console))
+        }
+        None => None,
+    };
+
     apply(root, opts, &paint);
     let mut seen = snapshot(dir);
 
@@ -249,10 +266,13 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             }
         }
     }
-    println!(
-        "{}Watching highlevel/ for changes. Press Ctrl-C to stop.",
-        paint.label("dev")
-    );
+    println!("{}App      {app}", paint.label("dev"));
+    if let Some(console) = &console {
+        println!("{}Console  {}", paint.label("dev"), console.url);
+        let console = console.clone();
+        thread::spawn(move || console.run());
+    }
+    println!("{}Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.", paint.label("dev"));
 
     let mut failure = None;
     while !stopping.load(Ordering::SeqCst) {
@@ -282,6 +302,9 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         apply(root, opts, &paint);
         // Applying may itself write here: a stub for a new native function.
         seen = snapshot(dir);
+    }
+    if let Some(console) = &console {
+        console.shutdown();
     }
     stop(running);
     match failure {

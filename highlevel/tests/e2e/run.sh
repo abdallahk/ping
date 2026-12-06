@@ -130,7 +130,9 @@ dev_session() {
     local port=${E2E_DEV_PORT:-8765} log="$WORK/dev.log" pid i
     local url="http://127.0.0.1:$port/api/v1/page-views"
     post() { curl -s -X POST -H 'Content-Type: application/json' -H 'Accept: application/json' -d "$1" "$url"; }
-    "$HL" dev --port "$port" > "$log" 2>&1 &
+    local cport=${E2E_CONSOLE_PORT:-8766} token
+    local console="http://127.0.0.1:$cport"
+    "$HL" dev --port "$port" --console-port "$cport" > "$log" 2>&1 &
     pid=$!
     # Whatever happens next, the session is stopped.
     trap 'kill -TERM $pid 2>/dev/null || true; cleanup' EXIT
@@ -156,6 +158,44 @@ dev_session() {
         sleep 0.5
     done
     echo "  ok  a field added while it runs is stored and shown, with no restart"
+
+    # The console is served beside the app. A change made in it is applied the same way.
+    token=$(curl -s "$console/" | grep -o 'highlevel-token" content="[^"]*' | cut -d'"' -f3)
+    ask() { curl -s -X POST -H "X-Highlevel-Token: $token" -H 'Content-Type: application/json' -d "$2" "$console$1"; }
+    curl -s -H "X-Highlevel-Token: $token" "$console/api/state" | grep -q "\"app\":\"http://127.0.0.1:$port\"" \
+        || { echo "the console does not know where the app runs" >&2; exit 1; }
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "$console/api/state")" = 403 ] || { echo "the console answered without its token" >&2; exit 1; }
+    ask /api/tool/add_field '{"model": "PageView", "field": "campaign:text?"}' | grep -q '"ok":true' || { echo "the console did not add the field" >&2; exit 1; }
+    ask /api/write "$(php -r '
+        $out = [];
+        foreach (["resources/v1/PageViewResource", "requests/v1/StorePageViewRequest"] as $f) {
+            $path = "highlevel/domains/analytics/$f.json";
+            $j = json_decode(file_get_contents($path), true);
+            $j["fields"][] = "campaign";
+            $out[$path] = $j;
+        }
+        echo json_encode($out);')" | grep -q '"ok":true' || { echo "the console did not write the entries" >&2; exit 1; }
+    for i in $(seq 1 40); do
+        post '{"path": "/docs", "seen_at": "2026-03-01T10:00:00Z", "campaign": "spring"}' | grep -q '"campaign":"spring"' && break
+        if [ "$i" = 40 ]; then cat "$log"; echo "the field added in the console did not reach the API" >&2; exit 1; fi
+        sleep 0.5
+    done
+    echo "  ok  the console runs beside the app, and a field added in it is live"
+
+    # Dropping a column waits for consent; given in the console, the database follows.
+    ask /api/tool/remove '{"what": "field", "names": ["PageView", "campaign"]}' | grep -q '"ok":true' || { echo "the console did not remove the field" >&2; exit 1; }
+    for i in $(seq 1 40); do
+        grep -q 'allow-destructive' "$log" && break
+        if [ "$i" = 40 ]; then cat "$log"; echo "dev did not hold back the destructive change" >&2; exit 1; fi
+        sleep 0.5
+    done
+    post '{"path": "/held", "seen_at": "2026-03-01T10:00:00Z", "campaign": "kept"}' | grep -q '"campaign":"kept"' \
+        || { echo "the column was dropped without consent" >&2; exit 1; }
+    ask /api/tool/apply '{"allow_destructive": true, "allow_breaking": true, "allow_stubs": true}' > "$WORK/console-apply.out"
+    grep -q '"migrated":{"ok":true' "$WORK/console-apply.out" || { cat "$WORK/console-apply.out"; echo "the console's apply did not migrate" >&2; exit 1; }
+    post '{"path": "/after", "seen_at": "2026-03-01T10:00:00Z", "campaign": "gone"}' | grep -q '"campaign"' \
+        && { echo "the dropped field is still in the API" >&2; exit 1; }
+    echo "  ok  a destructive change waits for consent, and the console's apply migrates"
 
     kill -TERM "$pid"
     wait "$pid"

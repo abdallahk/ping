@@ -2,7 +2,9 @@
 
 One binary, installed once per machine. It works on the project in the current folder, or the nearest parent folder that has `highlevel/app.json`.
 
-Status of each command is marked **v0.1** (works in this prototype) or **planned** (designed, prints a notice and exits with code 2).
+Each command is marked with the version it arrived in (**v0.1**, **v0.2**: both work in this prototype) or **planned** (designed, prints a notice and exits with code 2).
+
+The command line is one of three ways to the same operations. The [console](#the-console) is the main one: the app composed in the browser. Agents get the operations as tools from `highlevel mcp`.
 
 ```
 highlevel [-C <dir>] [--json] <command>
@@ -11,7 +13,7 @@ highlevel [-C <dir>] [--json] <command>
 | Global option | Meaning |
 | --- | --- |
 | `-C`, `--project <dir>` | Run as if started in that folder. |
-| `--json` | Print one JSON object instead of text. Every command but `dev` and `mcp` supports it. This is the interface for scripts; agents get the same commands as tools from `highlevel mcp`. |
+| `--json` | Print one JSON object instead of text. Every command but `dev`, `console` and `mcp` supports it. This is the interface for scripts; agents get the same commands as tools from `highlevel mcp`. |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -29,7 +31,7 @@ highlevel apply      write the code
 php artisan migrate  Laravel applies the schema changes
 ```
 
-`highlevel dev` runs the last three steps by itself each time an entry changes, with the app, a queue worker and the scheduler running beside it.
+`highlevel dev` runs the last three steps by itself each time an entry changes, with the app, a queue worker, the scheduler and the console running beside it. It is the one command to start for a day's work.
 
 ## Starting
 
@@ -184,7 +186,7 @@ Generates code. In order:
 
 ### `highlevel add …` — v0.1
 
-Each `add` builds the new or changed entry, checks the whole app with it, and writes only if the result is valid. It is a shorthand: everything it writes is plain JSON that can be written or edited by hand. The console and the agent interface will call the same operations.
+Each `add` builds the new or changed entry, checks the whole app with it, and writes only if the result is valid. It is a shorthand: everything it writes is plain JSON that can be written or edited by hand. The console and the agent interface call the same operations.
 
 ```
 highlevel add model Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
@@ -267,11 +269,34 @@ Gives a field a new definition, written as for `add field`: `highlevel change fi
 | Unique, a default, or an index for a filter or sort | nothing |
 | A relation pointed at another model | not possible in place: add a new field |
 
+### `highlevel write [<file>]` — v0.2
+
+Writes an entry file as given, for an edit no other command makes: a job's steps, a resource's fields, a policy's rules. The whole app is checked with the new content first, and nothing is written unless it is valid. The entries do not have to be valid beforehand, so `write` can also repair them.
+
+```
+highlevel write highlevel/models/Order.json < Order.json
+highlevel write highlevel/models/Order.json --content '{"kind": "model", "name": "Order", "fields": []}'
+highlevel write highlevel/commands/RunPruneDrafts.json --delete
+highlevel write < files.json
+```
+
+Without a file, standard input is a JSON object that maps each file to its content, or to `null` to delete it. All of them are written together or not at all, so entries that name each other can arrive at once: two models that relate to each other, or a controller with the request it needs.
+
+Only entry files can be written: `.json` files under `highlevel/`, outside `state/`, `native/` and the other folders Highlevel keeps for itself. The content is one entry, or a list of entries.
+
 ## Running
 
 ### `highlevel dev` — v0.1
 
-Runs the app for development and keeps it in step with the entries. It starts three of Laravel's own processes and prints their output under a label each:
+Runs everything for development and keeps the app in step with the entries: one command, like `expo start`. The entries are the source, the Laravel app is what is generated from them, and `dev` keeps the two together while you work.
+
+```
+dev   | App      http://127.0.0.1:8000
+dev   | Console  http://127.0.0.1:7878/
+dev   | Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.
+```
+
+It serves the [console](#the-console), and it starts three of Laravel's own processes and prints their output under a label each:
 
 | Label | Process | Purpose |
 | --- | --- | --- |
@@ -283,6 +308,8 @@ Before they start, and again whenever a file in `highlevel/` changes (`state/` a
 
 When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called.
 
+The console served by `dev` knows where the app runs and shows it. A change made there is applied like any other. A change that waits for consent, such as a dropped column, is listed under its Review button; applying it there with the consent ticked also migrates the database.
+
 | Option | Meaning |
 | --- | --- |
 | `--host <address>` | Address the app listens on. Default `127.0.0.1`. |
@@ -291,8 +318,75 @@ When the entries are invalid, or a change would lose data, the problem is printe
 | `--no-schedule` | Do not run the scheduler. |
 | `--no-migrate` | Apply, but leave the database alone. |
 | `--allow-destructive` | Let a change drop tables and columns, and the data in them. |
+| `--no-console` | Do not serve the console. |
+| `--console-port <n>` | Port the console listens on. Default `7878`; `0` picks a free one. |
+| `--open` | Open the console in the browser. |
 
 Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with code 1. It needs PHP and the Laravel app around the entries.
+
+## The console
+
+### `highlevel console` — v0.2
+
+The app composed in the browser. It is the main way to use Highlevel: everything the command line does, drawn.
+
+```
+highlevel console            # http://127.0.0.1:7878/
+highlevel dev                # the same console, with the app running beside it
+```
+
+The page is built into the binary; nothing is installed or downloaded. It reads the entries and changes them only through the operations on this page, each run exactly as its command would be, so every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
+
+**The wizard.** In a folder with no project, or a project with no entities, the console opens as a wizard of six steps: the app (name, time zone, database), what it runs on (queue, scheduler, mail, search, cache, storage), the API (sign-in, registration, version), the entities with their fields (from nothing, or from an example), who may use each, and a last step that lists what will be written and writes it. It can be opened again from the storyboard.
+
+**Storyboards.** After that, every entity is a lane of six frames, drawn as the screens they imply:
+
+| Frame | Shows | Changes |
+| --- | --- | --- |
+| Entity | its fields, types, rules and relations | add, change, rename and remove fields; what it means; search; rename or remove the entity |
+| Table | the list screen: columns, filters, sorting, search, sample rows, the endpoint behind it | columns and their order, filters, sorts, which operations are in the API |
+| New form | the inputs asked for when a record is created | which inputs, in which order |
+| Edit form | the inputs that may be changed afterwards | the same |
+| Access | who may list, show, create, update and delete | add and remove: anyone, signed-in users, a role, its owner |
+| Triggers | the jobs started when a record is created, updated or deleted | add and remove |
+
+Every job is a flow: what starts it (a record changing, a schedule, a command), then one frame per step, each a function call with its arguments, the name its result is kept under and its condition. Steps are added, changed, reordered and removed there; so are schedules. Functions, the app's settings and each entry's raw JSON have panels of their own.
+
+The screens are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. They are what version 0.4 will generate as the app's own pages.
+
+**Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
+
+**Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
+
+| Option | Meaning |
+| --- | --- |
+| `--host <address>` | Address the console listens on. Default `127.0.0.1`. |
+| `--port <n>` | Port. Default `7878`; `0` picks a free one. |
+| `--open` | Open it in the browser. |
+
+The console is for the person at the computer. It listens on this computer only unless told otherwise, answers only requests that carry the token its own page was given, and refuses requests addressed to any other host name. It has no sign-in of its own: do not put it on an address others can reach.
+
+### The agent panel — v0.2
+
+The console's Agent button opens a conversation with a coding agent that works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The first agent is Claude. OpenAI's is next.
+
+Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the **Claude Code installed on this computer**, run without its screen:
+
+- With a **Claude subscription**: the panel's sign-in button starts Claude Code's own `claude auth login`, which opens the browser. Highlevel shows what it prints and passes on a code if one has to be pasted; the sign-in is kept by Claude Code.
+- With an **API key**: set `ANTHROPIC_API_KEY` in the terminal before starting Highlevel. The console shows whether one is set, never the key.
+
+For each request the console runs `claude -p` in the project with:
+
+| Setting | Why |
+| --- | --- |
+| Highlevel's MCP server, and no other (`--strict-mcp-config`) | the agent changes the app through the same operations as you |
+| Claude Code's file tools only: read, search, edit, write. No shell | it has no way around the operations |
+| `--permission-mode dontAsk`, allowing the Highlevel tools and edits under `highlevel/native/` | nobody is at a terminal to be asked, so what is not allowed is refused. Native function bodies are the one kind of code written by hand |
+| a short brief | use the tools, never edit generated code, apply only when asked, never pass a consent you did not give |
+
+Each tool call is shown as it happens, with what it was given and what came back. A conversation carries on from one request to the next until you start a new one. Stop ends the agent where it is; what it already changed stays, and is checked like any other change.
+
+`HIGHLEVEL_CLAUDE` names another program to run as Claude Code, for one installed somewhere unusual.
 
 ## Agents
 
@@ -320,16 +414,16 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name |
 | `remove`, `rename` | `remove <what> …` and `rename <what> …`: `what` and the list of `names` that follow it |
 | `change_field` | `change field` |
+| `write` | `write`, with the `file` and its `content` as JSON text, or `delete` |
 | `schedule_run` | `schedule run` |
 
-`new`, `init`, `dev` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
+`new`, `init`, `dev`, `console` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
 
 ## Planned commands
 
 | Command | Version | Purpose |
 | --- | --- | --- |
-| `highlevel fn test <name>` | v0.2 | Run a function's examples, or call it with arguments. |
-| `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules, jobs and pages, over the same entries. |
+| `highlevel fn test <name>` | v0.3 | Run a function's examples, or call it with arguments. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
 | `highlevel deploy <platform>` | v0.5 | Deploy the generated app. |
 
@@ -350,13 +444,13 @@ All of it belongs in version control. Everything in `state/` is written by the t
 
 ## Roadmap
 
-One language is finished before the next is started. PHP comes first, all the way through the generated UI and the console. Go and Rust follow, checked against the same tests.
+One language is finished before the next is started. PHP comes first, all the way through the generated UI. Go and Rust follow, checked against the same tests. Each step lands in the console and on the command line together.
 
 | Version | Scope |
 | --- | --- |
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
-| v0.2 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
-| v0.3 | UI generation for PHP: pages, forms and tables from the same entries. |
-| v0.4 | The console: the visual builder over the same entries. |
-| v0.5 | `highlevel deploy` and `highlevel upgrade`. |
+| **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
+| v0.3 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. Composed as flows in the console. |
+| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. |
+| v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |
