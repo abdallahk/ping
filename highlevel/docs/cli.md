@@ -283,6 +283,10 @@ Generates code. In order:
 
 These three lines are the only hand-owned code Highlevel touches.
 
+8. When the folder is a Laravel app with its packages installed, routes not cached and PHP on the path, boots the app once and warns of every route of yours that shares a method and an address with a generated one, with the file it is in and which of the two Laravel keeps. An app that does not start is reported, not fatal.
+
+A file that is yours once written (your class over each generated model, policy, request and resource, and each `custom` component) is written when it is missing and otherwise left alone. The plan marks it `yours from now on` the first time.
+
 | Option | Meaning |
 | --- | --- |
 | `--lang <php\|go\|rust>` | Language to generate. Default: the first of the app's targets. |
@@ -290,6 +294,12 @@ These three lines are the only hand-owned code Highlevel touches.
 | `--allow-destructive` | Allow changes that drop a table or a column. |
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
+
+### `highlevel eject <file|entry>…` — v0.4
+
+Takes generated files out of Highlevel's hands: a file by its path, or every file written from an entry, named as `registry` names it (`models/Order`, `controllers/v1/OrderController`). Each loses the header that says it is generated, is never written again and is never escaped. When what Highlevel would write for it changes, `plan` and `apply` say so once, as a note (`·`). An ejected file nothing generates any more is let go of. Migrations and `highlevel/state` cannot be ejected.
+
+`highlevel eject --all` says what leaving would do; `--all --yes` does it: every file Highlevel wrote loses its header, and `highlevel/state` goes. The code keeps working. The entries in `highlevel/` stay, and so does `highlevel/native`, which the code loads.
 
 ### `highlevel add …` — v0.1
 
@@ -496,6 +506,7 @@ A page is a list of blocks. A block is a component and its props: `{"type": "sta
 | Layout | `header` (the title, a line under it, buttons), `text`, `callout` (a note, with an icon for its tone), `grid` (1 to 4 columns; a block's `span` takes more than one), `section` (blocks under a heading), `tabs`, `divider` |
 | Data | `stat` (a count, or a sum, average, least or most of a field; `compare` gives the change from the range before, `trend` a sparkline), `progress` (against a `target`), `chart` (`bar`, `line`, `area`, or `share`: one bar split into its parts; by date, by day, week or month, or by a field; `series` splits it), `table` (columns, search, filters, sorts, pages), `list`, `timeline`, `kanban` (a column for each value of an enum; a card moves between columns when the user may update it) |
 | Records and input | `details` (the fields of a record's page), `form` (creates one, or changes the record of the page, through the model's request), `action` (an endpoint, with its input as a form) |
+| Your own | `custom` (a React component of your own, in `resources/js/components/custom/`: written once as a stub, then yours; it is given the block's `props`) |
 
 A data block reads the records of its `model` (on a model's own page, that model) that meet its `where`, written as a step's (`{"status": {"in": ["paid", "shipped"]}}`; `$record` is the record of a record's page). Its `range` (`7d`, `30d`, `90d`, `12m`, `all`) is over its `date` field; `page` follows the control above a page that has a `range`. Fields are named as the model has them, or through a relation: `customer.name`.
 
@@ -718,6 +729,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `fn_call` | `fn call`, with the function's `name`, its `args` in order or `data` by name, and `as`, `records`, `pretend`, `now`. It only reads |
 | `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts` |
 | `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
+| `eject` | `eject`, with a `target` (a file, or an entry such as `models/Order`), or `all` with `yes`. Its description steers an agent to the classes that are yours and the `custom` block first, and to `all` only when the person asked to leave |
 | `format` | `format` |
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |
 | `remove`, `rename` | `remove <what> …` and `rename <what> …`: `what` and the list of `names` that follow it |
@@ -746,7 +758,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `highlevel/**/*.json` | The entries: the app, as JSON. Written by people, `highlevel add`, the console, or agents. |
 | `highlevel/native/` | Native function bodies and stubs. Written by people. |
 | `highlevel/state/app.json` | The app manifest: the entries as of the last apply, with defaults filled in and everything that follows from them worked out. It is a set of registries (models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes, schedules). Language-neutral, and the only thing an emitter reads. |
-| `highlevel/state/files.json` | Every generated file with the hash of its content and the registry entry it was written from. A file whose content no longer matches has escaped. |
+| `highlevel/state/files.json` | Every generated file with the hash of its content and the registry entry it was written from. A file whose content no longer matches has escaped. A file that is yours once written is marked `owned`, and its hash is that of what Highlevel first wrote, so an untouched one can be told from one you changed. Ejected files are listed apart, with the hash of what Highlevel last generated for them. |
 | `highlevel/state/schema.json` | The database schema as of the last apply: connections, tables, columns. Language-neutral. It can always be rebuilt from the batch records. |
 | `highlevel/state/migrations/000001.json` | One record per batch of schema changes. Written once. Each language's emitter turns a record into migrations for that language's Laravel migrator, one file per database connection. |
 

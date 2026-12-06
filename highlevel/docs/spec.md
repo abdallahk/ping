@@ -52,8 +52,8 @@ highlevel/
 | Kind | What it is | Laravel code |
 | --- | --- | --- |
 | `app` | name, targets, connections, primitives, APIs | `config/highlevel.php`, the service provider |
-| `model` | a table and its fields | `Models/X.php`, a migration |
-| `policy` | who may do what to a model | `Policies/XPolicy.php` |
+| `model` | a table and its fields | `Models/X.php` (yours) over a generated base, a migration |
+| `policy` | who may do what to a model | `Policies/XPolicy.php` (yours) over a generated base |
 | `event` | a moment in a model's life | `Events/XCreated.php`, `Observers/XObserver.php` |
 | `listener` | starts a job when an event happens | `Listeners/JobOnXCreated.php` |
 | `job` | steps that run in the background or on a schedule | `Jobs/X.php` |
@@ -61,8 +61,8 @@ highlevel/
 | `notification` | a message to a user or another record, by mail or kept in the app | `Notifications/X.php` |
 | `command` | runs a job from the terminal | `Console/Commands/RunX.php` |
 | `service` | a native function | a typed wrapper in `app/Highlevel/Native.php` |
-| `request` | the checked input of a write endpoint | `Http/Requests/Api/V1/StoreXRequest.php` |
-| `resource` | the shape of a model in API responses | `Http/Resources/Api/V1/XResource.php` |
+| `request` | the checked input of a write endpoint | `Http/Requests/Api/V1/StoreXRequest.php` (yours) over a generated base |
+| `resource` | the shape of a model in API responses | `Http/Resources/Api/V1/XResource.php` (yours) over a generated base |
 | `controller` | the API endpoints of a model | `Http/Controllers/Api/V1/XController.php`, routes |
 | `schedule` | runs a job on a cadence | an entry in the service provider |
 | `glossary` | what things mean | docblocks and comments |
@@ -674,9 +674,37 @@ Run them with `php artisan test tests/Feature/Highlevel`. They start from empty 
 
 The tests are generated files. Your own tests go anywhere else under `tests/`.
 
-## Generated files are not edited
+## Your own code beside the generated code
 
-Highlevel records a hash of every file it writes. A generated file edited by hand has **escaped**: `highlevel status` flags it, and `highlevel apply` refuses to run until the change is moved out or `--force` is passed. Put custom code in files of your own, or in a native function.
+Highlevel records a hash of every file it writes. A generated file edited by hand has **escaped**: `highlevel status` flags it, and `highlevel apply` refuses to run until the change is moved out or `--force` is passed. Code of your own has places of its own, none of which Highlevel writes over.
+
+**Your class over a generated one.** A model, a policy, a request and a resource are two classes each. The generated one is abstract and lives under `app/Highlevel/Generated/`, in the same layout as the rest of `app/`; every apply writes it again. Yours is at the usual path and extends it. Highlevel writes it once, nearly empty, and never again:
+
+```php
+namespace App\Domains\Sales\Models;
+
+use App\Highlevel\Generated\Domains\Sales\Models\Order as Generated;
+
+class Order extends Generated
+{
+    public function scopeRecent($query)
+    {
+        return $query->latest();
+    }
+}
+```
+
+Everything else names yours: controllers, factories, tests, the policy registered with `Gate::policy`, a relation on another model. A method of yours overrides the generated one of the same name; a resource of yours can change `toArray()` and call `parent::toArray($request)`. Your class is never escaped, whatever is in it.
+
+It follows its entry. A model renamed takes your class along, changed as you changed it, with its name and the class it extends renamed; one you never changed is written again under the new name. An entry removed takes an unchanged class with it; a changed one stops `apply` until you delete it or eject it. An app generated before this split moves on its next apply: each class at the usual path becomes yours, unless it was edited by hand, which stops `apply` like any escaped file.
+
+**Your component on a page.** A `custom` block names a React component of your own. Highlevel writes `resources/js/components/custom/<Name>.tsx` once, typed by the props the blocks give it, and the page imports it and draws it with them. It reads the page's record and range with `usePageState()` from `@/components/highlevel/data`.
+
+**Your routes.** The generated routes are in `routes/highlevel/`, loaded by `HighlevelServiceProvider`; yours stay in `routes/web.php`, `routes/api.php` or files of your own. Every generated route is named under `highlevel.`: `highlevel.orders.index` for a page, `highlevel.api.v1.orders.index` for an endpoint. Laravel keeps one route for a method and an address, the one registered last, so a route of yours on the address of a generated one hides one of the two. After each apply, when the folder is a Laravel app with its packages installed and PHP can run, Highlevel boots the app, notes every route another one replaced, and warns of each such pair: which file yours is in, and which of the two Laravel keeps.
+
+**Logic.** Steps call native functions, whose bodies in `highlevel/native/` are yours; an endpoint can run an action of its own.
+
+**Ejecting.** For what none of that covers, `highlevel eject <file>` takes one generated file out of Highlevel's hands, and `highlevel eject models/Order` every file written from an entry. An ejected file loses its header, is never written again, and is not escaped; when what Highlevel would write for it changes, `highlevel plan` says so once. Migrations have run against a database already, and cannot be ejected. `highlevel eject --all --yes` leaves Highlevel: no file says it is generated any more, and `highlevel/state` goes. The code stays as it was and keeps working; `highlevel/native` stays, since the code loads it.
 
 ## ui
 
@@ -803,6 +831,7 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `section` | **`title`**, `description`, **`blocks`** |
 | `tabs` | **`tabs`**: `[{"label": "Open", "blocks": […]}]` |
 | `divider` | |
+| `custom` | **`component`** (a React component of your own: `RevenueMap` is `resources/js/components/custom/RevenueMap.tsx`), `props` (what it is given, as JSON) |
 | `stat` | **`label`**, `model`, `measure` (`count`, or `sum:`, `avg:`, `min:`, `max:` a number field), `where`, `range` (default `all`), `date` (default `created_at`), `format` (`number`, `money`, `percent`), `compare` (the change from the range before; needs a range), `trend` (a sparkline), `up` (`good` or `bad`: what a rise is) |
 | `progress` | **`label`**, **`target`**, `model`, `measure`, `where`, `range`, `date`, `format` |
 | `chart` | **`title`**, **`x`** (a date field, by day, week or month as the range calls for; or an enum, a yes/no or a relation), `model`, `kind` (`bar`, `line`, `area`, `share`), `measure`, `series` (a field that splits it), `where`, `range`, `format` |

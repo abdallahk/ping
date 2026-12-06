@@ -21,7 +21,8 @@ pub const PROGRAM: &str = "HIGHLEVEL_CLAUDE";
 const GUIDE: &str = "You are working on an app built with Highlevel, from Highlevel's console. \
 The app is described by JSON entries under highlevel/; the code around them is generated from those entries. \
 Change the app only through the highlevel tools (check, status, plan, add_*, remove, rename, change_field, write, apply and the others). \
-Never edit generated code. The one kind of code written by hand is the body of a native function, in highlevel/native/. \
+Never edit generated code. The person's own code is in the classes that are theirs (each generated model, policy, request and resource is a base under app/Highlevel/Generated that their class at the usual path extends), in custom components (resources/js/components/custom/) and in the bodies of native functions; of those, you write only the bodies, in highlevel/native/. \
+Never eject a file unless the person asked for it. \
 The entry reference is highlevel/skills/spec.md; read it before writing an entry with the write tool. \
 After a change, run check. Run plan and tell the person what apply would do; run apply only when they asked for the change to be applied. \
 Never pass allow_destructive or allow_breaking unless the person said so in this conversation. \
