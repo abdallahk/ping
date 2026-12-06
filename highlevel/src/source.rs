@@ -9,7 +9,7 @@
 //! filled in and everything that follows from the entries worked out.
 
 use crate::app::{
-    ApiInfo, CommandInfo, ControllerInfo, EventInfo, ParamInfo, RequestInfo, ResourceInfo, TypeInfo,
+    ApiInfo, CommandInfo, ControllerInfo, EventInfo, ParamInfo, RequestInfo, ResourceInfo, TestCase, TypeInfo,
 };
 use crate::diag::{Diagnostic, Span};
 use serde::de::DeserializeOwned;
@@ -202,6 +202,9 @@ pub struct ActionDecl {
     pub transaction: Option<bool>,
     #[serde(default)]
     pub steps: Vec<Value>,
+    /// What it is expected to do, case by case: `highlevel fn test` plays them.
+    #[serde(default)]
+    pub tests: Vec<TestCase>,
 }
 
 /// A message to a user or to another record that can be written to.

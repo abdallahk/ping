@@ -453,11 +453,26 @@ impl<'a> Run<'a> {
             _ => {
                 let Some(native) = app.service(&call.function) else { return Err(Failure::broken(format!("there is no function `{}`", call.function))) };
                 let args = self.args(&call.args, native.params.len(), vars, at)?;
-                let shown: Vec<String> = args.iter().map(|arg| self.show(arg)).collect();
-                self.other.push(json!({ "function": native.name, "args": shown, "at": at, "native": true }));
-                let fallback = native.returns.as_ref().map(|ty| self.plausible(ty)).unwrap_or(Value::Null);
-                Ok(self.stand_in(&native.name, native.returns.as_ref(), fallback, "It is written by hand in PHP, which a dry run does not run."))
+                self.native(&call.function, args, at)
             }
+        }
+    }
+
+    /// A native function is written by hand, so its place is taken by a value.
+    fn native(&mut self, name: &str, args: Vec<V>, at: &str) -> Res<V> {
+        let app = self.app;
+        let Some(native) = app.service(name) else { return Err(Failure::broken(format!("there is no function `{name}`"))) };
+        let shown: Vec<String> = args.iter().map(|arg| self.show(arg)).collect();
+        self.other.push(json!({ "function": native.name, "args": shown, "at": at, "native": true }));
+        let fallback = native.returns.as_ref().map(|ty| self.plausible(ty)).unwrap_or(Value::Null);
+        Ok(self.stand_in(&native.name, native.returns.as_ref(), fallback, "It is written by hand in PHP, which a dry run does not run."))
+    }
+
+    /// Call a standard or a native function by name, with values that are already worked out.
+    pub fn call_with(&mut self, name: &str, args: Vec<V>) -> Res<V> {
+        match crate::stdlib::find(name) {
+            Some(_) => self.standard(name, args, "call"),
+            None => self.native(name, args, "call"),
         }
     }
 

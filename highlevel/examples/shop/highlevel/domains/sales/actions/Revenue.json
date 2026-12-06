@@ -20,5 +20,30 @@
     },
     {"sum": "Order.total", "where": {"status": {"in": ["paid", "shipped"]}}, "as": "total"},
     {"return": "$total"}
+  ],
+  "tests": [
+    {
+      "name": "drafts do not count",
+      "records": {
+        "Order": [
+          {"status": "paid", "total": 40},
+          {"status": "draft", "total": 7},
+          {"status": "shipped", "total": "10.50"}
+        ]
+      },
+      "expect": {"returns": 50.5}
+    },
+    {
+      "name": "only since a date, when one is given",
+      "given": {"since": "2026-03-01"},
+      "records": {
+        "Order": [
+          {"status": "paid", "total": 40, "created_at": "2026-02-20"},
+          {"status": "paid", "total": 25, "created_at": "2026-03-05"}
+        ]
+      },
+      "now": "2026-03-14 09:00",
+      "expect": {"returns": 25}
+    }
   ]
 }

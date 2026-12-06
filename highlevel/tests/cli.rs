@@ -813,7 +813,7 @@ fn the_console_serves_the_same_operations() {
     let token = token_in(&page);
     assert_eq!(get("/api/state", "").0, 403);
     assert_eq!(get("/api/state", "guess").0, 403);
-    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/play.js", "/compose.js", "/wizard.js", "/console.css"] {
+    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/play.js", "/compose.js", "/library.js", "/wizard.js", "/console.css"] {
         assert_eq!(get(script, "").0, 200, "{script}");
     }
     let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);
@@ -948,6 +948,22 @@ fn agents_use_the_operations_over_mcp() {
         call(23, "try", serde_json::json!({ "entry": "job Tidy" })),
         call(24, "try", serde_json::json!({ "entry": "GET /api/v1/nothing" })),
         call(25, "try", serde_json::json!({ "entry": "job Tidy", "records": "@/etc/hostname" })),
+        call(26, "add_action", serde_json::json!({ "name": "Discount", "params": ["order:Order", "percent:integer"], "returns": "decimal", "steps": [
+            { "fail": "A discount is at most 50.", "when": { "call": "is.greater", "args": ["$percent", 50] } },
+            "part = num.multiply(order.total, percent)",
+            "off = num.divide(part, 100)",
+            { "return": "$off" },
+        ] })),
+        call(27, "add_test", serde_json::json!({ "action": "Discount", "name": "ten percent of 200", "given": { "order": 5, "percent": 10 }, "records": { "Order": [{ "id": 5, "total": 200 }] }, "returns": "20" })),
+        call(28, "add_test", serde_json::json!({ "action": "Discount", "name": "over fifty is refused", "given": { "order": 5, "percent": 60 }, "records": { "Order": [{ "id": 5, "total": 200 }] }, "fails": "A discount is at most 50.", "status": 422, "tells": ["none"] })),
+        call(29, "fn_test", serde_json::json!({})),
+        call(30, "add_test", serde_json::json!({ "action": "Discount", "name": "wrong", "given": { "order": 5, "percent": 10 }, "records": { "Order": [{ "id": 5, "total": 200 }] }, "returns": "25" })),
+        call(31, "fn_test", serde_json::json!({ "name": "Discount" })),
+        call(32, "remove", serde_json::json!({ "what": "test", "names": ["Discount", "wrong"] })),
+        call(33, "fn_call", serde_json::json!({ "name": "num.round", "args": ["2.456", "1"] })),
+        call(34, "fn_call", serde_json::json!({ "name": "Discount", "data": { "order": 5, "percent": 10 }, "records": { "Order": [{ "id": 5, "total": 80 }] } })),
+        call(35, "add_test", serde_json::json!({ "action": "Discount", "name": "bad", "given": { "amount": 1 } })),
+        call(36, "fn_test", serde_json::json!({})),
     ];
     {
         let mut stdin = server.stdin.take().unwrap();
@@ -1019,6 +1035,106 @@ fn agents_use_the_operations_over_mcp() {
     assert_eq!(result(24)["isError"], true);
     assert!(result(24)["structuredContent"]["error"].as_str().unwrap().contains("no endpoint answers"), "{}", result(24));
     assert_eq!(result(25)["isError"], true, "{}", result(25));
+
+    // A function of the app's own, with tests an agent writes and plays.
+    assert!(tools.iter().any(|t| t["name"] == "fn_test" && t["annotations"]["readOnlyHint"] == true));
+    assert!(tools.iter().any(|t| t["name"] == "add_test" && t["inputSchema"]["properties"]["given"]["type"] == "object"));
+    for id in [26, 27, 28] {
+        assert_eq!(result(id)["isError"], false, "{}", result(id));
+    }
+    let action: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/actions/Discount.json")).unwrap()).unwrap();
+    assert_eq!(action["tests"][0], serde_json::json!({ "name": "ten percent of 200", "given": { "order": 5, "percent": 10 }, "records": { "Order": [{ "id": 5, "total": 200 }] }, "expect": { "returns": 20 } }));
+    assert_eq!(action["tests"][1]["expect"], serde_json::json!({ "fails": "A discount is at most 50.", "status": 422, "tells": [] }));
+    let played = &result(29)["structuredContent"];
+    assert_eq!(result(29)["isError"], false, "{}", result(29));
+    assert_eq!((played["passed"].as_u64(), played["failed"].as_u64()), (Some(2), Some(0)), "{played}");
+    // A test that does not hold fails the run, and says what happened in its place.
+    let failed = &result(31)["structuredContent"];
+    assert_eq!(result(31)["isError"], true);
+    assert_eq!(failed["failed"], 1, "{failed}");
+    assert_eq!(failed["functions"][0]["tests"][2]["problems"][0], "it gave back 20, where 25 was expected");
+    assert_eq!(result(32)["isError"], false, "{}", result(32));
+    assert_eq!(result(36)["structuredContent"]["passed"], 2);
+    // Any function is called with arguments, in order or by name.
+    assert_eq!(result(33)["structuredContent"]["outcome"]["value"], 2.5, "{}", result(33));
+    assert_eq!(result(33)["structuredContent"]["entry"]["of"], "standard");
+    assert_eq!(result(34)["structuredContent"]["outcome"]["value"], 8, "{}", result(34));
+    assert_eq!(result(35)["isError"], true);
+    assert!(result(35)["content"][0]["text"].as_str().unwrap().contains("unknown parameter `amount`"), "{}", result(35));
+}
+
+#[test]
+fn functions_are_tested_and_called() {
+    let dir = project("fn");
+    let before = fs::read_dir(&dir).unwrap().count();
+
+    // The example's actions carry their tests, and they pass.
+    let all = highlevel(&dir, &["fn", "test"]);
+    assert_eq!(all.code, 0, "{}{}", all.out, all.err);
+    for said in ["PayOrder", "✓ a draft with a line is paid", "✓ an order stops at 10000, and the line is not kept", "9 passed."] {
+        assert!(all.out.contains(said), "no `{said}` in:\n{}", all.out);
+    }
+    let v = json(&highlevel(&dir, &["--json", "fn", "test", "Revenue"]));
+    assert_eq!((v["ok"].as_bool(), v["passed"].as_u64(), v["failed"].as_u64()), (Some(true), Some(2), Some(0)));
+    assert_eq!(v["functions"][0]["tests"][0]["outcome"]["value"], 50.5);
+
+    // A test is added from the command line, checked like any entry, and replaced by its name.
+    let added = highlevel(&dir, &["add", "test", "PayOrder", "a shipped order is refused", "--given", r#"{"order": 1}"#, "--records", r#"{"Order": [{"id": 1, "status": "shipped", "number": "A-7"}]}"#, "--fails", "Order A-7 is not a draft.", "--status", "409", "--tells", "none"]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    assert_eq!(json(&highlevel(&dir, &["--json", "fn", "test", "PayOrder"]))["passed"], 4);
+    for (args, said) in [
+        (vec!["add", "test", "PayOrder", "x", "--given", r#"{"amount": 1}"#], "unknown parameter `amount`"),
+        (vec!["add", "test", "PayOrder", "x", "--returns", "1", "--fails", "no"], "not both"),
+        (vec!["add", "test", "PayOrder", "x", "--status", "409"], "`status` goes with `fails`"),
+        (vec!["add", "test", "PayOrder", "x", "--tells", "Nope"], "unknown notification `Nope`"),
+        (vec!["add", "test", "PayOrder", "x", "--leaves", r#"{"Order": [{"status": "paid"}]}"#], "found by its `id`"),
+        (vec!["add", "test", "PayOrder", "x", "--records", r#"{"Order": [{"colour": "red"}]}"#], "unknown field `colour`"),
+        (vec!["add", "test", "Nope", "x"], "no action `Nope`"),
+    ] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 1, "{args:?}");
+        assert!(run.err.contains(said), "{args:?}: no `{said}` in:\n{}", run.err);
+    }
+
+    // When the steps stop doing what a test expects, the test says what happened instead, and the run fails.
+    let file = dir.join("highlevel/domains/sales/actions/PayOrder.json");
+    fs::write(&file, fs::read_to_string(&file).unwrap().replace(r#"{"dispatch": "SendReceipt", "args": ["$order"]},"#, "")).unwrap();
+    let broken = highlevel(&dir, &["fn", "test", "PayOrder"]);
+    assert_eq!(broken.code, 1);
+    assert!(broken.out.contains("✗ a draft with a line is paid") && broken.out.contains("it started none, where SendReceipt was expected") && broken.out.contains("3 passed, 1 failed."), "{}", broken.out);
+    let wrong = highlevel(&dir, &["add", "test", "PayOrder", "a draft with a line is paid", "--given", r#"{"order": 1}"#, "--records", r#"{"Order": [{"id": 1, "status": "draft"}], "OrderItem": [{"order": 1}]}"#, "--returns", r#"{"status": "paid"}"#, "--starts", "none"]);
+    assert_eq!(wrong.code, 0, "{}", wrong.err);
+    assert!(wrong.out.contains("replaces"), "{}", wrong.out);
+    assert_eq!(highlevel(&dir, &["fn", "test"]).code, 0);
+
+    // A test follows a rename, and goes with `remove test`.
+    assert_eq!(highlevel(&dir, &["rename", "field", "Order", "status", "state"]).code, 0);
+    assert_eq!(highlevel(&dir, &["rename", "notification", "OrderShipped", "OrderSent"]).code, 0);
+    let renamed = fs::read_to_string(dir.join("highlevel/domains/sales/actions/ShipPaidOrders.json")).unwrap();
+    assert!(renamed.contains(r#"{"id": 1, "state": "shipped"}"#) && renamed.contains(r#""tells": ["OrderSent", "OrderSent"]"#), "{renamed}");
+    assert_eq!(highlevel(&dir, &["fn", "test"]).code, 0);
+    assert_eq!(highlevel(&dir, &["remove", "test", "PayOrder", "nothing like it"]).code, 1);
+    assert_eq!(highlevel(&dir, &["remove", "test", "PayOrder", "a shipped order is refused"]).code, 0);
+    assert_eq!(json(&highlevel(&dir, &["--json", "fn", "test", "PayOrder"]))["passed"], 3);
+    let none = highlevel(&dir, &["fn", "test", "str.upper"]);
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("is not an action"), "{}", none.err);
+
+    // Any function is called by itself: a standard one, a native one, an action.
+    assert_eq!(highlevel(&dir, &["fn", "call", "str.slug", "Hello World"]).out, "hello-world\n");
+    assert_eq!(highlevel(&dir, &["fn", "call", "num.add", "1", "2.5"]).out, "3.5\n");
+    assert_eq!(highlevel(&dir, &["fn", "call", "date.add_days", "2026-03-14", "3"]).out, "2026-03-17 00:00:00\n");
+    let native = highlevel(&dir, &["fn", "call", "prune_drafts", "30", "--pretend", r#"{"prune_drafts": 7}"#]);
+    assert!(native.out.starts_with("7\n") && native.out.contains("prune_drafts is not run here"), "{}", native.out);
+    let revenue = json(&highlevel(&dir, &["--json", "fn", "call", "Revenue", "--records", r#"{"Order": [{"state": "paid", "total": 40}, {"state": "draft", "total": 7}]}"#]));
+    assert_eq!(revenue["outcome"]["value"], 40);
+    assert_eq!(revenue["entry"]["kind"], "action");
+    for (args, said) in [(vec!["fn", "call", "tax", "1"], "no function `tax`"), (vec!["fn", "call", "str.upper", "a", "b"], "takes 1 argument, and 2 were given"), (vec!["fn", "call", "Revenue", "--data", r#"{"until": 1}"#], "takes no `until`")] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 1, "{args:?}");
+        assert!(run.err.contains(said), "{args:?}: {}", run.err);
+    }
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), before);
 }
 
 #[test]

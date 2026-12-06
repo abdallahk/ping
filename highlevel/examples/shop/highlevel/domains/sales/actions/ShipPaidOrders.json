@@ -22,5 +22,28 @@
     {"call": "Revenue", "as": "revenue"},
     {"call": "log.info", "args": [{"text": "Paid orders are shipped. Revenue so far: {revenue}"}]},
     {"return": {"call": "list.count", "args": ["$orders"]}}
+  ],
+  "tests": [
+    {
+      "name": "paid orders are shipped and their owners told",
+      "records": {
+        "Order": [
+          {"id": 1, "status": "paid", "total": 40},
+          {"id": 2, "status": "draft", "total": 7},
+          {"id": 3, "status": "paid", "total": 5}
+        ]
+      },
+      "expect": {
+        "returns": 2,
+        "records": {
+          "Order": [
+            {"id": 1, "status": "shipped"},
+            {"id": 2, "status": "draft"},
+            {"id": 3, "status": "shipped"}
+          ]
+        },
+        "tells": ["OrderShipped", "OrderShipped"]
+      }
+    }
   ]
 }

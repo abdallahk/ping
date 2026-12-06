@@ -1099,6 +1099,7 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
                     None => of == model && path == field,
                 });
             }
+            "action" => steps::forget_field_in_tests(e, model, field),
             _ => {}
         }
     });
@@ -1402,6 +1403,122 @@ pub fn remove_schedule(ctx: &Ctx, job: &str, cadence: Option<&str>) -> Result<Ed
     docs.remove(|e| is(e, "schedule") && text(e, "job") == job && cadence.is_none_or(|c| text(e, "when") == c));
     let summary = listed(&docs.removed);
     Ok(docs.finish(ctx, summary))
+}
+
+pub struct TestArgs<'a> {
+    pub action: &'a str,
+    pub name: &'a str,
+    pub given: Option<&'a str>,
+    pub who: Option<&'a str>,
+    pub records: Option<&'a str>,
+    pub pretend: Option<&'a str>,
+    pub now: Option<&'a str>,
+    pub returns: Option<&'a str>,
+    pub fails: Option<&'a str>,
+    pub status: Option<u16>,
+    /// The records as they are left.
+    pub leaves: Option<&'a str>,
+    pub tells: &'a [String],
+    pub starts: &'a [String],
+}
+
+/// Add a test to an action: what it is given, and what is expected of it.
+/// A test of the same name is replaced where it stands.
+pub fn add_test(ctx: &Ctx, args: &TestArgs) -> Result<Edit, Failure> {
+    let Some(action) = ctx.source.action(args.action) else {
+        return usage(format!("There is no action `{}`. Tests are written for actions.", args.action));
+    };
+    if args.name.trim().is_empty() {
+        return usage("Name the test: what it shows, in a few words.");
+    }
+    let object = |text: Option<&str>, flag: &str| -> Result<Option<Value>, Failure> {
+        let Some(text) = text else { return Ok(None) };
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) if value.is_object() => Ok(Some(value)),
+            Ok(_) => usage(format!("{flag} is a JSON object.")),
+            Err(e) => usage(format!("{flag} is not JSON: {e}")),
+        }
+    };
+    let names = |list: &[String]| -> Option<Value> {
+        match list {
+            [] => None,
+            [only] if only == "none" => Some(json!([])),
+            list => Some(json!(list)),
+        }
+    };
+    let mut test = Map::new();
+    test.insert("name".into(), json!(args.name.trim()));
+    if let Some(given) = object(args.given, "--given")? {
+        test.insert("given".into(), given);
+    }
+    if let Some(who) = args.who {
+        test.insert("as".into(), json!(who));
+    }
+    if let Some(records) = object(args.records, "--records")? {
+        test.insert("records".into(), records);
+    }
+    if let Some(pretend) = object(args.pretend, "--pretend")? {
+        test.insert("pretend".into(), pretend);
+    }
+    if let Some(now) = args.now {
+        test.insert("now".into(), json!(now));
+    }
+    let mut expect = Map::new();
+    if let Some(returns) = args.returns {
+        expect.insert("returns".into(), serde_json::from_str(returns).unwrap_or_else(|_| json!(returns)));
+    }
+    if let Some(fails) = args.fails {
+        expect.insert("fails".into(), json!(fails));
+    }
+    if let Some(status) = args.status {
+        expect.insert("status".into(), json!(status));
+    }
+    if let Some(leaves) = object(args.leaves, "--leaves")? {
+        expect.insert("records".into(), leaves);
+    }
+    if let Some(tells) = names(args.tells) {
+        expect.insert("tells".into(), tells);
+    }
+    if let Some(starts) = names(args.starts) {
+        expect.insert("starts".into(), starts);
+    }
+    if !expect.is_empty() {
+        test.insert("expect".into(), Value::Object(expect));
+    }
+    let name = args.name.trim().to_string();
+    let replaced = action.tests.iter().any(|t| t.name == name);
+    let file = rewrite(ctx, &action.file, "action", Some(args.action), |entry| {
+        if !entry.get("tests").is_some_and(Value::is_array) {
+            entry.insert("tests".into(), json!([]));
+        }
+        if let Some(Value::Array(tests)) = entry.get_mut("tests") {
+            match tests.iter_mut().find(|t| t.get("name").and_then(Value::as_str) == Some(name.as_str())) {
+                Some(old) => *old = Value::Object(test),
+                None => tests.push(Value::Object(test)),
+            }
+        }
+    })?;
+    let summary = format!("test “{name}” of {}{}", args.action, if replaced { " (it replaces the one of that name)" } else { "" });
+    Ok(Edit { files: vec![file], summary, ..Edit::default() })
+}
+
+pub fn remove_test(ctx: &Ctx, action: &str, name: &str) -> Result<Edit, Failure> {
+    let Some(found) = ctx.source.action(action) else {
+        return usage(format!("There is no action `{action}`."));
+    };
+    if !found.tests.iter().any(|t| t.name == name) {
+        let have: Vec<&str> = found.tests.iter().map(|t| t.name.as_str()).collect();
+        return usage(format!("{action} has no test “{name}”. {}", if have.is_empty() { "It has no tests.".to_string() } else { format!("It has: {}.", have.join("; ")) }));
+    }
+    let file = rewrite(ctx, &found.file, "action", Some(action), |entry| {
+        if let Some(Value::Array(tests)) = entry.get_mut("tests") {
+            tests.retain(|t| t.get("name").and_then(Value::as_str) != Some(name));
+        }
+        if entry.get("tests").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            entry.remove("tests");
+        }
+    })?;
+    Ok(Edit { files: vec![file], summary: format!("test “{name}” of {action}"), ..Edit::default() })
 }
 
 pub fn remove_term(ctx: &Ctx, term: &str) -> Result<Edit, Failure> {

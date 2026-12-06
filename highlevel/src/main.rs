@@ -170,8 +170,9 @@ enum Cmd {
     Console(ConsoleArgs),
     /// Serve the operations to coding agents over MCP, on standard input and output
     Mcp,
-    /// (planned) Run a function's examples, or call it with arguments
-    Fn(Rest),
+    /// Run the tests of the app's actions, or call any function with arguments
+    #[command(subcommand)]
+    Fn(FnCmd),
     /// (planned) Deploy to a platform
     Deploy(Rest),
     /// (planned) Move the project to a newer Highlevel version
@@ -236,6 +237,42 @@ struct Rest {
 }
 
 #[derive(Subcommand)]
+enum FnCmd {
+    /// Play the tests written with the app's actions, and say which pass
+    ///
+    /// Each test is a dry run: nothing is written, sent or queued, and no PHP
+    /// is run. The exit code is 1 when a test fails.
+    Test {
+        /// Only the tests of this action
+        name: Option<String>,
+    },
+    /// Call one function and print what it gives back: `fn call str.slug "Hello World"`
+    ///
+    /// A standard function, a native one or an action. A dry run, as `try` is.
+    Call {
+        /// The function: `num.round`, `tax_rate`, `PayOrder`
+        name: String,
+        /// Its arguments, in order. Each is read as JSON when it is JSON, and as text otherwise; a record is its id
+        args: Vec<String>,
+        /// Who is calling: `guest`, a user's id, or a role
+        #[arg(long = "as", value_name = "WHO")]
+        who: Option<String>,
+        /// The arguments by name, as a JSON object, in place of giving them in order
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+        /// The records to start from, as JSON by model, or `@file`
+        #[arg(long, value_name = "JSON")]
+        records: Option<String>,
+        /// What a function that cannot run in a dry run returns, as JSON by name
+        #[arg(long, value_name = "JSON")]
+        pretend: Option<String>,
+        /// The moment it is played at: 2026-03-14 or "2026-03-14 09:30" (default: now)
+        #[arg(long, value_name = "WHEN")]
+        now: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Remove {
     /// Remove a model, with its policy, events and API entries
     Model { name: String },
@@ -282,6 +319,8 @@ enum Remove {
     },
     /// Remove a glossary term
     Term { term: String },
+    /// Remove a test from an action: `remove test PayOrder "a draft is paid"`
+    Test { action: String, name: String },
 }
 
 #[derive(Subcommand)]
@@ -504,6 +543,46 @@ enum Add {
         term: String,
         text: String,
     },
+    /// Add a test to an action, or replace the one of that name: `add test PayOrder "a draft is paid" --given '{"order": 1}' --records '{"Order": [{"id": 1, "status": "draft"}]}' --leaves '{"Order": [{"id": 1, "status": "paid"}]}'`
+    Test {
+        /// The action it tests
+        action: String,
+        /// What the test shows, in a few words
+        name: String,
+        /// The arguments by name, as a JSON object. A record is its id
+        #[arg(long, value_name = "JSON")]
+        given: Option<String>,
+        /// Who is calling: `guest`, a user's id, or a role
+        #[arg(long = "as", value_name = "WHO")]
+        who: Option<String>,
+        /// The records to start from, as JSON by model, in place of the sample ones
+        #[arg(long, value_name = "JSON")]
+        records: Option<String>,
+        /// What a function that cannot run in a dry run returns, as JSON by name
+        #[arg(long, value_name = "JSON")]
+        pretend: Option<String>,
+        /// The moment it is played at: 2026-03-14 or "2026-03-14 09:30"
+        #[arg(long, value_name = "WHEN")]
+        now: Option<String>,
+        /// What it gives back: JSON when it is JSON, text otherwise. Of an object, only the keys written are compared
+        #[arg(long, value_name = "VALUE", allow_hyphen_values = true)]
+        returns: Option<String>,
+        /// The message it refuses with
+        #[arg(long, value_name = "MESSAGE")]
+        fails: Option<String>,
+        /// With --fails: the status it refuses with, such as 409
+        #[arg(long)]
+        status: Option<u16>,
+        /// The records as they are left, as JSON by model: each is found by its id, and only the fields written are compared
+        #[arg(long, value_name = "JSON")]
+        leaves: Option<String>,
+        /// A notification it sends, in order. `none` when it must send nothing
+        #[arg(long, value_name = "NOTIFICATION")]
+        tells: Vec<String>,
+        /// A job it starts, in order. `none` when it must start nothing
+        #[arg(long, value_name = "JOB")]
+        starts: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -574,6 +653,7 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Hook { model, on, job } => ops::remove_hook(ctx, model, on, job),
                 Remove::Schedule { job, cadence } => ops::remove_schedule(ctx, job, cadence.as_deref()),
                 Remove::Term { term } => ops::remove_term(ctx, term),
+                Remove::Test { action, name } => ops::remove_test(ctx, action, name),
             })
         }),
         Cmd::Rename(rename) => with(cli, |l| {
@@ -602,7 +682,8 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Dev(args) => with(cli, |l| dev_cmd(cli, l, args)),
         Cmd::Console(args) => console_cmd(cli, args),
         Cmd::Mcp => mcp::serve(cli.project.as_deref()),
-        Cmd::Fn(_) => planned("fn", "v0.3", "It arrives with the logic API."),
+        Cmd::Fn(FnCmd::Test { name }) => with(cli, |l| fn_test(cli, l, name.as_deref())),
+        Cmd::Fn(FnCmd::Call { name, args, who, data, records, pretend, now }) => with(cli, |l| fn_call(cli, l, name, args, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Deploy(_) => planned("deploy", "v0.5", "The generated app deploys like any Laravel app."),
         Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
     }
@@ -1570,41 +1651,103 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             &ops::ScheduleArgs { cadence, job, sync: *sync, timezone: timezone.as_deref() },
         ),
         Add::Term { term, text } => ops::add_term(ctx, term, text),
+        Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts } => ops::add_test(
+            ctx,
+            &ops::TestArgs {
+                action,
+                name,
+                given: given.as_deref(),
+                who: who.as_deref(),
+                records: records.as_deref(),
+                pretend: pretend.as_deref(),
+                now: now.as_deref(),
+                returns: returns.as_deref(),
+                fails: fails.as_deref(),
+                status: *status,
+                leaves: leaves.as_deref(),
+                tells,
+                starts,
+            },
+        ),
     }
 }
 
 // ------------------------------------------------------------ routes, schedules
+
+/// A JSON flag as written, or the file it names with `@`.
+fn json_flag(text: Option<&str>, flag: &str) -> Result<Option<serde_json::Value>, String> {
+    let Some(text) = text else { return Ok(None) };
+    let text = match text.strip_prefix('@') {
+        Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
+        None => text.to_string(),
+    };
+    serde_json::from_str(&text).map(Some).map_err(|e| format!("{flag} is not JSON: {e}"))
+}
+
+fn scenario_of(entry: Vec<String>, who: Option<&str>, json_args: [Option<&str>; 3], now: Option<&str>) -> Result<dry::Scenario, String> {
+    let [data, records, pretend] = json_args;
+    Ok(dry::Scenario {
+        entry,
+        who: who.map(str::to_string),
+        data: json_flag(data, "--data")?,
+        records: json_flag(records, "--records")?,
+        pretend: json_flag(pretend, "--pretend")?,
+        now: now.map(str::to_string),
+    })
+}
 
 /// `highlevel try`: play one way into the app without touching anything.
 fn try_cmd(cli: &Cli, l: &Loaded, entry: &[String], who: Option<&str>, json_args: [Option<&str>; 3], now: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let read = |text: Option<&str>, flag: &str| -> Result<Option<serde_json::Value>, String> {
-        let Some(text) = text else { return Ok(None) };
-        let text = match text.strip_prefix('@') {
-            Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
-            None => text.to_string(),
-        };
-        serde_json::from_str(&text).map(Some).map_err(|e| format!("{flag} is not JSON: {e}"))
-    };
-    let [data, records, pretend] = json_args;
-    let scenario = (|| {
-        Ok::<_, String>(dry::Scenario {
-            entry: entry.to_vec(),
-            who: who.map(str::to_string),
-            data: read(data, "--data")?,
-            records: read(records, "--records")?,
-            pretend: read(pretend, "--pretend")?,
-            now: now.map(str::to_string),
-        })
-    })();
-    match scenario.and_then(|scenario| dry::play(&l.app, &scenario)) {
+    match scenario_of(entry.to_vec(), who, json_args, now).and_then(|scenario| dry::play(&l.app, &scenario)) {
         Ok(result) => {
             if cli.json {
                 println!("{result}");
             } else {
                 print!("{}", dry::render(&result));
+            }
+            OK
+        }
+        Err(message) => fail(cli, &message),
+    }
+}
+
+/// `highlevel fn test`: play the tests of the actions.
+fn fn_test(cli: &Cli, l: &Loaded, name: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    match dry::test(&l.app, name) {
+        Ok(result) => {
+            if cli.json {
+                println!("{result}");
+            } else {
+                print!("{}", dry::render_tests(&result));
+            }
+            if result["ok"] == true {
+                OK
+            } else {
+                FAILED
+            }
+        }
+        Err(message) => fail(cli, &message),
+    }
+}
+
+/// `highlevel fn call`: one function, with arguments, in a dry run.
+fn fn_call(cli: &Cli, l: &Loaded, name: &str, args: &[String], who: Option<&str>, json_args: [Option<&str>; 3], now: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let args: Vec<serde_json::Value> = args.iter().map(|text| serde_json::from_str(text).unwrap_or_else(|_| json!(text))).collect();
+    match scenario_of(Vec::new(), who, json_args, now).and_then(|scenario| dry::call(&l.app, name, &args, &scenario)) {
+        Ok(result) => {
+            if cli.json {
+                println!("{result}");
+            } else {
+                print!("{}", dry::render_call(&result));
             }
             OK
         }

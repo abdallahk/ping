@@ -21,7 +21,7 @@ use crate::logic::{self, Part, Step};
 use crate::names::{table_name, url_segment};
 use crate::source::Source;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Raised when the shape of the file changes, so an older tool can tell.
@@ -476,6 +476,58 @@ pub struct ActionInfo {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transaction: bool,
     pub steps: Vec<Step>,
+    /// What it is expected to do, case by case.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<TestCase>,
+}
+
+/// One case an action is tested with: what it is given and what the app
+/// holds, and what is expected of it then. `highlevel fn test` plays it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TestCase {
+    pub name: String,
+    /// Its arguments, by the name of the parameter. A record is the id of one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub given: Map<String, Value>,
+    /// Who is signed in: a user's id or a role.
+    #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
+    /// The records it starts from, by model, in place of the sample ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<Map<String, Value>>,
+    /// What the functions that cannot run in a test return, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pretend: Option<Map<String, Value>>,
+    /// The moment it is played at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    #[serde(default)]
+    pub expect: Expect,
+}
+
+/// What a test expects. With nothing said, only that the action does not fail.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Expect {
+    /// What it gives back. Of a record, the fields that matter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returns: Option<Value>,
+    /// The message it refuses with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fails: Option<String>,
+    /// The status it refuses with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Records as they are afterwards, by model: each with its `id` and the fields that matter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<Map<String, Value>>,
+    /// The notifications it sends, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tells: Option<Vec<String>>,
+    /// The jobs it starts, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -865,6 +917,7 @@ fn build(source: &Source) -> AppManifest {
             returns: a.returns.clone(),
             transaction: in_transaction(a.transaction, &steps_of(&a.steps)),
             steps: steps_of(&a.steps),
+            tests: a.tests.clone(),
         })
         .collect();
 

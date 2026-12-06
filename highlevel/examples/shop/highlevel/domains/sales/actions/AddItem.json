@@ -33,5 +33,31 @@
     },
     {"update": "$order", "set": {"total": "$total"}},
     {"return": "$item"}
+  ],
+  "tests": [
+    {
+      "name": "a line adds to the total",
+      "given": {"order": 1, "description": "Oak shelf", "quantity": 2, "unit_price": "19.50"},
+      "records": {"Order": [{"id": 1, "status": "draft", "total": 10}], "OrderItem": []},
+      "expect": {
+        "returns": {"order": 1, "description": "Oak shelf", "quantity": 2},
+        "records": {"Order": [{"id": 1, "total": 49}]}
+      }
+    },
+    {
+      "name": "a paid order takes no more lines",
+      "given": {"order": 1, "description": "Oak shelf", "quantity": 1, "unit_price": 5},
+      "records": {"Order": [{"id": 1, "status": "paid", "total": 10}]},
+      "expect": {"fails": "Only a draft order can be added to.", "status": 409}
+    },
+    {
+      "name": "an order stops at 10000, and the line is not kept",
+      "given": {"order": 1, "description": "Grand piano", "quantity": 1, "unit_price": 9999},
+      "records": {"Order": [{"id": 1, "status": "draft", "total": 10}], "OrderItem": []},
+      "expect": {
+        "fails": "An order cannot come to more than 10000.",
+        "records": {"Order": [{"id": 1, "total": 10}]}
+      }
+    }
   ]
 }

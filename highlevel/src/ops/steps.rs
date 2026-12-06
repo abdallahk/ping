@@ -307,6 +307,74 @@ impl Rename<'_> {
         if let Some(Value::Array(steps)) = e.get_mut("steps") {
             self.steps(source, &mut types, steps);
         }
+        let returns = e.get("returns").and_then(|ty| ty.get("type")).and_then(Value::as_str).map(str::to_string);
+        for test in e.get_mut("tests").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            self.test(test, returns.as_deref());
+        }
+    }
+
+    /// A test names models and fields in its records, and what it expects to be sent and started.
+    fn test(&self, test: &mut Map<String, Value>, returns: Option<&str>) {
+        let rekey = |map: &mut Map<String, Value>, change: &dyn Fn(&str) -> Option<String>| {
+            *map = std::mem::take(map).into_iter().map(|(key, value)| (change(&key).unwrap_or(key), value)).collect();
+        };
+        let field = |row: &mut Map<String, Value>, old: &str, new: &str| {
+            rekey(row, &|key| if key == old { Some(new.to_string()) } else if key == format!("{old}_id") { Some(format!("{new}_id")) } else { None });
+        };
+        let records = |records: Option<&mut Value>| {
+            let Some(Value::Object(records)) = records else { return };
+            if let Some((model, old, new)) = self.field {
+                for row in records.get_mut(model).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                    field(row, old, new);
+                }
+            }
+            if let Some((old, new)) = self.model {
+                rekey(records, &|key| (key == old).then(|| new.to_string()));
+            }
+        };
+        records(test.get_mut("records"));
+        if let Some((old, new)) = self.function {
+            if let Some(Value::Object(pretend)) = test.get_mut("pretend") {
+                rekey(pretend, &|key| (key == old).then(|| new.to_string()));
+            }
+        }
+        let Some(Value::Object(expect)) = test.get_mut("expect") else { return };
+        records(expect.get_mut("records"));
+        // A record that is given back is expected by its fields.
+        if let (Some((_, old, new)), Some(given_back)) = (self.field.filter(|(model, ..)| returns == Some(*model)), expect.get_mut("returns")) {
+            match given_back {
+                Value::Object(row) => field(row, old, new),
+                Value::Array(rows) => rows.iter_mut().filter_map(Value::as_object_mut).for_each(|row| field(row, old, new)),
+                _ => {}
+            }
+        }
+        for (key, pair) in [("tells", self.notification), ("starts", self.job)] {
+            for name in expect.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
+                renamed(pair, name);
+            }
+        }
+    }
+}
+
+/// A field that is removed goes from the records the tests give and expect.
+pub fn forget_field_in_tests(e: &mut Map<String, Value>, model: &str, field: &str) {
+    let column = format!("{field}_id");
+    let forget = |records: Option<&mut Value>| {
+        for row in records.and_then(|r| r.get_mut(model)).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            row.retain(|key, _| key != field && *key != column);
+        }
+    };
+    let returned = e.get("returns").and_then(|ty| ty.get("type")).and_then(Value::as_str) == Some(model);
+    for test in e.get_mut("tests").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        forget(test.get_mut("records"));
+        forget(test.get_mut("expect").and_then(|expect| expect.get_mut("records")));
+        if let (true, Some(given_back)) = (returned, test.get_mut("expect").and_then(|expect| expect.get_mut("returns"))) {
+            match given_back {
+                Value::Object(row) => row.retain(|key, _| key != field && *key != column),
+                Value::Array(rows) => rows.iter_mut().filter_map(Value::as_object_mut).for_each(|row| row.retain(|key, _| key != field && *key != column)),
+                _ => {}
+            }
+        }
     }
 }
 

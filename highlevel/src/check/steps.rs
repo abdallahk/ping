@@ -4,7 +4,7 @@
 //! notifications.
 
 use super::{is_lower_name, literal_fits, suggest, Ck};
-use crate::app::{ParamInfo, TypeInfo};
+use crate::app::{ParamInfo, TestCase, TypeInfo};
 use crate::diag::{Diagnostic, Span};
 use crate::logic::{self, Arg, Call, Cond, Does, Part, Set, Sort, Step};
 use crate::stdlib;
@@ -782,6 +782,7 @@ impl<'a> Ck<'a> {
             }
             let body = Body { file, name: &action.name, what: "action", returns: action.returns.as_ref() };
             self.body(&body, &action.steps, &action.params);
+            self.tests(file, &action.name, &action.params, action.returns.as_ref(), &action.tests);
         }
         // Steps cannot recurse: an action never reaches itself through the actions it calls.
         let calls: BTreeMap<&str, Vec<String>> = self
@@ -812,6 +813,88 @@ impl<'a> Ck<'a> {
                     format!("action `{}` calls itself", action.name),
                     "steps cannot recurse; put the repetition in a native function",
                 );
+            }
+        }
+    }
+
+    /// The tests of an action: each names its case, gives what the action
+    /// takes, and expects something the action can do.
+    fn tests(&mut self, file: &str, action: &str, params: &[ParamInfo], returns: Option<&TypeInfo>, tests: &[TestCase]) {
+        let mut seen = HashSet::new();
+        for (i, test) in tests.iter().enumerate() {
+            let at = format!("{action}: tests.{}", i + 1);
+            if test.name.trim().is_empty() {
+                self.err_help("test", file, at.clone(), "a test needs a name", "say which case it is: \"a paid order is refused\"");
+            } else if !seen.insert(test.name.as_str()) {
+                self.err("test", file, at.clone(), format!("two tests are called `{}`", test.name));
+            }
+            for key in test.given.keys() {
+                if !params.iter().any(|p| p.name == *key) {
+                    self.unknown("test", file, format!("{at}.given"), "parameter", key, params.iter().map(|p| p.name.as_str()).collect());
+                }
+            }
+            let expect = &test.expect;
+            if expect.fails.is_some() && expect.returns.is_some() {
+                self.err_help("test", file, format!("{at}.expect"), "a test expects a result or a refusal, not both", "keep `returns` or `fails`");
+            }
+            if expect.status.is_some() && expect.fails.is_none() {
+                self.err_help("test", file, format!("{at}.expect.status"), "`status` goes with `fails`", "add the message it refuses with: \"fails\": \"…\"");
+            }
+            if expect.returns.is_some() && returns.is_none() {
+                self.err_help("test", file, format!("{at}.expect.returns"), format!("`{action}` gives nothing back"), "expect `records`, `tells` or `starts`, or give the action a `returns`");
+            }
+            // Of a record that is given back, the fields that are expected are fields it has.
+            if let (Some(decl), Some(expected)) = (returns.and_then(|ty| self.src.model(&ty.kind)), &expect.returns) {
+                let rows: Vec<&Value> = match expected {
+                    Value::Array(rows) => rows.iter().collect(),
+                    one => vec![one],
+                };
+                for key in rows.iter().filter_map(|row| row.as_object()).flat_map(|row| row.keys()).filter(|key| !matches!(key.as_str(), "id" | "created_at" | "updated_at")) {
+                    let named = decl.fields.iter().any(|f| f.kind != "has_many" && (f.name == *key || (f.kind == "belongs_to" && format!("{}_id", f.name) == *key)));
+                    if !named {
+                        self.unknown("test", file, format!("{at}.expect.returns"), "field", key, decl.fields.iter().map(|f| f.name.as_str()).collect());
+                    }
+                }
+            }
+            for (place, records, expected) in [("records", &test.records, false), ("expect.records", &expect.records, true)] {
+                for (model, rows) in records.iter().flatten() {
+                    let at = format!("{at}.{place}.{model}");
+                    let decl = self.src.model(model);
+                    if decl.is_none() && model != "User" {
+                        self.unknown("test", file, at, "model", model, self.model_names());
+                        continue;
+                    }
+                    let Value::Array(rows) = rows else {
+                        self.err_help("test", file, at, format!("the records of `{model}` are a list"), "[{\"id\": 1, \"status\": \"paid\"}]");
+                        continue;
+                    };
+                    for row in rows {
+                        let Value::Object(row) = row else {
+                            self.err("test", file, at.clone(), "a record is an object of its fields");
+                            continue;
+                        };
+                        if expected && !row.get("id").is_some_and(Value::is_u64) {
+                            self.err_help("test", file, at.clone(), "an expected record is found by its `id`", "{\"id\": 1, \"status\": \"paid\"}");
+                        }
+                        let Some(decl) = decl else { continue };
+                        for key in row.keys().filter(|key| !matches!(key.as_str(), "id" | "created_at" | "updated_at")) {
+                            let named = decl.fields.iter().any(|f| f.kind != "has_many" && (f.name == *key || (f.kind == "belongs_to" && format!("{}_id", f.name) == *key)));
+                            if !named {
+                                self.unknown("test", file, at.clone(), "field", key, decl.fields.iter().map(|f| f.name.as_str()).collect());
+                            }
+                        }
+                    }
+                }
+            }
+            for name in expect.tells.iter().flatten() {
+                if self.src.notification(name).is_none() {
+                    self.unknown("test", file, format!("{at}.expect.tells"), "notification", name, self.src.notifications.iter().map(|n| n.name.as_str()).collect());
+                }
+            }
+            for name in expect.starts.iter().flatten() {
+                if self.src.job(name).is_none() {
+                    self.unknown("test", file, format!("{at}.expect.starts"), "job", name, self.src.jobs.iter().map(|j| j.name.as_str()).collect());
+                }
             }
         }
     }

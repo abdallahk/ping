@@ -145,13 +145,78 @@ It is played in the order the generated code works: the token (401), the record 
 
 Each of the three JSON options also takes `@file`.
 
-**The records.** It starts from three sample records of every model, with values that look like what each field holds, and one user for every role the policies name plus one with none. `--records` replaces a model's records with yours.
+**The records.** It starts from three sample records of every model, with values that look like what each field holds, and one user for every role the policies name plus one with none. `--records` replaces a model's records with yours; a field you leave out takes its default, or a plausible value where one has to be there.
 
 **What is stood in for.** Native functions are written by hand in PHP, which a dry run does not run, and `cache.get`, `http.get`, `http.post`, `storage.get` and `storage.exists` reach outside the app. Each returns a plain value of its type unless `--pretend` says otherwise, and the report lists them.
 
 **What it catches beyond refusals.** Where the generated code would throw, the answer is a 500 with the reason: a required field nothing sets, a value that must be unique and is not, a relation to a record that does not exist, a delete of a record others still point to.
 
 With `--json` the answer holds `entry` (with the `inputs` it takes), `scenario` (who called, what was sent, the moment, the records it started from), `outcome` (the status and body, or `done`, `returned`, `failed`), `trace` (one line per check and step, each with the place `at` which it happened and its `state`), `effects` (`writes`, `told`, `jobs`, `logs`, `other`), `pretended` and the `records` as they would be afterwards.
+
+### `highlevel fn test [Action]` — v0.3
+
+Plays the tests written with the app's actions and says which pass. A test is a dry run of the action, as `try action` plays it, held against what it expects. Nothing is written, sent or queued and no PHP is run, so the tests run in a few milliseconds, before the first `apply`, and in CI with nothing but the binary. The exit code is 1 when a test fails.
+
+```
+$ highlevel fn test
+PayOrder
+  ✓ a draft with a line is paid
+  ✗ an order that is already paid is refused
+      it refused with “Order A-1 is not a draft.”, where “Already paid.” was expected
+Revenue
+  ✓ drafts do not count
+
+2 passed, 1 failed.
+```
+
+A test lives in the action's entry, under `tests`:
+
+```json
+{
+  "name": "a draft with a line is paid",
+  "given": {"order": 1},
+  "records": {"Order": [{"id": 1, "status": "draft", "number": "A-1"}], "OrderItem": [{"order": 1}]},
+  "expect": {
+    "returns": {"status": "paid"},
+    "records": {"Order": [{"id": 1, "status": "paid"}]},
+    "tells": ["OrderPaid"],
+    "starts": ["SendReceipt"]
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `name` | What the test shows, in a few words. Unique within the action. |
+| `given` | The arguments by name. A record is its id. |
+| `records` | The records to start from, by model, in place of the sample ones. Say only the fields that matter: a field left out takes its default, or a plausible value where one has to be there. |
+| `pretend`, `as`, `now` | As for `try`: what a native function returns, who calls, the moment. |
+| `expect.returns` | What it gives back. Of a record, only the fields written are compared; a number is a number however it is written (`50.5`, `"50.50"`). |
+| `expect.fails`, `expect.status` | The message it refuses with, exactly, and optionally the status. Without `fails`, a refusal fails the test. |
+| `expect.records` | The records as they are left, by model. Each is found by its `id`, and only the fields written are compared. After a refusal this shows that the writes were undone. |
+| `expect.tells`, `expect.starts` | The notifications it sends and the jobs it starts, in order. An empty list means none. |
+
+`check` reads the tests with everything else: a parameter, model, field, notification or job that a test names has to exist, so a test cannot quietly go stale. `rename` follows into them, and `remove field` takes the field out of them.
+
+With `--json` the answer holds `ok`, `passed`, `failed`, `functions` (each action with its `tests`: `name`, `ok`, the `problems` in words, and the `outcome`) and `untested` (the actions with no test).
+
+The generated app's own PHPUnit tests are not written from these yet; they cover the endpoints.
+
+### `highlevel fn call <function> [arguments…]` — v0.3
+
+Calls one function and prints what it gives back: a standard function, a native one, or an action.
+
+```
+$ highlevel fn call str.slug "Hello World"
+hello-world
+$ highlevel fn call num.round 2.456 1
+2.5
+$ highlevel fn call prune_drafts 30 --pretend '{"prune_drafts": 7}'
+7
+$ highlevel fn call Revenue --data '{"since": "2026-01-01"}'
+```
+
+Each argument is read as JSON when it is JSON and as text otherwise; a record is its id. `--data` gives the arguments by name. A native function is not run: it answers with what `--pretend` says, or a plain value of its type. An action is played as `try action` plays it, and takes the same options (`--as`, `--records`, `--pretend`, `--now`).
 
 ### `highlevel openapi [--api <version>]` — v0.1
 
@@ -268,8 +333,9 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
+| `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`; what is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
 
-`add action`, `add notification` and `add endpoint` arrived in v0.3. Planned: `add page`.
+`add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3. Planned: `add page`.
 
 ### `highlevel remove …` — v0.1
 
@@ -291,6 +357,7 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove hook <Model> <created\|updated\|deleted> <Job>` | the event, when nothing else listens to it |
 | `remove schedule <Job> ["<cadence>"]` | the cadence is needed when the job has several schedules |
 | `remove term <term>` | |
+| `remove test <Action> "<name>"` | |
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
@@ -303,7 +370,7 @@ Renames something everywhere it is named, and keeps its data.
 | Command | Follows it |
 | --- | --- |
 | `rename model <Old> <New>` | relations and parameters of that type, and the entries `add` named after it: `OrderPolicy`, `OrderCreated`, `StoreOrderRequest`, `OrderResource`, `OrderController`, their listeners, files and glossary terms |
-| `rename field <Model> <old> <new>` | requests, resources (including `customer.name` paths in other resources), filters, sorts, `owner:` rules, and the glossary; in the steps of jobs and actions, at any depth, `$record.field` references, `where`, `set` and `sort`, and `Order.total` in a `sum`; in notifications, `{order.field}` in their texts |
+| `rename field <Model> <old> <new>` | requests, resources (including `customer.name` paths in other resources), filters, sorts, `owner:` rules, and the glossary; in the steps of jobs and actions, at any depth, `$record.field` references, `where`, `set` and `sort`, and `Order.total` in a `sum`; in notifications, `{order.field}` in their texts; in the tests of actions, the records given and expected |
 | `rename job <Old> <New>` | its command and signature, listeners, schedules, the `dispatch` steps that start it, and glossary terms |
 | `rename action <Old> <New>` | the steps that call it, the endpoints that serve it, and glossary terms |
 | `rename notification <Old> <New>` | the `notify` steps that send it, and its glossary term |
@@ -429,6 +496,12 @@ An action or a job is a box around its steps, one card per step, with `if`, `els
 
 Every box of steps has a plus on the line between two steps, before the first and after the last. It opens the form for a step at exactly that place, inside an `if` or a `for each` as well. A step is changed, moved or removed from its card. Then press play.
 
+**Functions.** The third view is the function library: everything a step can call. Your actions come first, each with its signature, what it is for, how many steps it has, where it is used and how its tests stand (`3 tests pass`, `1 of 3 fails`, `no tests`); then your native functions, written or still a stub; then the standard ones by family (`str`, `num`, `is`, `list`, `date`, `auth`, `log`, `mail`, `cache`, `http`, `storage`). A box at the top filters as you type. `+ New function` composes an action: its name, what it is given and gives back, and its first step; the rest of its steps are added in its panel or on its workflow.
+
+Opening a standard or a native function shows what it takes, and calls it with the arguments you type: `fn call`, a dry run. A native function answers with what you say it returns.
+
+Opening an action shows its steps and, under them, its tests. `+ Test` takes what the action is given, the records it starts from and what is expected. `Try it` plays that as a dry run and shows what happened: the answer, the records written, the mail, the jobs. `Expect exactly this` turns what happened into the expectation, to be trimmed to what matters. The tests are played again each time the entries change, whoever changes them: a step edited in the console, by an agent, or in the file. A test that no longer holds turns red on the action's card and in its panel, and says what happened in place of what it expected.
+
 **Play.** Every entry point has a play button. It runs `highlevel try` on it and plays the result back over the workflow, card by card: each card that was reached says what happened there (who was signed in, which record was found, what a step read or wrote, what a condition came to), a step that was skipped or a branch that was not taken is marked so, the check or step that refused is marked in red, and what was never reached steps back. Boxes show whether their job ran in place or from the queue, and whether an action's writes were kept or undone. A loop shows its last round and how many there were.
 
 The panel beside it holds the rest: the answer with its status and body, what the run would do (records stored, changed and deleted, each notification as the mail it would send, jobs, log lines), every round step by step, and the scenario. Change the scenario and play again: who calls (each sample user, or nobody), which record, what is sent field by field, what stands in for code that cannot run, the moment, and the records it starts from. A dry run stays on the board until it is cleared or the entries change.
@@ -491,6 +564,9 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | --- | --- |
 | `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
 | `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
+| `fn_test` | `fn test`, with the `name` of one action or none for all. It only reads. A failing test is an error result that says what happened in place of what was expected |
+| `fn_call` | `fn call`, with the function's `name`, its `args` in order or `data` by name, and `as`, `records`, `pretend`, `now`. It only reads |
+| `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts` |
 | `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
 | `format` | `format` |
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |
@@ -505,7 +581,6 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 
 | Command | Version | Purpose |
 | --- | --- | --- |
-| `highlevel fn test <name>` | v0.4 | Run a function's examples, or call it with arguments. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
 | `highlevel deploy <platform>` | v0.5 | Deploy the generated app. |
 
@@ -532,7 +607,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 | --- | --- |
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
-| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event, composed in place: a new entry point from one form, a step added at any place of its workflow. `highlevel try`: a dry run of any entry point, in memory, as a command, a tool for agents and a play button on each workflow. |
-| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. `highlevel fn test`. |
+| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event, composed in place: a new entry point from one form, a step added at any place of its workflow. `highlevel try`: a dry run of any entry point, in memory, as a command, a tool for agents and a play button on each workflow. Tests for actions, written with the action and played as dry runs: `highlevel fn test`, `fn call` for any function, `add test`, the same as tools for agents, and in the console the function library with a Tests section on every action. |
+| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. The tests of actions written out as PHPUnit tests of the generated app. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

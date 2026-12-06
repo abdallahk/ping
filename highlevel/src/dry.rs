@@ -11,9 +11,12 @@
 //! that cannot run this way (a native one, or one that reaches outside the
 //! app) is stood in for, and the report says so.
 
+mod fns;
 mod steps;
 mod values;
 mod world;
+
+pub use fns::{call, render_call, render_tests, test};
 
 use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};

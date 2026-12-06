@@ -196,7 +196,12 @@ pub fn give(app: &AppManifest, world: &mut World, records: &Map<String, Value>, 
                         let value = given.get(&field.name).or_else(|| field.column.as_ref().and_then(|c| given.get(c)));
                         let value = match value {
                             Some(value) => stored(field, value),
-                            None => field.default.clone().unwrap_or(Value::Null),
+                            // What was not said is its default; where there has to be something, something plausible.
+                            None => match &field.default {
+                                Some(default) => default.clone(),
+                                None if field.optional => Value::Null,
+                                None => sample_value(field, table.len(), now),
+                            },
                         };
                         row.insert(field.name.clone(), value);
                     }
