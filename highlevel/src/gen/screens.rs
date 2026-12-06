@@ -407,6 +407,12 @@ fn controller(app: &AppManifest, s: &Screen) -> GenFile {
     } else {
         "back()".to_string()
     };
+    // A form in a dialog on another page, its owner's, goes back to it.
+    let returned = if after_write == "back()" {
+        format!("return {after_write};")
+    } else {
+        format!("if ($request->boolean('_back')) {{\n            return back();\n        }}\n\n        return {after_write};")
+    };
     let mut methods: Vec<String> = Vec::new();
 
     // The model's pages, each made of blocks: its table, its form for a new one, a record's page.
@@ -422,7 +428,7 @@ fn controller(app: &AppManifest, s: &Screen) -> GenFile {
         let input = s.c.requests.get("create").cloned().unwrap_or_default();
         uses.push(format!("use {}\\Http\\Requests\\Api\\{v}\\{input};", s.ns));
         methods.push(format!(
-            "    /** Its policy and its rules are the API's, in {input}. */\n    public function store({input} $request): RedirectResponse\n    {{\n        $record = {model}::create($request->validated());\n\n{}\n        return {after_write};\n    }}\n",
+            "    /** Its policy and its rules are the API's, in {input}. */\n    public function store({input} $request): RedirectResponse\n    {{\n        $record = {model}::create($request->validated());\n\n{}\n        {returned}\n    }}\n",
             toast(&format!("{} created.", s.one))
         ));
     }
@@ -431,7 +437,7 @@ fn controller(app: &AppManifest, s: &Screen) -> GenFile {
         let input = s.c.requests.get("update").cloned().unwrap_or_default();
         uses.push(format!("use {}\\Http\\Requests\\Api\\{v}\\{input};", s.ns));
         methods.push(format!(
-            "    /** Its policy and its rules are the API's, in {input}. */\n    public function update({input} $request, {model} $record): RedirectResponse\n    {{\n        $record->update($request->validated());\n\n{}\n        return {after_write};\n    }}\n",
+            "    /** Its policy and its rules are the API's, in {input}. */\n    public function update({input} $request, {model} $record): RedirectResponse\n    {{\n        $record->update($request->validated());\n\n{}\n        {returned}\n    }}\n",
             toast(&format!("{} saved.", s.one))
         ));
     }

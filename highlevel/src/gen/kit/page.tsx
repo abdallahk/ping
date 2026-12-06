@@ -186,7 +186,14 @@ export type TableBlockSpec = Base & {
     link: string | null;
     /** Its model has a form for a new record. */
     create: boolean;
+    /** It lists what belongs to the page's record, by this field of its model. */
+    relation?: { field: string; column: string };
+    /** A new one is made in a dialog, with these fields. */
+    form?: RelationForm;
+    /** One is changed in a dialog, with these fields. */
+    edit?: RelationForm;
 };
+export type RelationForm = { fields: Field[]; submit: string };
 export type ListBlockSpec = Base & {
     type: 'list';
     title?: string;

@@ -246,6 +246,42 @@ class HighlevelPagesTest extends TestCase
         $this->assertSame(3, Order::where('status', 'shipped')->count());
     }
 
+    public function test_what_belongs_to_a_record_is_made_and_changed_on_its_page(): void
+    {
+        if (! class_exists(\Inertia\Inertia::class)) {
+            // A bare Laravel has no Inertia: the toast a page flashes is not what this test reads.
+            eval('namespace Inertia; class Inertia { public static function flash(...$given): void {} }');
+        }
+        $owner = $this->user();
+        $this->orders($owner);
+        $this->actingAs($owner);
+        $order = $this->orders['A-1'];
+        $page = route('highlevel.orders.show', $order);
+        $pen = OrderItem::create(['order_id' => $order->id, 'description' => 'Pen', 'quantity' => 1, 'unit_price' => 10]);
+        OrderItem::create(['order_id' => $this->orders['A-2']->id, 'description' => 'Ink', 'quantity' => 2, 'unit_price' => 3]);
+
+        // The page's table lists the record's own, each with where a change is sent and what it starts from.
+        $rows = $this->getJson(route('highlevel.orders.show.data', ['record' => $order, 'block' => 'items']))->assertOk()->json('rows');
+        $this->assertSame(['Pen'], array_column($rows, 'description'));
+        $this->assertSame(route('highlevel.order_items.update', $pen), $rows[0]['_edit']);
+        $this->assertSame(['description' => 'Pen', 'quantity' => 1], array_intersect_key($rows[0]['_values'], ['description' => 1, 'quantity' => 1]));
+        $this->assertArrayNotHasKey('order_id', $rows[0]['_values']);
+
+        // One made there goes back there, to the record it was made for.
+        $this->from($page)
+            ->post(route('highlevel.order_items.store'), ['order_id' => $order->id, 'description' => 'Ink', 'quantity' => 3, 'unit_price' => 2, '_back' => 1])
+            ->assertRedirect($page);
+        $this->assertSame(['Pen', 'Ink'], $order->items()->orderBy('id')->pluck('description')->all());
+
+        // So does one changed there; what was not sent stays as it was.
+        $this->from($page)->patch($rows[0]['_edit'], ['description' => 'Pencil', '_back' => 1])->assertRedirect($page);
+        $this->assertSame(['Pencil', 1], [$pen->fresh()->description, $pen->fresh()->quantity]);
+
+        // Made anywhere else, it opens on its own page.
+        $made = $this->post(route('highlevel.order_items.store'), ['order_id' => $order->id, 'description' => 'Nib', 'quantity' => 1, 'unit_price' => 1]);
+        $made->assertRedirect(route('highlevel.order_items.show', OrderItem::where('description', 'Nib')->sole()));
+    }
+
     public function test_a_guest_reads_and_acts_on_nothing(): void
     {
         $admin = $this->user('admin');

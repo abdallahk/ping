@@ -1277,6 +1277,38 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     put(out, "link", link_of(ctx, b, model));
     put(out, "create", json!(controller_of(app, model).is_some_and(|c| has(c, "create"))));
     copy(out, b, &["where"]);
+
+    // A table of what belongs to the page's record is managed where it is:
+    // a new one is made, and one is changed, in a dialog, the record given.
+    if let Some((field, column)) = relation_of(ctx, b, model) {
+        put(out, "relation", json!({ "field": field, "column": column }));
+        let what = words(model).to_lowercase();
+        for (key, op, submit) in [("form", "create", format!("Create {what}")), ("edit", "update", "Save".to_string())] {
+            if !controller_of(app, model).is_some_and(|c| has(c, op)) {
+                continue;
+            }
+            let fields: Vec<Value> = request_fields(app, model, op).into_iter().filter(|f| f.name != field).filter_map(form_field).collect();
+            put(out, key, json!({ "fields": with_widgets(fields, b.get("widgets")), "submit": submit }));
+        }
+    }
+}
+
+/// The relation a table on a record's page lists, when its `where` holds
+/// the records that belong to the page's record: `{"order": "$record"}`
+/// gives the field and its column, `order` and `order_id`.
+fn relation_of(ctx: &Ctx, b: &Map<String, Value>, model: &str) -> Option<(String, String)> {
+    if ctx.view != "record" {
+        return None;
+    }
+    let owner = ctx.model?;
+    let entity = ctx.app.entity(model)?;
+    b.get("where")?.as_object()?.iter().find_map(|(key, value)| {
+        if value.as_str() != Some("$record") {
+            return None;
+        }
+        let f = entity.fields.iter().find(|f| f.name == *key || f.column.as_deref() == Some(key.as_str()))?;
+        (f.kind == "belongs_to" && f.target.as_deref() == Some(owner)).then(|| (f.name.clone(), f.column.clone().unwrap_or_else(|| format!("{}_id", f.name))))
+    })
 }
 
 // ------------------------------------------------------ default pages

@@ -341,7 +341,7 @@ final class Blocks
         }
 
         return [
-            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route'], $spec['abilities']), $page->items()),
+            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route'], $spec['abilities'], $spec['edit'] ?? null), $page->items()),
             'total' => $page->total(),
             'page' => $page->currentPage(),
             'last_page' => $page->lastPage(),
@@ -632,9 +632,10 @@ final class Blocks
      *
      * @param  list<string>  $columns
      * @param  array<string, string>  $abilities  What the table can do, and the policy's name for each.
+     * @param  array{route: string, columns: list<string>}|null  $edit  Where a dialog sends the row's changes, and what it starts with.
      * @return array<string, mixed>
      */
-    public static function row(Model $record, array $columns, ?string $route, array $abilities = []): array
+    public static function row(Model $record, array $columns, ?string $route, array $abilities = [], ?array $edit = null): array
     {
         $row = ['id' => $record->getKey()];
         foreach ($columns as $path) {
@@ -643,6 +644,10 @@ final class Blocks
         $row['_url'] = $route !== null && Gate::allows('view', $record) ? route($route, $record) : null;
         if ($abilities !== []) {
             $row['_can'] = array_map(fn (string $ability) => Gate::allows($ability, $record), $abilities);
+        }
+        if ($edit !== null && Gate::allows('update', $record)) {
+            $row['_edit'] = route($edit['route'], $record);
+            $row['_values'] = self::values($record, $edit['columns']);
         }
 
         return $row;

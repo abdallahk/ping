@@ -75,8 +75,15 @@ export function fill(template: string, row?: Row | null): string {
 }
 
 /** `snake_case` and `kebab-case` values read as words. */
+/** `order_item`, `order-item` or `OrderItem` as words: `Order item`. */
 export function words(value: string): string {
-    const text = value.replace(/[_-]+/g, ' ').trim();
+    const text = value
+        .replace(
+            /([a-z0-9])([A-Z])(?=[a-z])/g,
+            (_, a: string, b: string) => `${a} ${b.toLowerCase()}`,
+        )
+        .replace(/[_-]+/g, ' ')
+        .trim();
     return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

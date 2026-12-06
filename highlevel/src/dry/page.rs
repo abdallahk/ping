@@ -531,10 +531,26 @@ impl Reader<'_> {
             .iter()
             .map(|id| {
                 let mut row = row_of(run, app, model, *id, &columns, link, self.user.as_ref());
+                let record = run.world.get(model, *id);
                 if !abilities.is_empty() {
-                    let record = run.world.get(model, *id);
                     let can: Map<String, Value> = abilities.iter().map(|(k, op)| (k.clone(), json!(may(app, model, op, self.user.as_ref(), record)))).collect();
                     row["_can"] = Value::Object(can);
+                }
+                // A relation's row is changed in a dialog: where it is sent, and what it starts with.
+                if let Some(fields) = b["edit"]["fields"].as_array().filter(|_| may(app, model, "update", self.user.as_ref(), record)) {
+                    let page = app.pages.iter().find(|p| p.view == "record" && p.model.as_deref() == Some(model));
+                    if let Some(page) = page {
+                        row["_edit"] = json!(pages::url(app, page).replace("{record}", &id.to_string()));
+                        let values: Map<String, Value> = fields
+                            .iter()
+                            .filter_map(|f| f["name"].as_str())
+                            .map(|column| {
+                                let name = field_name(app, model, column);
+                                (column.to_string(), plain(run, model, *id, &name, app.entity(model).and_then(|e| e.field(&name))))
+                            })
+                            .collect();
+                        row["_values"] = Value::Object(values);
+                    }
                 }
                 row
             })
@@ -1279,6 +1295,19 @@ mod tests {
         assert_eq!(out["url"], "/orders/5");
         let items = out["blocks"]["items"]["data"]["rows"].as_array().unwrap();
         assert_eq!(out["blocks"]["items"]["data"]["total"].as_u64().unwrap() as usize, items.len());
+        // What belongs to the record is changed where it is: each row says where it is sent, and what it starts with.
+        let spec = app.pages.iter().find(|p| p.name == "Order.record").unwrap();
+        fn find(list: &[Value], id: &str) -> Option<Value> {
+            list.iter().find_map(|b| if b["id"] == id { Some(b.clone()) } else { crate::pages::children(b).into_iter().find_map(|l| find(l, id)) })
+        }
+        let block = find(&spec.blocks, "items").unwrap();
+        assert_eq!(block["relation"], json!({"field": "order", "column": "order_id"}), "{block}");
+        assert_eq!(block["form"]["submit"], "Create order item");
+        assert!(block["form"]["fields"].as_array().unwrap().iter().all(|f| f["name"] != "order_id"), "{block}");
+        let out = (1..40).map(|id| read(&app, "Order.record", |s| s.record = Some(id))).find(|o| o["blocks"]["items"]["data"]["total"] != 0).unwrap();
+        let first = &out["blocks"]["items"]["data"]["rows"][0];
+        assert_eq!(first["_edit"], json!(format!("/order-items/{}", first["id"])), "{first}");
+        assert_eq!(first["_values"]["description"], first["description"], "{first}");
         let err = page_data(&app, &PageScenario { page: "Order.record".into(), record: Some(9999), ..PageScenario::default() }).unwrap_err();
         assert!(err.contains("no Order has the id 9999"), "{err}");
         let err = page_data(&app, &PageScenario { page: "Nope".into(), ..PageScenario::default() }).unwrap_err();

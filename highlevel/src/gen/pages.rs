@@ -595,7 +595,7 @@ impl<'a> Gen<'a> {
             abilities.insert("update".into(), json!("update"));
         }
 
-        let spec = json!({
+        let mut spec = json!({
             "id": id,
             "columns": columns,
             "with": with,
@@ -614,6 +614,11 @@ impl<'a> Gen<'a> {
             "edits": edits,
             "route": code(record_route(b)),
         });
+        // A row of a relation is changed in a dialog: where its form is sent, and what it starts with.
+        if let Some(fields) = b["edit"]["fields"].as_array() {
+            let columns: Vec<Value> = fields.iter().filter_map(|f| f.get("name").cloned()).collect();
+            spec["edit"] = json!({ "route": format!("highlevel.{}.update", table_name(&model)), "columns": columns });
+        }
         let text = php(&spec, 2, 15);
         format!(
             "    /** {what}: a page of {many}, as the user searches, filters, sorts and groups it. */\n    private function {method}(Request $request{record_param}): ?array\n    {{\n        if (! Gate::allows('viewAny', {class}::class)) {{\n            return null;\n        }}\n\n        return Blocks::table($this->{method}Query({record_arg}), $request, $this->{method}Table({record_arg}));\n    }}\n\n    /** The {many} the {id} table is about. */\n    private function {method}Query({own_param}): Builder\n    {{\n{query}    }}\n\n    /**\n     * How the {id} table shows its rows, and what can be done to them.\n     *\n     * @return array<string, mixed>\n     */\n    private function {method}Table({own_param}): array\n    {{\n        return {text};\n    }}\n"
@@ -710,7 +715,8 @@ pub fn option_models(page: &PageInfo) -> Vec<String> {
         }
     };
     for b in page.all_blocks() {
-        for f in b["fields"].as_array().into_iter().flatten().chain(b["filters"].as_array().into_iter().flatten()) {
+        let forms = [&b["fields"], &b["filters"], &b["form"]["fields"], &b["edit"]["fields"]];
+        for f in forms.into_iter().filter_map(Value::as_array).flatten() {
             add(s(f, "options"));
         }
         for button in b["buttons"].as_array().into_iter().flatten().chain(b["actions"].as_array().into_iter().flatten()) {
@@ -804,6 +810,14 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
             q(&format!("{}.create", s(b, "id"))),
             q(&format!("highlevel.{}.create", table_name(&model)))
         ));
+        // A relation's table makes one in a dialog, sent where the model's own form is.
+        if b["form"].is_object() {
+            links.push(format!(
+                "            {} => Gate::allows('create', {class}::class) ? route({}) : null,\n",
+                q(&format!("{}.store", s(b, "id"))),
+                q(&format!("highlevel.{}.store", table_name(&model)))
+            ));
+        }
     }
     for m in option_models(page) {
         links.push(format!("            {} => route('highlevel.options', {}),\n", q(&format!("options.{m}")), q(&snake(&m))));
