@@ -1,0 +1,407 @@
+//! What a step holds while a dry run plays it: a plain value, a record of the
+//! pretend database, or a list. The conversions follow PHP, because the
+//! generated code is PHP: what is blank, what counts as true, how two values
+//! compare and how a value reads as text.
+
+use serde_json::{Number, Value};
+use std::cmp::Ordering;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum V {
+    /// A text, a number, true or false, nothing, or a plain object.
+    J(Value),
+    /// A record: its model and its id.
+    Rec(String, u64),
+    List(Vec<V>),
+}
+
+impl V {
+    pub fn nothing() -> V {
+        V::J(Value::Null)
+    }
+
+    pub fn is_nothing(&self) -> bool {
+        matches!(self, V::J(Value::Null))
+    }
+
+    pub fn text(text: impl Into<String>) -> V {
+        V::J(Value::String(text.into()))
+    }
+
+    pub fn bool(yes: bool) -> V {
+        V::J(Value::Bool(yes))
+    }
+
+    pub fn num(n: f64) -> V {
+        V::J(number_json(n))
+    }
+}
+
+/// A number as JSON: whole when it is whole, and without the noise binary
+/// fractions leave behind (0.1 + 0.2 is 0.3, as PHP prints it).
+pub fn number_json(n: f64) -> Value {
+    if !n.is_finite() {
+        return Value::Null;
+    }
+    let n = (n * 1e10).round() / 1e10;
+    if n.fract() == 0.0 && n.abs() < 9e15 {
+        Value::Number(Number::from(n as i64))
+    } else {
+        Number::from_f64(n).map(Value::Number).unwrap_or(Value::Null)
+    }
+}
+
+fn numeric_text(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.is_empty() || !text.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')) {
+        return None;
+    }
+    text.parse::<f64>().ok()
+}
+
+/// A value as a number, the way PHP's arithmetic reads it. A text that is not
+/// a number is not one.
+pub fn number(v: &V) -> Option<f64> {
+    match v {
+        V::J(Value::Number(n)) => n.as_f64(),
+        V::J(Value::String(s)) => numeric_text(s),
+        V::J(Value::Bool(b)) => Some(f64::from(u8::from(*b))),
+        V::J(Value::Null) => Some(0.0),
+        _ => None,
+    }
+}
+
+/// Only what is a number already, or a text that reads as one.
+fn numeric(v: &V) -> Option<f64> {
+    match v {
+        V::J(Value::Number(n)) => n.as_f64(),
+        V::J(Value::String(s)) => numeric_text(s),
+        _ => None,
+    }
+}
+
+/// What an `if` takes for true: PHP's rule.
+pub fn truthy(v: &V) -> bool {
+    match v {
+        V::J(Value::Null) => false,
+        V::J(Value::Bool(b)) => *b,
+        V::J(Value::Number(n)) => n.as_f64() != Some(0.0),
+        V::J(Value::String(s)) => !s.is_empty() && s != "0",
+        V::J(Value::Array(a)) => !a.is_empty(),
+        V::J(Value::Object(_)) => true,
+        V::Rec(..) => true,
+        V::List(items) => !items.is_empty(),
+    }
+}
+
+/// Laravel's `blank()`: nothing, a text of spaces, an empty list.
+pub fn blank(v: &V) -> bool {
+    match v {
+        V::J(Value::Null) => true,
+        V::J(Value::String(s)) => s.trim().is_empty(),
+        V::J(Value::Array(a)) => a.is_empty(),
+        V::List(items) => items.is_empty(),
+        _ => false,
+    }
+}
+
+/// A value put into a text, as PHP does it: nothing and false are empty, true is `1`.
+pub fn as_text(v: &V) -> String {
+    match v {
+        V::J(Value::Null) | V::J(Value::Bool(false)) => String::new(),
+        V::J(Value::Bool(true)) => "1".to_string(),
+        V::J(Value::String(s)) => s.clone(),
+        V::J(other) => other.to_string(),
+        V::Rec(model, id) => format!("{model} #{id}"),
+        V::List(items) => items.iter().map(as_text).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// PHP's `==`.
+pub fn loose_eq(a: &V, b: &V) -> bool {
+    match (a, b) {
+        (V::Rec(m, i), V::Rec(n, j)) => m == n && i == j,
+        (V::List(x), V::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| loose_eq(p, q)),
+        (V::J(Value::Null), other) | (other, V::J(Value::Null)) => !truthy(other) && !matches!(other, V::J(Value::String(s)) if s == "0"),
+        (V::J(Value::Bool(x)), other) | (other, V::J(Value::Bool(x))) => *x == truthy(other),
+        (V::J(x), V::J(y)) => match (numeric(a), numeric(b)) {
+            (Some(p), Some(q)) => p == q,
+            _ => match (x, y) {
+                (Value::String(p), Value::String(q)) => p == q,
+                (Value::String(p), other) | (other, Value::String(p)) => *p == other.to_string(),
+                _ => x == y,
+            },
+        },
+        _ => false,
+    }
+}
+
+/// Which of two values comes first: as numbers, as moments, or as texts.
+pub fn compare(a: &V, b: &V) -> Option<Ordering> {
+    if a.is_nothing() || b.is_nothing() {
+        return match (a.is_nothing(), b.is_nothing()) {
+            (true, true) => Some(Ordering::Equal),
+            (true, false) => Some(Ordering::Less),
+            _ => Some(Ordering::Greater),
+        };
+    }
+    if let (Some(x), Some(y)) = (numeric(a), numeric(b)) {
+        return x.partial_cmp(&y);
+    }
+    if let (V::J(Value::String(x)), V::J(Value::String(y))) = (a, b) {
+        if let (Some(p), Some(q)) = (parse_date(x), parse_date(y)) {
+            return Some(p.cmp(&q));
+        }
+        return Some(x.cmp(y));
+    }
+    match (number(a), number(b)) {
+        (Some(x), Some(y)) => x.partial_cmp(&y),
+        _ => Some(as_text(a).cmp(&as_text(b))),
+    }
+}
+
+/// A value as a person reads it in the trace.
+pub fn show(v: &V) -> String {
+    match v {
+        V::J(Value::Null) => "nothing".to_string(),
+        V::J(Value::String(s)) => format!("“{s}”"),
+        V::J(other) => other.to_string(),
+        V::Rec(model, id) => format!("{model} #{id}"),
+        V::List(items) if items.is_empty() => "none".to_string(),
+        V::List(items) => {
+            let mut shown: Vec<String> = items.iter().take(4).map(show).collect();
+            if items.len() > 4 {
+                shown.push(format!("… {} in all", items.len()));
+            }
+            shown.join(", ")
+        }
+    }
+}
+
+// ------------------------------------------------------------------ dates
+
+const DAY: i64 = 86_400;
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// A moment written as `2026-03-14`, `2026-03-14 09:12`, `2026-03-14 09:12:30`
+/// or `2026-03-14T09:12:30.000000Z`, in seconds. Every moment is read as UTC.
+pub fn parse_date(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let part = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let (y, m, d) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let mut secs = days_from_civil(y, m, d) * DAY;
+    if bytes.len() == 10 {
+        return Some(secs);
+    }
+    if !matches!(bytes[10], b' ' | b'T') || bytes.len() < 16 || bytes[13] != b':' {
+        return None;
+    }
+    secs += part(11, 13)? * 3600 + part(14, 16)? * 60;
+    if bytes.len() >= 19 && bytes[16] == b':' {
+        secs += part(17, 19)?;
+    }
+    Some(secs)
+}
+
+fn clock(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let (y, m, d) = civil(secs.div_euclid(DAY));
+    let rest = secs.rem_euclid(DAY);
+    (y, m, d, rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// `2026-03-14 09:12:30`: how a moment is stored.
+pub fn date_text(secs: i64) -> String {
+    let (y, m, d, h, i, s) = clock(secs);
+    format!("{y:04}-{m:02}-{d:02} {h:02}:{i:02}:{s:02}")
+}
+
+/// `2026-03-14`.
+pub fn day_text(secs: i64) -> String {
+    let (y, m, d, ..) = clock(secs);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `2026-03-14T09:12:30.000000Z`: how Laravel answers a moment.
+pub fn iso_text(secs: i64) -> String {
+    let (y, m, d, h, i, s) = clock(secs);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{i:02}:{s:02}.000000Z")
+}
+
+/// A moment in PHP's `date()` letters.
+pub fn php_format(secs: i64, format: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+    let (y, m, d, h, i, s) = clock(secs);
+    let weekday = (secs.div_euclid(DAY) + 3).rem_euclid(7) as usize;
+    let twelve = if h % 12 == 0 { 12 } else { h % 12 };
+    let mut out = String::new();
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            'Y' => out.push_str(&format!("{y:04}")),
+            'y' => out.push_str(&format!("{:02}", y % 100)),
+            'm' => out.push_str(&format!("{m:02}")),
+            'n' => out.push_str(&m.to_string()),
+            'd' => out.push_str(&format!("{d:02}")),
+            'j' => out.push_str(&d.to_string()),
+            'H' => out.push_str(&format!("{h:02}")),
+            'G' => out.push_str(&h.to_string()),
+            'h' => out.push_str(&format!("{twelve:02}")),
+            'g' => out.push_str(&twelve.to_string()),
+            'i' => out.push_str(&format!("{i:02}")),
+            's' => out.push_str(&format!("{s:02}")),
+            'A' => out.push_str(if h < 12 { "AM" } else { "PM" }),
+            'a' => out.push_str(if h < 12 { "am" } else { "pm" }),
+            'F' => out.push_str(MONTHS[(m - 1) as usize]),
+            'M' => out.push_str(&MONTHS[(m - 1) as usize][..3]),
+            'l' => out.push_str(DAYS[weekday]),
+            'D' => out.push_str(&DAYS[weekday][..3]),
+            'N' => out.push_str(&(weekday + 1).to_string()),
+            'U' => out.push_str(&secs.to_string()),
+            '\\' => out.extend(chars.next()),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ text
+
+/// Laravel's `Str::slug`, for plain letters and digits.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
+}
+
+/// Each word with a capital, the rest small.
+pub fn title(text: &str) -> String {
+    let mut out = String::new();
+    let mut start = true;
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            if start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            start = false;
+        } else {
+            out.push(c);
+            start = true;
+        }
+    }
+    out
+}
+
+/// PHP's `number_format`: `1,234.50`.
+pub fn number_format(n: f64, places: usize) -> String {
+    let fixed = format!("{:.*}", places, n.abs());
+    let (whole, fraction) = fixed.split_once('.').unwrap_or((fixed.as_str(), ""));
+    let mut grouped = String::new();
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(c);
+    }
+    let sign = if n < 0.0 && fixed.chars().any(|c| c.is_ascii_digit() && c != '0') { "-" } else { "" };
+    if fraction.is_empty() {
+        format!("{sign}{grouped}")
+    } else {
+        format!("{sign}{grouped}.{fraction}")
+    }
+}
+
+/// PHP's `round`: halves go away from zero.
+pub fn round(n: f64, places: i32) -> f64 {
+    let scale = 10f64.powi(places);
+    let scaled = n * scale;
+    // What is a hair under a half because of binary fractions still rounds up.
+    (scaled + scaled.signum() * 1e-9).round() / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn values_compare_and_read_the_way_php_does() {
+        let j = |v: Value| V::J(v);
+        assert!(loose_eq(&j(json!("48.50")), &j(json!(48.5))));
+        assert!(loose_eq(&j(json!(null)), &j(json!(""))));
+        assert!(loose_eq(&j(json!(0)), &j(json!(null))));
+        assert!(!loose_eq(&j(json!("draft")), &j(json!("paid"))));
+        assert!(!loose_eq(&j(json!("abc")), &j(json!(0))));
+        assert!(loose_eq(&V::Rec("Order".into(), 2), &V::Rec("Order".into(), 2)));
+        assert!(!truthy(&j(json!("0"))) && truthy(&j(json!("no"))) && !truthy(&V::List(vec![])));
+        assert!(blank(&j(json!("  "))) && !blank(&j(json!(0))) && !blank(&j(json!(false))));
+        assert_eq!(as_text(&j(json!(true))), "1");
+        assert_eq!(as_text(&j(json!(null))), "");
+        assert_eq!(as_text(&V::num(0.1 + 0.2)), "0.3");
+        assert_eq!(V::num(6.0 / 3.0), j(json!(2)));
+        assert_eq!(compare(&j(json!("10")), &j(json!(9))), Some(Ordering::Greater));
+        assert_eq!(compare(&j(json!("2026-03-14 09:00:00")), &j(json!("2026-03-02"))), Some(Ordering::Greater));
+        assert_eq!(compare(&j(json!("apple")), &j(json!("pear"))), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn dates_are_read_written_and_formatted() {
+        let at = parse_date("2026-03-14 09:12:30").unwrap();
+        assert_eq!(date_text(at), "2026-03-14 09:12:30");
+        assert_eq!(parse_date("2026-03-14T09:12:30.000000Z"), Some(at));
+        assert_eq!(day_text(at + 20 * DAY), "2026-04-03");
+        assert_eq!(iso_text(at), "2026-03-14T09:12:30.000000Z");
+        assert_eq!(php_format(at, "D j M Y, g:i a"), "Sat 14 Mar 2026, 9:12 am");
+        assert_eq!(php_format(parse_date("2024-02-29").unwrap(), "l, F jS"), "Thursday, February 29S");
+        assert_eq!(date_text(parse_date("1999-12-31 23:59").unwrap() + 60), "2000-01-01 00:00:00");
+        assert_eq!(parse_date("soon"), None);
+        assert_eq!(parse_date("2026-13-01"), None);
+    }
+
+    #[test]
+    fn texts_and_numbers_are_shaped_as_laravel_shapes_them() {
+        assert_eq!(slug("Hello,  World!"), "hello-world");
+        assert_eq!(title("the quick-brown FOX"), "The Quick-Brown Fox");
+        assert_eq!(number_format(1234.5, 2), "1,234.50");
+        assert_eq!(number_format(-1234567.891, 0), "-1,234,568");
+        assert_eq!(number_format(12.0, 0), "12");
+        assert_eq!(round(2.5, 0), 3.0);
+        assert_eq!(round(1.005, 2), 1.01);
+        assert_eq!(round(-2.5, 0), -3.0);
+    }
+}

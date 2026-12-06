@@ -1,0 +1,290 @@
+use super::*;
+use crate::project::Project;
+use std::path::Path;
+
+fn shop() -> AppManifest {
+    let project = Project::locate(Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+    let (source, diags) = crate::source::load(&project.sources().unwrap());
+    assert!(diags.is_empty(), "{diags:?}");
+    crate::app::from_source(&source).unwrap()
+}
+
+const NOW: &str = "2026-03-14 09:30";
+
+fn scene(entry: &str) -> Scenario {
+    Scenario { entry: vec![entry.to_string()], now: Some(NOW.to_string()), ..Scenario::default() }
+}
+
+fn tried(app: &AppManifest, entry: &str, who: Option<&str>, data: Option<Value>) -> Value {
+    let mut scenario = scene(entry);
+    scenario.who = who.map(str::to_string);
+    scenario.data = data;
+    play(app, &scenario).unwrap()
+}
+
+/// What happened at a place of the workflow: its states, in order.
+fn states(result: &Value, at: &str) -> Vec<String> {
+    result["trace"].as_array().unwrap().iter().filter(|e| e["at"] == at).map(|e| e["state"].as_str().unwrap().to_string()).collect()
+}
+
+fn status(result: &Value) -> u64 {
+    result["outcome"]["status"].as_u64().unwrap()
+}
+
+fn record<'v>(result: &'v Value, model: &str, id: u64) -> &'v Value {
+    result["records"][model].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap_or(&Value::Null)
+}
+
+#[test]
+fn an_endpoint_is_played_from_the_token_to_the_answer() {
+    let app = shop();
+    let paid = tried(&app, "POST /api/v1/orders/1/pay", None, None);
+    // With nobody named, it is played as the first user the policy lets in.
+    assert_eq!(paid["scenario"]["as"]["name"], "Ada Lovelace (admin)");
+    assert_eq!(status(&paid), 200, "{}", render(&paid));
+    assert_eq!(paid["outcome"]["body"]["data"], json!({
+        "id": 1, "number": "A-1001", "status": "paid", "total": "120.00", "note": "Leave at the side door.",
+        "customer": {"name": "Ada Lovelace"}, "created_at": "2026-03-11T09:30:00.000000Z",
+    }));
+    for at in ["auth", "find", "allow", "PayOrder:2", "PayOrder:4", "answer"] {
+        assert_eq!(states(&paid, at), ["done"], "{at}");
+    }
+    assert_eq!(states(&paid, "PayOrder:1"), ["skipped"]);
+    assert_eq!(states(&paid, "PayOrder:7"), ["returned"]);
+    assert_eq!(states(&paid, "PayOrder"), ["entered", "done"]);
+    // What waits for the transaction is sent and queued when it is kept, and the queued job then runs.
+    assert_eq!(states(&paid, "PayOrder:5>OrderPaid"), ["sent"]);
+    assert_eq!(states(&paid, "PayOrder:6>SendReceipt"), ["queued", "entered", "done"]);
+    assert_eq!(states(&paid, "PayOrder:6>SendReceipt:3"), ["done"]);
+    let told = &paid["effects"]["told"][0];
+    assert_eq!(told["subject"], "Order A-1001 is paid");
+    assert_eq!(told["lines"], json!(["Hello Ada Lovelace,", "We received 120.00 for order A-1001."]));
+    assert_eq!(told["action"]["url"], "https://shop.test/orders/1");
+    assert_eq!(told["state"], "sent");
+    assert_eq!(paid["effects"]["jobs"][0]["job"], "SendReceipt");
+    assert_eq!(paid["effects"]["jobs"][0]["how"], "on a queue worker");
+    assert_eq!(paid["effects"]["logs"][0]["message"], "Receipt sent for order A-1001");
+    assert_eq!(paid["effects"]["writes"][0]["changes"], json!({"status": ["draft", "paid"]}));
+    assert_eq!(paid["pretended"][0]["function"], "send_receipt");
+    // The records it started from are given back untouched beside those it ended with.
+    assert_eq!(paid["scenario"]["records"]["Order"][0]["status"], "draft");
+    assert_eq!(record(&paid, "Order", 1)["status"], "paid");
+    assert_eq!(record(&paid, "Order", 1)["updated_at"], "2026-03-14 09:30:00");
+    let text = render(&paid);
+    assert!(text.contains("POST /api/v1/orders/1/pay   as Ada Lovelace (admin)"), "{text}");
+    assert!(text.contains("SendReceipt(Order #1 (A-1001)), on a queue worker"), "{text}");
+    assert!(text.contains("A dry run: nothing was written, sent or queued."), "{text}");
+}
+
+#[test]
+fn each_check_turns_away_whom_it_should() {
+    let app = shop();
+    let guest = tried(&app, "POST /api/v1/orders/1/pay", Some("guest"), None);
+    assert_eq!((status(&guest), states(&guest, "auth")), (401, vec!["refused".to_string()]));
+    assert_eq!(guest["outcome"]["body"]["message"], "Unauthenticated.");
+    assert_eq!(guest["trace"].as_array().unwrap().len(), 1);
+
+    // Alan has no role and does not own order 1.
+    let other = tried(&app, "POST /api/v1/orders/1/pay", Some("3"), None);
+    assert_eq!(status(&other), 403);
+    assert_eq!(other["trace"].as_array().unwrap().last().unwrap()["result"], "Alan Turing is not its owner or an admin");
+    // He does own order 3, which is shipped: the policy lets him in and the action refuses.
+    let shipped = tried(&app, "POST /api/v1/orders/3/pay", Some("3"), None);
+    assert_eq!(status(&shipped), 409);
+    assert_eq!(shipped["outcome"]["body"], json!({"message": "Order A-1003 is not a draft."}));
+    assert_eq!(states(&shipped, "PayOrder:1"), ["refused"]);
+    assert_eq!(states(&shipped, "PayOrder"), ["entered", "undone"]);
+
+    let missing = tried(&app, "POST /api/v1/orders/99/pay", Some("admin"), None);
+    assert_eq!((status(&missing), states(&missing, "find")), (404, vec!["refused".to_string()]));
+
+    // An order with nothing on it, from records that are given.
+    let mut scenario = scene("POST /api/v1/orders/1/pay");
+    scenario.records = Some(json!({"OrderItem": []}));
+    let empty = play(&app, &scenario).unwrap();
+    assert_eq!(status(&empty), 422);
+    assert_eq!(empty["outcome"]["body"]["message"], "An order with nothing on it cannot be paid.");
+    assert_eq!(record(&empty, "Order", 1)["status"], "draft");
+}
+
+#[test]
+fn what_is_sent_is_checked_and_a_failure_undoes_the_writes() {
+    let app = shop();
+    let none = tried(&app, "POST /api/v1/orders/1/add-item", None, Some(json!({"quantity": "two"})));
+    assert_eq!(status(&none), 422);
+    assert_eq!(none["outcome"]["body"], json!({
+        "message": "The description field is required. (and 2 more errors)",
+        "errors": {
+            "description": ["The description field is required."],
+            "quantity": ["The quantity field must be an integer."],
+            "unit_price": ["The unit price field is required."],
+        },
+    }));
+    assert_eq!(states(&none, "input"), ["refused"]);
+
+    // With nothing said, values that fit are sent.
+    let added = tried(&app, "POST /api/v1/orders/1/add-item", None, None);
+    assert_eq!(status(&added), 200, "{}", render(&added));
+    assert_eq!(added["scenario"]["data"], json!({"description": "Description 4", "quantity": 2, "unit_price": 75}));
+    assert_eq!(added["outcome"]["body"]["data"], json!({"id": 4, "description": "Description 4", "quantity": 2, "unit_price": "75.00"}));
+    assert_eq!(record(&added, "Order", 1)["total"], 270);
+    assert_eq!(added["entry"]["inputs"][2], json!({"name": "unit_price", "type": "money", "required": true, "in": "body"}));
+
+    let over = tried(&app, "POST /api/v1/orders/1/add-item", None, Some(json!({"description": "Gold", "quantity": 1, "unit_price": 9990})));
+    assert_eq!(status(&over), 422);
+    assert_eq!(over["outcome"]["body"]["message"], "An order cannot come to more than 10000.");
+    // The line was written, then taken back with the rest of the transaction.
+    assert_eq!(over["effects"]["writes"][0]["what"], "created");
+    assert_eq!(over["effects"]["writes"][0]["undone"], true);
+    assert_eq!(over["records"]["OrderItem"].as_array().unwrap().len(), 3);
+    assert_eq!(record(&over, "Order", 1)["total"], 120);
+}
+
+#[test]
+fn loops_called_actions_and_notifications_are_followed() {
+    let app = shop();
+    let shipped = tried(&app, "POST /api/v1/orders/ship-paid", None, None);
+    assert_eq!(status(&shipped), 200, "{}", render(&shipped));
+    assert_eq!(shipped["outcome"]["body"], json!({"data": 1}));
+    assert_eq!(record(&shipped, "Order", 2)["status"], "shipped");
+    let round: Vec<&Value> = shipped["trace"].as_array().unwrap().iter().filter(|e| e["at"] == "ShipPaidOrders:2.do.1").collect();
+    assert_eq!((round.len(), round[0]["round"].as_str()), (1, Some("1")));
+    // The action it calls is played in place, under the step that calls it.
+    assert_eq!(states(&shipped, "ShipPaidOrders:3>Revenue:2"), ["done"]);
+    assert_eq!(states(&shipped, "ShipPaidOrders:3"), ["done"]);
+    let told = &shipped["effects"]["told"][0];
+    assert_eq!((told["notification"].as_str(), told["to"].as_str()), (Some("OrderShipped"), Some("User #2 (Grace Hopper)")));
+    assert_eq!(told["via"], json!(["mail", "database"]));
+    assert!(told["data"].is_object());
+    assert_eq!(shipped["effects"]["logs"][0]["message"], "Paid orders are shipped. Revenue so far: 1347.5");
+
+    let since = tried(&app, "GET /api/v1/orders/revenue?since=2026-03-13", None, None);
+    assert_eq!(since["outcome"]["body"], json!({"data": 1299}));
+    assert_eq!(states(&since, "Revenue:1"), ["done"]);
+    let all = tried(&app, "GET /api/v1/orders/revenue", None, None);
+    assert_eq!(all["outcome"]["body"], json!({"data": 1347.5}));
+}
+
+#[test]
+fn the_usual_five_read_and_write_the_records() {
+    let app = shop();
+    let list = tried(&app, "GET /api/v1/orders?status=paid", None, None);
+    assert_eq!(status(&list), 200);
+    assert_eq!(list["outcome"]["body"]["data"].as_array().unwrap().len(), 1);
+    assert_eq!(list["outcome"]["body"]["meta"], json!({"current_page": 1, "from": 1, "last_page": 1, "per_page": 25, "to": 1, "total": 1}));
+    let sorted = tried(&app, "GET /api/v1/orders?sort=-total&per_page=2", None, None);
+    let totals: Vec<&str> = sorted["outcome"]["body"]["data"].as_array().unwrap().iter().map(|o| o["total"].as_str().unwrap()).collect();
+    assert_eq!(totals, ["1299.00", "120.00"]);
+    assert_eq!(sorted["outcome"]["body"]["meta"]["last_page"], 2);
+    let wrong = tried(&app, "GET /api/v1/orders?status=lost", None, None);
+    assert_eq!(wrong["outcome"]["body"]["errors"]["status"], json!(["The selected status is invalid."]));
+    let found = tried(&app, "GET /api/v1/customers?search=GRACE", None, None);
+    assert_eq!(found["outcome"]["body"]["data"][0]["name"], "Grace Hopper");
+
+    let made = tried(&app, "POST /api/v1/customers", None, None);
+    assert_eq!(status(&made), 201, "{}", render(&made));
+    assert_eq!(made["scenario"]["data"], json!({"name": "Katherine Johnson", "email": "katherine@example.com"}));
+    assert_eq!(made["outcome"]["body"]["data"]["id"], 4);
+    let taken = tried(&app, "POST /api/v1/customers", None, Some(json!({"name": "Ada", "email": "ada@example.com"})));
+    assert_eq!(taken["outcome"]["body"]["errors"], json!({"email": ["The email has already been taken."]}));
+
+    // A new order announces itself, and the job that listens runs on the queue.
+    let order = tried(&app, "POST /api/v1/orders", None, None);
+    assert_eq!(status(&order), 201, "{}", render(&order));
+    assert_eq!(order["outcome"]["body"]["data"]["status"], "draft");
+    assert_eq!(states(&order, "work>OrderCreated"), ["done"]);
+    assert_eq!(states(&order, "work>OrderCreated>SendReceipt"), ["queued", "entered", "done"]);
+
+    let changed = tried(&app, "PATCH /api/v1/orders/1", None, None);
+    assert_eq!(changed["scenario"]["data"], json!({"status": "paid"}));
+    assert_eq!(changed["outcome"]["body"]["data"]["status"], "paid");
+    let same = tried(&app, "PATCH /api/v1/orders/1", None, Some(json!({"status": "draft"})));
+    assert!(same["effects"]["writes"].as_array().unwrap().is_empty());
+
+    // A record that others point to is held by its foreign key: the code would throw.
+    let held = tried(&app, "DELETE /api/v1/orders/1", None, None);
+    assert_eq!(status(&held), 500);
+    assert!(held["outcome"]["broke"].as_str().unwrap().contains("OrderItem #1 points to it"), "{held}");
+    let gone = tried(&app, "DELETE /api/v1/order-items/1", None, None);
+    assert_eq!((status(&gone), gone["outcome"]["body"].clone()), (204, Value::Null));
+    assert_eq!(gone["records"]["OrderItem"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn jobs_actions_and_events_are_played_by_name() {
+    let app = shop();
+    let pruned = tried(&app, "job PruneDrafts", None, None);
+    assert_eq!(pruned["outcome"], json!({"kind": "done"}));
+    assert_eq!(pruned["pretended"][0], json!({"function": "prune_drafts", "why": "It is written by hand in PHP, which a dry run does not run.", "times": 1, "returns": 1}));
+    assert_eq!(pruned["effects"]["logs"][0]["message"], "Draft orders removed: 1");
+    let mut scenario = scene("job PruneDrafts");
+    scenario.pretend = Some(json!({"prune_drafts": 0}));
+    let none = play(&app, &scenario).unwrap();
+    assert_eq!(states(&none, "PruneDrafts:4"), ["skipped"]);
+    assert!(none["effects"]["logs"].as_array().unwrap().is_empty());
+
+    let revenue = tried(&app, "action Revenue", None, Some(json!({"since": "2026-03-13"})));
+    assert_eq!(revenue["outcome"], json!({"kind": "returned", "value": 1299, "shown": "1299"}));
+    let refused = tried(&app, "action PayOrder", None, Some(json!({"order": 2})));
+    assert_eq!(refused["outcome"], json!({"kind": "failed", "message": "Order A-1002 is not a draft.", "status": 409, "broke": false}));
+
+    let event = tried(&app, "event OrderCreated 2", None, None);
+    assert_eq!(event["entry"]["id"], 2);
+    assert_eq!(states(&event, "SendReceipt"), ["queued", "entered", "done"]);
+    assert_eq!(event["effects"]["logs"][0]["message"], "Receipt sent for order A-1002");
+}
+
+#[test]
+fn signing_in_is_played_without_passwords() {
+    let app = shop();
+    let login = tried(&app, "POST /api/v1/auth/login", None, None);
+    assert_eq!(status(&login), 200, "{}", render(&login));
+    assert_eq!(login["outcome"]["body"]["data"]["user"], json!({"id": 1, "name": "Ada Lovelace", "email": "ada@example.com", "role": "admin"}));
+    let nobody = tried(&app, "POST /api/v1/auth/login", None, Some(json!({"email": "who@example.com", "password": "x"})));
+    assert_eq!((status(&nobody), states(&nobody, "match")), (422, vec!["refused".to_string()]));
+    let me = tried(&app, "GET /api/v1/auth/me", Some("staff"), None);
+    assert_eq!(me["outcome"]["body"]["data"]["name"], "Grace Hopper");
+    assert_eq!(status(&tried(&app, "GET /api/v1/auth/me", Some("guest"), None)), 401);
+    assert_eq!(status(&tried(&app, "POST /api/v1/auth/logout", None, None)), 204);
+}
+
+#[test]
+fn a_scenario_that_cannot_be_played_says_why() {
+    let app = shop();
+    let said = |scenario: Scenario| play(&app, &scenario).unwrap_err();
+    assert_eq!(said(scene("POST /api/v1/nowhere")), "no endpoint answers POST /api/v1/nowhere. `highlevel routes` lists them");
+    assert_eq!(said(scene("PUT /api/v1/orders")), "/api/v1/orders answers GET, POST, not PUT");
+    assert_eq!(said(scene("job Nothing")), "there is no job `Nothing`");
+    assert_eq!(said(scene("dance")), "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>` or `event <Name> [id]`");
+    let mut scenario = scene("GET /api/v1/orders");
+    scenario.who = Some("pirate".into());
+    assert!(said(scenario).starts_with("no user has the role `pirate`"));
+    let mut scenario = scene("GET /api/v1/orders");
+    scenario.records = Some(json!({"Parrot": []}));
+    assert_eq!(said(scenario), "the records name `Parrot`, which is not a model of the app");
+    let mut scenario = scene("GET /api/v1/orders");
+    scenario.records = Some(json!({"Order": [{"colour": "red"}]}));
+    assert_eq!(said(scenario), "Order has no field `colour`");
+    let mut scenario = scene("action PayOrder");
+    scenario.data = Some(json!({"order": 77}));
+    assert_eq!(said(scenario), "no Order has the id 77, which `order` was given");
+    let mut scenario = scene("job PruneDrafts");
+    scenario.now = Some("teatime".into());
+    assert!(said(scenario).starts_with("`teatime` is not a moment"));
+}
+
+#[test]
+fn a_queued_job_whose_record_was_undone_fails_when_it_starts() {
+    // A listener hands its job to the queue at once, without waiting for the
+    // transaction. When the transaction is then undone, the job is left with
+    // a record that never was.
+    let mut app = shop();
+    app.events.push(serde_json::from_value(json!({"name": "OrderItemCreated", "model": "OrderItem", "domain": "Sales", "on": "created"})).unwrap());
+    app.observers.push(serde_json::from_value(json!({"name": "OrderItemObserver", "model": "OrderItem", "domain": "Sales", "announces": {"created": "OrderItemCreated"}})).unwrap());
+    app.listeners.push(serde_json::from_value(json!({"name": "CountLines", "domain": "Sales", "event": "OrderItemCreated", "job": "PruneDrafts", "run": "async"})).unwrap());
+    let over = tried(&app, "POST /api/v1/orders/1/add-item", None, Some(json!({"description": "Gold", "quantity": 1, "unit_price": 9990})));
+    assert_eq!(status(&over), 422);
+    let job = &over["effects"]["jobs"][0];
+    assert_eq!(job["state"], "failed");
+    assert_eq!(job["message"], "OrderItem #4 is gone by the time the job starts, so it fails before its first step");
+}

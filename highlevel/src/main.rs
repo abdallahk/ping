@@ -7,6 +7,7 @@ mod agent;
 mod console;
 mod dev;
 mod diag;
+mod dry;
 mod gen;
 mod logic;
 mod mcp;
@@ -119,6 +120,31 @@ enum Cmd {
     Diff,
     /// List the API endpoints the app defines
     Routes,
+    /// Dry-run one way into the app: an endpoint, a job, an action or an event
+    ///
+    /// Plays it from the entries against sample records held in memory, and
+    /// reports each check and step, the answer, and what would have been
+    /// written, sent and queued. Nothing is touched, and no PHP is run.
+    Try {
+        /// What to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`
+        #[arg(required = true)]
+        entry: Vec<String>,
+        /// Who is calling: `guest`, a user's id, or a role (default: the first user the policy lets in)
+        #[arg(long = "as", value_name = "WHO")]
+        who: Option<String>,
+        /// What is sent, as a JSON object: the body, the query, or the arguments by name
+        #[arg(long, value_name = "JSON")]
+        data: Option<String>,
+        /// The records to start from, as JSON by model, or `@file`: {"Order": [{"id": 1, "status": "paid"}]}
+        #[arg(long, value_name = "JSON")]
+        records: Option<String>,
+        /// What a function that cannot run in a dry run returns, as JSON by name: {"prune_drafts": 4}
+        #[arg(long, value_name = "JSON")]
+        pretend: Option<String>,
+        /// The moment it is played at: 2026-03-14 or "2026-03-14 09:30" (default: now)
+        #[arg(long, value_name = "WHEN")]
+        now: Option<String>,
+    },
     /// Print the OpenAPI document of an API version, as the entries now define it
     Openapi {
         /// The API version (default: the only one, or v1)
@@ -567,6 +593,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
+        Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Openapi { api } => with(cli, |l| openapi(cli, l, api.as_deref())),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
@@ -1547,6 +1574,43 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
 }
 
 // ------------------------------------------------------------ routes, schedules
+
+/// `highlevel try`: play one way into the app without touching anything.
+fn try_cmd(cli: &Cli, l: &Loaded, entry: &[String], who: Option<&str>, json_args: [Option<&str>; 3], now: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let read = |text: Option<&str>, flag: &str| -> Result<Option<serde_json::Value>, String> {
+        let Some(text) = text else { return Ok(None) };
+        let text = match text.strip_prefix('@') {
+            Some(file) => std::fs::read_to_string(file).map_err(|e| format!("cannot read {file}: {e}"))?,
+            None => text.to_string(),
+        };
+        serde_json::from_str(&text).map(Some).map_err(|e| format!("{flag} is not JSON: {e}"))
+    };
+    let [data, records, pretend] = json_args;
+    let scenario = (|| {
+        Ok::<_, String>(dry::Scenario {
+            entry: entry.to_vec(),
+            who: who.map(str::to_string),
+            data: read(data, "--data")?,
+            records: read(records, "--records")?,
+            pretend: read(pretend, "--pretend")?,
+            now: now.map(str::to_string),
+        })
+    })();
+    match scenario.and_then(|scenario| dry::play(&l.app, &scenario)) {
+        Ok(result) => {
+            if cli.json {
+                println!("{result}");
+            } else {
+                print!("{}", dry::render(&result));
+            }
+            OK
+        }
+        Err(message) => fail(cli, &message),
+    }
+}
 
 fn routes(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
