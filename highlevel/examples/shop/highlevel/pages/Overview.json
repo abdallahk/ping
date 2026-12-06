@@ -65,7 +65,8 @@
           "kind": "bar",
           "x": "created_at",
           "series": "status",
-          "range": "page"
+          "range": "page",
+          "span": 2
         },
         {
           "type": "chart",

@@ -265,7 +265,7 @@ impl<'a> Writer<'a> {
     }
 
     /// An Eloquent query as the calls chained after `Model::query()`.
-    fn query(&mut self, model: &str, conds: &[Cond], sorts: &[Sort]) -> Vec<String> {
+    pub fn query(&mut self, model: &str, conds: &[Cond], sorts: &[Sort]) -> Vec<String> {
         let mut chain = Vec::new();
         for cond in conds {
             let (column, relation) = self.column(model, &cond.field);

@@ -508,7 +508,7 @@ pub fn camel(name: &str) -> String {
     }
 }
 
-fn rule_php(rule: &[Allow]) -> String {
+pub(super) fn rule_php(rule: &[Allow]) -> String {
     let one = |allow: &Allow| match allow {
         Allow::Public => "true".to_string(),
         Allow::Authenticated => "$user !== null".to_string(),

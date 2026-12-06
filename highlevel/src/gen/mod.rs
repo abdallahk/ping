@@ -2,6 +2,7 @@
 //! manifest into files. No emitter reads the source entries. v0.1 ships the Laravel PHP emitter.
 
 pub mod openapi;
+pub mod pages;
 pub mod php;
 mod php_steps;
 mod php_tests;

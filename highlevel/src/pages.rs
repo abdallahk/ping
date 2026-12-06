@@ -838,7 +838,7 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             if let Some(series) = b.get("series").and_then(Value::as_str) {
                 let f = app.entity(&model).and_then(|e| e.field(series));
                 let values: Vec<String> = match f {
-                    Some(f) if f.kind == "boolean" => vec!["Yes".into(), "No".into()],
+                    Some(f) if f.kind == "boolean" => vec!["yes".into(), "no".into()],
                     Some(f) => f.values.clone(),
                     None => Vec::new(),
                 };
