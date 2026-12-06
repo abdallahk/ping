@@ -131,6 +131,10 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(described(command(app, c), app, &c.name).of("commands", &c.name));
     }
     for m in &app.middleware {
+        // The rate limiter is Laravel's own; there is nothing to write for it.
+        if m.name == app::THROTTLE {
+            continue;
+        }
         let body = if m.name == app::OPTIONAL_AUTH { OPTIONAL_AUTH } else { FORCE_JSON };
         files.push(GenFile::new(format!("app/Highlevel/{}.php", m.name), body).of("middleware", &m.name));
     }
@@ -144,6 +148,9 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(described(controller(app, c), app, &c.name).of("controllers", &format!("{}/{}", c.api, c.name)));
     }
     for api in &app.apis {
+        if api.auth == "token" {
+            files.push(auth_controller(app, api).of("routes", &api.version));
+        }
         files.push(routes(app, api).of("routes", &api.version));
     }
     files.push(native_class(app).of("services", "*"));
@@ -698,6 +705,51 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     GenFile::new(format!("{dir}/Http/Controllers/Api/{v}/{}.php", res.name), content)
 }
 
+/// Signing in and out of a token API. Tokens are Sanctum's.
+fn auth_controller(app: &AppManifest, api: &ApiInfo) -> GenFile {
+    let v = studly(&api.version);
+    let role = if app.uses_roles() { ", 'role' => $user->role" } else { "" };
+    let register = if api.register {
+        "    public function register(Request $request)\n    {\n        $input = $request->validate([\n            'name' => ['required', 'string', 'max:255'],\n            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],\n            'password' => ['required', 'string', 'confirmed', Password::defaults()],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::create([\n            'name' => $input['name'],\n            'email' => $input['email'],\n            'password' => Hash::make($input['password']),\n        ]);\n        event(new Registered($user));\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')], 201);\n    }\n\n"
+    } else {
+        ""
+    };
+    let mut uses = vec![
+        "use App\\Http\\Controllers\\Controller;",
+        "use App\\Models\\User;",
+        "use Illuminate\\Http\\Request;",
+        "use Illuminate\\Support\\Facades\\Hash;",
+        "use Illuminate\\Validation\\ValidationException;",
+    ];
+    if api.register {
+        uses.push("use Illuminate\\Auth\\Events\\Registered;");
+        uses.push("use Illuminate\\Validation\\Rules\\Password;");
+    }
+    uses.sort();
+    let content = fill(
+        "{{header}}namespace App\\Http\\Controllers\\Api\\{{v}};\n\n{{uses}}\n\n/**\n * Signing in and out of the {{version}} API. A caller signs in with an email\n * and a password, is given a token, and sends it as `Authorization: Bearer`.\n */\nclass AuthController extends Controller\n{\n{{register}}    public function login(Request $request)\n    {\n        $input = $request->validate([\n            'email' => ['required', 'string', 'email'],\n            'password' => ['required', 'string'],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::where('email', $input['email'])->first();\n        if ($user === null || ! Hash::check($input['password'], $user->password)) {\n            throw ValidationException::withMessages(['email' => [__('auth.failed')]]);\n        }\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')]);\n    }\n\n    /** Ends the session the request was made with; other devices stay signed in. */\n    public function logout(Request $request)\n    {\n        $token = $request->user()->currentAccessToken();\n        if (method_exists($token, 'delete')) {\n            $token->delete();\n        }\n\n        return response()->noContent();\n    }\n\n    public function me(Request $request)\n    {\n        return response()->json(['data' => $this->profile($request->user())]);\n    }\n\n    private function signedIn(User $user, string $device): array\n    {\n        return ['token' => $user->createToken($device)->plainTextToken, 'user' => $this->profile($user)];\n    }\n\n    private function profile(User $user): array\n    {\n        return ['id' => $user->id, 'name' => $user->name, 'email' => $user->email{{role}}];\n    }\n}\n",
+        &[
+            ("header", HEADER),
+            ("v", &v),
+            ("version", &api.version),
+            ("uses", &uses.join("\n")),
+            ("register", register),
+            ("role", role),
+        ],
+    );
+    GenFile::new(format!("app/Http/Controllers/Api/{v}/{}.php", app::AUTH_CONTROLLER), content)
+}
+
+/// How a routes file names a middleware, and the import that needs.
+fn middleware_ref(name: &str) -> (Option<String>, String) {
+    match name {
+        app::THROTTLE => (None, "'throttle:6,1'".to_string()),
+        // The guard is Sanctum's, the same one a required token is checked against.
+        app::OPTIONAL_AUTH => (Some(format!("use App\\Highlevel\\{name};")), format!("{name}::class.':sanctum'")),
+        _ => (Some(format!("use App\\Highlevel\\{name};")), format!("{name}::class")),
+    }
+}
+
 /// One routes file per API version, written from the routes registry.
 fn routes(app: &AppManifest, api: &ApiInfo) -> GenFile {
     let v = studly(&api.version);
@@ -712,8 +764,9 @@ fn routes(app: &AppManifest, api: &ApiInfo) -> GenFile {
         .unwrap_or_default();
     let mut group: Vec<String> = Vec::new();
     for m in &shared {
-        uses.push(format!("use App\\Highlevel\\{m};"));
-        group.push(format!("{m}::class"));
+        let (import, name) = middleware_ref(m);
+        uses.extend(import);
+        group.push(name);
     }
     group.push("'api'".to_string());
     for route in app.routes.iter().filter(|r| r.api == api.version) {
@@ -735,18 +788,21 @@ fn routes(app: &AppManifest, api: &ApiInfo) -> GenFile {
             "show" => ("get", "show"),
             "update" => ("patch", "update"),
             "delete" => ("delete", "destroy"),
+            "register" => ("post", "register"),
+            "login" => ("post", "login"),
+            "logout" => ("post", "logout"),
+            "me" => ("get", "me"),
             _ => continue,
         };
         // A rule that lets guests in must not sit behind the token check;
         // a token that is sent still identifies the caller.
         let mut own: Vec<String> = Vec::new();
         for m in route.middleware.iter().filter(|m| !shared.contains(m)) {
-            let import = format!("use App\\Highlevel\\{m};");
-            if !uses.contains(&import) {
+            let (import, name) = middleware_ref(m);
+            if let Some(import) = import.filter(|i| !uses.contains(i)) {
                 uses.push(import);
             }
-            // The guard is Sanctum's, the same one a required token is checked against.
-            own.push(if m == app::OPTIONAL_AUTH { format!("{m}::class.':sanctum'") } else { format!("{m}::class") });
+            own.push(name);
         }
         if route.auth == "token" {
             own.push("'auth:sanctum'".to_string());

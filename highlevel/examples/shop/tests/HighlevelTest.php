@@ -30,6 +30,52 @@ class HighlevelTest extends TestCase
         return $user;
     }
 
+    public function test_a_caller_registers_signs_in_and_out(): void
+    {
+        $account = ['name' => 'Ada', 'email' => 'ada@example.com', 'password' => 'correct horse battery', 'password_confirmation' => 'correct horse battery'];
+        $this->postJson('/api/v1/auth/register', ['email' => 'nope'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['name', 'email', 'password']);
+        $registered = $this->postJson('/api/v1/auth/register', $account)
+            ->assertStatus(201)
+            ->assertJsonPath('data.user.email', 'ada@example.com')
+            ->assertJsonMissingPath('data.user.password');
+        $this->assertNotEmpty($registered->json('data.token'));
+        $this->postJson('/api/v1/auth/register', $account)->assertStatus(422)->assertJsonValidationErrors(['email']);
+
+        $this->postJson('/api/v1/auth/login', ['email' => 'ada@example.com', 'password' => 'wrong'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['email']);
+        $token = $this->postJson('/api/v1/auth/login', ['email' => 'ada@example.com', 'password' => 'correct horse battery', 'device_name' => 'phone'])
+            ->assertStatus(200)
+            ->json('data.token');
+        $this->assertDatabaseHas('personal_access_tokens', ['name' => 'phone']);
+
+        // The token is what identifies the caller from here on.
+        $this->getJson('/api/v1/auth/me')->assertStatus(401);
+        $this->withToken($token)->getJson('/api/v1/auth/me')
+            ->assertStatus(200)
+            ->assertJsonPath('data.name', 'Ada')
+            ->assertJsonPath('data.role', null);
+        $this->withToken($token)->getJson('/api/v1/customers')->assertStatus(200);
+
+        // Signing out ends that session only.
+        $this->withToken($token)->postJson('/api/v1/auth/logout')->assertStatus(204);
+        $this->assertDatabaseMissing('personal_access_tokens', ['name' => 'phone']);
+        $this->assertDatabaseCount('personal_access_tokens', 1);
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->getJson('/api/v1/auth/me')->assertStatus(401);
+        $this->withToken($registered->json('data.token'))->getJson('/api/v1/auth/me')->assertStatus(200);
+    }
+
+    public function test_sign_in_attempts_are_limited(): void
+    {
+        foreach (range(1, 6) as $attempt) {
+            $this->postJson('/api/v1/auth/login', ['email' => 'ada@example.com', 'password' => 'guess'])->assertStatus(422);
+        }
+        $this->postJson('/api/v1/auth/login', ['email' => 'ada@example.com', 'password' => 'guess'])->assertStatus(429);
+    }
+
     public function test_guests_are_turned_away(): void
     {
         $this->getJson('/api/v1/customers')->assertStatus(401);

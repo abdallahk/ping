@@ -161,6 +161,8 @@ enum Remove {
         #[arg(long, default_value = "v1")]
         api: String,
     },
+    /// Remove an API version, with the controllers, resources and requests in it
+    Api { version: String },
     /// Remove a native function. A body written by hand is kept
     Native { name: String },
     /// Remove a job, with its command, listeners and schedules
@@ -233,6 +235,19 @@ enum Add {
         /// Fields clients may sort by
         #[arg(long, value_delimiter = ',')]
         sort: Vec<String>,
+    },
+    /// Add an API version, or change one: `add api v1 --register`
+    Api {
+        version: String,
+        /// How callers are known: token (the default) or none
+        #[arg(long)]
+        auth: Option<String>,
+        /// Let anyone create an account at auth/register
+        #[arg(long, conflicts_with = "no_register")]
+        register: bool,
+        /// Close auth/register again
+        #[arg(long)]
+        no_register: bool,
     },
     /// Declare a native function and reserve its name in PHP, Go and Rust
     Native {
@@ -343,6 +358,7 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Field { model, field } => ops::remove_field(ctx, model, field),
                 Remove::Policy { model, operations } => ops::remove_policy(ctx, model, operations),
                 Remove::Resource { model, api } => ops::remove_resource(ctx, model, api),
+                Remove::Api { version } => ops::remove_api(ctx, version),
                 Remove::Native { name } => ops::remove_native(ctx, name),
                 Remove::Job { name } => ops::remove_job(ctx, name),
                 Remove::Hook { model, on, job } => ops::remove_hook(ctx, model, on, job),
@@ -1201,6 +1217,10 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             ctx,
             &ops::ResourceArgs { model, api, fields, only, filter, sort },
         ),
+        Add::Api { version, auth, register, no_register } => {
+            let register = if *register { Some(true) } else if *no_register { Some(false) } else { None };
+            ops::add_api(ctx, version, auth.as_deref(), register)
+        }
         Add::Native { name, params, returns, uses } => ops::add_native(
             ctx,
             &ops::NativeArgs { name, params, returns: returns.as_deref(), uses },

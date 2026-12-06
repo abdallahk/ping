@@ -80,7 +80,7 @@ highlevel/
 - `targets` lists the languages the app can be generated in: `php`, `go`, `rust`. Version 0.1 generates `php`.
 - `connections` are the databases, by name, each with its driver: `sqlite`, `mysql`, `mariadb`, `pgsql`, `sqlsrv`. `default` is Laravel's own default connection, set in `.env`. Any other name is a second connection that is open at the same time. Its settings are generated into `config/highlevel.php` and read from `DB_<NAME>_*` variables in `.env`. No secret is written to a file.
 - `primitives` are the infrastructure the app uses, each with a provider name: `queue`, `scheduler`, `cache`, `storage`, `mail`, `auth`, `realtime`, `http`. A job that runs async needs `queue`. A schedule needs `scheduler`. A standard function such as `mail.send` needs its primitive.
-- `apis` lists the API versions. `"auth": "token"` requires a bearer token (Laravel Sanctum); `"auth": "none"` does not.
+- `apis` lists the API versions. `"auth": "token"` requires a bearer token (Laravel Sanctum) and gives the API endpoints to sign in and out; `"auth": "none"` does neither. `"register": true` lets anyone create an account. See [Signing in](#signing-in).
 
 ## Domains
 
@@ -395,6 +395,19 @@ Three entries expose a model through an API. `highlevel add resource Order` writ
 - `filters` are fields a client may filter by: `?status=paid`, `?customer=3`. `sorts` are fields a client may sort by: `?sort=total`, `?sort=-total` for descending.
 - Every exposed operation needs a rule in the model's policy. `check` refuses otherwise.
 - An operation whose policy rule is `public` is reachable without a token, even when the API's `auth` is `token`. A token that is sent still identifies the caller.
+
+### Signing in
+
+An API whose `auth` is `token` has these endpoints, in a generated `AuthController`:
+
+| Endpoint | Takes | Answers |
+| --- | --- | --- |
+| `POST /api/v1/auth/login` | `email`, `password`, and optionally `device_name` | `{"data": {"token": "…", "user": {…}}}`, or 422 when the two do not match |
+| `POST /api/v1/auth/logout` | the token | 204. That token stops working; the user's other devices stay signed in |
+| `GET /api/v1/auth/me` | the token | `{"data": {"id": 1, "name": "…", "email": "…"}}`, and `role` when any policy uses roles |
+| `POST /api/v1/auth/register` | `name`, `email`, `password`, `password_confirmation` | 201 with the same body as `login`. Only with `"register": true` |
+
+The token is sent as `Authorization: Bearer <token>`. `login` and `register` refuse more than 6 attempts a minute from one address. Passwords follow the app's `Password::defaults()`.
 
 Routes are worked out from the controllers: `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `POST`, `PATCH`, `DELETE`. Lists are paginated: `?per_page=50`, at most 100. `highlevel routes` lists them.
 

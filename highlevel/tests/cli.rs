@@ -96,7 +96,7 @@ fn check_plan_apply_cycle() {
         serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/app.json")).unwrap()).unwrap();
     assert_eq!(app["domains"], serde_json::json!(["Analytics", "Sales"]));
     assert_eq!(app["connections"]["analytics"], "sqlite");
-    assert_eq!(app["routes"].as_array().unwrap().len(), 17);
+    assert_eq!(app["routes"].as_array().unwrap().len(), 21);
     let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
     assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
     assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
@@ -142,7 +142,7 @@ fn check_plan_apply_cycle() {
     let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
     assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
     assert_eq!(listed["entries"][0]["files"][0], "app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php");
-    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 17);
+    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 21);
     assert_eq!(highlevel(&dir, &["registry", "nonsense"]).code, 1);
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
@@ -521,4 +521,42 @@ fn state_is_checked_and_can_be_rebuilt() {
     assert_eq!(highlevel(&dir, &["plan"]).code, 1);
     assert_eq!(highlevel(&dir, &["state", "--repair"]).code, 0);
     assert_eq!(fs::read_to_string(&schema).unwrap(), good);
+}
+
+#[test]
+fn a_token_api_can_be_signed_in_to() {
+    let dir = project("auth");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
+    assert!(controller.contains("public function login") && controller.contains("public function register"));
+    let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
+    assert!(routes.contains("Route::post('auth/login', [AuthController::class, 'login'])->middleware('throttle:6,1');"), "{routes}");
+    assert!(routes.contains("Route::get('auth/me', [AuthController::class, 'me'])->middleware('auth:sanctum');"), "{routes}");
+
+    // Closing registration takes an endpoint away, which a client may rely on.
+    assert_eq!(highlevel(&dir, &["add", "api", "v1", "--no-register"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 1);
+    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
+    assert!(!controller.contains("public function register"));
+
+    // Opening it again adds an endpoint and breaks nothing.
+    let opened = highlevel(&dir, &["add", "api", "v1", "--register"]);
+    assert_eq!(opened.code, 0, "{}", opened.err);
+    let plan = json(&highlevel(&dir, &["plan", "--json"]));
+    assert!(plan.to_string().contains("add POST /api/v1/auth/register"), "{plan}");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+
+    // An API with no callers has nothing to sign in to.
+    let none = highlevel(&dir, &["add", "api", "v2", "--auth", "none", "--register"]);
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("register"), "{}", none.err);
+    assert_eq!(highlevel(&dir, &["add", "api", "v2", "--auth", "none"]).code, 0);
+    assert!(!json(&highlevel(&dir, &["--json", "routes"])).to_string().contains("/api/v2/auth"));
+
+    // A version goes with everything in it.
+    let gone = highlevel(&dir, &["remove", "api", "v1"]);
+    assert_eq!(gone.code, 0, "{}", gone.err);
+    assert!(!dir.join("highlevel/domains/sales/controllers/v1/OrderController.json").exists());
+    assert_eq!(json(&highlevel(&dir, &["--json", "routes"]))["routes"].as_array().unwrap().len(), 0);
 }

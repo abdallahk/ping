@@ -851,6 +851,59 @@ pub fn remove_resource(ctx: &Ctx, model: &str, api: &str) -> Result<Edit, Failur
     Ok(docs.finish(ctx, summary))
 }
 
+/// Add an API version, or change how an existing one is signed in to.
+pub fn add_api(ctx: &Ctx, version: &str, auth: Option<&str>, register: Option<bool>) -> Result<Edit, Failure> {
+    let Some(app) = &ctx.source.app else {
+        return usage("The project has no app entry.");
+    };
+    let exists = app.apis.iter().any(|a| a.version == version);
+    let file = rewrite(ctx, &app.file, "app", None, |entry| {
+        let apis = entry.entry("apis").or_insert_with(|| Value::Array(Vec::new()));
+        if !apis.is_array() {
+            *apis = Value::Array(Vec::new());
+        }
+        let Value::Array(apis) = apis else { return };
+        if !exists {
+            apis.push(json!({ "version": version, "auth": auth.unwrap_or("token") }));
+        }
+        let Some(Value::Object(api)) = apis.iter_mut().find(|a| a.get("version").and_then(Value::as_str) == Some(version)) else {
+            return;
+        };
+        if let Some(auth) = auth {
+            set(api, "auth", auth);
+        }
+        match register {
+            Some(true) => drop(api.insert("register".to_string(), Value::Bool(true))),
+            Some(false) => drop(api.shift_remove("register")),
+            None => {}
+        }
+    })?;
+    Ok(Edit { files: vec![file], summary: format!("API {version}"), ..Edit::default() })
+}
+
+/// Take an API version out, with the controllers, resources and requests in it.
+pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
+    if !ctx.source.app.as_ref().is_some_and(|a| a.apis.iter().any(|v| v.version == version)) {
+        return usage(format!("There is no API version `{version}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| ["request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "api") == version);
+    let names = docs.removed_names();
+    docs.forget_terms(&names);
+    docs.each(|e| {
+        if is(e, "app") {
+            if let Some(Value::Array(apis)) = e.get_mut("apis") {
+                apis.retain(|a| a.get("version").and_then(Value::as_str) != Some(version));
+            }
+        }
+    });
+    let mut summary = format!("API {version}");
+    if !docs.removed.is_empty() {
+        summary.push_str(&format!(", with {}", docs.removed.join(", ")));
+    }
+    Ok(docs.finish(ctx, summary))
+}
+
 /// Take a native function out. A body that was written by hand is kept.
 pub fn remove_native(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     if ctx.source.service(name).is_none() {

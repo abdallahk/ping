@@ -76,13 +76,14 @@ php artisan migrate
 - **Plan and apply**: shows the changes first; writes Eloquent models, observers, policies, events, listeners, queued jobs, console commands, middleware, form requests, API resources, controllers, routes, scheduler entries and migrations.
 - **State as data**: `highlevel/state/` holds the whole app as JSON: the app manifest, the schema, every batch of schema changes, and the hash of every generated file. The state is checked before each plan and can be rebuilt from the batch records.
 - **Registries**: the app manifest, `app.json`, is a set of registries named in Laravel's words (models, policies, events, listeners, jobs, commands, services, middleware, requests, resources, controllers, routes, schedules and more). The entries are its short, written form; the manifest adds every default and everything that follows from them (tables, observers, routes, middleware). The code generators read nothing but the manifest, one class per registry entry. `highlevel registry` lists them.
+- **Signing in**: a token API gets `auth/login`, `auth/logout` and `auth/me`, and `auth/register` when the API opens it. Tokens are Laravel Sanctum's.
 - **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
 - **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them. A renamed model or field keeps its data, a changed field is altered in place, and fields that clients filter or sort by are indexed.
 - **Editing**: `add`, `remove`, `rename` and `change` edit the entries and keep every reference in step; `diff` shows what changed since the last apply.
 - **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 
-Not yet: loops and branches in jobs, UI generation, the console, `dev`, the agent interface over MCP, deploy, and the Go and Rust emitters. See the roadmap in `docs/cli.md`.
+Not yet: search, OpenAPI, generated tests, `dev` and the agent interface over MCP (the rest of v0.1); loops and branches in jobs; UI generation; the console; deploy. Go and Rust come after PHP is complete, UI and console included. See the roadmap in `docs/cli.md`.
 
 ## Documents
 

@@ -211,8 +211,12 @@ pub fn allows_guests(rule: &[Allow]) -> bool {
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct ApiInfo {
     pub version: String,
-    /// `token` or `none`.
+    /// `token`: callers sign in at `auth/login` and send the token they are
+    /// given. `none`: the API has no notion of a caller.
     pub auth: String,
+    /// Anyone may create an account at `auth/register`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub register: bool,
 }
 
 /// The validated input of one write endpoint.
@@ -764,7 +768,12 @@ fn build(source: &Source) -> AppManifest {
         .collect();
 
     let apis: Vec<ApiInfo> = app
-        .map(|a| a.apis.iter().map(|v| ApiInfo { version: v.version.clone(), auth: v.auth.clone() }).collect())
+        .map(|a| {
+            a.apis
+                .iter()
+                .map(|v| ApiInfo { version: v.version.clone(), auth: v.auth.clone(), register: v.register })
+                .collect()
+        })
         .unwrap_or_default();
     let requests: Vec<RequestInfo> = source
         .requests
@@ -808,11 +817,13 @@ fn build(source: &Source) -> AppManifest {
             requests: c.requests.clone(),
         })
         .collect();
-    let routes = routes(&apis, &controllers, &resources, &policies);
+    let uses_roles = policies.iter().any(|p| p.rules.values().flatten().any(|a| matches!(a, Allow::Role { .. })));
+    let routes = routes(&apis, &controllers, &resources, &policies, uses_roles);
     let mut middleware = Vec::new();
     for (name, does) in [
         (FORCE_JSON, "answers in JSON, errors included"),
         (OPTIONAL_AUTH, "lets guests in; a token that is sent still identifies the caller"),
+        (THROTTLE, "refuses more than 6 attempts a minute from one address"),
     ] {
         if routes.iter().any(|r| r.middleware.iter().any(|m| m == name)) {
             middleware.push(MiddlewareInfo { name: name.to_string(), does: does.to_string() });
@@ -865,6 +876,51 @@ fn build(source: &Source) -> AppManifest {
 
 pub const FORCE_JSON: &str = "ForceJson";
 pub const OPTIONAL_AUTH: &str = "OptionalAuth";
+/// Laravel's own rate limiter, on the endpoints that take a password.
+pub const THROTTLE: &str = "Throttle";
+/// The controller every token API gets for signing in and out.
+pub const AUTH_CONTROLLER: &str = "AuthController";
+
+/// The endpoints for signing in and out of a token API.
+fn auth_routes(api: &ApiInfo, uses_roles: bool) -> Vec<Route> {
+    let mut user = vec!["id".to_string(), "name".to_string(), "email".to_string()];
+    if uses_roles {
+        user.push("role".to_string());
+    }
+    let signed_in: Vec<String> = std::iter::once("token".to_string()).chain(user.iter().map(|f| format!("user.{f}"))).collect();
+    let mut operations = Vec::new();
+    if api.register {
+        operations.push(("register", "POST", false));
+    }
+    operations.extend([("login", "POST", false), ("logout", "POST", true), ("me", "GET", true)]);
+    operations
+        .into_iter()
+        .map(|(operation, method, signed)| {
+            let mut middleware = vec![FORCE_JSON.to_string()];
+            if !signed {
+                middleware.push(THROTTLE.to_string());
+            }
+            Route {
+                api: api.version.clone(),
+                method: method.to_string(),
+                path: format!("/api/{}/auth/{operation}", api.version),
+                entity: "User".to_string(),
+                operation: operation.to_string(),
+                controller: AUTH_CONTROLLER.to_string(),
+                middleware,
+                auth: if signed { "token" } else { "none" }.to_string(),
+                allowed: if signed { "authenticated" } else { "public" }.to_string(),
+                fields: match operation {
+                    "logout" => Vec::new(),
+                    "me" => user.clone(),
+                    _ => signed_in.clone(),
+                },
+                filters: Vec::new(),
+                sorts: Vec::new(),
+            }
+        })
+        .collect()
+}
 
 /// Every endpoint, in the order the API declares them.
 fn routes(
@@ -872,9 +928,13 @@ fn routes(
     controllers: &[ControllerInfo],
     resources: &[ResourceInfo],
     policies: &[PolicyInfo],
+    uses_roles: bool,
 ) -> Vec<Route> {
     let mut out = Vec::new();
     for api in apis {
+        if api.auth == "token" {
+            out.extend(auth_routes(api, uses_roles));
+        }
         for c in controllers.iter().filter(|c| c.api == api.version) {
             let fields = resources
                 .iter()
@@ -1038,12 +1098,16 @@ mod tests {
         // `list: public` lets guests in, so that route alone passes through OptionalAuth.
         let list = app.routes.iter().find(|r| r.operation == "list").unwrap();
         let create = app.routes.iter().find(|r| r.operation == "create").unwrap();
+        // A token API can be signed in to; nobody can register unless the API says so.
+        let auth: Vec<String> = app.routes.iter().filter(|r| r.controller == AUTH_CONTROLLER).map(|r| format!("{} {} {}", r.method, r.path, r.allowed)).collect();
+        assert_eq!(auth, ["POST /api/v1/auth/login public", "POST /api/v1/auth/logout authenticated", "GET /api/v1/auth/me authenticated"]);
+        assert_eq!(app.routes[0].fields, ["token", "user.id", "user.name", "user.email", "user.role"]);
         assert_eq!(list.middleware, ["ForceJson", "OptionalAuth"]);
         assert_eq!(create.middleware, ["ForceJson"]);
         assert_eq!((list.auth.as_str(), create.auth.as_str()), ("optional", "token"));
         assert_eq!(create.allowed, "authenticated or role:admin");
         let names: Vec<&str> = app.middleware.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["ForceJson", "OptionalAuth"]);
+        assert_eq!(names, ["ForceJson", "OptionalAuth", "Throttle"]);
         assert!(app.uses_roles());
         assert_eq!(app.domains, ["Sales"]);
     }

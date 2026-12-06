@@ -195,6 +195,7 @@ Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns
 | `add model <Name> [fields…]` | a model | `--domain Name` |
 | `add field <Model> <field>` | a field on the model | |
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
+| `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
 | `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
@@ -214,6 +215,7 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove field <Model> <field>` | the field from requests, resources, filters and sorts, and its glossary term |
 | `remove policy <Model> [operations…]` | only the rules named, or the whole policy when none is |
 | `remove resource <Model>` | the controller, the resource and the requests (`--api v1`) |
+| `remove api <version>` | every controller, resource and request in it |
 | `remove native <name>` | its stubs. A body written by hand is kept, and the command says where |
 | `remove job <Name>` | its command, the listeners that start it, its schedules, and events nothing else listens to |
 | `remove hook <Model> <created\|updated\|deleted> <Job>` | the event, when nothing else listens to it |
@@ -251,13 +253,13 @@ Gives a field a new definition, written as for `add field`: `highlevel change fi
 
 | Command | Version | Purpose |
 | --- | --- | --- |
+| `highlevel dev` | v0.1 | Run the app server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
+| `highlevel schedule run <Job>` | v0.1 | Run a schedule's job once, now. |
+| `highlevel mcp` | v0.1 | Serve the operations to coding agents over MCP. |
 | `highlevel fn test <name>` | v0.2 | Run a function's examples, or call it with arguments. |
-| `highlevel mcp` | v0.3 | Serve the operations to coding agents over MCP. |
-| `highlevel dev` | v0.4 | Run the app server, front-end server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
-| `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules and jobs, over the same entries. |
-| `highlevel schedule run <Job>` | v0.4 | Run a schedule's job once, now. |
+| `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules, jobs and pages, over the same entries. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
-| `highlevel deploy <platform>` | v0.6 | Deploy the generated app. |
+| `highlevel deploy <platform>` | v0.5 | Deploy the generated app. |
 
 `hl` will be installed as a short alias of `highlevel`.
 
@@ -276,11 +278,13 @@ All of it belongs in version control. Everything in `state/` is written by the t
 
 ## Roadmap
 
+One language is finished before the next is started. PHP comes first, all the way through the generated UI and the console. Go and Rust follow, checked against the same tests.
+
 | Version | Scope |
 | --- | --- |
-| **v0.1** (this prototype) | JSON entries, check, plan, apply. The app manifest and its registries. Jobs as function calls, with the standard functions and native functions. The glossary. PHP back end: domains, models, policies, named database connections, API resources, jobs, commands, observers, events and listeners, schedules, migrations. |
-| v0.2 | More standard functions; loops and branches as steps; actions and notifications, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
-| v0.3 | `highlevel mcp`, and skills for agents. |
-| v0.4 | `highlevel dev` with hot reload; the console. |
-| v0.5 | A second language, and a conformance suite that runs the same tests against each. |
-| v0.6 | `highlevel deploy`. |
+| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL and MariaDB. To do: search (Laravel Scout), an OpenAPI document per API version, factories and generated API tests, `dev`, `schedule run`, `mcp`. |
+| v0.2 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
+| v0.3 | UI generation for PHP: pages, forms and tables from the same entries. |
+| v0.4 | The console: the visual builder over the same entries. |
+| v0.5 | `highlevel deploy` and `highlevel upgrade`. |
+| v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

@@ -243,7 +243,16 @@ impl<'a> Ck<'a> {
                 self.err("api", file, at.clone(), format!("API version `{}` is declared twice", api.version));
             }
             if api.auth != "token" && api.auth != "none" {
-                self.err_help("api", file, at, format!("unknown auth `{}`", api.auth), "auth: token, none");
+                self.err_help("api", file, at.clone(), format!("unknown auth `{}`", api.auth), "auth: token, none");
+            }
+            if api.register && api.auth != "token" {
+                self.err_help(
+                    "api",
+                    file,
+                    at,
+                    "`register` needs token auth: there is nothing to sign in to",
+                    "set `\"auth\": \"token\"` or remove `register`",
+                );
             }
         }
     }
@@ -923,6 +932,16 @@ impl<'a> Ck<'a> {
             self.class_name(&mut seen, "controller", file, &c.name, format!("{}/{}", c.api, c.name));
             self.domain(file, &c.name, &c.domain);
             self.api_exists(file, &c.name, &c.api);
+            let signs_in = self.src.app.as_ref().is_some_and(|a| a.apis.iter().any(|v| v.version == c.api && v.auth == "token"));
+            if c.name == crate::app::AUTH_CONTROLLER && signs_in {
+                self.err_help(
+                    "name",
+                    file,
+                    c.name.clone(),
+                    format!("`{}` is the controller that signs callers in to {}", c.name, c.api),
+                    "give this controller another name",
+                );
+            }
             let Some(model) = self.model_of(file, &c.name, &c.entity) else { continue };
             if !served.insert((c.api.as_str(), c.entity.as_str())) {
                 self.err("api", file, c.name.clone(), format!("`{}` already has a controller in {}; their routes would collide", c.entity, c.api));
