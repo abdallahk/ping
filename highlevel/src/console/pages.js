@@ -21,6 +21,7 @@ function pg() {
     S.pg = {
       name: sessionStorage.getItem('highlevel-page'), sel: null, draft: {}, text: {}, bad: {},
       mode: sessionStorage.getItem('highlevel-design-mode') || 'light',
+      chrome: sessionStorage.getItem('highlevel-page-chrome') !== 'off',
       range: null, as: null, record: null, tabs: {}, keys: {}, loading: {}, armed: null,
       list: null, comps: null, shown: null, data: null,
     };
@@ -594,16 +595,19 @@ function PropControl(p, value, eff, ctx) {
 
 const enterSaves = (ctx) => (e) => { if (e.key === 'Enter' && ctx.save !== false && S.view === 'pages' && !e.target.closest('.drawer')) { e.preventDefault(); saveBlock(); } };
 
-function Switch(on, onchange, label, id, quiet) {
+/// `off`, when given, is why the switch cannot be pressed now.
+function Switch(on, onchange, label, id, quiet, off) {
   return h('button', { type: 'button', id, role: 'switch', 'aria-checked': on ? 'true' : 'false', 'aria-label': label,
-    class: 'pg-switch' + (quiet ? ' quiet' : ''), onclick: () => onchange(!on) }, h('i'));
+    class: 'pg-switch' + (quiet ? ' quiet' : ''), disabled: !!off, title: off || null, onclick: () => onchange(!on) }, h('i'));
 }
 
+/// Options are `[value, text]`, or `[value, text, why]` for one that
+/// cannot be picked now, and why.
 function Choice(value, options, onpick, label, quiet) {
   return h('div', { class: 'pg-seg' + (quiet ? ' quiet' : ''), role: 'radiogroup', 'aria-label': label },
-    options.map(([v, text]) => {
+    options.map(([v, text, off]) => {
       const on = String(v) === String(value);
-      return h('button', { type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', class: on ? 'on' : '', onclick: () => onpick(v) }, text);
+      return h('button', { type: 'button', role: 'radio', 'aria-checked': on ? 'true' : 'false', class: on ? 'on' : '', disabled: !!off, title: off || null, onclick: () => onpick(v) }, text);
     }));
 }
 
@@ -775,8 +779,12 @@ function StageBar(page, data) {
     (P.loading.data || P.loading.shown) && h('span', { class: 'muted pg-busy' }, 'Reading…'),
     data && data.scenario && h('span', { class: 'muted pg-sample', title: 'The preview reads made-up records: about a hundred of each model, made over the past year, most of them lately. Nothing is read from the app’s database.' },
       'Sample records'),
-    Choice(P.mode, [['light', 'Light'], ['dark', 'Dark']], (m) => { P.mode = m; sessionStorage.setItem('highlevel-design-mode', m); render(); }, 'Mode'));
+    h('label', { class: 'pg-nav-switch' }, Switch(P.chrome !== false, (v) => { P.chrome = v; sessionStorage.setItem('highlevel-page-chrome', v ? 'on' : 'off'); render(); }, 'Navigation'), h('span', { class: 'muted' }, 'Navigation')),
+    Choice(pageMode(), [['light', 'Light'], ['dark', 'Dark', shellLook().dark ? null : 'The app has no dark mode: see Design.']], (m) => { P.mode = m; sessionStorage.setItem('highlevel-design-mode', m); render(); }, 'Mode'));
 }
+
+/// The mode the preview is drawn in: light, when the app has no dark mode.
+const pageMode = () => (shellLook().dark ? pg().mode : 'light');
 
 function PagePreview(page, data) {
   const P = pg();
@@ -793,10 +801,16 @@ function PagePreview(page, data) {
     body = h('div', { class: 'pv-page' + (narrow ? ' narrow' : '') }, blocks.map((b) => Block(b, ctx)),
       rest.length === 0 && h('button', { type: 'button', class: 'pv-add', onclick: (e) => { e.stopPropagation(); openPanel('page-block', { page: P.name, place: { last: true } }); } }, '+ Add a block'));
   }
+  const mode = pageMode();
+  const framed = P.chrome === false ? body : AppShell({
+    scope: 'page', main: body, mode, current: P.name, crumb: fill(shown.title || page.title, ctx.record).trim() || page.title,
+    onpick: (item) => pickPage(item.page),
+    onlook: () => { P.mode = mode === 'dark' ? 'light' : 'dark'; sessionStorage.setItem('highlevel-design-mode', P.mode); render(); },
+  });
   return h('div', { class: 'pg-frame-wrap' },
-    h('div', { class: 'pg-frame dz-' + P.mode, style: previewVars(P.mode), 'data-mode': P.mode, onclick: (e) => { if (!e.target.closest('.pv-block')) pickBlock(null); } },
+    h('div', { class: 'pg-frame dz-' + mode, style: previewVars(mode), 'data-mode': mode, onclick: (e) => { if (!e.target.closest('.pv-block')) pickBlock(null); } },
       h('div', { class: 'pv-url' }, h('i'), h('i'), h('i'), h('span', { class: 'mono' }, (data && data.url) || page.url), data && data.as && h('span', { class: 'pv-who' }, data.as.name)),
-      body));
+      framed));
 }
 
 // ---------------------------------------------------------------- blocks, drawn

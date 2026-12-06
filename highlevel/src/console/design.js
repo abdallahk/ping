@@ -76,10 +76,21 @@ const tokensKey = (t) => JSON.stringify(MODES.map((m) => sorted(trimmed(t)[m])))
 function stored() {
   const ref = uiRef();
   const e = ref ? ref.entry : {};
-  return { kit: e.kit || 'react', api: e.api || '', prefix: e.prefix || '', tokens: { ...emptyTokens(), ...copy(e.tokens || {}) }, icons: copy(e.icons || {}) };
+  return {
+    kit: e.kit || 'react', api: e.api || '', prefix: e.prefix || '', tokens: { ...emptyTokens(), ...copy(e.tokens || {}) }, icons: copy(e.icons || {}),
+    nav: { ...SHELL_NAV, ...copy(e.nav || {}) }, appearance: { ...SHELL_LOOK, ...copy(e.appearance || {}) },
+  };
 }
 
-const draftKey = (d) => JSON.stringify([d.kit, d.api, d.prefix.replace(/^\/+|\/+$/g, ''), tokensKey(d.tokens), sorted(d.icons)]);
+const draftKey = (d) => JSON.stringify([d.kit, d.api, d.prefix.replace(/^\/+|\/+$/g, ''), tokensKey(d.tokens), sorted(d.icons),
+  sorted(shellWritten(d.nav, SHELL_NAV)), sorted(shellWritten(lookFixed(d.appearance), SHELL_LOOK))]);
+
+/// Without a dark mode the app is light: a dark start goes with it.
+function lookFixed(look) {
+  const out = { ...SHELL_LOOK, ...(look || {}) };
+  if (!out.dark && out.default === 'dark') out.default = 'system';
+  return out;
+}
 
 /// Bring the draft up to date with the entry. A draft with changes is kept
 /// when the entry changes under it; one without follows the entry.
@@ -234,14 +245,18 @@ async function saveDesign() {
   const kept = {};
   for (const mode of MODES) if (Object.keys(tokens[mode]).length) kept[mode] = sorted(tokens[mode]);
   if (Object.keys(kept).length) entry.tokens = kept;
+  const nav = shellWritten(d.nav, SHELL_NAV);
+  if (Object.keys(nav).length) entry.nav = nav;
+  const look = shellWritten(lookFixed(d.appearance), SHELL_LOOK);
+  if (Object.keys(look).length) entry.appearance = look;
   const icons = Object.fromEntries(Object.entries(d.icons).filter(([, v]) => v && v.trim()).map(([k, v]) => [k, v.trim()]));
   if (Object.keys(icons).length) entry.icons = icons;
   // Whatever else the entry says is kept as it is.
-  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'icons'].includes(key)) entry[key] = value;
+  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'icons', 'nav', 'appearance'].includes(key)) entry[key] = value;
   await saveEntries([[ref, entry]], () => {
     S.design.draft = stored();
     S.design.saved = draftKey(S.design.draft);
-    toast(S.state.app ? 'Saved. The running app takes the new look at the next build.' : 'Saved to highlevel/ui.json. Apply to write the pages’ stylesheet.');
+    toast(S.state.app ? 'Saved. The running app takes the new look at the next build.' : 'Saved to highlevel/ui.json. Apply to write it into the app: the stylesheet, the navigation and the modes.');
   });
 }
 
@@ -270,7 +285,11 @@ async function turnOnPages(spec) {
 function DesignRail() {
   syncDesign();
   const ui = uiState();
+  const go = (key) => (e) => { e.preventDefault(); designGo(key); };
   return h('nav', { class: 'rail rail-design' },
+    h('div', { class: 'rail-head' }, 'The app'),
+    h('a', { class: 'rail-link', href: '#dz-nav', onclick: go('nav') }, 'Navigation', h('span', { class: 'sub' }, shellNav().layout === 'header' ? 'Across the top' : 'Down the side')),
+    h('a', { class: 'rail-link', href: '#dz-look', onclick: go('look') }, 'Light and dark', h('span', { class: 'sub' }, shellLook().dark ? 'Both' : 'Light only')),
     h('div', { class: 'rail-head' }, 'Tokens'),
     [['presets', 'Presets'], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['shape', 'Shape and type'], ['more', 'Other tokens']]
       .map(([key, label]) => h('a', { class: 'rail-link', href: '#dz-' + key, onclick: (e) => { e.preventDefault(); designGo(key); } }, label)),
@@ -316,6 +335,8 @@ function Design() {
     ui ? null : TurnOn(),
     h('div', { class: 'dz-split' },
       h('div', { class: 'dz-editor' },
+        NavSettings(),
+        LookSettings(),
         ModeSwitch(),
         Presets(),
         TOKEN_GROUPS.map(TokenGroup),
@@ -342,12 +363,65 @@ function TurnOn() {
       : h('p', { class: 'notice quiet' }, 'The pages are drawn from an API. Add one first, with a model in it.'));
 }
 
+// ---------------------------------------------------------------- the app's shell
+
+/// A setting of the shell, in the draft: drawn again at once, saved with the rest.
+function setShell(part, key, value) {
+  S.design.draft[part] = { ...S.design.draft[part], [key]: value };
+  render();
+}
+
+/// A setting, as a line: its name and what it means on the left, its control on the right.
+function option(name, about, control) {
+  return h('div', { class: 'dz-option' }, h('div', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, name), about && h('span', { class: 'dz-option-about' }, about)), control);
+}
+
+function NavSettings() {
+  const nav = shellNav();
+  const side = nav.layout === 'sidebar';
+  const tile = (layout, name, about) => h('button', {
+    type: 'button', class: 'dz-layout' + (nav.layout === layout ? ' on' : ''), role: 'radio', 'aria-checked': nav.layout === layout ? 'true' : 'false',
+    onclick: () => setShell('nav', 'layout', layout),
+  }, h('i', { class: 'dz-layout-draw ' + layout }, h('b'), h('u')), h('span', {}, name), h('span', { class: 'sub' }, about));
+  return section('nav', 'Navigation', 'Where the app’s pages are listed: the kit’s sidebar or its header, with the kit’s own links beside them.',
+    h('div', { class: 'dz-layouts', role: 'radiogroup', 'aria-label': 'Navigation' },
+      tile('sidebar', 'Sidebar', 'Down the side'),
+      tile('header', 'Header', 'Across the top')),
+    h('div', { class: 'dz-options' },
+      side && option('Sidebar', 'Inset sets the page on the sidebar’s colour.',
+        Choice(nav.variant, [['inset', 'Inset'], ['sidebar', 'Edge to edge'], ['floating', 'Floating']], (v) => setShell('nav', 'variant', v), 'Sidebar')),
+      side && option('Closing it', nav.collapsible === 'none' ? 'It stays open: there is no button to close it.' : 'The button by the page’s title closes it. Try it in the preview.',
+        Choice(nav.collapsible, [['icon', 'To its icons'], ['offcanvas', 'Out of sight'], ['none', 'Stays open']], (v) => setShell('nav', 'collapsible', v), 'Closing it')),
+      option('Grouped by domain', nav.groups
+        ? (side ? 'A heading over each domain’s pages.' : 'A menu for each domain, and a link for a domain of one page.')
+        : 'Every page a link of its own, in one list.',
+      Switch(nav.groups, (v) => setShell('nav', 'groups', v), 'Grouped by domain'))));
+}
+
+function LookSettings() {
+  const look = shellLook();
+  const where = shellNav().layout === 'header' ? 'among the header’s buttons' : 'at the foot of the sidebar';
+  const noDark = look.dark ? null : 'The app has no dark mode.';
+  return section('look', 'Light and dark', 'Which modes the app has, which it opens in, and where its people choose.',
+    h('div', { class: 'dz-options' },
+      option('Dark mode', look.dark ? 'Pages follow the mode chosen, or the computer’s.' : 'Every page is light, whatever the computer says.',
+        Switch(look.dark, (v) => setShell('appearance', 'dark', v), 'Dark mode')),
+      option('Opens in', look.dark
+        ? (look.default === 'system' ? 'The computer’s mode, until someone picks one.' : 'This mode, until someone picks another.')
+        : 'Light: there is nothing else.',
+      Choice(look.dark ? look.default : 'light', [['system', 'System', noDark], ['light', 'Light'], ['dark', 'Dark', noDark]], (v) => setShell('appearance', 'default', v), 'Opens in')),
+      option('A switch in the navigation', !look.dark ? 'With one mode there is nothing to switch.'
+        : look.toggle ? 'Light, dark or system, ' + where + '. Settings has it too.' : 'Only in Settings, under Appearance.',
+      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A switch in the navigation', '', noDark))));
+}
+
 function ModeSwitch() {
   return h('div', { class: 'dz-mode' },
     h('span', { class: 'muted' }, 'Editing'),
     h('div', { class: 'seg' }, [['light', 'Light'], ['dark', 'Dark']].map(([mode, label]) =>
       h('button', { class: S.design.mode === mode ? 'on' : '', onclick: () => { S.design.mode = mode; sessionStorage.setItem('highlevel-design-mode', mode); render(); } }, label))),
-    h('span', { class: 'hint' }, S.design.mode === 'light' ? 'A light token leaves dark mode as it is.' : 'A dark token leaves light mode as it is.'));
+    h('span', { class: 'hint' }, S.design.mode === 'light' ? 'A light token leaves dark mode as it is.'
+      : shellLook().dark ? 'A dark token leaves light mode as it is.' : 'The app has no dark mode: dark tokens are kept, and no page uses them.'));
 }
 
 function section(key, label, about, ...body) {
@@ -552,17 +626,15 @@ function Preview(mode) {
   const body = fields.length ? rows : [['Ada Lovelace', { badge: 'paid' }, '42.50'], ['Grace Hopper', { badge: 'draft' }, '18.00'], ['Alan Turing', { badge: 'paid' }, '120.75']];
   const one = first.title.replace(/s$/, '').toLowerCase();
   const editing = S.design.mode === mode;
-  return h('section', { class: 'dz-pane' + (editing ? ' on' : ''), onclick: (e) => { if (!editing && !e.target.closest('input')) { S.design.mode = mode; sessionStorage.setItem('highlevel-design-mode', mode); render(); } } },
-    h('header', { class: 'dz-pane-head' }, h('span', {}, mode === 'light' ? 'Light' : 'Dark'), editing && h('span', { class: 'tag' }, 'editing')),
-    h('div', { class: 'dz-preview dz-' + mode, 'data-mode': mode, style: previewVars(mode) },
-      h('aside', { class: 'p-side' },
-        h('div', { class: 'p-brand' }, h('i', { class: 'p-logo' }), h('b', {}, appEntry().name || 'App')),
-        h('span', { class: 'p-label' }, 'Platform'),
-        h('span', { class: 'p-nav' }, h('i', { class: 'p-ico' }), 'Dashboard'),
-        screens.slice(0, 5).map((s, i) => h('span', { class: 'p-nav' + (i === 0 ? ' on' : '') }, h('i', { class: 'p-ico' }), s.title)),
-        h('span', { class: 'p-user' }, h('i', { class: 'p-avatar' }, 'AL'), 'Ada Lovelace')),
-      h('div', { class: 'p-main' },
-        h('div', { class: 'p-crumbs' }, 'Dashboard', h('span', {}, '›'), first.title),
+  const pick = () => { S.design.mode = mode; sessionStorage.setItem('highlevel-design-mode', mode); render(); };
+  const unused = mode === 'dark' && !shellLook().dark;
+  return h('section', { class: 'dz-pane' + (editing ? ' on' : '') + (unused ? ' unused' : ''), onclick: (e) => { if (!editing && !e.target.closest('input')) pick(); } },
+    h('header', { class: 'dz-pane-head' }, h('span', {}, mode === 'light' ? 'Light' : 'Dark'), editing && h('span', { class: 'tag' }, 'editing'),
+      unused && h('span', { class: 'dz-pane-note' }, 'Not used: the app has no dark mode.')),
+    h('div', { class: 'dz-preview dz-' + mode, 'data-mode': mode, style: previewVars(mode) }, AppShell({
+      scope: mode, mode, crumb: first.title, current: first.model ? first.model + '.list' : '',
+      onlook: () => { if (shellLook().dark) { S.design.mode = mode === 'light' ? 'dark' : 'light'; sessionStorage.setItem('highlevel-design-mode', S.design.mode); render(); } },
+      main: h('div', { class: 'p-main' },
         h('div', { class: 'p-head' }, h('h4', {}, first.title), h('span', { class: 'p-btn primary' }, '+ New ' + one)),
         h('div', { class: 'p-tools' }, h('span', { class: 'p-input' }, 'Search…'), h('span', { class: 'p-input focus' }, 'Any status ▾'), h('span', { class: 'p-btn outline' }, 'Filter')),
         h('div', { class: 'p-card p-table', style: '--cols:' + cols.length },
@@ -577,7 +649,7 @@ function Preview(mode) {
             h('div', { class: 'p-row' }, h('span', { class: 'p-btn destructive' }, 'Delete'), h('span', { class: 'p-grow' }), h('span', { class: 'p-btn secondary' }, 'Cancel'), h('span', { class: 'p-btn primary' }, 'Save'))),
           h('div', { class: 'p-card p-chart' },
             h('b', {}, 'This week'),
-            h('div', { class: 'p-bars' }, [62, 88, 45, 72, 54].map((v, i) => h('i', { style: `height:${v}%;background:var(--t-chart-${i + 1})` }))))))));
+            h('div', { class: 'p-bars' }, [62, 88, 45, 72, 54].map((v, i) => h('i', { style: `height:${v}%;background:var(--t-chart-${i + 1})` })))))) })));
 }
 
 

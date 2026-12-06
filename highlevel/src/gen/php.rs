@@ -1519,6 +1519,19 @@ fn provider(app: &AppManifest) -> GenFile {
             entries.trim_end_matches('\n').to_string() + "\n"
         ));
     }
+    // Light and dark: the first paint is in a mode the app has. The kit's
+    // middleware shares the visitor's choice; a page's own data wins over it.
+    if let Some(look) = app.ui.as_ref().map(|u| &u.appearance).filter(|a| !a.dark || a.default != "system") {
+        uses.push("use Illuminate\\Contracts\\View\\View as ViewContract;".into());
+        uses.push("use Illuminate\\Support\\Facades\\View;".into());
+        uses.sort();
+        let modes: Vec<String> = look.modes().iter().map(|m| q(m)).collect();
+        boot.push_str(&format!(
+            "\n        // Light and dark: a page opens in a mode the app has (highlevel/ui.json).\n        View::composer('app', function (ViewContract $view): void {{\n            $appearance = request()->cookie('appearance');\n            $view->with('appearance', in_array($appearance, [{}], true) ? $appearance : {});\n        }});\n",
+            modes.join(", "),
+            q(look.start())
+        ));
+    }
     let register = if app.named_connections().is_empty() {
         ""
     } else {

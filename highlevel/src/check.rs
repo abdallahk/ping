@@ -797,6 +797,29 @@ impl<'a> Ck<'a> {
                 }
             }
         }
+        use crate::ui::{APPEARANCES, COLLAPSIBLE, LAYOUTS, VARIANTS};
+        let nav = &ui.nav;
+        if !LAYOUTS.contains(&nav.layout.as_str()) {
+            self.unknown("ui", file, "nav.layout", "layout", &nav.layout, LAYOUTS.to_vec());
+        }
+        if !VARIANTS.contains(&nav.variant.as_str()) {
+            self.unknown("ui", file, "nav.variant", "sidebar variant", &nav.variant, VARIANTS.to_vec());
+        }
+        if !COLLAPSIBLE.contains(&nav.collapsible.as_str()) {
+            self.unknown("ui", file, "nav.collapsible", "collapsible", &nav.collapsible, COLLAPSIBLE.to_vec());
+        }
+        let look = &ui.appearance;
+        if !APPEARANCES.contains(&look.default.as_str()) {
+            self.unknown("ui", file, "appearance.default", "appearance", &look.default, APPEARANCES.to_vec());
+        } else if !look.dark && look.default == "dark" {
+            self.err_help(
+                "ui",
+                file,
+                "appearance.default",
+                "the app starts dark, and has no dark mode",
+                "start it `light`, or turn dark mode on: `\"dark\": true`",
+            );
+        }
         let models = self.model_names();
         for (model, icon) in &ui.icons {
             if !models.contains(&model.as_str()) {

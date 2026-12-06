@@ -168,3 +168,148 @@ pub fn set_icon(ctx: &Ctx, model: &str, icon: Option<&str>) -> Result<Edit, Fail
     };
     Ok(Edit { files: vec![file], summary, ..Edit::default() })
 }
+
+/// Put a group of settings back in the entry, after `prefix`, or leave it out
+/// when every setting is the default.
+fn put_settings(entry: &mut Map<String, Value>, key: &str, written: Map<String, Value>) {
+    if written.is_empty() {
+        entry.shift_remove(key);
+        return;
+    }
+    let value = Value::Object(written);
+    if let Some(at) = entry.keys().position(|k| k == key) {
+        entry.shift_remove(key);
+        entry.shift_insert(at, key.into(), value);
+    } else {
+        // Before the tokens and the icons, which are longer.
+        let at = entry.keys().position(|k| k == "tokens" || k == "icons").unwrap_or(entry.len());
+        entry.shift_insert(at, key.into(), value);
+    }
+}
+
+fn settings_of<T: serde::de::DeserializeOwned + Default>(entry: &Map<String, Value>, key: &str) -> T {
+    entry.get(key).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+
+fn one_of(what: &str, value: Option<&str>, options: &[&str]) -> Result<(), Failure> {
+    match value {
+        Some(v) if !options.contains(&v) => usage(format!("`{v}` is not a {what}: {}.", options.join(", "))),
+        _ => Ok(()),
+    }
+}
+
+/// What changes in the navigation; what is left out stays as it is.
+#[derive(Default)]
+pub struct NavArgs<'a> {
+    pub layout: Option<&'a str>,
+    pub variant: Option<&'a str>,
+    pub collapsible: Option<&'a str>,
+    pub groups: Option<bool>,
+}
+
+/// The navigation in words: `a header across the top, a menu for each domain`.
+pub fn nav_words(nav: &ui::Nav) -> String {
+    if nav.layout == "header" {
+        let groups = if nav.groups { "a menu for each domain" } else { "a link for each page" };
+        return format!("a header across the top, {groups}");
+    }
+    let look = match nav.variant.as_str() {
+        "floating" => "floating",
+        "sidebar" => "edge to edge",
+        _ => "inset",
+    };
+    let closed = match nav.collapsible.as_str() {
+        "offcanvas" => "slides away when closed",
+        "none" => "always open",
+        _ => "closes to its icons",
+    };
+    let groups = if nav.groups { "a heading for each domain" } else { "the pages in one list" };
+    format!("a sidebar, {look}, that {closed}, {groups}")
+}
+
+/// Light and dark in words.
+pub fn appearance_words(look: &ui::Appearance) -> String {
+    if !look.dark {
+        return "light only".into();
+    }
+    let start = match look.default.as_str() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "as the visitor's system is",
+    };
+    let switch = if look.toggle { "with a switch in the navigation" } else { "chosen in Settings" };
+    format!("light and dark, starting {start}, {switch}")
+}
+
+/// How the app is navigated: a sidebar or a header, and how it sits.
+pub fn set_nav(ctx: &Ctx, args: &NavArgs) -> Result<Edit, Failure> {
+    one_of("layout", args.layout, &ui::LAYOUTS)?;
+    one_of("sidebar variant", args.variant, &ui::VARIANTS)?;
+    one_of("collapsible", args.collapsible, &ui::COLLAPSIBLE)?;
+    let path = entry_file(ctx)?;
+    let mut said = String::new();
+    let file = rewrite(ctx, &path, "ui", None, |entry| {
+        let mut nav: ui::Nav = settings_of(entry, "nav");
+        if let Some(v) = args.layout {
+            nav.layout = v.into();
+        }
+        if let Some(v) = args.variant {
+            nav.variant = v.into();
+        }
+        if let Some(v) = args.collapsible {
+            nav.collapsible = v.into();
+        }
+        if let Some(v) = args.groups {
+            nav.groups = v;
+        }
+        said = format!("the navigation: {}", nav_words(&nav));
+        // The sidebar's look holds for when it is drawn again.
+        if nav.layout == "header" && (args.variant.is_some() || args.collapsible.is_some()) {
+            let sidebar = ui::Nav { layout: "sidebar".into(), ..nav.clone() };
+            let words = nav_words(&sidebar);
+            let words = words.split(", ").skip(1).take(2).collect::<Vec<_>>().join(", ");
+            said.push_str(&format!("; in the sidebar layout, a sidebar {words}"));
+        }
+        put_settings(entry, "nav", nav.written());
+    })?;
+    Ok(Edit { files: vec![file], summary: said, ..Edit::default() })
+}
+
+/// What changes in light and dark; what is left out stays as it is.
+#[derive(Default)]
+pub struct AppearanceArgs<'a> {
+    pub default: Option<&'a str>,
+    pub dark: Option<bool>,
+    pub toggle: Option<bool>,
+}
+
+/// Light and dark: whether the app has a dark mode, the switch, and what a
+/// first visit gets.
+pub fn set_appearance(ctx: &Ctx, args: &AppearanceArgs) -> Result<Edit, Failure> {
+    one_of("mode to start in", args.default, &ui::APPEARANCES)?;
+    let path = entry_file(ctx)?;
+    let current: ui::Appearance = ctx.source.ui.as_ref().map(|u| u.appearance.clone()).unwrap_or_default();
+    let dark = args.dark.unwrap_or(current.dark);
+    if !dark && args.default == Some("dark") {
+        let how = if args.dark == Some(false) { "leave out --no-dark" } else { "turn it on with --dark" };
+        return usage(format!("The app cannot start dark without a dark mode: {how}, or start it light."));
+    }
+    let mut said = String::new();
+    let file = rewrite(ctx, &path, "ui", None, |entry| {
+        let mut look: ui::Appearance = settings_of(entry, "appearance");
+        if let Some(v) = args.default {
+            look.default = v.into();
+        }
+        if let Some(v) = args.toggle {
+            look.toggle = v;
+        }
+        look.dark = dark;
+        // Without a dark mode the app is light: a dark start goes with it.
+        if !look.dark && look.default == "dark" {
+            look.default = "system".into();
+        }
+        said = format!("light and dark: {}", appearance_words(&look));
+        put_settings(entry, "appearance", look.written());
+    })?;
+    Ok(Edit { files: vec![file], summary: said, ..Edit::default() })
+}

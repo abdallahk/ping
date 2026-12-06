@@ -22,6 +22,151 @@ pub const PLANNED_KITS: [&str; 2] = ["vue", "svelte"];
 /// `light` in both unless `dark` says otherwise, `dark` in dark mode only.
 pub const MODES: [&str; 3] = ["theme", "light", "dark"];
 
+/// How the app is navigated, as the kit lays it out: a sidebar down the side
+/// (vertical), or a bar across the top (horizontal).
+pub const LAYOUTS: [&str; 2] = ["sidebar", "header"];
+/// How the sidebar sits beside the page, as shadcn's `Sidebar` names it.
+pub const VARIANTS: [&str; 3] = ["inset", "sidebar", "floating"];
+/// What the sidebar does when it is closed, as shadcn's `Sidebar` names it:
+/// shrinks to its icons, slides away, or stays open.
+pub const COLLAPSIBLE: [&str; 3] = ["icon", "offcanvas", "none"];
+/// What a visitor sees before choosing: their system's choice, light or dark.
+pub const APPEARANCES: [&str; 3] = ["system", "light", "dark"];
+
+fn sidebar() -> String {
+    "sidebar".into()
+}
+fn inset() -> String {
+    "inset".into()
+}
+fn icon() -> String {
+    "icon".into()
+}
+fn system() -> String {
+    "system".into()
+}
+fn yes() -> bool {
+    true
+}
+
+/// The app's navigation: where it is, and how the pages are gathered in it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Nav {
+    /// `sidebar` (vertical) or `header` (horizontal).
+    #[serde(default = "sidebar")]
+    pub layout: String,
+    /// `inset`, `sidebar` or `floating`.
+    #[serde(default = "inset")]
+    pub variant: String,
+    /// `icon`, `offcanvas` or `none`.
+    #[serde(default = "icon")]
+    pub collapsible: String,
+    /// A heading for each domain in the sidebar and a menu for each in the
+    /// header; without them, every page is a link of its own.
+    #[serde(default = "yes")]
+    pub groups: bool,
+}
+
+impl Default for Nav {
+    fn default() -> Self {
+        Nav { layout: sidebar(), variant: inset(), collapsible: icon(), groups: true }
+    }
+}
+
+impl Nav {
+    pub fn is_default(&self) -> bool {
+        *self == Nav::default()
+    }
+
+    /// The keys that differ from the kit's own, as the entry keeps them.
+    pub fn written(&self) -> Map<String, Value> {
+        let d = Nav::default();
+        let mut out = Map::new();
+        if self.layout != d.layout {
+            out.insert("layout".into(), json!(self.layout));
+        }
+        if self.variant != d.variant {
+            out.insert("variant".into(), json!(self.variant));
+        }
+        if self.collapsible != d.collapsible {
+            out.insert("collapsible".into(), json!(self.collapsible));
+        }
+        if self.groups != d.groups {
+            out.insert("groups".into(), json!(self.groups));
+        }
+        out
+    }
+}
+
+/// Light and dark: whether the app has a dark mode, whether the navigation
+/// carries a switch between them, and what a first visit gets.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Appearance {
+    /// `system`, `light` or `dark`.
+    #[serde(default = "system")]
+    pub default: String,
+    /// The app has a dark mode. Without it the app is light, whatever the
+    /// visitor's system prefers, and Settings has no Appearance page.
+    #[serde(default = "yes")]
+    pub dark: bool,
+    /// A light, dark and system switch in the navigation, beside the one in
+    /// Settings.
+    #[serde(default = "yes")]
+    pub toggle: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance { default: system(), dark: true, toggle: true }
+    }
+}
+
+impl Appearance {
+    pub fn is_default(&self) -> bool {
+        *self == Appearance::default()
+    }
+
+    /// The modes a visitor may be in.
+    pub fn modes(&self) -> Vec<&'static str> {
+        if self.dark {
+            vec!["light", "dark", "system"]
+        } else {
+            vec!["light"]
+        }
+    }
+
+    /// What a visitor who has not chosen gets.
+    pub fn start(&self) -> &str {
+        if self.dark {
+            &self.default
+        } else {
+            "light"
+        }
+    }
+
+    /// Whether the navigation shows the switch: there must be two modes.
+    pub fn shows_toggle(&self) -> bool {
+        self.toggle && self.dark
+    }
+
+    pub fn written(&self) -> Map<String, Value> {
+        let d = Appearance::default();
+        let mut out = Map::new();
+        if self.default != d.default {
+            out.insert("default".into(), json!(self.default));
+        }
+        if self.dark != d.dark {
+            out.insert("dark".into(), json!(self.dark));
+        }
+        if self.toggle != d.toggle {
+            out.insert("toggle".into(), json!(self.toggle));
+        }
+        out
+    }
+}
+
 /// The kit's own tokens as it ships them (`resources/css/app.css`), in `:root`,
 /// and after them Highlevel's own: the colours charts draw series in.
 pub const LIGHT: &[(&str, &str)] = &[

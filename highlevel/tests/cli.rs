@@ -1398,7 +1398,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     fs::create_dir_all(dir.join("resources/css")).unwrap();
     fs::create_dir_all(dir.join("resources/js/components")).unwrap();
     fs::write(dir.join("resources/css/app.css"), "@import 'tailwindcss';\n@import 'tw-animate-css';\n\n:root {\n    --primary: oklch(0.205 0 0);\n}\n").unwrap();
-    let sidebar = "import { NavFooter } from '@/components/nav-footer';\nimport { NavMain } from '@/components/nav-main';\n\nexport function AppSidebar() {\n    return (\n        <SidebarContent>\n            <NavMain items={mainNavItems} />\n        </SidebarContent>\n    );\n}\n";
+    let sidebar = "import { NavFooter } from '@/components/nav-footer';\nimport { NavMain } from '@/components/nav-main';\n\nexport function AppSidebar() {\n    return (\n        <Sidebar collapsible=\"icon\" variant=\"inset\">\n            <NavMain items={mainNavItems} />\n        </Sidebar>\n    );\n}\n";
     fs::write(dir.join("resources/js/components/app-sidebar.tsx"), sidebar).unwrap();
 
     let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
@@ -1457,7 +1457,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     let app_css = fs::read_to_string(dir.join("resources/css/app.css")).unwrap();
     assert!(app_css.contains("@import 'tw-animate-css';\n@import './highlevel.css';\n"), "{app_css}");
     let wired = fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap();
-    assert!(wired.contains("import { NavMain } from '@/components/nav-main';\nimport { HighlevelNav } from '@/components/highlevel/nav';\n"));
+    assert!(wired.contains("import { HighlevelNav } from '@/components/highlevel/nav';\nimport { NavFooter } from '@/components/nav-footer';\n"), "{wired}");
     assert!(wired.contains("            <NavMain items={mainNavItems} />\n            <HighlevelNav />\n"));
     // Wired once: applying again changes nothing.
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);

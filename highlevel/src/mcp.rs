@@ -42,6 +42,8 @@ enum Arg {
     PosJson(&'static str, &'static str),
     /// `--flag` when true.
     Flag(&'static str, &'static str, &'static str),
+    /// `--flag` when true, `--no-flag` when false, nothing when left out.
+    Switch(&'static str, &'static str, &'static str, &'static str),
     /// One of a few words, in place.
     Choice(&'static str, &'static str, &'static [&'static str]),
     /// One of a few words that continue the command: `remove field`.
@@ -332,6 +334,31 @@ const TOOLS: &[Tool] = &[
         required: &["model"],
         reads: false,
     },
+    Tool {
+        name: "ui_nav",
+        about: "How the app is navigated: a sidebar down the side (vertical) or a header across the top (horizontal); the starter kit has both layouts. The sidebar's `variant` and `collapsible` are shadcn's own. Leave out what stays as it is; with nothing given it says how the app is navigated.",
+        command: &["ui", "nav"],
+        args: &[
+            Arg::Choice("layout", "sidebar (vertical) or header (horizontal).", &["sidebar", "header"]),
+            Arg::Opt("variant", "--variant", "How the sidebar sits beside the page: inset, sidebar or floating."),
+            Arg::Opt("collapsible", "--collapsible", "What the sidebar does when closed: icon (shrinks to its icons), offcanvas (slides away) or none (stays open)."),
+            Arg::Switch("groups", "--groups", "--no-groups", "true: a heading for each domain in the sidebar and a menu for each in the header. false: every page a link of its own."),
+        ],
+        required: &[],
+        reads: false,
+    },
+    Tool {
+        name: "ui_appearance",
+        about: "Light and dark: whether the app has a dark mode, a switch between the modes in the navigation, and what a first visit gets. Without a dark mode the app is light whatever the visitor's system prefers, and Settings has no Appearance page. Leave out what stays as it is; with nothing given it says how the app is set.",
+        command: &["ui", "appearance"],
+        args: &[
+            Arg::Opt("default", "--default", "What a visitor sees before choosing: system, light or dark."),
+            Arg::Switch("dark", "--dark", "--no-dark", "Whether the app has a dark mode."),
+            Arg::Switch("toggle", "--toggle", "--no-toggle", "Whether the navigation has a switch between light, dark and system."),
+        ],
+        required: &[],
+        reads: false,
+    },
     Tool { name: "add_term", about: "Say what something means. The text becomes a docblock or comment in the code and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
@@ -493,7 +520,7 @@ fn schema(tool: &Tool) -> Value {
             Arg::Steps(name, _, about) => {
                 (name, json!({ "type": "array", "items": { "anyOf": [{ "type": "string" }, { "type": "object" }] }, "description": about }))
             }
-            Arg::Flag(name, _, about) => (name, json!({ "type": "boolean", "description": about })),
+            Arg::Flag(name, _, about) | Arg::Switch(name, _, _, about) => (name, json!({ "type": "boolean", "description": about })),
             Arg::Choice(name, about, values) | Arg::Sub(name, about, values) => {
                 (name, json!({ "type": "string", "enum": values, "description": about }))
             }
@@ -523,7 +550,7 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
         .args
         .iter()
         .map(|a| match a {
-            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Switch(n, _, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
         })
         .collect();
     if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
@@ -614,6 +641,12 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
             Arg::Flag(name, flag, _) => match input.get(*name) {
                 Some(Value::Bool(true)) => options.push(flag.to_string()),
                 Some(Value::Bool(false)) | Some(Value::Null) | None => {}
+                Some(_) => return Err(format!("`{name}` is true or false")),
+            },
+            Arg::Switch(name, on, off, _) => match input.get(*name) {
+                Some(Value::Bool(true)) => options.push(on.to_string()),
+                Some(Value::Bool(false)) => options.push(off.to_string()),
+                Some(Value::Null) | None => {}
                 Some(_) => return Err(format!("`{name}` is true or false")),
             },
         }
@@ -826,6 +859,11 @@ mod tests {
         assert_eq!(args, ["page", "data", "--range", "90d", "--query", "{\"records\":{\"search\":\"ada\"}}", "Order.list"]);
         let args = argv(tool("remove"), &input(json!({ "what": "block", "names": ["Overview", "sales"] }))).unwrap();
         assert_eq!(args, ["remove", "block", "Overview", "sales"]);
+        let args = argv(tool("ui_nav"), &input(json!({ "layout": "header", "groups": false }))).unwrap();
+        assert_eq!(args, ["ui", "nav", "--no-groups", "header"]);
+        let args = argv(tool("ui_appearance"), &input(json!({ "dark": true, "toggle": false, "default": "dark" }))).unwrap();
+        assert_eq!(args, ["ui", "appearance", "--default", "dark", "--dark", "--no-toggle"]);
+        assert_eq!(argv(tool("ui_appearance"), &input(json!({}))).unwrap(), ["ui", "appearance"]);
     }
 
     #[test]

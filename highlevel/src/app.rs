@@ -265,6 +265,10 @@ pub struct UiInfo {
     pub tokens: crate::ui::Tokens,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub icons: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "crate::ui::Nav::is_default")]
+    pub nav: crate::ui::Nav,
+    #[serde(default, skip_serializing_if = "crate::ui::Appearance::is_default")]
+    pub appearance: crate::ui::Appearance,
 }
 
 /// The validated input of one write endpoint.
@@ -1091,6 +1095,8 @@ fn build(source: &Source) -> AppManifest {
         prefix: u.prefix.clone().map(|p| p.trim_matches('/').to_string()).filter(|p| !p.is_empty()),
         tokens: u.tokens.clone().trimmed(),
         icons: u.icons.clone(),
+        nav: u.nav.clone(),
+        appearance: u.appearance.clone(),
     });
 
     let mut manifest = AppManifest {

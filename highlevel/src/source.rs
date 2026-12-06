@@ -106,6 +106,12 @@ pub struct UiDecl {
     /// The icon each model has in the sidebar: a lucide-react name, `Receipt`.
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+    /// The navigation: a sidebar or a header, and how it sits.
+    #[serde(default)]
+    pub nav: crate::ui::Nav,
+    /// Light and dark mode, and the switch between them.
+    #[serde(default)]
+    pub appearance: crate::ui::Appearance,
 }
 
 /// A page made of blocks: a custom page with a name and a path, or one view

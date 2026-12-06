@@ -1,0 +1,488 @@
+//! Wiring the pages into the shadcn Laravel starter kit's own files.
+//!
+//! The kit keeps its layout, its sidebar, its header and its settings; the
+//! pages reach into them at a few lines, each found as the kit writes it:
+//!
+//! - its stylesheet imports the design tokens;
+//! - its sidebar and its header list the app's pages, and carry the switch
+//!   between light and dark;
+//! - its app layout is the sidebar's or the header's, as `nav.layout` says,
+//!   and its sidebar has the `variant` and `collapsible` `nav` gives it;
+//! - its start keeps a visitor in a mode the app has, and its Appearance
+//!   settings offer only those modes.
+//!
+//! A line is added once and taken out again when the pages go. The layout
+//! and the sidebar's look are set at every `apply`, so they follow the entry.
+//! A file that does not look as the kit has it is left alone and said so.
+
+use crate::app::UiInfo;
+
+pub const CSS: &str = "resources/css/app.css";
+pub const SIDEBAR: &str = "resources/js/components/app-sidebar.tsx";
+pub const HEADER: &str = "resources/js/components/app-header.tsx";
+pub const LAYOUT: &str = "resources/js/layouts/app-layout.tsx";
+pub const START: &str = "resources/js/app.tsx";
+pub const TABS: &str = "resources/js/components/appearance-tabs.tsx";
+pub const SETTINGS: &str = "resources/js/layouts/settings/layout.tsx";
+
+const NAV: &str = "@/components/highlevel/nav";
+const HEADER_NAV: &str = "@/components/highlevel/header-nav";
+const SWITCH: &str = "@/components/highlevel/appearance";
+const MODES: &str = "@/components/highlevel/modes";
+
+/// The kit formats its code at 80 columns.
+const WIDTH: usize = 80;
+
+/// What became of the kit's files: what was changed, and what to do by hand.
+#[derive(Debug, Default)]
+pub struct Wired {
+    pub done: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+/// Reads and writes the app's files.
+pub trait Files {
+    fn read(&self, path: &str) -> Option<String>;
+    fn write(&self, path: &str, text: &str) -> Result<(), String>;
+}
+
+impl Files for crate::project::Project {
+    fn read(&self, path: &str) -> Option<String> {
+        crate::project::Project::read(self, path)
+    }
+    fn write(&self, path: &str, text: &str) -> Result<(), String> {
+        crate::project::Project::write(self, path, text)
+    }
+}
+
+/// A change to one file: the text it should have, none when it has it
+/// already, or what to do by hand when the file is not as the kit has it.
+type Change = Result<Option<String>, String>;
+
+fn change(files: &dyn Files, out: &mut Wired, path: &str, done: &str, f: impl Fn(&str) -> Change) -> Result<(), String> {
+    let Some(text) = files.read(path) else { return Ok(()) };
+    match f(&text) {
+        Ok(Some(new)) if new != text => {
+            files.write(path, &new)?;
+            out.done.push(format!("{done} ({path})."));
+        }
+        Ok(_) => {}
+        Err(note) => out.notes.push(note),
+    }
+    Ok(())
+}
+
+/// Wire the pages into the kit, as the entry says.
+pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
+    let mut out = Wired::default();
+    if files.read(SIDEBAR).is_none() {
+        out.notes.push(
+            "The pages are drawn for the shadcn Laravel starter kit (php-react). Make the app with `laravel new my-app --react`, then `npx shadcn add shadcn/laravel-starter-kits/php-react`."
+                .into(),
+        );
+    }
+    match files.read(CSS) {
+        Some(_) => change(files, &mut out, CSS, "Imported the design tokens", css)?,
+        None => out.notes.push(format!(
+            "Import resources/css/highlevel.css from your stylesheet (`@import './highlevel.css';` in {CSS}) for the design tokens."
+        )),
+    }
+    change(files, &mut out, SIDEBAR, "Added the app's pages to the sidebar", sidebar_nav)?;
+    let (variant, collapsible) = (ui.nav.variant.as_str(), ui.nav.collapsible.as_str());
+    let said = format!("Set the sidebar to `variant=\"{variant}\" collapsible=\"{collapsible}\"`");
+    change(files, &mut out, SIDEBAR, &said, |t| sidebar_look(t, variant, collapsible))?;
+    change(files, &mut out, HEADER, "Added the app's pages and the light and dark switch to the header", header)?;
+    let said = format!("Drew the app in the kit's {} layout", ui.nav.layout);
+    change(files, &mut out, LAYOUT, &said, |t| layout(t, &ui.nav.layout))?;
+    change(files, &mut out, START, "Kept visitors in the modes the app has", start)?;
+    change(files, &mut out, TABS, "Offered only the app's modes in Settings", tabs)?;
+    change(files, &mut out, SETTINGS, "Listed Appearance in Settings only when there is a mode to choose", settings)?;
+    Ok(out)
+}
+
+/// Take the pages out of the kit's files again, once they are gone. The
+/// layout and the sidebar's look stay as they are: both are the kit's own.
+pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
+    let mut out = Wired::default();
+    let steps: [(&str, &str, fn(&str) -> String); 6] = [
+        (CSS, "Took the design tokens out of the stylesheet", |t| without_lines(t, |l| l.contains("highlevel.css"))),
+        (SIDEBAR, "Took the app's pages out of the sidebar", |t| {
+            without_lines(&without_import(t, NAV), |l| l.trim() == "<HighlevelNav />")
+        }),
+        (HEADER, "Took the app's pages out of the header", |t| {
+            let t = without_import(&without_import(t, HEADER_NAV), SWITCH);
+            without_lines(&t, |l| ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"].contains(&l.trim()))
+        }),
+        (START, "Took the app's modes out of the kit's start", |t| {
+            without_lines(&without_import(t, MODES), |l| l.trim() == "settleAppearance();")
+        }),
+        (TABS, "Gave Settings back every mode", |t| without_import(t, MODES).replace("{offered(tabs).map(", "{tabs.map(")),
+        (SETTINGS, "Gave Settings back its Appearance page", |t| {
+            without_import(t, MODES).replace("{inSettings(sidebarNavItems).map(", "{sidebarNavItems.map(")
+        }),
+    ];
+    for (path, done, f) in steps {
+        change(files, &mut out, path, done, |t| Ok(Some(f(t))))?;
+    }
+    Ok(out)
+}
+
+// -------------------------------------------------------------- each file
+
+fn css(text: &str) -> Change {
+    if text.contains("highlevel.css") {
+        return Ok(None);
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().rposition(|l| l.trim_start().starts_with("@import")).map(|i| i + 1).unwrap_or(0);
+    lines.insert(at, "@import './highlevel.css';");
+    Ok(Some(lines.join("\n") + "\n"))
+}
+
+fn sidebar_nav(text: &str) -> Change {
+    if text.contains("<HighlevelNav />") {
+        return Ok(None);
+    }
+    let Some(new) = after_line(text, |l| l.trim() == "<NavMain items={mainNavItems} />", 0, "<HighlevelNav />") else {
+        return Err(format!("Add `<HighlevelNav />` from '{NAV}' to the sidebar ({SIDEBAR}) to list the app's pages."));
+    };
+    Ok(Some(with_import(&new, &["HighlevelNav"], NAV)))
+}
+
+/// The `<Sidebar …>` element's `variant` and `collapsible`, set to the entry's.
+fn sidebar_look(text: &str, variant: &str, collapsible: &str) -> Change {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| {
+        let t = l.trim_start();
+        t.starts_with("<Sidebar ") || t == "<Sidebar>"
+    });
+    let hand = || format!("Give the `<Sidebar>` in {SIDEBAR} `variant=\"{variant}\"` and `collapsible=\"{collapsible}\"`.");
+    let Some(at) = at else { return Err(hand()) };
+    let line = &lines[at];
+    if !line.trim_end().ends_with('>') {
+        return Err(hand());
+    }
+    let mut line = set_attribute(line, "collapsible", collapsible);
+    line = set_attribute(&line, "variant", variant);
+    if line.len() > WIDTH {
+        return Err(hand());
+    }
+    lines[at] = line;
+    Ok(Some(joined(text, &lines)))
+}
+
+/// `name="value"` in one JSX line: changed where it is, or added at the end.
+fn set_attribute(line: &str, name: &str, value: &str) -> String {
+    let key = format!(" {name}=\"");
+    if let Some(start) = line.find(&key) {
+        let from = start + key.len();
+        if let Some(len) = line[from..].find('"') {
+            return format!("{}{value}{}", &line[..from], &line[from + len..]);
+        }
+    }
+    let close = if line.trim_end().ends_with("/>") { line.rfind("/>") } else { line.rfind('>') };
+    match close {
+        Some(at) => {
+            let head = line[..at].trim_end();
+            format!("{head} {name}=\"{value}\"{}{}", if line[at..].starts_with("/>") { " " } else { "" }, &line[at..])
+        }
+        None => line.to_string(),
+    }
+}
+
+fn header(text: &str) -> Change {
+    if text.contains("<HighlevelMenus />") {
+        return Ok(None);
+    }
+    let hand = || {
+        format!(
+            "Add `<HighlevelMenus />` and `<HighlevelSheetNav />` from '{HEADER_NAV}', and `<AppearanceMenu />` from '{SWITCH}', to the header ({HEADER}) to list the app's pages in it."
+        )
+    };
+    // The desktop menu: after the kit's own links.
+    let Some(text) = before_line(text, |l| l.trim() == "</NavigationMenuList>", 4, "<HighlevelMenus />") else { return Err(hand()) };
+    // The narrow screen's menu: after the kit's own links, in their list.
+    let Some(text) = in_block_end(&text, |l| l.trim() == "<div className=\"flex flex-col space-y-4\">", "<HighlevelSheetNav />") else {
+        return Err(hand());
+    };
+    // The switch: first among the buttons on the right.
+    let Some(text) = after_line(&text, |l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">", 4, "<AppearanceMenu />") else {
+        return Err(hand());
+    };
+    let text = with_import(&text, &["HighlevelMenus", "HighlevelSheetNav"], HEADER_NAV);
+    Ok(Some(with_import(&text, &["AppearanceMenu"], SWITCH)))
+}
+
+fn layout(text: &str, layout: &str) -> Change {
+    const LINE: &str = "import AppLayoutTemplate from '@/layouts/app/app-";
+    let want = format!("{LINE}{layout}-layout';");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some(at) = lines.iter().position(|l| l.starts_with(LINE)) else {
+        return Err(format!("Draw the app in the kit's {layout} layout: import `@/layouts/app/app-{layout}-layout` in {LAYOUT}."));
+    };
+    if lines[at] == want {
+        return Ok(None);
+    }
+    lines[at] = want;
+    Ok(Some(joined(text, &lines)))
+}
+
+fn start(text: &str) -> Change {
+    if text.contains("settleAppearance();") {
+        return Ok(None);
+    }
+    let Some(new) = before_line(text, |l| l.trim() == "initializeTheme();", 0, "settleAppearance();") else {
+        return Err(format!("Call `settleAppearance()` from '{MODES}' before `initializeTheme()` in {START}, to keep visitors in the modes the app has."));
+    };
+    Ok(Some(with_import(&new, &["settleAppearance"], MODES)))
+}
+
+fn tabs(text: &str) -> Change {
+    if text.contains("{offered(tabs).map(") {
+        return Ok(None);
+    }
+    if text.matches("{tabs.map(").count() != 1 {
+        return Err(format!("Show only `offered(tabs)`, from '{MODES}', in {TABS}, so Settings offers only the app's modes."));
+    }
+    Ok(Some(with_import(&text.replace("{tabs.map(", "{offered(tabs).map("), &["offered"], MODES)))
+}
+
+fn settings(text: &str) -> Change {
+    if text.contains("{inSettings(sidebarNavItems).map(") {
+        return Ok(None);
+    }
+    if text.matches("{sidebarNavItems.map(").count() != 1 {
+        return Err(format!(
+            "List `inSettings(sidebarNavItems)`, from '{MODES}', in {SETTINGS}, so Settings has no Appearance page when the app has one mode."
+        ));
+    }
+    let new = text.replace("{sidebarNavItems.map(", "{inSettings(sidebarNavItems).map(");
+    Ok(Some(with_import(&new, &["inSettings"], MODES)))
+}
+
+// ------------------------------------------------------------------ lines
+
+/// The lines again, ending as the text did.
+fn joined(text: &str, lines: &[String]) -> String {
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+fn indent_of(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
+}
+
+/// `code` on a line of its own after the first line that matches, indented
+/// as it is and `more` spaces further.
+fn after_line(text: &str, matches: impl Fn(&str) -> bool, more: usize, code: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| matches(l))?;
+    let line = format!("{}{}{code}", indent_of(&lines[at]), " ".repeat(more));
+    lines.insert(at + 1, line);
+    Some(joined(text, &lines))
+}
+
+/// `code` on a line of its own before the first line that matches, indented
+/// as it is and `more` spaces further.
+fn before_line(text: &str, matches: impl Fn(&str) -> bool, more: usize, code: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| matches(l))?;
+    let line = format!("{}{}{code}", indent_of(&lines[at]), " ".repeat(more));
+    lines.insert(at, line);
+    Some(joined(text, &lines))
+}
+
+/// `code` last inside the block the first matching line opens: before the
+/// line that closes it, at the same indentation as the opening line.
+fn in_block_end(text: &str, opens: impl Fn(&str) -> bool, code: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| opens(l))?;
+    let indent = indent_of(&lines[at]).to_string();
+    let close = lines.iter().skip(at + 1).position(|l| indent_of(l) == indent && !l.trim().is_empty())? + at + 1;
+    if !lines[close].trim_start().starts_with("</") {
+        return None;
+    }
+    lines.insert(close, format!("{indent}    {code}"));
+    Some(joined(text, &lines))
+}
+
+fn without_lines(text: &str, drop: impl Fn(&str) -> bool) -> String {
+    let lines: Vec<String> = text.lines().filter(|l| !drop(l)).map(String::from).collect();
+    joined(text, &lines)
+}
+
+// ---------------------------------------------------------------- imports
+
+/// The module a line ends an import statement with: `} from '@/x';`.
+fn module_of(line: &str) -> Option<&str> {
+    let t = line.trim_end().strip_suffix(';')?;
+    let quote = t.chars().last().filter(|c| *c == '\'' || *c == '"')?;
+    let body = &t[..t.len() - 1];
+    let at = body.rfind(quote)?;
+    let before = &body[..at];
+    (before.ends_with(" from ") || before.trim() == "import").then(|| &body[at + 1..])
+}
+
+/// The import statements: the first and the last line of each, and its module.
+fn statements(lines: &[String]) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let mut first = None;
+    for (i, line) in lines.iter().enumerate() {
+        if first.is_none() && line.starts_with("import ") {
+            first = Some(i);
+        }
+        if let Some(start) = first {
+            if let Some(module) = module_of(line) {
+                out.push((start, i, module.to_string()));
+                first = None;
+            }
+        }
+    }
+    out
+}
+
+/// `import { a, b } from 'x';`, broken over lines when it does not fit.
+fn import_statement(names: &[&str], from: &str) -> String {
+    let one = format!("import {{ {} }} from '{from}';", names.join(", "));
+    if one.len() <= WIDTH {
+        return one;
+    }
+    format!("import {{\n{}}} from '{from}';", names.iter().map(|n| format!("    {n},\n")).collect::<String>())
+}
+
+/// The text with an import of `names` from `from`, among the app's own
+/// imports where the kit's sorting puts it.
+fn with_import(text: &str, names: &[&str], from: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let found = statements(&lines);
+    if found.iter().any(|(_, _, m)| m == from) {
+        return text.to_string();
+    }
+    let at = found
+        .iter()
+        .find(|(_, _, m)| m.starts_with("@/") && m.as_str() > from)
+        .map(|(start, _, _)| *start)
+        .or_else(|| found.last().map(|(_, end, _)| end + 1))
+        .unwrap_or(0);
+    for (i, line) in import_statement(names, from).lines().enumerate() {
+        lines.insert(at + i, line.to_string());
+    }
+    joined(text, &lines)
+}
+
+/// The text without its imports from `from`.
+fn without_import(text: &str, from: &str) -> String {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let drop: Vec<(usize, usize)> = statements(&lines).into_iter().filter(|(_, _, m)| m == from).map(|(a, b, _)| (a, b)).collect();
+    let kept: Vec<String> = lines
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.iter().any(|(a, b)| (a..=b).contains(&i)))
+        .map(|(_, l)| l)
+        .collect();
+    joined(text, &kept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    const KIT: &str = "/home/user/shadcn/laravel-starter-kits/php-react";
+
+    struct Memory(RefCell<BTreeMap<String, String>>);
+
+    impl Files for Memory {
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.borrow().get(path).cloned()
+        }
+        fn write(&self, path: &str, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().insert(path.into(), text.into());
+            Ok(())
+        }
+    }
+
+    const SIDEBAR_TEXT: &str = "import { Link } from '@inertiajs/react';\nimport AppLogo from '@/components/app-logo';\nimport { NavMain } from '@/components/nav-main';\nimport type { NavItem } from '@/types';\n\nexport function AppSidebar() {\n    return (\n        <Sidebar collapsible=\"icon\" variant=\"inset\">\n            <SidebarContent>\n                <NavMain items={mainNavItems} />\n            </SidebarContent>\n        </Sidebar>\n    );\n}\n";
+
+    fn ui(layout: &str) -> UiInfo {
+        let mut ui: UiInfo = serde_json::from_value(serde_json::json!({ "kit": "react", "api": "v1" })).unwrap();
+        ui.nav.layout = layout.into();
+        ui
+    }
+
+    /// The kit's own files, when its repository is at hand; or the sidebar alone.
+    fn kit() -> Memory {
+        let mut files = BTreeMap::new();
+        for path in [CSS, SIDEBAR, HEADER, LAYOUT, START, TABS, SETTINGS] {
+            if let Ok(text) = std::fs::read_to_string(format!("{KIT}/{path}")) {
+                files.insert(path.to_string(), text);
+            }
+        }
+        files.entry(SIDEBAR.to_string()).or_insert_with(|| SIDEBAR_TEXT.to_string());
+        Memory(RefCell::new(files))
+    }
+
+    #[test]
+    fn imports_go_where_the_kit_sorts_them() {
+        let text = with_import(SIDEBAR_TEXT, &["HighlevelNav"], NAV);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "import AppLogo from '@/components/app-logo';");
+        assert_eq!(lines[2], "import { HighlevelNav } from '@/components/highlevel/nav';");
+        assert_eq!(lines[3], "import { NavMain } from '@/components/nav-main';");
+        assert_eq!(with_import(&text, &["HighlevelNav"], NAV), text, "once");
+        assert_eq!(without_import(&text, NAV), SIDEBAR_TEXT);
+        let long = import_statement(&["HighlevelMenus", "HighlevelSheetNav"], HEADER_NAV);
+        assert!(long.starts_with("import {\n    HighlevelMenus,\n"), "{long}");
+    }
+
+    #[test]
+    fn the_sidebars_look_follows_the_entry() {
+        let text = sidebar_look(SIDEBAR_TEXT, "floating", "offcanvas").unwrap().unwrap();
+        assert!(text.contains("        <Sidebar collapsible=\"offcanvas\" variant=\"floating\">\n"), "{text}");
+        assert_eq!(set_attribute("<Sidebar>", "variant", "inset"), "<Sidebar variant=\"inset\">");
+        assert_eq!(set_attribute("<Sidebar />", "variant", "inset"), "<Sidebar variant=\"inset\" />");
+    }
+
+    #[test]
+    fn wiring_is_done_once_and_undone() {
+        let files = kit();
+        let before = files.0.borrow().clone();
+        let first = wire(&files, &ui("header")).unwrap();
+        assert!(first.notes.is_empty(), "{:?}", first.notes);
+        let wired = files.0.borrow().clone();
+        let sidebar = &wired[SIDEBAR];
+        assert!(sidebar.contains("<HighlevelNav />") && sidebar.contains("from '@/components/highlevel/nav'"));
+        if let Some(header) = wired.get(HEADER) {
+            for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"] {
+                assert_eq!(header.matches(tag).count(), 1, "{tag}");
+            }
+            assert!(wired[LAYOUT].contains("'@/layouts/app/app-header-layout'"));
+            assert!(wired[START].contains("    settleAppearance();\n") || wired[START].contains("\nsettleAppearance();\ninitializeTheme();"));
+            assert!(wired[TABS].contains("{offered(tabs).map("));
+            assert!(wired[SETTINGS].contains("{inSettings(sidebarNavItems).map("));
+            // The narrow screen's links come after the kit's own, in their list.
+            let sheet = header.find("<HighlevelSheetNav />").unwrap();
+            assert!(header[..sheet].contains("{mainNavItems.map(") && header[sheet..].contains("{rightNavItems.map("));
+        }
+        let again = wire(&files, &ui("header")).unwrap();
+        assert!(again.done.is_empty(), "{:?}", again.done);
+        assert_eq!(*files.0.borrow(), wired);
+        // Back to the sidebar: only the layout changes.
+        let back = wire(&files, &ui("sidebar")).unwrap();
+        assert!(back.done.len() <= 1, "{:?}", back.done);
+        unwire(&files).unwrap();
+        assert_eq!(*files.0.borrow(), before, "unwired, the kit's files are as they were");
+    }
+
+    #[test]
+    fn a_file_not_as_the_kit_has_it_is_left_alone() {
+        let files = Memory(RefCell::new(BTreeMap::from([(SIDEBAR.to_string(), "export function AppSidebar() {}\n".to_string())])));
+        let out = wire(&files, &ui("sidebar")).unwrap();
+        assert!(out.done.is_empty());
+        assert!(out.notes.iter().any(|n| n.contains("<HighlevelNav />")), "{:?}", out.notes);
+    }
+}

@@ -45,6 +45,11 @@ pub(super) fn ts(s: &str) -> String {
     }
 }
 
+/// The app's pages in the kit's header, when it is navigated across the top.
+const HEADER_NAV: &str = include_str!("kit/header-nav.tsx");
+/// The switch between light and dark, in the sidebar or the header.
+const APPEARANCE: &str = include_str!("kit/appearance.tsx");
+
 /// The kit formats its code at 80 columns.
 const WIDTH: usize = 80;
 
@@ -249,6 +254,9 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let mut files = vec![
         GenFile::new("resources/css/highlevel.css", crate::ui::css(&ui.tokens)).of("ui", "tokens"),
         nav(app, ui, &screens).of("ui", "nav"),
+        modes(ui).of("ui", "nav"),
+        GenFile::new("resources/js/components/highlevel/header-nav.tsx", HEADER_NAV).of("ui", "nav"),
+        GenFile::new("resources/js/components/highlevel/appearance.tsx", APPEARANCE).of("ui", "nav"),
         routes(app, ui, &screens).of("ui", "routes"),
     ];
     files.extend(pages::support(app));
@@ -560,22 +568,72 @@ fn routes(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
 
 // ----------------------------------------------------------------- nav
 
-fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
-    let listed: Vec<&Screen> = screens.iter().filter(|s| s.has("list")).collect();
-    // (group, title, href, icon, the controller it is imported as, from where)
-    let mut items: Vec<(String, String, String, String, String, String)> = Vec::new();
+/// One link of the app's navigation.
+struct MenuItem {
+    /// The domain's name, or the app's.
+    group: String,
+    title: String,
+    icon: String,
+    /// The page it opens, as `page show` names it: `Overview`, `Order.list`.
+    page: String,
+    url: String,
+    /// The link as code, the controller it is imported as, and from where.
+    href: String,
+    import: (String, String),
+}
+
+/// The app's navigation: its own pages first, then each model's list.
+fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuItem> {
+    let base = ui.prefix.as_deref().map(|p| format!("/{p}")).unwrap_or_default();
     let group_of = |domain: &Option<String>| domain.clone().map(|d| words(&d)).unwrap_or_else(|| words(&app.name));
+    let mut items = Vec::new();
     for page in app.pages.iter().filter(|p| p.is_custom() && p.nav) {
         let Some(place) = pages::place(app, page) else { continue };
-        let icon = page.icon.clone().unwrap_or_else(|| "LayoutGrid".into());
-        items.push((group_of(&page.domain), page.title.clone(), format!("{}.show.url()", place.short()), icon, place.short().to_string(), place.actions_import()));
+        items.push(MenuItem {
+            group: group_of(&page.domain),
+            title: page.title.clone(),
+            icon: page.icon.clone().unwrap_or_else(|| "LayoutGrid".into()),
+            page: page.name.clone(),
+            url: crate::pages::url(app, page),
+            href: format!("{}.show.url()", place.short()),
+            import: (place.short().to_string(), place.actions_import()),
+        });
     }
-    for s in &listed {
-        let icon = ui.icons.get(&s.c.entity).cloned().unwrap_or_else(|| "Table2".into());
-        items.push((group_of(&s.c.domain), s.many.clone(), format!("{}.index.url()", s.c.name), icon, s.c.name.clone(), s.actions_import()));
+    for s in screens.iter().filter(|s| s.has("list")) {
+        items.push(MenuItem {
+            group: group_of(&s.c.domain),
+            title: s.many.clone(),
+            icon: ui.icons.get(&s.c.entity).cloned().unwrap_or_else(|| "Table2".into()),
+            page: format!("{}.list", s.c.entity),
+            url: format!("{base}/{}", s.segment),
+            href: format!("{}.index.url()", s.c.name),
+            import: (s.c.name.clone(), s.actions_import()),
+        });
     }
+    items
+}
+
+/// The navigation, for the console: each link with its group, its icon and
+/// the page it opens.
+pub fn menu(app: &AppManifest) -> Value {
+    let Some(ui) = &app.ui else { return json!([]) };
+    let screens = screens(app, ui);
+    let items: Vec<Value> = menu_items(app, ui, &screens)
+        .into_iter()
+        .map(|i| json!({ "group": i.group, "title": i.title, "icon": i.icon, "page": i.page, "url": i.url }))
+        .collect();
+    Value::Array(items)
+}
+
+fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
+    let items: Vec<(String, String, String, String, String, String)> = menu_items(app, ui, screens)
+        .into_iter()
+        .map(|i| (i.group, i.title, i.href, i.icon, i.import.0, i.import.1))
+        .collect();
     let mut groups: Vec<Value> = Vec::new();
     for (label, title, href, icon, _, _) in &items {
+        // Without groups, every page is in one list with no heading.
+        let label = if ui.nav.groups { label.as_str() } else { "" };
         let item = json!({ "title": title, "href": raw(href), "icon": raw(icon) });
         match groups.iter_mut().find(|g| g["label"] == json!(label)) {
             Some(group) => group["items"].as_array_mut().into_iter().for_each(|list| list.push(item.clone())),
@@ -594,10 +652,25 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
         lines.push(import(&names, "lucide-react", false));
     }
     lines.extend(defaults.iter().map(|(name, from)| format!("import {name} from '{from}';")));
+    let heading = if ui.nav.groups { "a group for each domain" } else { "in one list" };
     let content = format!(
-        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\n\n/** The app's own pages, a group for each domain. */\n{groups}\n\nexport function HighlevelNav() {{\n    const {{ isCurrentOrParentUrl }} = useCurrentUrl();\n\n    return (\n        <>\n            {{groups.map((group) => (\n                <SidebarGroup key={{group.label}} className=\"px-2 py-0\">\n                    <SidebarGroupLabel>{{group.label}}</SidebarGroupLabel>\n                    <SidebarMenu>\n                        {{group.items.map((item) => (\n                            <SidebarMenuItem key={{item.title}}>\n                                <SidebarMenuButton\n                                    isActive={{isCurrentOrParentUrl(item.href)}}\n                                    tooltip={{{{ children: item.title }}}}\n                                    render={{<Link href={{item.href}} prefetch />}}\n                                >\n                                    {{item.icon && <item.icon />}}\n                                    <span>{{item.title}}</span>\n                                </SidebarMenuButton>\n                            </SidebarMenuItem>\n                        ))}}\n                    </SidebarMenu>\n                </SidebarGroup>\n            ))}}\n        </>\n    );\n}}\n",
+        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\nimport {{ SidebarAppearance }} from './appearance';\n\nexport type NavGroup = {{ label: string; items: NavItem[] }};\n\n/** The app's own pages, {heading}. */\nexport {groups}\n\n/** The app's own pages in the kit's sidebar, after its own links. */\nexport function HighlevelNav() {{\n    const {{ isCurrentOrParentUrl }} = useCurrentUrl();\n\n    return (\n        <>\n            {{groups.map((group) => (\n                <SidebarGroup key={{group.label}} className=\"px-2 py-0\">\n                    {{group.label && (\n                        <SidebarGroupLabel>{{group.label}}</SidebarGroupLabel>\n                    )}}\n                    <SidebarMenu>\n                        {{group.items.map((item) => (\n                            <SidebarMenuItem key={{item.title}}>\n                                <SidebarMenuButton\n                                    isActive={{isCurrentOrParentUrl(item.href)}}\n                                    tooltip={{{{ children: item.title }}}}\n                                    render={{<Link href={{item.href}} prefetch />}}\n                                >\n                                    {{item.icon && <item.icon />}}\n                                    <span>{{item.title}}</span>\n                                </SidebarMenuButton>\n                            </SidebarMenuItem>\n                        ))}}\n                    </SidebarMenu>\n                </SidebarGroup>\n            ))}}\n            <SidebarAppearance />\n        </>\n    );\n}}\n",
         imports = lines.join("\n"),
-        groups = constant("groups", "{ label: string; items: NavItem[] }[]", &Value::Array(groups)),
+        groups = constant("groups", "NavGroup[]", &Value::Array(groups)),
     );
     GenFile::new("resources/js/components/highlevel/nav.tsx", content)
+}
+
+/// Light and dark, for the kit's own files that `apply` wires to them: its
+/// start, its Appearance settings, and the switch in the navigation.
+fn modes(ui: &UiInfo) -> GenFile {
+    let look = &ui.appearance;
+    let modes: Vec<String> = look.modes().iter().map(|m| ts(m)).collect();
+    let content = format!(
+        "{TS_HEADER}import type {{ Appearance }} from '@/hooks/use-appearance';\nimport type {{ NavItem }} from '@/types';\n\n/** The modes the app has, what a first visit gets, and the switch. */\nexport const appearance: {{\n    modes: Appearance[];\n    start: Appearance;\n    toggle: boolean;\n}} = {{\n    modes: [{modes}],\n    start: {start},\n    toggle: {toggle},\n}};\n\n/**\n * Keep a visitor in a mode the app has. It runs before the kit's\n * `initializeTheme()`, which then finds that mode stored.\n */\nexport function settleAppearance(): void {{\n    if (typeof window === 'undefined') {{\n        return;\n    }}\n\n    const stored = localStorage.getItem('appearance');\n\n    if (appearance.modes.some((mode) => mode === stored)) {{\n        return;\n    }}\n\n    localStorage.setItem('appearance', appearance.start);\n    document.cookie = `appearance=${{appearance.start}};path=/;max-age=31536000;SameSite=Lax`;\n}}\n\n/** The light, dark and system tabs of Settings, for the modes the app has. */\nexport function offered<T extends {{ value: Appearance }}>(tabs: T[]): T[] {{\n    return tabs.filter((tab) => appearance.modes.includes(tab.value));\n}}\n\n/** Settings' pages: Appearance only when there is a mode to choose. */\nexport function inSettings(items: NavItem[]): NavItem[] {{\n    return appearance.modes.length > 1\n        ? items\n        : items.filter((item) => item.title !== 'Appearance');\n}}\n",
+        modes = modes.join(", "),
+        start = ts(look.start()),
+        toggle = look.shows_toggle(),
+    );
+    GenFile::new("resources/js/components/highlevel/modes.ts", content)
 }

@@ -9,6 +9,7 @@ mod dev;
 mod diag;
 mod dry;
 mod gen;
+mod kit;
 mod logic;
 mod mcp;
 mod names;
@@ -324,6 +325,50 @@ enum UiCmd {
     },
     /// Print the tokens as a shadcn registry item, for `npx shadcn add` in another project
     Export,
+    /// How the app is navigated: a sidebar down the side, or a header across the top
+    ///
+    /// The kit has both layouts; `apply` draws the app in the one named here.
+    /// The sidebar's look and what it does when closed are shadcn's own
+    /// `variant` and `collapsible`. Alone, it says how the app is navigated.
+    Nav {
+        /// sidebar (vertical) or header (horizontal)
+        layout: Option<String>,
+        /// How the sidebar sits beside the page: inset, sidebar or floating
+        #[arg(long)]
+        variant: Option<String>,
+        /// What the sidebar does when closed: icon (shrinks to its icons), offcanvas (slides away) or none
+        #[arg(long)]
+        collapsible: Option<String>,
+        /// A heading for each domain in the sidebar, and a menu for each in the header
+        #[arg(long, conflicts_with = "no_groups")]
+        groups: bool,
+        /// Every page a link of its own, in one list
+        #[arg(long)]
+        no_groups: bool,
+    },
+    /// Light and dark: whether the app has a dark mode, a switch for it, and what a first visit gets
+    ///
+    /// Without a dark mode the app is light whatever the visitor's system
+    /// prefers, and Settings has no Appearance page. The switch sits in the
+    /// sidebar or the header, beside the one in Settings. Alone, it says how
+    /// the app is set.
+    Appearance {
+        /// What a visitor sees before choosing: system, light or dark
+        #[arg(long)]
+        default: Option<String>,
+        /// The app has a dark mode
+        #[arg(long, conflicts_with = "no_dark")]
+        dark: bool,
+        /// The app is light only
+        #[arg(long)]
+        no_dark: bool,
+        /// A switch between light, dark and system in the navigation
+        #[arg(long, conflicts_with = "no_toggle")]
+        toggle: bool,
+        /// No switch in the navigation: the mode is chosen in Settings
+        #[arg(long)]
+        no_toggle: bool,
+    },
     /// The icon a model has in the sidebar: a lucide-react name, such as `Receipt`
     Icon {
         model: String,
@@ -921,6 +966,25 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Ui(UiCmd::Token { name, value, mode, reset: _ }) => {
             with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_token(ctx, mode, name, value.as_deref())))
         }
+        Cmd::Ui(UiCmd::Nav { layout, variant, collapsible, groups, no_groups }) => with(cli, |l| {
+            let args = ops::NavArgs {
+                layout: layout.as_deref(),
+                variant: variant.as_deref(),
+                collapsible: collapsible.as_deref(),
+                groups: tristate(*groups, *no_groups),
+            };
+            if args.layout.is_none() && args.variant.is_none() && args.collapsible.is_none() && args.groups.is_none() {
+                return ui_shell(cli, l);
+            }
+            edit_cmd(cli, l, "Set", |ctx| ops::set_nav(ctx, &args))
+        }),
+        Cmd::Ui(UiCmd::Appearance { default, dark, no_dark, toggle, no_toggle }) => with(cli, |l| {
+            let args = ops::AppearanceArgs { default: default.as_deref(), dark: tristate(*dark, *no_dark), toggle: tristate(*toggle, *no_toggle) };
+            if args.default.is_none() && args.dark.is_none() && args.toggle.is_none() {
+                return ui_shell(cli, l);
+            }
+            edit_cmd(cli, l, "Set", |ctx| ops::set_appearance(ctx, &args))
+        }),
         Cmd::Ui(UiCmd::Icon { model, icon, reset: _ }) => with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_icon(ctx, model, icon.as_deref()))),
         Cmd::Ui(UiCmd::Import { file, theme, merge }) => with(cli, |l| match theme_input(file.as_deref(), theme.as_deref()) {
             Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
@@ -1093,7 +1157,8 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
                 "ui": {
                     "kit": ui.kit, "api": ui.api, "prefix": ui.prefix, "screens": screens,
                     "icons": ui.icons, "tokens": ui.tokens, "effective": ui::effective(&ui.tokens),
-                    "modes": ui::MODES,
+                    "modes": ui::MODES, "nav": ui.nav, "appearance": ui.appearance,
+                    "menu": gen::screens::menu(&l.app),
                 },
             })
         );
@@ -1105,6 +1170,8 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
         let pages: Vec<&str> = s["pages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         println!("  {:<14} {:<24} {}", s["model"].as_str().unwrap_or_default(), s["path"].as_str().unwrap_or_default(), pages.join(", "));
     }
+    println!("\nNavigation: {}.", ops::nav_words(&ui.nav));
+    println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
     if ui.tokens.is_empty() {
         println!("\nDesign tokens: the kit's own. Set one with `highlevel ui token <name> <value>`.");
         return OK;
@@ -1116,6 +1183,32 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
             println!("  {mode:<6} {name:<28} {value}{kit}");
         }
     }
+    OK
+}
+
+/// `--x` or `--no-x`, or neither.
+fn tristate(on: bool, off: bool) -> Option<bool> {
+    match (on, off) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// How the app is navigated, and light and dark.
+fn ui_shell(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(ui) = &l.app.ui else {
+        return fail(cli, "The app has no pages of its own. Turn them on with `highlevel add ui`.");
+    };
+    if cli.json {
+        println!("{}", json!({ "ok": true, "nav": ui.nav, "appearance": ui.appearance, "modes": ui.appearance.modes(), "start": ui.appearance.start() }));
+        return OK;
+    }
+    println!("Navigation: {}.", ops::nav_words(&ui.nav));
+    println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
     OK
 }
 
@@ -1493,61 +1586,6 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Put the pages into the starter kit: the tokens' stylesheet into
-/// resources/css/app.css, and the sidebar group into the kit's sidebar. Each
-/// is one line, added once; a file that does not look as the kit has it is
-/// left alone and said so.
-fn wire_kit(project: &Project) -> Result<(Vec<String>, Vec<String>), String> {
-    const CSS: &str = "resources/css/app.css";
-    const SIDEBAR: &str = "resources/js/components/app-sidebar.tsx";
-    let (mut wired, mut notes) = (Vec::new(), Vec::new());
-    match project.read(CSS) {
-        Some(text) if text.contains("highlevel.css") => {}
-        Some(text) => {
-            let line = "@import './highlevel.css';";
-            let mut lines: Vec<&str> = text.lines().collect();
-            let at = lines.iter().rposition(|l| l.trim_start().starts_with("@import")).map(|i| i + 1).unwrap_or(0);
-            lines.insert(at, line);
-            project.write(CSS, &(lines.join("\n") + "\n"))?;
-            wired.push(format!("Imported the design tokens in {CSS}."));
-        }
-        None => notes.push(format!("Import resources/css/highlevel.css from your stylesheet (`@import './highlevel.css';` in {CSS}) for the design tokens.")),
-    }
-    match project.read(SIDEBAR) {
-        Some(text) if text.contains("HighlevelNav") => {}
-        Some(text) if text.contains("<NavMain items={mainNavItems} />") => {
-            let import = "import { HighlevelNav } from '@/components/highlevel/nav';";
-            let mut out = String::new();
-            let mut imported = false;
-            for line in text.lines() {
-                out.push_str(line);
-                out.push('\n');
-                if !imported && line.starts_with("import { NavMain }") {
-                    out.push_str(import);
-                    out.push('\n');
-                    imported = true;
-                }
-                if let Some(indent) = line.strip_suffix("<NavMain items={mainNavItems} />") {
-                    out.push_str(&format!("{indent}<HighlevelNav />\n"));
-                }
-            }
-            if !imported {
-                out = format!("{import}\n{out}");
-            }
-            if !text.ends_with('\n') {
-                out.pop();
-            }
-            project.write(SIDEBAR, &out)?;
-            wired.push(format!("Added the app's pages to the sidebar in {SIDEBAR}."));
-        }
-        Some(_) => notes.push(format!("Add `<HighlevelNav />` from '@/components/highlevel/nav' to the sidebar ({SIDEBAR}) to list the app's pages.")),
-        None => notes.push(
-            "The pages are drawn for the shadcn Laravel starter kit (php-react). Make the app with `laravel new my-app --react`, then `npx shadcn add shadcn/laravel-starter-kits/php-react`.".into(),
-        ),
-    }
-    Ok((wired, notes))
-}
-
 fn uses_token_auth(app: &AppManifest) -> bool {
     app.apis.iter().any(|a| a.auth == "token")
 }
@@ -1654,13 +1692,15 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         Ok(wired) => wired,
         Err(e) => return fail(cli, &e),
     };
-    let (kit_wired, kit_notes) = if l.app.ui.is_some() {
-        match wire_kit(&l.project) {
-            Ok(done) => done,
-            Err(e) => return fail(cli, &e),
-        }
-    } else {
-        (Vec::new(), Vec::new())
+    // The kit's own files follow the pages: wired in while there are pages,
+    // and given back once they are gone.
+    let wiring = match &l.app.ui {
+        Some(ui) => kit::wire(&l.project, ui),
+        None => kit::unwire(&l.project),
+    };
+    let (kit_wired, kit_notes) = match wiring {
+        Ok(w) => (w.done, w.notes),
+        Err(e) => return fail(cli, &e),
     };
 
     let mut next: Vec<String> = kit_notes;
