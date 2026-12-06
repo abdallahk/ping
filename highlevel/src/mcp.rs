@@ -17,7 +17,8 @@ const INSTRUCTIONS: &str = "Highlevel keeps an app as JSON entries in the projec
 Never edit generated files; change the entries. Use the add_*, remove, rename and change_field tools, or edit the JSON files and run `format`. \
 After any change: `check` reports every problem with the file and place, `plan` shows what `apply` would write, and `apply` writes it. \
 `apply` refuses changes that lose data or break API clients unless the matching allow flag is set; ask the user before setting one. \
-`status`, `diff`, `routes`, `registry`, `functions` and `openapi` only read.";
+`status`, `diff`, `routes`, `registry`, `functions` and `openapi` only read. \
+`try` plays an endpoint, a job, an action or an event against sample records and changes nothing: use it to see that the logic does what was meant.";
 
 /// One argument of a tool, and where it goes on the command line.
 enum Arg {
@@ -33,6 +34,8 @@ enum Arg {
     Repeated(&'static str, &'static str, &'static str),
     /// `--flag step --flag step`, where a step is a text or an object.
     Steps(&'static str, &'static str, &'static str),
+    /// `--flag {…}`, where the value is a JSON object.
+    Json(&'static str, &'static str, &'static str),
     /// `--flag` when true.
     Flag(&'static str, &'static str, &'static str),
     /// One of a few words, in place.
@@ -73,6 +76,21 @@ const TOOLS: &[Tool] = &[
     },
     Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
     Tool { name: "routes", about: "Every API endpoint: method, path, model, operation, who is allowed, the fields it shows, its filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "try",
+        about: "Dry-run one way into the app and see what happens, without touching anything: no database, no queue, no mail, no PHP. Plays an endpoint, a job, an action or a record's event from the entries, against sample records held in memory (three of each model; a user per role and one with none). Reports every check and step in order (`trace`), the answer (`outcome`: the status and body an endpoint would give), what would have been written, sent, queued and logged (`effects`), what was stood in for (`pretended`), and the records before (`scenario.records`) and after (`records`). Use it after changing steps, policies or inputs to see that they do what was meant.",
+        command: &["try"],
+        args: &[
+            Arg::Pos("entry", "What to try: `POST /api/v1/orders/1/pay` (a method and a path, with a query if any), `job <Name>`, `action <Name>` or `event <Name> <id>`."),
+            Arg::Opt("as", "--as", "Who is calling: `guest`, a user's id, or a role. Left out, the first user the policy lets in."),
+            Arg::Json("data", "--data", "What is sent: the body of the request, its query, or the arguments of the job or action by name. Left out, values that fit are sent."),
+            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}. A relation is given as the id it points to."),
+            Arg::Json("pretend", "--pretend", "What a function that cannot run in a dry run returns, by its name: {\"prune_drafts\": 4}. That is every native function, and cache.get, http.get, http.post, storage.get and storage.exists."),
+            Arg::Opt("now", "--now", "The moment it is played at: 2026-03-14 or `2026-03-14 09:30`. Left out, now."),
+        ],
+        required: &["entry"],
+        reads: true,
+    },
     Tool { name: "openapi", about: "The OpenAPI 3.1 document of an API version, as the entries define it now.", command: &["openapi"], args: &[Arg::Opt("api", "--api", "The API version, such as v1.")], required: &[], reads: true },
     Tool {
         name: "registry",
@@ -287,6 +305,7 @@ fn schema(tool: &Tool) -> Value {
     for arg in tool.args {
         let (name, schema) = match arg {
             Arg::Pos(name, about) | Arg::Opt(name, _, about) => (name, json!({ "type": "string", "description": about })),
+            Arg::Json(name, _, about) => (name, json!({ "type": "object", "description": about })),
             Arg::PosList(name, about) | Arg::Joined(name, _, about) | Arg::Repeated(name, _, about) => {
                 (name, json!({ "type": "array", "items": { "type": "string" }, "description": about }))
             }
@@ -323,7 +342,7 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
         .args
         .iter()
         .map(|a| match a {
-            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
         })
         .collect();
     if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
@@ -361,6 +380,16 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
                 if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
                     options.push(flag.to_string());
                     options.push(text(value).ok_or_else(|| format!("`{name}` is a string"))?);
+                }
+            }
+            Arg::Json(name, flag, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    options.push(flag.to_string());
+                    options.push(match value {
+                        Value::Object(_) => value.to_string(),
+                        Value::String(written) => written.clone(),
+                        _ => return Err(format!("`{name}` is an object")),
+                    });
                 }
             }
             Arg::Joined(name, flag, _) => {
