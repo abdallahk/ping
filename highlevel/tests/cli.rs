@@ -359,7 +359,13 @@ fn entries_are_removed_renamed_and_changed() {
     };
 
     // A field is renamed wherever it is named, and remembers its old name.
-    ok(&["rename", "field", "Order", "number", "reference"]);
+    let field = ok(&["rename", "field", "Order", "number", "reference"]);
+    // Code written by hand is not rewritten; the files that name the field are pointed out.
+    assert!(
+        field.out.contains("Note: highlevel/native/send_receipt.php is written by hand and names `number`; change it there yourself."),
+        "{}",
+        field.out
+    );
     let order = entry("highlevel/domains/sales/models/Order.json");
     assert_eq!(order["fields"][0], serde_json::json!({"name": "reference", "was": "number", "type": "text", "unique": true}));
     assert_eq!(entry("highlevel/domains/sales/requests/v1/StoreOrderRequest.json")["fields"][0], "reference");
@@ -372,6 +378,8 @@ fn entries_are_removed_renamed_and_changed() {
     // A model takes the entries named after it along, and their files.
     let renamed = ok(&["rename", "model", "Order", "Purchase"]);
     assert!(renamed.out.contains("7 entries named after it"), "{}", renamed.out);
+    assert!(renamed.out.contains("Note: highlevel/native/prune_drafts.php is written by hand and names `Order`"), "{}", renamed.out);
+    assert!(renamed.out.contains("Note: highlevel/native/send_receipt.php is written by hand and names `Order`"), "{}", renamed.out);
     assert!(!dir.join("highlevel/domains/sales/models/Order.json").exists());
     let purchase = entry("highlevel/domains/sales/models/Purchase.json");
     assert_eq!((purchase["name"].as_str(), purchase["was"].as_str()), (Some("Purchase"), Some("Order")));
@@ -486,9 +494,254 @@ fn functions_are_listed() {
 #[test]
 fn planned_commands_say_so() {
     let dir = project("planned");
-    let dev = highlevel(&dir, &["dev"]);
-    assert_eq!(dev.code, 2);
-    assert!(dev.err.contains("planned"));
+    let console = highlevel(&dir, &["console"]);
+    assert_eq!(console.code, 2);
+    assert!(console.err.contains("planned"));
+}
+
+/// A folder holding a `php` that records how it was called. Servers stay up
+/// until they are stopped; a job fails when its class is named `Broken`.
+#[cfg(unix)]
+fn fake_php(dir: &Path) -> (PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("fake-bin");
+    let log = dir.join("php.log");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  serve|queue:listen|schedule:work) echo \"$2 is up\"; exec sleep 60 ;;\nesac\ncase \"$*\" in *Broken*) echo 'RuntimeException: it broke' >&2; exit 1 ;; esac\nexit 0\n",
+        log.display()
+    );
+    fs::write(bin.join("php"), script).unwrap();
+    fs::set_permissions(bin.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, log)
+}
+
+#[cfg(unix)]
+fn with_path(bin: &Path) -> String {
+    format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())
+}
+
+#[cfg(unix)]
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_is_run_once_by_hand() {
+    let dir = project("schedule-run");
+    write_bodies(&dir);
+    let (bin, log) = fake_php(&dir);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+            .arg("-C")
+            .arg(&dir)
+            .args(args)
+            .env("PATH", with_path(&bin))
+            .output()
+            .unwrap();
+        (output.status.code().unwrap(), String::from_utf8_lossy(&output.stdout).to_string(), String::from_utf8_lossy(&output.stderr).to_string())
+    };
+
+    // The code that runs is the applied one.
+    let (code, _, err) = run(&["schedule", "run", "PruneDrafts"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("has not been generated yet"), "{err}");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let (code, _, err) = run(&["schedule", "run", "PruneDrafts"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("not a Laravel app"), "{err}");
+
+    fs::write(dir.join("artisan"), "").unwrap();
+    let (code, out, _) = run(&["schedule", "run", "PruneDrafts"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("PruneDrafts ran in"), "{out}");
+    let (code, out, _) = run(&["--json", "schedule", "run", "PruneDrafts", "--queue"]);
+    assert_eq!(code, 0);
+    let said: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(said["ran"], "queued");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.contains(r"\App\Domains\Sales\Jobs\PruneDrafts::dispatchSync()"), "{calls}");
+    assert!(calls.contains(r"\App\Domains\Sales\Jobs\PruneDrafts::dispatch()"), "{calls}");
+
+    // Only a job without parameters, and only one that exists.
+    let (code, _, err) = run(&["schedule", "run", "SendReceipt"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("takes parameters (order: Order)"), "{err}");
+    let (code, _, err) = run(&["schedule", "run", "Nope"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("Jobs that can be run: PruneDrafts"), "{err}");
+
+    // A job that fails is a failed command.
+    assert_eq!(highlevel(&dir, &["add", "job", "Broken", "--do", "log.info(\"x\")"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let (code, out, _) = run(&["--json", "schedule", "run", "Broken"]);
+    assert_eq!(code, 1);
+    let said: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(said["ok"], false);
+    assert_eq!(said["output"], "RuntimeException: it broke");
+}
+
+#[cfg(unix)]
+#[test]
+fn dev_runs_the_app_and_applies_changes() {
+    use std::process::Stdio;
+    let dir = project("dev");
+    write_bodies(&dir);
+    let (bin, log) = fake_php(&dir);
+    let calls = || fs::read_to_string(&log).unwrap_or_default();
+
+    // Without a Laravel app there is nothing to run.
+    let none = highlevel(&dir, &["dev"]);
+    assert_eq!(none.code, 1);
+    assert!(none.err.contains("not a Laravel app"), "{}", none.err);
+
+    fs::write(dir.join("artisan"), "").unwrap();
+    let mut dev = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .args(["dev", "--port", "8123"])
+        .env("PATH", with_path(&bin))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // It applies and migrates first, then starts the three processes.
+    wait_for("the servers", || {
+        let calls = calls();
+        ["artisan serve --host 127.0.0.1 --port 8123", "artisan queue:listen", "artisan schedule:work"].iter().all(|c| calls.contains(c))
+    });
+    assert!(calls().starts_with("--version\nartisan migrate --force\n"), "{}", calls());
+    assert!(dir.join("app/Domains/Sales/Models/Order.php").exists());
+
+    // A changed entry is applied and migrated without a restart.
+    assert_eq!(highlevel(&dir, &["add", "model", "Coupon", "code:text:unique"]).code, 0);
+    wait_for("the change to be applied", || dir.join("app/Models/Coupon.php").exists());
+    wait_for("the second migration", || calls().matches("artisan migrate --force").count() == 2);
+
+    // An invalid entry is reported; everything keeps running.
+    let app = fs::read_to_string(dir.join("highlevel/models/Coupon.json")).unwrap();
+    fs::write(dir.join("highlevel/models/Coupon.json"), app.replace("\"text\"", "\"words\"")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    assert!(dev.try_wait().unwrap().is_none(), "dev stopped on an invalid entry");
+    assert_eq!(calls().matches("artisan migrate --force").count(), 2);
+
+    // Stopping it stops what it started.
+    assert!(Command::new("kill").args(["-TERM", &dev.id().to_string()]).status().unwrap().success());
+    let output = dev.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("web   | serve is up"), "{said}");
+    assert!(said.contains("models/Coupon.json changed"), "{said}");
+    assert!(said.contains("unknown type `words`") || said.contains("words"), "{said}");
+    assert!(said.contains("The app runs as it was last applied"), "{said}");
+    let left = Command::new("pgrep").args(["-f", &format!("{}/php", bin.display())]).output();
+    if let Ok(left) = left {
+        assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
+    }
+}
+
+#[test]
+fn agents_use_the_operations_over_mcp() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    assert_eq!(highlevel(&dir, &["init", "--name", "demo"]).code, 0);
+
+    let mut server = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let call = |id: u32, name: &str, arguments: serde_json::Value| {
+        serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": arguments } }).to_string()
+    };
+    let messages = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.to_string(),
+        call(3, "add_model", serde_json::json!({ "name": "Order", "fields": ["number:text:unique", "total:money", "note:text?"] })),
+        call(4, "add_policy", serde_json::json!({ "model": "Order", "rules": ["list,show=public", "create,update,delete=public"] })),
+        call(5, "add_api", serde_json::json!({ "version": "v1", "auth": "none" })),
+        call(6, "add_resource", serde_json::json!({ "model": "Order", "filter": ["number"], "sort": ["total"] })),
+        call(7, "add_field", serde_json::json!({ "model": "Order", "field": "oops" })),
+        call(8, "apply", serde_json::json!({})),
+        call(9, "routes", serde_json::json!({})),
+        call(10, "rename", serde_json::json!({ "what": "field", "names": ["Order", "note", "remark"] })),
+        call(11, "remove", serde_json::json!({ "what": "resource", "names": ["Order"], "api": "v1" })),
+        call(12, "apply", serde_json::json!({})),
+        call(13, "apply", serde_json::json!({ "allow_breaking": true })),
+        call(14, "add_job", serde_json::json!({ "name": "Tidy", "steps": ["log.info(\"tidying\")"], "sync": true, "timeout": 30 })),
+        call(15, "add_hook", serde_json::json!({ "model": "Order", "on": "created", "job": "Tidy" })),
+        call(16, "add_job", serde_json::json!({ "name": "Greet", "params": ["order:Order"], "steps": ["log.info(order.number)"], "timeout": 30 })),
+        call(17, "add_hook", serde_json::json!({ "model": "Order", "on": "created", "job": "Greet", "sync": true })),
+        call(18, "add_schedule", serde_json::json!({ "cadence": "daily at 02:00", "job": "Tidy", "timezone": "Europe/London" })),
+        call(19, "schedule_list", serde_json::json!({})),
+        call(20, "check", serde_json::json!({})),
+    ];
+    {
+        let mut stdin = server.stdin.take().unwrap();
+        for message in &messages {
+            writeln!(stdin, "{message}").unwrap();
+        }
+    }
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<serde_json::Value> =
+        String::from_utf8_lossy(&output.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    // One reply for each request, none for the notification.
+    assert_eq!(replies.len(), messages.len() - 1);
+    let reply = |id: u64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("no reply {id}"));
+    let result = |id: u64| &reply(id)["result"];
+
+    assert_eq!(result(1)["serverInfo"]["name"], "highlevel");
+    let tools = result(2)["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "apply" && t["inputSchema"]["properties"]["allow_destructive"]["type"] == "boolean"));
+    assert!(tools.iter().any(|t| t["name"] == "check" && t["annotations"]["readOnlyHint"] == true));
+
+    for id in [3, 4, 5, 6] {
+        assert_eq!(result(id)["isError"], false, "{}", result(id));
+    }
+    // A refusal comes back as the tool's answer, with what the CLI said.
+    assert_eq!(result(7)["isError"], true);
+    assert!(result(7)["structuredContent"]["error"].as_str().unwrap().contains("is not a field"));
+    assert_eq!(result(8)["structuredContent"]["applied"], true);
+    assert_eq!(result(9)["structuredContent"]["routes"].as_array().unwrap().len(), 5);
+    let controller = "app/Http/Controllers/Api/V1/OrderController.php";
+    let written = |id: u64, action: &str| {
+        result(id)["structuredContent"]["files"].as_array().unwrap().iter().any(|f| f["path"] == controller && f["action"] == action)
+    };
+    assert!(written(8, "create"), "{}", result(8));
+
+    assert_eq!(result(10)["isError"], false, "{}", result(10));
+    assert_eq!(result(11)["isError"], false, "{}", result(11));
+    // The same consent as on the command line.
+    assert_eq!(result(12)["isError"], true);
+    assert_eq!(result(12)["structuredContent"]["error"], "breaking API changes");
+    assert_eq!(result(13)["structuredContent"]["applied"], true);
+    assert!(written(13, "delete"), "{}", result(13));
+    assert!(!dir.join(controller).exists());
+
+    // A hook takes a job that takes the record; the refusal says so, and the right job is accepted.
+    assert_eq!(result(14)["isError"], false, "{}", result(14));
+    assert_eq!(result(15)["isError"], true, "{}", result(15));
+    assert_eq!(result(16)["isError"], false, "{}", result(16));
+    assert_eq!(result(17)["isError"], false, "{}", result(17));
+    assert_eq!(result(18)["isError"], false, "{}", result(18));
+    assert_eq!(result(19)["structuredContent"]["schedules"][0]["timezone"], "Europe/London");
+    assert_eq!(result(20)["structuredContent"]["ok"], true, "{}", result(20));
 }
 
 #[test]

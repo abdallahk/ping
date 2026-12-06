@@ -1,0 +1,522 @@
+//! `highlevel mcp`: the operations, served to coding agents over the Model
+//! Context Protocol on standard input and output.
+//!
+//! Each tool is one CLI command. A call runs this same binary with `--json`,
+//! so an agent gets exactly what the command line gives: the same checks,
+//! the same refusals, the same output.
+
+use serde_json::{json, Map, Value};
+use std::io::{BufRead, Write};
+use std::path::Path;
+use std::process::Command;
+
+/// Protocol revisions this server speaks, newest first.
+const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const INSTRUCTIONS: &str = "Highlevel keeps an app as JSON entries in the project's `highlevel/` folder and writes ordinary Laravel code from them. \
+Never edit generated files; change the entries. Use the add_*, remove, rename and change_field tools, or edit the JSON files and run `format`. \
+After any change: `check` reports every problem with the file and place, `plan` shows what `apply` would write, and `apply` writes it. \
+`apply` refuses changes that lose data or break API clients unless the matching allow flag is set; ask the user before setting one. \
+`status`, `diff`, `routes`, `registry`, `functions` and `openapi` only read.";
+
+/// One argument of a tool, and where it goes on the command line.
+enum Arg {
+    /// A value in place.
+    Pos(&'static str, &'static str),
+    /// Several values in place.
+    PosList(&'static str, &'static str),
+    /// `--flag value`.
+    Opt(&'static str, &'static str, &'static str),
+    /// `--flag a,b,c`.
+    Joined(&'static str, &'static str, &'static str),
+    /// `--flag a --flag b`.
+    Repeated(&'static str, &'static str, &'static str),
+    /// `--flag` when true.
+    Flag(&'static str, &'static str, &'static str),
+    /// One of a few words, in place.
+    Choice(&'static str, &'static str, &'static [&'static str]),
+    /// One of a few words that continue the command: `remove field`.
+    Sub(&'static str, &'static str, &'static [&'static str]),
+}
+
+struct Tool {
+    name: &'static str,
+    about: &'static str,
+    command: &'static [&'static str],
+    args: &'static [Arg],
+    required: &'static [&'static str],
+    /// The tool only reads; it changes nothing in the project.
+    reads: bool,
+}
+
+const FIELD: &str = "A field as name:type, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`. Types: text, longtext, email, integer, decimal, money, boolean, date, datetime, enum(a,b). A `?` after the type makes the field optional: `note:text?`. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n).";
+
+const TOOLS: &[Tool] = &[
+    Tool { name: "check", about: "Check the app's entries and report every problem, each with its file, the place inside the entry and a suggested fix.", command: &["check"], args: &[], required: &[], reads: true },
+    Tool { name: "status", about: "What is built, what can be generated and what is pending: models, APIs, native functions, the Laravel app around them.", command: &["status"], args: &[], required: &[], reads: true },
+    Tool { name: "plan", about: "What `apply` would change, without changing anything: files, schema changes, API changes and which of them need consent.", command: &["plan"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "apply",
+        about: "Generate the code, migrations and state from the entries. Refuses changes that lose data or break API clients unless allowed.",
+        command: &["apply"],
+        args: &[
+            Arg::Flag("allow_destructive", "--allow-destructive", "Allow changes that drop tables or columns, or narrow a column."),
+            Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that would break existing clients."),
+            Arg::Flag("allow_stubs", "--allow-stubs", "Generate although some native functions are still stubs."),
+        ],
+        required: &[],
+        reads: false,
+    },
+    Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
+    Tool { name: "routes", about: "Every API endpoint: method, path, model, operation, who is allowed, the fields it shows, its filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
+    Tool { name: "openapi", about: "The OpenAPI 3.1 document of an API version, as the entries define it now.", command: &["openapi"], args: &[Arg::Opt("api", "--api", "The API version, such as v1.")], required: &[], reads: true },
+    Tool {
+        name: "registry",
+        about: "List a registry of the app manifest with the files written from each entry. Without a name, every registry and its size.",
+        command: &["registry"],
+        args: &[Arg::Pos("name", "models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes or schedules.")],
+        required: &[],
+        reads: true,
+    },
+    Tool { name: "functions", about: "The functions a job's step can call: the standard ones and the app's native ones, with parameters and return types.", command: &["functions"], args: &[Arg::Pos("prefix", "Only functions whose name starts with this, such as `str`.")], required: &[], reads: true },
+    Tool { name: "schedule_list", about: "Every schedule: its cadence, the job it runs and how.", command: &["schedule", "list"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "schedule_run",
+        about: "Run a job that takes no parameters once, now, in the app as last applied. Needs PHP and the Laravel app.",
+        command: &["schedule", "run"],
+        args: &[Arg::Pos("job", "The job."), Arg::Flag("queue", "--queue", "Hand the job to the queue workers instead of running it here.")],
+        required: &["job"],
+        reads: false,
+    },
+    Tool { name: "format", about: "Rewrite the entry files in the standard layout, changing nothing they say. Run it after editing entries by hand.", command: &["format"], args: &[], required: &[], reads: false },
+    Tool {
+        name: "add_model",
+        about: "Add a model.",
+        command: &["add", "model"],
+        args: &[Arg::Pos("name", "The model's name, capitalised: Order."), Arg::PosList("fields", FIELD), Arg::Opt("domain", "--domain", "File the model under a domain, such as Sales.")],
+        required: &["name"],
+        reads: false,
+    },
+    Tool { name: "add_field", about: "Add a field to a model.", command: &["add", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
+    Tool {
+        name: "add_policy",
+        about: "Say who may do what with a model, or add rules to its policy.",
+        command: &["add", "policy"],
+        args: &[Arg::Pos("model", "The model."), Arg::PosList("rules", "Rules as operations=who: `list,show=authenticated`, `delete=role:admin`, `update=owner:owner,role:admin`. Operations: list, show, create, update, delete. Who: public, authenticated, role:<name>, owner:<field>.")],
+        required: &["model", "rules"],
+        reads: false,
+    },
+    Tool {
+        name: "add_api",
+        about: "Add an API version, or change how an existing one is signed in to.",
+        command: &["add", "api"],
+        args: &[
+            Arg::Pos("version", "The version: v1, v2, …"),
+            Arg::Opt("auth", "--auth", "token (the default) or none."),
+            Arg::Flag("register", "--register", "Let anyone create an account at auth/register."),
+            Arg::Flag("no_register", "--no-register", "Close auth/register again."),
+        ],
+        required: &["version"],
+        reads: false,
+    },
+    Tool {
+        name: "add_resource",
+        about: "Expose a model through the API: its requests, its resource and its controller. Every operation exposed needs a rule in the model's policy first (add_policy).",
+        command: &["add", "resource"],
+        args: &[
+            Arg::Pos("model", "The model."),
+            Arg::Opt("api", "--api", "The API version (default v1)."),
+            Arg::Joined("fields", "--fields", "Fields a response shows (default: id and every stored field). `customer.name` reaches into a relation."),
+            Arg::Joined("only", "--only", "Operations to expose (default: list, show, create, update, delete)."),
+            Arg::Joined("filter", "--filter", "Fields clients may filter by."),
+            Arg::Joined("sort", "--sort", "Fields clients may sort by."),
+        ],
+        required: &["model"],
+        reads: false,
+    },
+    Tool {
+        name: "add_search",
+        about: "Make a model searchable: its lists take ?search=.",
+        command: &["add", "search"],
+        args: &[Arg::Pos("model", "The model."), Arg::PosList("fields", "The text fields a search looks in."), Arg::Opt("engine", "--engine", "database, collection or meilisearch.")],
+        required: &["model", "fields"],
+        reads: false,
+    },
+    Tool {
+        name: "add_native",
+        about: "Declare a native function, written by hand in highlevel/native/, and reserve its name with a stub.",
+        command: &["add", "native"],
+        args: &[
+            Arg::Pos("name", "The function's name, lowercase with underscores."),
+            Arg::Repeated("params", "--param", "Parameters as name:type."),
+            Arg::Opt("returns", "--returns", "The return type."),
+            Arg::Joined("uses", "--uses", "Primitives the function needs: http, mail, storage, …"),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_job",
+        about: "Add a job: a list of function calls that runs on a queue worker, or in place with sync.",
+        command: &["add", "job"],
+        args: &[
+            Arg::Pos("name", "The job's name, capitalised: SendReceipt."),
+            Arg::Repeated("params", "--param", "Parameters as name:type."),
+            Arg::Repeated("steps", "--do", "Steps in order, each a call: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. See the `functions` tool."),
+            Arg::Flag("sync", "--sync", "Run in the calling process (needs a timeout)."),
+            Arg::Opt("timeout", "--timeout", "Seconds before the job is stopped."),
+            Arg::Opt("queue", "--queue", "The queue to run on."),
+            Arg::Opt("retries", "--retries", "Times to retry after a failure."),
+            Arg::Opt("domain", "--domain", "File the job under a domain."),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_hook",
+        about: "Start a job when a record is created, updated or deleted.",
+        command: &["add", "hook"],
+        args: &[Arg::Pos("model", "The model."), Arg::Choice("on", "The moment.", &["created", "updated", "deleted"]), Arg::Pos("job", "The job; it takes the record as its one parameter."), Arg::Flag("sync", "--sync", "Run the job in place.")],
+        required: &["model", "on", "job"],
+        reads: false,
+    },
+    Tool {
+        name: "add_schedule",
+        about: "Run a job on a schedule.",
+        command: &["add", "schedule"],
+        args: &[Arg::Pos("cadence", "`daily at 02:00`, `every 5 minutes`, `hourly`, `weekly on monday at 08:00`, …"), Arg::Pos("job", "A job without parameters."), Arg::Flag("sync", "--sync", "Run the job in place."), Arg::Opt("timezone", "--timezone", "The cadence's time zone.")],
+        required: &["cadence", "job"],
+        reads: false,
+    },
+    Tool { name: "add_term", about: "Say what something means. The text becomes a docblock or comment in the code and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
+    Tool {
+        name: "remove",
+        about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is reported.",
+        command: &["remove"],
+        args: &[
+            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "hook", "schedule", "term"]),
+            Arg::PosList("names", "What identifies it: model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]."),
+            Arg::Opt("api", "--api", "With resource: the API version it is taken out of (default v1)."),
+        ],
+        required: &["what", "names"],
+        reads: false,
+    },
+    Tool {
+        name: "rename",
+        about: "Rename something everywhere it is named. A renamed model or field keeps its data: the next apply renames the table or column.",
+        command: &["rename"],
+        args: &[
+            Arg::Sub("what", "What to rename.", &["model", "field", "job", "native"]),
+            Arg::PosList("names", "model → [Old, New]; field → [Model, old, new]; job → [Old, New]; native → [old, new]."),
+        ],
+        required: &["what", "names"],
+        reads: false,
+    },
+    Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
+];
+
+fn schema(tool: &Tool) -> Value {
+    let mut properties = Map::new();
+    for arg in tool.args {
+        let (name, schema) = match arg {
+            Arg::Pos(name, about) | Arg::Opt(name, _, about) => (name, json!({ "type": "string", "description": about })),
+            Arg::PosList(name, about) | Arg::Joined(name, _, about) | Arg::Repeated(name, _, about) => {
+                (name, json!({ "type": "array", "items": { "type": "string" }, "description": about }))
+            }
+            Arg::Flag(name, _, about) => (name, json!({ "type": "boolean", "description": about })),
+            Arg::Choice(name, about, values) | Arg::Sub(name, about, values) => {
+                (name, json!({ "type": "string", "enum": values, "description": about }))
+            }
+        };
+        properties.insert(name.to_string(), schema);
+    }
+    json!({ "type": "object", "properties": properties, "required": tool.required, "additionalProperties": false })
+}
+
+/// A value as command-line text. Numbers are taken too, since agents send them.
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn texts(name: &str, value: &Value) -> Result<Vec<String>, String> {
+    let items = value.as_array().ok_or_else(|| format!("`{name}` is a list of strings"))?;
+    items.iter().map(|v| text(v).ok_or_else(|| format!("`{name}` is a list of strings"))).collect()
+}
+
+/// The command line a tool call comes to.
+fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let known: Vec<&str> = tool
+        .args
+        .iter()
+        .map(|a| match a {
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+        })
+        .collect();
+    if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
+        return Err(format!("`{}` takes no `{unknown}`; its arguments are: {}", tool.name, known.join(", ")));
+    }
+    if let Some(missing) = tool.required.iter().find(|name| input.get(**name).is_none_or(Value::is_null)) {
+        return Err(format!("`{}` needs `{missing}`", tool.name));
+    }
+    let mut out: Vec<String> = tool.command.iter().map(|s| s.to_string()).collect();
+    let mut options = Vec::new();
+    let mut placed = Vec::new();
+    for arg in tool.args {
+        match arg {
+            Arg::Pos(name, _) | Arg::Choice(name, _, _) | Arg::Sub(name, _, _) => {
+                let Some(value) = input.get(*name).filter(|v| !v.is_null()) else { continue };
+                let value = text(value).ok_or_else(|| format!("`{name}` is a string"))?;
+                if let Arg::Choice(_, _, values) | Arg::Sub(_, _, values) = arg {
+                    if !values.contains(&value.as_str()) {
+                        return Err(format!("`{name}` is one of: {}", values.join(", ")));
+                    }
+                }
+                if matches!(arg, Arg::Sub(..)) {
+                    // A word of the command itself; its options come after it.
+                    out.push(value);
+                } else {
+                    placed.push(value);
+                }
+            }
+            Arg::PosList(name, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    placed.extend(texts(name, value)?);
+                }
+            }
+            Arg::Opt(name, flag, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    options.push(flag.to_string());
+                    options.push(text(value).ok_or_else(|| format!("`{name}` is a string"))?);
+                }
+            }
+            Arg::Joined(name, flag, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    let items = texts(name, value)?;
+                    if !items.is_empty() {
+                        options.push(flag.to_string());
+                        options.push(items.join(","));
+                    }
+                }
+            }
+            Arg::Repeated(name, flag, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    for item in texts(name, value)? {
+                        options.push(flag.to_string());
+                        options.push(item);
+                    }
+                }
+            }
+            Arg::Flag(name, flag, _) => match input.get(*name) {
+                Some(Value::Bool(true)) => options.push(flag.to_string()),
+                Some(Value::Bool(false)) | Some(Value::Null) | None => {}
+                Some(_) => return Err(format!("`{name}` is true or false")),
+            },
+        }
+    }
+    out.extend(options);
+    // A value in place may start with a dash; nothing after `--` is read as an option.
+    if placed.iter().any(|v| v.starts_with('-')) {
+        out.push("--".into());
+    }
+    out.extend(placed);
+    Ok(out)
+}
+
+/// Run one tool: this binary, the same command, with `--json`.
+fn call(root: Option<&Path>, tool: &Tool, input: &Map<String, Value>) -> Value {
+    let args = match argv(tool, input) {
+        Ok(args) => args,
+        Err(message) => return json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
+    };
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return json!({ "content": [{ "type": "text", "text": format!("cannot start highlevel: {e}") }], "isError": true }),
+    };
+    let mut command = Command::new(exe);
+    if let Some(root) = root {
+        command.arg("-C").arg(root);
+    }
+    let output = match command.arg("--json").args(&args).output() {
+        Ok(output) => output,
+        Err(e) => return json!({ "content": [{ "type": "text", "text": format!("cannot start highlevel: {e}") }], "isError": true }),
+    };
+    let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let said = match (out.is_empty(), err.is_empty()) {
+        (false, true) => out.clone(),
+        (true, _) => err,
+        (false, false) => format!("{out}\n{err}"),
+    };
+    let mut result = json!({ "content": [{ "type": "text", "text": said }], "isError": !output.status.success() });
+    // What the command printed is JSON; clients that read structured results get it as such.
+    if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&out) {
+        result["structuredContent"] = Value::Object(data);
+    }
+    result
+}
+
+fn tool_list() -> Value {
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.about,
+                "inputSchema": schema(t),
+                "annotations": { "readOnlyHint": t.reads },
+            })
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+fn error(code: i64, message: impl Into<String>) -> Value {
+    json!({ "code": code, "message": message.into() })
+}
+
+/// The answer to one request, or the error it comes to.
+fn answer(root: Option<&Path>, method: &str, params: &Value) -> Result<Value, Value> {
+    match method {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+            let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
+            Ok(json!({
+                "protocolVersion": version,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": "highlevel", "title": "Highlevel", "version": env!("CARGO_PKG_VERSION") },
+                "instructions": INSTRUCTIONS,
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(tool_list()),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
+                return Err(error(-32602, format!("unknown tool `{name}`")));
+            };
+            let empty = Map::new();
+            let input = match params.get("arguments") {
+                None | Some(Value::Null) => &empty,
+                Some(Value::Object(input)) => input,
+                Some(_) => return Err(error(-32602, "`arguments` is an object")),
+            };
+            Ok(call(root, tool, input))
+        }
+        // A client may ask for these whatever the server offers.
+        "resources/list" => Ok(json!({ "resources": [] })),
+        "prompts/list" => Ok(json!({ "prompts": [] })),
+        _ => Err(error(-32601, format!("unknown method `{method}`"))),
+    }
+}
+
+/// Answer one message. A notification has no answer.
+fn handle(root: Option<&Path>, message: &Value) -> Option<Value> {
+    let id = message.get("id").cloned();
+    let Some(method) = message.get("method").and_then(Value::as_str) else {
+        // A response to something this server never asked; nothing to do.
+        return id.filter(|_| message.get("result").is_none() && message.get("error").is_none()).map(|id| {
+            json!({ "jsonrpc": "2.0", "id": id, "error": error(-32600, "a request needs a `method`") })
+        });
+    };
+    let id = id?;
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    Some(match answer(root, method, &params) {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
+    })
+}
+
+/// Serve until standard input closes: one JSON-RPC message per line, each way.
+pub fn serve(root: Option<&Path>) -> u8 {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Array(batch)) => {
+                let replies: Vec<Value> = batch.iter().filter_map(|m| handle(root, m)).collect();
+                (!replies.is_empty()).then_some(Value::Array(replies))
+            }
+            Ok(message) => handle(root, &message),
+            Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": error(-32700, format!("not JSON: {e}")) })),
+        };
+        if let Some(reply) = reply {
+            // Standard output carries the protocol and nothing else.
+            if writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).is_err() {
+                break;
+            }
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str) -> &'static Tool {
+        TOOLS.iter().find(|t| t.name == name).unwrap()
+    }
+
+    fn input(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn a_tool_call_becomes_a_command_line() {
+        let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "fields": ["id", "total"], "filter": ["status"] }))).unwrap();
+        assert_eq!(args, ["add", "resource", "--fields", "id,total", "--filter", "status", "Order"]);
+        let args = argv(tool("add_job"), &input(json!({ "name": "Send", "params": ["order:Order"], "steps": ["a(order)", "b()"], "sync": true, "timeout": 30 }))).unwrap();
+        assert_eq!(args, ["add", "job", "--param", "order:Order", "--do", "a(order)", "--do", "b()", "--sync", "--timeout", "30", "Send"]);
+        let args = argv(tool("remove"), &input(json!({ "what": "field", "names": ["Order", "note"] }))).unwrap();
+        assert_eq!(args, ["remove", "field", "Order", "note"]);
+        let args = argv(tool("remove"), &input(json!({ "what": "resource", "names": ["Order"], "api": "v2" }))).unwrap();
+        assert_eq!(args, ["remove", "resource", "--api", "v2", "Order"]);
+        let args = argv(tool("add_hook"), &input(json!({ "model": "Order", "on": "created", "job": "SendReceipt", "sync": true }))).unwrap();
+        assert_eq!(args, ["add", "hook", "--sync", "Order", "created", "SendReceipt"]);
+        assert_eq!(argv(tool("apply"), &input(json!({ "allow_breaking": false }))).unwrap(), ["apply"]);
+        let args = argv(tool("add_term"), &input(json!({ "term": "Order.total", "text": "- what the customer pays" }))).unwrap();
+        assert_eq!(args, ["add", "term", "--", "Order.total", "- what the customer pays"]);
+    }
+
+    #[test]
+    fn a_wrong_call_is_explained() {
+        assert_eq!(argv(tool("add_field"), &input(json!({ "model": "Order" }))).unwrap_err(), "`add_field` needs `field`");
+        assert!(argv(tool("check"), &input(json!({ "force": true }))).unwrap_err().contains("takes no `force`"));
+        assert!(argv(tool("rename"), &input(json!({ "what": "table", "names": [] }))).unwrap_err().contains("one of: model, field, job, native"));
+    }
+
+    #[test]
+    fn every_tool_has_a_schema_and_a_unique_name() {
+        let mut names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), TOOLS.len());
+        for t in TOOLS {
+            let s = schema(t);
+            for name in t.required {
+                assert!(s["properties"].get(*name).is_some(), "{}: {name}", t.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_handshake_and_the_tool_list() {
+        let hello = handle(None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
+        assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(hello["result"]["serverInfo"]["name"], "highlevel");
+        // A notification is never answered.
+        assert!(handle(None, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let list = handle(None, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
+        let unknown = handle(None, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } })).unwrap();
+        assert_eq!(unknown["error"]["code"], -32602);
+    }
+}

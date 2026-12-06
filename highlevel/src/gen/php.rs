@@ -51,7 +51,7 @@ pub(super) fn model_class(app: &AppManifest, entity: &str) -> String {
     format!("{}\\Models\\{entity}", home(&domain).0)
 }
 
-fn job_class_name(job: &JobInfo) -> String {
+pub fn job_class_name(job: &JobInfo) -> String {
     format!("{}\\Jobs\\{}", home(&job.domain).0, job.name)
 }
 

@@ -25,6 +25,8 @@ pub struct Edit {
     /// Files outside the entries to write: a native body under its new name.
     pub other: Vec<(String, String)>,
     pub summary: String,
+    /// What is left for a person: hand-written code that the edit cannot follow into.
+    pub notes: Vec<String>,
 }
 
 pub enum Failure {
@@ -38,6 +40,37 @@ pub struct Ctx<'a> {
     pub project: &'a Project,
     pub files: &'a Files,
     pub source: &'a Source,
+}
+
+/// Whether code names `word` as a whole word. A field is looked for only
+/// where code reaches for one: after `->`, after `.`, or in quotes.
+fn mentions(code: &str, word: &str, field: bool) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    code.match_indices(word).any(|(at, _)| {
+        let before = &code[..at];
+        let after = &code[at + word.len()..];
+        if before.chars().next_back().is_some_and(ident) || after.chars().next().is_some_and(ident) {
+            return false;
+        }
+        !field || before.ends_with("->") || before.ends_with('.') || before.ends_with('\'') || before.ends_with('"')
+    })
+}
+
+/// The hand-written function bodies that name something an edit renames or
+/// removes. They are the one place an edit does not reach.
+fn by_hand(ctx: &Ctx, word: &str, field: bool) -> Vec<String> {
+    let dir = ctx.project.dir().join("native");
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut files: Vec<String> = entries
+        .flatten()
+        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| mentions(&code, word, field)))
+        .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|file| format!("{file} is written by hand and names `{word}`; change it there yourself."))
+        .collect()
 }
 
 fn usage<T>(msg: impl Into<String>) -> Result<T, Failure> {
@@ -755,7 +788,9 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     let names = docs.removed_names();
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
-    Ok(docs.finish(ctx, summary))
+    let mut edit = docs.finish(ctx, summary);
+    edit.notes = by_hand(ctx, name, false);
+    Ok(edit)
 }
 
 /// Take a field out of its model and out of every request, resource,
@@ -815,7 +850,9 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
         }
     });
     docs.forget_terms(&[format!("{model}.{field}")]);
-    Ok(docs.finish(ctx, format!("field {model}.{field}")))
+    let mut edit = docs.finish(ctx, format!("field {model}.{field}"));
+    edit.notes = by_hand(ctx, field, true);
+    Ok(edit)
 }
 
 /// Take rules out of a model's policy, or the whole policy when none is named.
@@ -1221,7 +1258,9 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     if others > 0 {
         summary.push_str(&format!(", and {others} {} named after it", if others == 1 { "entry" } else { "entries" }));
     }
-    Ok(docs.finish(ctx, summary))
+    let mut edit = docs.finish(ctx, summary);
+    edit.notes = by_hand(ctx, old, false);
+    Ok(edit)
 }
 
 /// Follow a `$reference` through the records it reaches into, and rename
@@ -1346,7 +1385,9 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
     });
     let key = format!("{model}.{old}");
     docs.rename_terms(&|term| (term == key).then(|| format!("{model}.{new}")));
-    Ok(docs.finish(ctx, format!("field {model}.{old} to {new}")))
+    let mut edit = docs.finish(ctx, format!("field {model}.{old} to {new}"));
+    edit.notes = by_hand(ctx, old, true);
+    Ok(edit)
 }
 
 /// Rename a job, with its command, its listeners and its schedules.
@@ -1442,6 +1483,19 @@ pub fn rename_native(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hand_written_code_is_searched_for_whole_names() {
+        let code = "use App\\Models\\Order;\nreturn fn (Order $order) => $order->number . $order['note'];";
+        assert!(mentions(code, "Order", false));
+        assert!(!mentions(code, "Ord", false));
+        assert!(!mentions("OrderItem::all(); $reorder = 1;", "Order", false));
+        assert!(mentions(code, "number", true));
+        assert!(mentions(code, "note", true));
+        // A word that is not reached for as a field is not one.
+        assert!(!mentions("$number = 3; // the note", "number", true));
+        assert!(!mentions("$number = 3; // the note", "note", true));
+    }
 
     #[test]
     fn fields_from_the_command_line() {

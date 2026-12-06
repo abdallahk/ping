@@ -9,7 +9,8 @@
 # on Scout's database and collection engines), the tests Highlevel generates
 # for the app, search on Meilisearch, every
 # endpoint held against the generated OpenAPI document, renames and column
-# changes that must keep the data, and a full rollback.
+# changes that must keep the data, a full rollback, a job run by hand, and a
+# `highlevel dev` session that applies a change while the app is served.
 #
 # Needs php, composer, cargo and docker. The databases and Meilisearch run in
 # Docker; PHP and the highlevel binary run on this machine.
@@ -123,6 +124,50 @@ edit_json() {
     php -r '$j = json_decode(file_get_contents($argv[1]), true); eval($argv[2]); file_put_contents($argv[1], json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");' "$1" "$2"
 }
 
+# `highlevel dev` in the app in this folder: the API answers, the worker takes
+# the waiting job, a changed entry reaches the API, and stopping leaves nothing behind.
+dev_session() {
+    local port=${E2E_DEV_PORT:-8765} log="$WORK/dev.log" pid i
+    local url="http://127.0.0.1:$port/api/v1/page-views"
+    post() { curl -s -X POST -H 'Content-Type: application/json' -H 'Accept: application/json' -d "$1" "$url"; }
+    "$HL" dev --port "$port" > "$log" 2>&1 &
+    pid=$!
+    # Whatever happens next, the session is stopped.
+    trap 'kill -TERM $pid 2>/dev/null || true; cleanup' EXIT
+    for i in $(seq 1 60); do
+        post '{"path": "/pricing", "seen_at": "2026-03-01T10:00:00Z"}' 2>/dev/null | grep -q '"path":"\\/pricing"' && break
+        if [ "$i" = 60 ]; then cat "$log"; echo "the app did not come up" >&2; exit 1; fi
+        sleep 0.5
+    done
+    echo "  ok  the API answers on port $port"
+    for i in $(seq 1 40); do
+        grep -q 'PruneDrafts .* DONE' "$log" && break
+        if [ "$i" = 40 ]; then cat "$log"; echo "the worker did not run the waiting job" >&2; exit 1; fi
+        sleep 0.5
+    done
+    echo "  ok  the queue worker ran the waiting job"
+
+    "$HL" add field PageView 'referrer:text?' >/dev/null
+    edit_json highlevel/domains/analytics/resources/v1/PageViewResource.json "\$j['fields'][] = 'referrer';"
+    edit_json highlevel/domains/analytics/requests/v1/StorePageViewRequest.json "\$j['fields'][] = 'referrer';"
+    for i in $(seq 1 40); do
+        post '{"path": "/blog", "seen_at": "2026-03-01T10:00:00Z", "referrer": "news"}' | grep -q '"referrer":"news"' && break
+        if [ "$i" = 40 ]; then cat "$log"; echo "the new field did not reach the API" >&2; exit 1; fi
+        sleep 0.5
+    done
+    echo "  ok  a field added while it runs is stored and shown, with no restart"
+
+    kill -TERM "$pid"
+    wait "$pid"
+    trap cleanup EXIT
+    if pgrep -f "artisan (serve|queue:listen|schedule:work)|php -S 127.0.0.1:$port" >/dev/null; then
+        pgrep -af "artisan|php -S" >&2
+        echo "highlevel dev left processes running" >&2
+        exit 1
+    fi
+    echo "  ok  stopping it stops the server, the worker and the scheduler"
+}
+
 run_driver() {
     local driver=$1
     local app="$WORK/$driver"
@@ -177,7 +222,12 @@ run_driver() {
     php "$HERE/php/seed.php"
     "$HL" rename field Order number reference >/dev/null
     "$HL" rename field OrderItem order purchase >/dev/null
-    "$HL" rename model Order Purchase >/dev/null
+    "$HL" rename model Order Purchase > "$WORK/rename.out"
+    grep -q 'Note: highlevel/native/prune_drafts.php is written by hand and names `Order`' "$WORK/rename.out"
+    echo "  ok  the rename points out the hand-written code that names the model"
+    # As the note says: that code is changed by hand.
+    sed -i 's/\bOrder\b/Purchase/g' highlevel/native/prune_drafts.php highlevel/native/send_receipt.php
+    sed -i 's/->number\b/->reference/g' highlevel/native/send_receipt.php
     "$HL" rename field PageView customer visitor >/dev/null
     rm tests/Feature/HighlevelTest.php
     "$HL" apply --allow-breaking | grep -E '^  (rename|change|add|drop|create) ' || true
@@ -213,6 +263,25 @@ run_driver() {
     say "$driver: the generated tests follow the renames and changes"
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test tests/Feature/Highlevel
+
+    say "$driver: a job run by hand"
+    "$HL" schedule run PruneDrafts
+    "$HL" schedule run PruneDrafts --queue
+    [ "$(php artisan tinker --execute 'echo DB::table("jobs")->count();')" = 1 ]
+    echo "  ok  the job waits on the queue"
+    # A job whose function is still a stub fails, and so does the command.
+    "$HL" add native ping_ops >/dev/null
+    "$HL" add job PingOps --do 'ping_ops()' >/dev/null
+    "$HL" apply --allow-stubs >/dev/null
+    if "$HL" schedule run PingOps 2> "$WORK/run.err"; then
+        echo "a failing job was reported as run" >&2
+        exit 1
+    fi
+    grep -q 'NotWritten: Native function ping_ops is not written yet' "$WORK/run.err"
+    echo "  ok  a job that fails is a failed command"
+
+    say "$driver: highlevel dev serves the app and applies a change while it runs"
+    dev_session
 
     cd "$WORK"
     [ -n "${E2E_KEEP:-}" ] || rm -rf "$app"

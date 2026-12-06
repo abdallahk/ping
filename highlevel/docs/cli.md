@@ -11,7 +11,7 @@ highlevel [-C <dir>] [--json] <command>
 | Global option | Meaning |
 | --- | --- |
 | `-C`, `--project <dir>` | Run as if started in that folder. |
-| `--json` | Print one JSON object instead of text. Every command supports it. This is the interface for agents and scripts until `highlevel mcp` exists. |
+| `--json` | Print one JSON object instead of text. Every command but `dev` and `mcp` supports it. This is the interface for scripts; agents get the same commands as tools from `highlevel mcp`. |
 
 | Exit code | Meaning |
 | --- | --- |
@@ -28,6 +28,8 @@ highlevel plan       what would change?
 highlevel apply      write the code
 php artisan migrate  Laravel applies the schema changes
 ```
+
+`highlevel dev` runs the last three steps by itself each time an entry changes, with the app, a queue worker and the scheduler running beside it.
 
 ## Starting
 
@@ -151,6 +153,14 @@ With `--json` each entry is given exactly as `app.json` holds it. `notifications
 
 Lists every schedule: the cadence as written, its cron form, the job, the run mode, the timezone, and notes such as `paused`.
 
+### `highlevel schedule run <Job> [--queue]` — v0.1
+
+Runs a job once, now, in this process, the way a schedule would start it: `highlevel schedule run PruneDrafts`. The job must take no parameters; it does not need a schedule. What runs is the code as last applied, so a job added since then asks for `highlevel apply` first.
+
+The job's output is passed through. A job that throws makes the command fail with exit code 1 and the exception's class and message. `--queue` hands the job to the queue workers instead and returns at once. With `--json` the answer holds `ok`, `job`, `ran` (`sync` or `queued`), `duration_ms` and the job's `output`.
+
+It needs PHP and the Laravel app around the entries.
+
 ## Writing
 
 ### `highlevel apply [--lang <lang>]` — v0.1
@@ -167,7 +177,7 @@ Generates code. In order:
 | Option | Meaning |
 | --- | --- |
 | `--lang <php\|go\|rust>` | Language to generate. Default: the first of the app's targets. |
-| `--allow-stubs` | Generate although some native functions are stubs. A stub fails with "not written yet" when called. In later versions only `highlevel dev` allows this. |
+| `--allow-stubs` | Generate although some native functions are stubs. A stub fails with "not written yet" when called. `highlevel dev` always allows it. |
 | `--allow-destructive` | Allow changes that drop a table or a column. |
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
@@ -230,6 +240,8 @@ Takes something out, together with what exists only for it. Anything else that s
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
+Code written by hand is never rewritten. When a body in `highlevel/native/` names the model or field that is removed or renamed, the command ends with a note for each such file: `Note: highlevel/native/prune_drafts.php is written by hand and names `Order`; change it there yourself.` With `--json` the notes are the `notes` list.
+
 ### `highlevel rename …` — v0.1
 
 Renames something everywhere it is named, and keeps its data.
@@ -255,13 +267,67 @@ Gives a field a new definition, written as for `add field`: `highlevel change fi
 | Unique, a default, or an index for a filter or sort | nothing |
 | A relation pointed at another model | not possible in place: add a new field |
 
+## Running
+
+### `highlevel dev` — v0.1
+
+Runs the app for development and keeps it in step with the entries. It starts three of Laravel's own processes and prints their output under a label each:
+
+| Label | Process | Purpose |
+| --- | --- | --- |
+| `web` | `php artisan serve` | the app, on `http://127.0.0.1:8000` |
+| `queue` | `php artisan queue:listen --tries=1` | runs queued jobs, each with the code as it is at that moment |
+| `cron` | `php artisan schedule:work` | starts scheduled jobs when they are due |
+
+Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking` and then `php artisan migrate --force`. Nothing is restarted: the three processes read the code afresh for every request, job and minute.
+
+When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called.
+
+| Option | Meaning |
+| --- | --- |
+| `--host <address>` | Address the app listens on. Default `127.0.0.1`. |
+| `--port <n>` | Port the app listens on. Default `8000`. |
+| `--no-queue` | Do not run a queue worker. |
+| `--no-schedule` | Do not run the scheduler. |
+| `--no-migrate` | Apply, but leave the database alone. |
+| `--allow-destructive` | Let a change drop tables and columns, and the data in them. |
+
+Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with code 1. It needs PHP and the Laravel app around the entries.
+
+## Agents
+
+### `highlevel mcp` — v0.1
+
+Serves the commands to a coding agent as tools, over the Model Context Protocol on standard input and output. An agent's settings start it like this:
+
+```json
+{
+  "mcpServers": {
+    "highlevel": { "command": "highlevel", "args": ["-C", "/path/to/project", "mcp"] }
+  }
+}
+```
+
+Without `-C` it works on the project in the folder it is started in.
+
+Each tool is one command, run with `--json`: the same checks, the same refusals, the same output. A refusal comes back as the tool's result, marked as an error, with what the command said: the diagnostics, or what `apply` would need to be allowed.
+
+| Tools | Command |
+| --- | --- |
+| `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
+| `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
+| `format` | `format` |
+| `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name |
+| `remove`, `rename` | `remove <what> …` and `rename <what> …`: `what` and the list of `names` that follow it |
+| `change_field` | `change field` |
+| `schedule_run` | `schedule run` |
+
+`new`, `init`, `dev` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
+
 ## Planned commands
 
 | Command | Version | Purpose |
 | --- | --- | --- |
-| `highlevel dev` | v0.1 | Run the app server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
-| `highlevel schedule run <Job>` | v0.1 | Run a schedule's job once, now. |
-| `highlevel mcp` | v0.1 | Serve the operations to coding agents over MCP. |
 | `highlevel fn test <name>` | v0.2 | Run a function's examples, or call it with arguments. |
 | `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules, jobs and pages, over the same entries. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
@@ -288,7 +354,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. To do: `dev`, `schedule run`, `mcp`. |
+| **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | v0.2 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
 | v0.3 | UI generation for PHP: pages, forms and tables from the same entries. |
 | v0.4 | The console: the visual builder over the same entries. |

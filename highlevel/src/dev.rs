@@ -1,0 +1,320 @@
+//! `highlevel dev`: the app, its queue worker and its scheduler, running
+//! together, with the entries applied again whenever they change.
+//!
+//! The processes are Laravel's own: `artisan serve`, `queue:listen` and
+//! `schedule:work`. All three read the code afresh for each request, job and
+//! minute, so applying a change is enough; nothing is restarted.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, IsTerminal, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Set for the `apply` that `dev` runs when `dev` migrates afterwards.
+pub const MIGRATES: &str = "HIGHLEVEL_DEV_MIGRATES";
+
+pub struct Options {
+    pub host: String,
+    pub port: u16,
+    /// Run a queue worker.
+    pub queue: bool,
+    /// Run the scheduler.
+    pub schedule: bool,
+    /// Migrate the database after each apply.
+    pub migrate: bool,
+    /// Let an apply drop tables and columns.
+    pub destructive: bool,
+}
+
+/// Every source file with when it was written and its size. The state and
+/// the cache are written by `apply` itself and are left out.
+type Snapshot = BTreeMap<PathBuf, (SystemTime, u64)>;
+
+pub fn snapshot(dir: &Path) -> Snapshot {
+    fn walk(dir: &Path, top: bool, out: &mut Snapshot) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if !(top && (name == "state" || name == ".cache")) {
+                    walk(&path, false, out);
+                }
+            } else {
+                out.insert(path, (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len()));
+            }
+        }
+    }
+    let mut out = Snapshot::new();
+    walk(dir, true, &mut out);
+    out
+}
+
+/// A short account of what differs between two snapshots.
+pub fn changed(dir: &Path, before: &Snapshot, after: &Snapshot) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for (path, stamp) in after {
+        if before.get(path) != Some(stamp) {
+            names.push(path.strip_prefix(dir).unwrap_or(path).display().to_string());
+        }
+    }
+    for path in before.keys().filter(|p| !after.contains_key(*p)) {
+        names.push(format!("{} (removed)", path.strip_prefix(dir).unwrap_or(path).display()));
+    }
+    match names.len() {
+        0..=3 => names.join(", "),
+        n => format!("{}, and {} more", names[..2].join(", "), n - 2),
+    }
+}
+
+struct Paint(bool);
+
+impl Paint {
+    fn label(&self, label: &str) -> String {
+        if !self.0 {
+            return format!("{label:<6}| ");
+        }
+        let colour = match label {
+            "web" => 36,
+            "queue" => 35,
+            "cron" => 33,
+            "apply" | "db" => 32,
+            _ => 1,
+        };
+        format!("\x1b[{colour}m{label:<6}|\x1b[0m ")
+    }
+}
+
+/// Copy a stream to the terminal line by line, each line under a label.
+fn relay(stream: impl Read + Send + 'static, prefix: String) -> JoinHandle<()> {
+    thread::spawn(move || {
+        for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
+            println!("{prefix}{}", String::from_utf8_lossy(&line).trim_end_matches('\r'));
+        }
+    })
+}
+
+struct Running {
+    label: &'static str,
+    child: Child,
+    readers: Vec<JoinHandle<()>>,
+}
+
+fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // A group of its own, so that stopping reaches the processes it starts too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn()?;
+    let mut readers = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        readers.push(relay(out, paint.label(label)));
+    }
+    if let Some(err) = child.stderr.take() {
+        readers.push(relay(err, paint.label(label)));
+    }
+    Ok(Running { label, child, readers })
+}
+
+/// Run a command to its end under a label. True when it succeeded.
+fn finish(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<bool> {
+    let mut running = start(command, label, paint)?;
+    let status = running.child.wait()?;
+    for reader in running.readers {
+        let _ = reader.join();
+    }
+    Ok(status.success())
+}
+
+#[cfg(unix)]
+fn signal(child: &Child, hard: bool) {
+    let Ok(group) = i32::try_from(child.id()) else { return };
+    // SAFETY: `kill` takes plain integers and has no memory effects here. The
+    // target is the process group this program created for the child.
+    unsafe {
+        libc::kill(-group, if hard { libc::SIGKILL } else { libc::SIGTERM });
+    }
+}
+
+fn stop(mut all: Vec<Running>) {
+    #[cfg(unix)]
+    for running in &all {
+        signal(&running.child, false);
+    }
+    #[cfg(not(unix))]
+    for running in &mut all {
+        let _ = running.child.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for running in &mut all {
+        loop {
+            match running.child.try_wait() {
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                Ok(None) => {
+                    #[cfg(unix)]
+                    signal(&running.child, true);
+                    let _ = running.child.kill();
+                    let _ = running.child.wait();
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+    // The readers end with the output they copy. They are not waited for: a
+    // process that outlived its group would keep one open.
+    thread::sleep(Duration::from_millis(50));
+}
+
+fn artisan(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("php");
+    command.arg("artisan").args(args).current_dir(root);
+    command
+}
+
+/// Apply the entries, then migrate. What goes wrong is printed, and the app
+/// stays as it was last applied.
+fn apply(root: &Path, opts: &Options, paint: &Paint) {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            return;
+        }
+    };
+    let mut command = Command::new(exe);
+    command.arg("-C").arg(root).args(["apply", "--allow-stubs", "--allow-breaking"]);
+    if opts.destructive {
+        command.arg("--allow-destructive");
+    }
+    if opts.migrate {
+        command.env(MIGRATES, "1");
+    }
+    match finish(command, "apply", paint) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("{}The app runs as it was last applied. Waiting for the next change.", paint.label("apply"));
+            return;
+        }
+        Err(e) => {
+            println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            return;
+        }
+    }
+    if opts.migrate {
+        match finish(artisan(root, &["migrate", "--force"]), "db", paint) {
+            Ok(true) => {}
+            Ok(false) => println!("{}The migration failed; the database is as it was.", paint.label("db")),
+            Err(e) => println!("{}cannot start php: {e}", paint.label("db")),
+        }
+    }
+}
+
+pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
+    let paint = Paint(std::io::stdout().is_terminal());
+    let stopping = Arc::new(AtomicBool::new(false));
+    {
+        let stopping = stopping.clone();
+        ctrlc::set_handler(move || stopping.store(true, Ordering::SeqCst))
+            .map_err(|e| format!("cannot listen for Ctrl-C: {e}"))?;
+    }
+
+    apply(root, opts, &paint);
+    let mut seen = snapshot(dir);
+
+    let port = opts.port.to_string();
+    let mut wanted: Vec<(&'static str, Vec<&str>)> = vec![("web", vec!["serve", "--host", &opts.host, "--port", &port])];
+    if opts.queue {
+        // `listen` starts a fresh worker for every job, so a job always runs the code as it is now.
+        wanted.push(("queue", vec!["queue:listen", "--tries=1"]));
+    }
+    if opts.schedule {
+        wanted.push(("cron", vec!["schedule:work"]));
+    }
+    let mut running: Vec<Running> = Vec::new();
+    for (label, args) in wanted {
+        match start(artisan(root, &args), label, &paint) {
+            Ok(r) => running.push(r),
+            Err(e) => {
+                stop(running);
+                return Err(format!("cannot start `php artisan {}`: {e}. Is PHP installed?", args[0]));
+            }
+        }
+    }
+    println!(
+        "{}Watching highlevel/ for changes. Press Ctrl-C to stop.",
+        paint.label("dev")
+    );
+
+    let mut failure = None;
+    while !stopping.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(250));
+        for r in &mut running {
+            if let Ok(Some(status)) = r.child.try_wait() {
+                failure = Some(format!("`{}` stopped ({status}); see its output above.", r.label));
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+        let mut now = snapshot(dir);
+        if now == seen {
+            continue;
+        }
+        // An editor may write several files, or one file in several steps.
+        loop {
+            thread::sleep(Duration::from_millis(150));
+            let again = snapshot(dir);
+            if again == now {
+                break;
+            }
+            now = again;
+        }
+        println!("{}{} changed", paint.label("dev"), changed(dir, &seen, &now));
+        apply(root, opts, &paint);
+        // Applying may itself write here: a stub for a new native function.
+        seen = snapshot(dir);
+    }
+    stop(running);
+    match failure {
+        Some(message) => Err(message),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snapshot_sees_the_entries_and_not_the_state() {
+        let dir = std::env::temp_dir().join(format!("highlevel-dev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("state")).unwrap();
+        std::fs::create_dir_all(dir.join("domains/Sales")).unwrap();
+        std::fs::write(dir.join("app.json"), "{}").unwrap();
+        std::fs::write(dir.join("state/app.json"), "{}").unwrap();
+        let before = snapshot(&dir);
+        assert_eq!(before.len(), 1);
+
+        std::fs::write(dir.join("state/schema.json"), "{}").unwrap();
+        assert_eq!(snapshot(&dir), before);
+
+        std::fs::write(dir.join("domains/Sales/Order.json"), "{\"kind\": \"model\"}").unwrap();
+        let after = snapshot(&dir);
+        assert_ne!(after, before);
+        assert_eq!(changed(&dir, &before, &after), "domains/Sales/Order.json");
+
+        std::fs::remove_file(dir.join("app.json")).unwrap();
+        assert_eq!(changed(&dir, &after, &snapshot(&dir)), "app.json (removed)");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

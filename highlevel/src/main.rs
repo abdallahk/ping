@@ -3,8 +3,10 @@
 mod app;
 mod cadence;
 mod check;
+mod dev;
 mod diag;
 mod gen;
+mod mcp;
 mod names;
 mod ops;
 mod project;
@@ -122,12 +124,12 @@ enum Cmd {
     /// Work with schedules
     #[command(subcommand)]
     Schedule(ScheduleCmd),
-    /// (planned) Run the app, workers and scheduler with hot reload
-    Dev(Rest),
+    /// Run the app, a queue worker and the scheduler, applying the entries whenever they change
+    Dev(DevArgs),
     /// (planned) Open the visual console
     Console(Rest),
-    /// (planned) Serve the operations to coding agents over MCP
-    Mcp(Rest),
+    /// Serve the operations to coding agents over MCP, on standard input and output
+    Mcp,
     /// (planned) Run a function's examples, or call it with arguments
     Fn(Rest),
     /// (planned) Deploy to a platform
@@ -141,6 +143,28 @@ struct Target {
     /// Language to generate (default: the first of the app's targets)
     #[arg(long, value_name = "php|go|rust")]
     lang: Option<String>,
+}
+
+#[derive(Args)]
+struct DevArgs {
+    /// Address the app listens on
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// Port the app listens on
+    #[arg(long, default_value_t = 8000)]
+    port: u16,
+    /// Do not run a queue worker
+    #[arg(long)]
+    no_queue: bool,
+    /// Do not run the scheduler
+    #[arg(long)]
+    no_schedule: bool,
+    /// Do not migrate the database after applying
+    #[arg(long)]
+    no_migrate: bool,
+    /// Let a change drop tables and columns, and the data in them
+    #[arg(long)]
+    allow_destructive: bool,
 }
 
 #[derive(Args)]
@@ -337,8 +361,14 @@ enum Add {
 enum ScheduleCmd {
     /// List every schedule, the job it runs and how
     List,
-    /// (planned) Run a schedule's job once, now
-    Run(Rest),
+    /// Run a job once, now, as a schedule would: `schedule run PruneDrafts`
+    Run {
+        /// A job that takes no parameters
+        job: String,
+        /// Hand the job to the queue workers instead of running it here
+        #[arg(long)]
+        queue: bool,
+    },
 }
 
 const OK: u8 = 0;
@@ -349,6 +379,15 @@ const PLANNED: u8 = 2;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // `highlevel routes | head` ends quietly when the reader has enough, as other tools do.
+    // `dev` keeps Rust's default: it has processes to stop before it ends.
+    #[cfg(unix)]
+    if !matches!(cli.command, Cmd::Dev(_)) {
+        // SAFETY: sets how one signal is handled, before any thread is started.
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
     ExitCode::from(run(&cli))
 }
 
@@ -402,10 +441,10 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
-        Cmd::Schedule(ScheduleCmd::Run(_)) => planned("schedule run", "v0.4", "Run the job with `php artisan schedule:test` for now."),
-        Cmd::Dev(_) => planned("dev", "v0.4", "Run `php artisan serve`, `queue:work` and `schedule:work` yourself for now."),
+        Cmd::Schedule(ScheduleCmd::Run { job, queue }) => with(cli, |l| schedule_run(cli, l, job, *queue)),
+        Cmd::Dev(args) => with(cli, |l| dev_cmd(cli, l, args)),
         Cmd::Console(_) => planned("console", "v0.4", "Edit the files in highlevel/ or use `highlevel add …`."),
-        Cmd::Mcp(_) => planned("mcp", "v0.3", "Agents can use the CLI with --json and read highlevel/skills/ today."),
+        Cmd::Mcp => mcp::serve(cli.project.as_deref()),
         Cmd::Fn(_) => planned("fn", "v0.2", "It arrives with the logic language."),
         Cmd::Deploy(_) => planned("deploy", "v0.6", "The generated app deploys like any Laravel app."),
         Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
@@ -906,7 +945,8 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     if !l.project.root.join("artisan").exists() {
         next.push("This folder is not a Laravel app; the generated code needs one around it.".into());
     }
-    if !plan.changes.is_empty() {
+    // `highlevel dev` migrates by itself, right after this.
+    if !plan.changes.is_empty() && std::env::var_os(dev::MIGRATES).is_none() {
         next.push("Run `php artisan migrate` to apply the schema changes.".into());
     }
     if cli.json {
@@ -1216,7 +1256,7 @@ fn edit_cmd(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) -> 
             if cli.json {
                 println!(
                     "{}",
-                    json!({ "ok": true, "files": files, "deleted": edit.delete, done.to_lowercase(): edit.summary })
+                    json!({ "ok": true, "files": files, "deleted": edit.delete, done.to_lowercase(): edit.summary, "notes": edit.notes })
                 );
             } else {
                 println!("{done} {}", edit.summary);
@@ -1225,6 +1265,9 @@ fn edit_cmd(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) -> 
                 }
                 for file in &edit.delete {
                     println!("  - {file}");
+                }
+                for note in &edit.notes {
+                    println!("Note: {note}");
                 }
                 println!("Run `highlevel plan` to see what it changes.");
             }
@@ -1635,4 +1678,97 @@ fn schedule_list(cli: &Cli, l: &Loaded) -> u8 {
         );
     }
     OK
+}
+
+/// Whether PHP can be started at all.
+fn has_php() -> bool {
+    Command::new("php").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+}
+
+const NO_APP: &str = "This folder is not a Laravel app (there is no `artisan` file), so there is nothing to run. Create one with `highlevel new <name>`.";
+const NO_PHP: &str = "php was not found. Install PHP, or add it to PATH.";
+
+fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(job) = l.app.job(name) else {
+        let known: Vec<&str> = l.app.jobs.iter().filter(|j| j.params.is_empty()).map(|j| j.name.as_str()).collect();
+        let hint = if known.is_empty() { String::new() } else { format!(" Jobs that can be run: {}.", known.join(", ")) };
+        return fail(cli, &format!("There is no job `{name}`.{hint}"));
+    };
+    if !job.params.is_empty() {
+        let params: Vec<String> = job.params.iter().map(|p| format!("{}: {}", p.name, p.kind)).collect();
+        return fail(
+            cli,
+            &format!("`{name}` takes parameters ({}). Only a job that takes none can be run this way, as on a schedule.", params.join(", ")),
+        );
+    }
+    // What runs is the code, and the code is the app as last applied.
+    let applied = l.project.app().ok();
+    let Some(built) = applied.as_ref().and_then(|a| a.job(name)) else {
+        return fail(cli, &format!("`{name}` has not been generated yet. Run `highlevel apply` first."));
+    };
+    if !l.project.root.join("artisan").exists() {
+        return fail(cli, NO_APP);
+    }
+    let class = gen::php::job_class_name(built);
+    let call = if queue { "dispatch" } else { "dispatchSync" };
+    // Laravel's own handler would report a failure and still exit with 0.
+    let script = format!(
+        "require 'vendor/autoload.php'; $app = require 'bootstrap/app.php'; \
+         $app->make(Illuminate\\Contracts\\Console\\Kernel::class)->bootstrap(); \
+         try {{ \\{class}::{call}(); }} catch (\\Throwable $e) {{ fwrite(STDERR, get_class($e).': '.$e->getMessage().PHP_EOL); exit(1); }}"
+    );
+    let started = std::time::Instant::now();
+    let mut command = Command::new("php");
+    command.arg("-r").arg(&script).current_dir(&l.project.root);
+    let (ok, output) = if cli.json {
+        match command.output() {
+            Ok(out) => {
+                let mut text = String::from_utf8_lossy(&out.stdout).to_string();
+                text.push_str(&String::from_utf8_lossy(&out.stderr));
+                (out.status.success(), text.trim().to_string())
+            }
+            Err(_) => return fail(cli, NO_PHP),
+        }
+    } else {
+        match command.status() {
+            Ok(status) => (status.success(), String::new()),
+            Err(_) => return fail(cli, NO_PHP),
+        }
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    let ran = if queue { "queued" } else { "sync" };
+    if cli.json {
+        println!("{}", json!({ "ok": ok, "job": name, "ran": ran, "duration_ms": ms, "output": output }));
+    } else if !ok {
+        eprintln!("error: {name} failed; see above.");
+    } else if queue {
+        println!("{name} was handed to the queue. A worker runs it: `php artisan queue:work`, or `highlevel dev`.");
+    } else {
+        println!("{name} ran in {:.2}s.", ms as f64 / 1000.0);
+    }
+    if ok { OK } else { FAILED }
+}
+
+fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
+    if !l.project.root.join("artisan").exists() {
+        return fail(cli, NO_APP);
+    }
+    if !has_php() {
+        return fail(cli, NO_PHP);
+    }
+    let opts = dev::Options {
+        host: args.host.clone(),
+        port: args.port,
+        queue: !args.no_queue,
+        schedule: !args.no_schedule,
+        migrate: !args.no_migrate,
+        destructive: args.allow_destructive,
+    };
+    match dev::run(&l.project.root, &l.project.dir(), &opts) {
+        Ok(()) => OK,
+        Err(e) => fail(cli, &e),
+    }
 }
