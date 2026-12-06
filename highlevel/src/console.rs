@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 9] = [
+const SCRIPTS: [(&str, &str); 10] = [
     ("/console.js", include_str!("console/console.js")),
     ("/editors.js", include_str!("console/editors.js")),
     ("/logic.js", include_str!("console/logic.js")),
@@ -27,6 +27,7 @@ const SCRIPTS: [(&str, &str); 9] = [
     ("/compose.js", include_str!("console/compose.js")),
     ("/library.js", include_str!("console/library.js")),
     ("/wizard.js", include_str!("console/wizard.js")),
+    ("/design.js", include_str!("console/design.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
 
@@ -233,6 +234,11 @@ impl Server {
         out.insert("status".into(), self.command(&["status"]));
         out.insert("functions".into(), self.command(&["functions"]));
         out.insert("routes".into(), self.command(&["routes"]));
+        // The pages and their design tokens, when the app has them.
+        let ui = self.command(&["ui", "show"]);
+        out.insert("ui".into(), ui.get("ui").cloned().unwrap_or(Value::Null));
+        // The kit's own tokens, to try a look on before the pages are on.
+        out.insert("kit_tokens".into(), crate::ui::effective(&crate::ui::Tokens::default()));
         Value::Object(out)
     }
 

@@ -301,12 +301,12 @@ const TOOLS: &[Tool] = &[
     Tool { name: "ui_show", about: "The app's pages (model, path, which pages and endpoints, icon) and every design token: its value, the kit's value, and whether the app sets it.", command: &["ui", "show"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_token",
-        about: "Set a design token over the kit's, or give it back to the kit. Tokens are named as shadcn names them, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light token holds in dark mode too unless a dark one is set.",
+        about: "Set a design token over the kit's, or give it back to the kit. Tokens are named as shadcn names them, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light token changes light mode only and a dark one dark mode only; a theme token holds in both.",
         command: &["ui", "token"],
         args: &[
             Arg::Pos("name", "The token, such as primary or radius."),
             Arg::Pos("value", "Any CSS value: oklch(0.55 0.22 263), #2563eb, 0.5rem, 'Inter', sans-serif. Left out with `reset`."),
-            Arg::Opt("mode", "--mode", "light (the default), dark, or theme (fonts and other tokens that hold in both)."),
+            Arg::Opt("mode", "--mode", "light (the default), dark, or theme (fonts and other tokens that hold in both modes)."),
             Arg::Flag("reset", "--reset", "Give the token back to the kit."),
         ],
         required: &["name"],

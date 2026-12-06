@@ -283,8 +283,8 @@ enum UiCmd {
     /// Set a design token over the kit's: `ui token primary "oklch(0.55 0.22 263)"`
     ///
     /// Tokens are named as shadcn names them, without the `--`. A light token
-    /// holds in dark mode too unless a dark one is set; a theme token (fonts)
-    /// holds in both and is given to Tailwind's @theme.
+    /// changes light mode only, and a dark one dark mode only; a theme token
+    /// (fonts) holds in both and is given to Tailwind's @theme.
     Token {
         /// The token: primary, background, radius, chart-1, sidebar-primary, font-sans, …
         name: String,

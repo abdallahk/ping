@@ -559,12 +559,17 @@ function render() {
   let drawer = root.querySelector('.drawer');
   root.className = S.drawer ? 'with-drawer' : '';
   const library = S.view === 'library';
-  const shelf = root.querySelector('.library');
+  const design = S.view === 'design';
+  const shelf = root.querySelector('.library, .design');
   const shelfAt = shelf ? shelf.scrollTop : 0;
-  const next = [TopBar(), h('div', { class: 'work' }, library ? LibraryRail() : S.view === 'entry' ? EntryRail() : Rail(), library ? Library() : Stage(), drawer || h('aside', { class: 'drawer', hidden: true }))];
+  const rail2 = library ? LibraryRail() : design ? DesignRail() : S.view === 'entry' ? EntryRail() : Rail();
+  const main = library ? Library() : design ? Design() : Stage();
+  const next = [TopBar(), h('div', { class: 'work' }, rail2, main, drawer || h('aside', { class: 'drawer', hidden: true }))];
   root.replaceChildren(...next);
   root.querySelector('.rail').scrollTop = railAt;
-  if (library) {
+  if (design) {
+    root.querySelector('.design').scrollTop = shelfAt;
+  } else if (library) {
     root.querySelector('.library').scrollTop = shelfAt;
     filterLibrary();
   } else if (S.view === 'entry') {

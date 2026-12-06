@@ -618,6 +618,39 @@ async function main() {
   await page.waitForSelector('.refused');
   check('a raw entry the app is not valid with is refused', entry(shop, 'app.json').name === 'shop');
 
+  // Design: the look of the app's own pages, as tokens over the kit's, seen in light and dark.
+  await page.click('.top .seg button:has-text("Design")');
+  await page.waitForSelector('.design .dz-preview.dz-dark');
+  const ui = () => entry(shop, 'ui.json');
+  const previewVar = (mode, name) => page.evaluate(([m, n]) => getComputedStyle(document.querySelector('.dz-preview.dz-' + m)).getPropertyValue('--t-' + n).trim(), [mode, name]);
+  check('the pages are listed with their paths', (await page.locator('.dz-pages tbody tr').count()) === (await page.evaluate(() => S.state.ui.screens.length)) && (await page.innerText('.dz-pages')).includes('/coupons') && (await page.innerText('.dz-pages')).includes('/orders'));
+  check('the previews start from the app’s tokens', (await previewVar('light', 'primary')) === ui().tokens.light.primary && (await previewVar('dark', 'background')) === 'oklch(0.145 0 0)');
+  await page.click('.dz-preset:has-text("Rose")');
+  check('a preset is seen at once in both modes, before it is saved', (await previewVar('light', 'primary')) === 'oklch(0.586 0.253 17.585)' && (await previewVar('dark', 'primary')) === 'oklch(0.712 0.194 13.428)' && !ui().tokens.light.primary.includes('17.585'));
+  await page.locator('.dz-row[data-token="light:radius"] .dz-value').fill('0.9rem');
+  check('a token is seen as it is typed', (await previewVar('light', 'radius')) === '0.9rem');
+  await page.click('.dz-pane:not(.on)');
+  await page.locator('.dz-row[data-token="dark:background"] .dz-value').fill('oklch(0.2 0.02 260)');
+  await page.locator('.dz-row[data-token="dark:card"] .dz-value').fill('oklch(0.145 0 0)');
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('the tokens are saved, and what says the same as the kit is left out', ui().tokens.light.radius === '0.9rem' && ui().tokens.dark.background === 'oklch(0.2 0.02 260)' && ui().tokens.light.primary === 'oklch(0.586 0.253 17.585)' && !('card' in ui().tokens.dark) && ui().icons.Order === 'Receipt');
+  await page.click('.rail-foot >> text=Import a shadcn theme');
+  await page.fill('.dz-paste', ':root {\n  --radius: 0.5rem;\n  --primary: oklch(0.541 0.281 293.009);\n  --font-sans: Inter, sans-serif;\n}\n.dark {\n  --primary: 263.4 70% 50.4%;\n}\n@theme inline {\n  --color-primary: var(--primary);\n}');
+  await page.click('.drawer-foot .btn.primary');
+  check('a theme pasted as CSS comes into the draft', (await previewVar('dark', 'primary')) === 'hsl(263.4 70% 50.4%)' && (await previewVar('light', 'font-sans')) === 'Inter, sans-serif');
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('and takes the place of the tokens there were', JSON.stringify(ui().tokens) === JSON.stringify({ theme: { 'font-sans': 'Inter, sans-serif' }, light: { primary: 'oklch(0.541 0.281 293.009)', radius: '0.5rem' }, dark: { primary: '263.4 70% 50.4%' } }));
+  await page.click('.rail-foot >> text=Export as a registry item');
+  await page.waitForSelector('.dz-export');
+  const item = JSON.parse(await page.innerText('.dz-export'));
+  check('the tokens go out as a shadcn registry item, whole', item.type === 'registry:theme' && item.cssVars.dark.primary === 'hsl(263.4 70% 50.4%)' && item.cssVars.light.background === 'oklch(1 0 0)');
+  await shot('design');
+  await page.click('.drawer-foot >> text=Close');
+  await page.click('.rail-foot >> text=Storyboard');
+  await page.waitForSelector('#lane-Order');
+
   // Review and apply.
   await page.click('.top-end .btn >> nth=0');
   await page.waitForSelector('.drawer-review');
@@ -626,6 +659,7 @@ async function main() {
   await settled();
   check('apply generates the code', fs.existsSync(path.join(shop, 'app', 'Models', 'Coupon.php')));
   check('and nothing is left pending', (await page.innerText('.top-end .btn >> nth=0')).trim() === 'Applied');
+  check('the pages’ stylesheet lays the tokens over the kit’s', fs.readFileSync(path.join(shop, 'resources', 'css', 'highlevel.css'), 'utf8').includes('--primary: hsl(263.4 70% 50.4%);'));
 
   // The agent: Claude Code, with Highlevel's operations as its tools.
   await page.click('.agent-btn');
