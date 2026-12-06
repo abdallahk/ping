@@ -686,6 +686,8 @@ Highlevel records a hash of every file it writes. A generated file edited by han
   "kit": "react",
   "api": "v1",
   "prefix": "admin",
+  "nav": { "layout": "header" },
+  "appearance": { "default": "light", "toggle": false },
   "tokens": {
     "theme": { "font-sans": "Inter, sans-serif" },
     "light": { "primary": "oklch(0.546 0.245 262.881)", "radius": "0.5rem" },
@@ -695,7 +697,7 @@ Highlevel records a hash of every file it writes. A generated file edited by han
 }
 ```
 
-One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react). The app is made from the kit. Each model with a controller in `api` gets a list, a form to create one and a record page with its endpoints as buttons, in the kit's sidebar, through that controller's requests, resource and policy.
+One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react). The app is made from the kit. Each model with a controller in `api` gets a list, a form to create one and a record page with its endpoints as buttons, in the kit's navigation, through that controller's requests, resource and policy.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -703,7 +705,26 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `api` | the first API | the API whose controllers, requests and resources the pages use |
 | `prefix` | none | a path in front of every page, such as `admin`. Not a path the kit serves itself (`dashboard`, `settings`, `login`, `user`, `api`, …) |
 | `tokens` | none | design tokens laid over the kit's, by mode: `light`, `dark`, and `theme` for those that hold in both (fonts, and names of your own, which become Tailwind classes) |
-| `icons` | a default | the icon of a model in the sidebar, by its lucide-react name |
+| `nav` | the kit's sidebar | how the pages are listed (below) |
+| `appearance` | light, dark and system | which modes the app has (below) |
+| `icons` | a default | the icon of a model in the navigation, by its lucide-react name |
+
+`nav` holds what differs from the kit's sidebar:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `layout` | `sidebar` | `sidebar`, down the side, or `header`, across the top: the kit's own two layouts |
+| `variant` | `inset` | the sidebar's look: `inset` (the page sits on the sidebar's colour), `sidebar` (edge to edge) or `floating` |
+| `collapsible` | `icon` | what the sidebar's button does: `icon` (closes it to its icons), `offcanvas` (slides it away) or `none` (no button) |
+| `groups` | `true` | each domain's pages under its name in the sidebar, or as a menu in the header; `false` lists every page as a link of its own |
+
+`appearance` holds what differs from the kit's light, dark and system:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `dark` | `true` | whether the app has a dark mode. Without one every page is light, and Settings offers no other |
+| `default` | `system` | the mode a first visit opens in: `system`, `light` or `dark`. `dark` needs a dark mode |
+| `toggle` | `true` | a switch of the modes in the navigation, at the foot of the sidebar or among the header's buttons; without it, the modes are chosen in Settings |
 
 Tokens are named as shadcn/ui names its CSS variables, without the `--`: `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive` (each with a `-foreground`), `border`, `input`, `ring`, `chart-1` to `chart-5`, `radius`, `sidebar`, `sidebar-primary`, `sidebar-accent`, `sidebar-border`, `sidebar-ring` (and their `-foreground`), `font-sans`, `font-serif`, `font-mono`. A value is any CSS value without `;`, `{`, `}`, `<`, `>`, `\` or a line break. Keep only what differs from the kit: `highlevel ui show` lists the kit's values. The `tokens` object is the `cssVars` of a shadcn `registry:theme` item, so a theme made for shadcn can be put here as it is (`highlevel ui import`).
 

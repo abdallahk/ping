@@ -648,6 +648,23 @@ async function main() {
   check('the tokens go out as a shadcn registry item, whole', item.type === 'registry:theme' && item.cssVars.dark.primary === 'hsl(263.4 70% 50.4%)' && item.cssVars.light.background === 'oklch(1 0 0)');
   await shot('design');
   await page.click('.drawer-foot >> text=Close');
+  // The app's shell: the sidebar or the header, and light and dark.
+  check('the previews draw the page in the kit’s sidebar, with a heading for each domain', (await page.locator('.dz-preview.dz-light .sh-side.v-inset .sh-label:text-is("Sales")').count()) === 1);
+  await page.click('.dz-pane.on .sh-trigger');
+  check('its button closes it to its icons', (await page.locator('.dz-preview.dz-light .sh-side.shut-icon').count()) + (await page.locator('.dz-preview.dz-dark .sh-side.shut-icon').count()) === 1);
+  await page.click('.dz-layout:has-text("Header")');
+  await page.click('.dz-preview.dz-light .sh-menu button');
+  check('the header has a menu for a domain of more than one page, opened in one preview only', (await page.locator('.dz-preview.dz-light .sh-drop .sh-drop-link').count()) >= 2 && (await page.locator('.dz-preview.dz-dark .sh-drop').count()) === 0);
+  await page.click('#dz-look .dz-option:has-text("Dark mode") .pg-switch');
+  check('without a dark mode, the dark preview is set aside and the switch cannot be had', (await page.locator('.dz-pane.unused').count()) === 1 && await page.isDisabled('#dz-look .dz-option:has-text("A switch") .pg-switch') && (await page.locator('.dz-preview .sh-iconbtn[title^="Appearance"]').count()) === 0);
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('the navigation and the modes are saved, as far as they differ from the kit', JSON.stringify(ui().nav) === '{"layout":"header"}' && JSON.stringify(ui().appearance) === '{"dark":false}');
+  await page.click('.dz-layout:has-text("Sidebar")');
+  await page.click('#dz-look .dz-option:has-text("Dark mode") .pg-switch');
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('and the kit’s are left out', !('nav' in ui()) && !('appearance' in ui()));
   await page.click('.rail-foot >> text=Storyboard');
   await page.waitForSelector('#lane-Order');
 
@@ -692,6 +709,12 @@ async function main() {
   await page.click('.pg-inspect button:has-text("Remove it")');
   await settled();
   check('and taken out again', !thirdGrid().blocks.some((b) => b.type === 'callout'));
+  await page.click('.pg-frame .sh-link:has-text("Orders")');
+  await page.waitForSelector('.pg-frame .sh-link.on:has-text("Orders")');
+  check('the page is drawn in the app’s sidebar, whose links open other pages', await page.evaluate(() => S.pg.name === 'Order.list'));
+  await page.click('.pg-nav-switch');
+  check('and it can be drawn alone', (await page.locator('.pg-frame .sh').count()) === 0);
+  await page.click('.pg-nav-switch');
   await page.click('.pg-link[data-page="Customer.list"]');
   await page.waitForSelector('.pg-note');
   await page.click('.pg-row[data-id="records"]');

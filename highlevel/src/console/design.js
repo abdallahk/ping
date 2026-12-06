@@ -412,7 +412,7 @@ function LookSettings() {
       Choice(look.dark ? look.default : 'light', [['system', 'System', noDark], ['light', 'Light'], ['dark', 'Dark', noDark]], (v) => setShell('appearance', 'default', v), 'Opens in')),
       option('A switch in the navigation', !look.dark ? 'With one mode there is nothing to switch.'
         : look.toggle ? 'Light, dark or system, ' + where + '. Settings has it too.' : 'Only in Settings, under Appearance.',
-      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A switch in the navigation', '', noDark))));
+      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A switch in the navigation', null, false, noDark))));
 }
 
 function ModeSwitch() {

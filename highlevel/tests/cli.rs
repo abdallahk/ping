@@ -1467,6 +1467,45 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert_eq!(status["pages"]["screens"], 4);
     assert_eq!(status["pages"]["kit_found"], true);
 
+    // The navigation and light and dark: set by name, written into the kit's layout and the provider.
+    fs::create_dir_all(dir.join("resources/js/layouts")).unwrap();
+    let layout = "import AppLayoutTemplate from '@/layouts/app/app-sidebar-layout';\nimport type { AppLayoutProps } from '@/types';\n";
+    fs::write(dir.join("resources/js/layouts/app-layout.tsx"), layout).unwrap();
+    let nav = highlevel(&dir, &["ui", "nav", "header", "--variant", "floating", "--no-groups"]);
+    assert_eq!(nav.code, 0, "{}", nav.err);
+    assert!(nav.out.contains("a header across the top, a link for each page; kept for the sidebar layout: floating"), "{}", nav.out);
+    let dark_start = highlevel(&dir, &["ui", "appearance", "--default", "dark", "--no-dark"]);
+    assert_ne!(dark_start.code, 0);
+    assert!(dark_start.err.contains("cannot start dark without a dark mode"), "{}", dark_start.err);
+    let look = json(&highlevel(&dir, &["--json", "ui", "appearance", "--no-dark"]));
+    assert_eq!(look["set"], "light and dark: light only");
+    let entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap();
+    assert_eq!(entry["nav"], serde_json::json!({"layout": "header", "variant": "floating", "groups": false}));
+    assert_eq!(entry["appearance"], serde_json::json!({"dark": false}));
+    let menu = json(&highlevel(&dir, &["--json", "ui", "show"]))["ui"]["menu"].clone();
+    assert!(menu.as_array().unwrap().iter().any(|m| m["page"] == "Order.list" && m["url"] == "/orders"), "{menu}");
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    let drawn = fs::read_to_string(dir.join("resources/js/layouts/app-layout.tsx")).unwrap();
+    assert!(drawn.starts_with("import AppLayoutTemplate from '@/layouts/app/app-header-layout';\n"), "{drawn}");
+    let sidebar = fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap();
+    assert!(sidebar.contains("<Sidebar collapsible=\"icon\" variant=\"floating\">"), "{sidebar}");
+    let provider = fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap();
+    assert!(provider.contains("in_array($appearance, ['light'], true) ? $appearance : 'light'"), "{provider}");
+    let modes = fs::read_to_string(dir.join("resources/js/components/highlevel/modes.ts")).unwrap();
+    assert!(modes.contains("modes: ['light'],\n    start: 'light',\n    toggle: false,"), "{modes}");
+    for file in ["resources/js/components/highlevel/header-nav.tsx", "resources/js/components/highlevel/appearance.tsx"] {
+        assert!(dir.join(file).exists(), "{file} is written");
+    }
+    // Back to the kit's: the entry says nothing, and the provider leaves the mode alone.
+    assert_eq!(highlevel(&dir, &["ui", "nav", "sidebar", "--variant", "inset", "--groups"]).code, 0);
+    assert_eq!(highlevel(&dir, &["ui", "appearance", "--dark"]).code, 0);
+    let entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap();
+    assert!(entry.get("nav").is_none() && entry.get("appearance").is_none(), "{entry}");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(fs::read_to_string(dir.join("resources/js/layouts/app-layout.tsx")).unwrap(), layout);
+    assert!(!fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap().contains("View::composer"));
+
     // Turned off, the pages go at the next apply.
     assert_eq!(highlevel(&dir, &["remove", "ui"]).code, 0);
     assert!(!dir.join("highlevel/ui.json").exists());

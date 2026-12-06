@@ -268,7 +268,7 @@ pub fn set_nav(ctx: &Ctx, args: &NavArgs) -> Result<Edit, Failure> {
             let sidebar = ui::Nav { layout: "sidebar".into(), ..nav.clone() };
             let words = nav_words(&sidebar);
             let words = words.split(", ").skip(1).take(2).collect::<Vec<_>>().join(", ");
-            said.push_str(&format!("; in the sidebar layout, a sidebar {words}"));
+            said.push_str(&format!("; kept for the sidebar layout: {words}"));
         }
         put_settings(entry, "nav", nav.written());
     })?;
