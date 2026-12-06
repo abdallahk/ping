@@ -292,6 +292,16 @@ pub const LIGHT: &[(&str, &str)] = &[
     ("chart-4", "oklch(0.828 0.189 84.429)"),
     ("chart-5", "oklch(0.769 0.188 70.08)"),
     ("radius", "0.625rem"),
+    // Tailwind's shadows, which the kit's components use: `shadow-xs` on
+    // buttons and inputs, `shadow-sm` on cards, `shadow-md` on menus,
+    // `shadow-lg` on dialogs and sheets.
+    ("shadow-2xs", "0 1px rgb(0 0 0 / 0.05)"),
+    ("shadow-xs", "0 1px 2px 0 rgb(0 0 0 / 0.05)"),
+    ("shadow-sm", "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)"),
+    ("shadow-md", "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)"),
+    ("shadow-lg", "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)"),
+    ("shadow-xl", "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)"),
+    ("shadow-2xl", "0 25px 50px -12px rgb(0 0 0 / 0.25)"),
     ("sidebar", "oklch(0.985 0 0)"),
     ("sidebar-foreground", "oklch(0.145 0 0)"),
     ("sidebar-primary", "oklch(0.205 0 0)"),
@@ -367,7 +377,96 @@ pub const THEME: &[(&str, &str)] = &[
     ),
     ("font-serif", "ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif"),
     ("font-mono", "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace"),
+    // Tailwind's step of spacing: `p-4` is four of it, and so are `h-4`
+    // and `gap-4`. Smaller, everything sits closer; larger, it breathes.
+    ("spacing", "0.25rem"),
 ];
+
+/// The steps of Tailwind's shadows, smallest first.
+pub const SHADOWS: [&str; 7] = ["2xs", "xs", "sm", "md", "lg", "xl", "2xl"];
+
+/// Whether a token is one of Tailwind's shadows, which it writes into each
+/// utility as it builds: the stylesheet points them at the token instead.
+pub fn is_shadow(name: &str) -> bool {
+    name.strip_prefix("shadow-").is_some_and(|step| SHADOWS.contains(&step))
+}
+
+/// Shadows as a whole, by name: each step in light, and in dark where a
+/// shadow has to be darker to be seen at all.
+pub struct ShadowPreset {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub light: [&'static str; 7],
+    pub dark: Option<[&'static str; 7]>,
+}
+
+const NO_SHADOW: &str = "0 0 #0000";
+
+pub const SHADOW_PRESETS: [ShadowPreset; 3] = [
+    ShadowPreset {
+        name: "flat",
+        about: "buttons, fields and cards lie flat on the page, set apart by their borders; menus and dialogs keep a shadow",
+        light: [
+            NO_SHADOW,
+            NO_SHADOW,
+            NO_SHADOW,
+            "0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1)",
+            "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)",
+            "0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)",
+            "0 25px 50px -12px rgb(0 0 0 / 0.25)",
+        ],
+        dark: None,
+    },
+    ShadowPreset { name: "kit", about: "Tailwind's own, as the kit has them", light: ["", "", "", "", "", "", ""], dark: None },
+    ShadowPreset {
+        name: "raised",
+        about: "softer and wider, so cards and menus stand off the page",
+        light: [
+            "0 1px 2px 0 rgb(0 0 0 / 0.06)",
+            "0 1px 2px 0 rgb(0 0 0 / 0.06), 0 1px 3px 0 rgb(0 0 0 / 0.08)",
+            "0 1px 3px 0 rgb(0 0 0 / 0.08), 0 4px 12px -2px rgb(0 0 0 / 0.08)",
+            "0 4px 8px -2px rgb(0 0 0 / 0.1), 0 10px 24px -4px rgb(0 0 0 / 0.1)",
+            "0 8px 16px -4px rgb(0 0 0 / 0.1), 0 20px 40px -8px rgb(0 0 0 / 0.14)",
+            "0 12px 24px -6px rgb(0 0 0 / 0.12), 0 28px 56px -12px rgb(0 0 0 / 0.18)",
+            "0 32px 64px -16px rgb(0 0 0 / 0.3)",
+        ],
+        dark: Some([
+            "0 1px 2px 0 rgb(0 0 0 / 0.3)",
+            "0 1px 2px 0 rgb(0 0 0 / 0.3), 0 1px 3px 0 rgb(0 0 0 / 0.3)",
+            "0 1px 3px 0 rgb(0 0 0 / 0.35), 0 4px 12px -2px rgb(0 0 0 / 0.35)",
+            "0 4px 8px -2px rgb(0 0 0 / 0.4), 0 10px 24px -4px rgb(0 0 0 / 0.4)",
+            "0 8px 16px -4px rgb(0 0 0 / 0.45), 0 20px 40px -8px rgb(0 0 0 / 0.5)",
+            "0 12px 24px -6px rgb(0 0 0 / 0.5), 0 28px 56px -12px rgb(0 0 0 / 0.55)",
+            "0 32px 64px -16px rgb(0 0 0 / 0.6)",
+        ]),
+    },
+];
+
+/// The preset the shadows are, if they are one.
+pub fn shadow_preset(tokens: &Tokens) -> Option<&'static str> {
+    let is = |p: &ShadowPreset| {
+        SHADOWS.iter().enumerate().all(|(i, step)| {
+            let name = format!("shadow-{step}");
+            let light = token(tokens, "light", &name).unwrap_or_default();
+            let want = if p.light[i].is_empty() { default_of("light", &name).unwrap_or_default() } else { p.light[i] };
+            let dark_fits = match (tokens.dark.get(&name), p.dark) {
+                (None, None) => true,
+                (Some(d), Some(want)) => same(d, want[i]),
+                _ => false,
+            };
+            same(&light, want) && dark_fits
+        })
+    };
+    SHADOW_PRESETS.iter().find(|p| is(p)).map(|p| p.name)
+}
+
+/// Spacing as a share of the kit's: 0.9 for `0.225rem`. None for a value
+/// that is not in rem.
+pub fn density(tokens: &Tokens) -> Option<f64> {
+    let value = token(tokens, "theme", "spacing")?;
+    let rem: f64 = value.trim().strip_suffix("rem")?.trim().parse().ok()?;
+    Some((rem / 0.25 * 1000.0).round() / 1000.0)
+}
 
 /// The design tokens an app sets over the kit's, in shadcn's `cssVars` shape.
 /// Only what differs from the kit is kept.
@@ -502,11 +601,18 @@ pub fn css(tokens: &Tokens) -> String {
     let new_theme: String = tokens
         .theme
         .iter()
-        .filter(|(name, _)| default_of("theme", name).is_none())
+        .filter(|(name, _)| default_of("theme", name).is_none() && !is_shadow(name))
         .map(|(name, value)| line(name, value))
         .collect();
     if !new_theme.is_empty() {
         out.push_str(&format!("\n@theme {{\n{new_theme}}}\n"));
+    }
+    // Tailwind writes a shadow's value into its utility as it builds, so a
+    // shadow set here is given to it as the token, which follows the mode.
+    let shadows: std::collections::BTreeSet<&String> = MODES.iter().filter_map(|m| tokens.mode(m)).flat_map(|set| set.keys()).filter(|n| is_shadow(n)).collect();
+    if !shadows.is_empty() {
+        let lines: String = SHADOWS.iter().map(|s| format!("shadow-{s}")).filter(|n| shadows.contains(n)).map(|n| format!("    --{n}: var(--{n});\n")).collect();
+        out.push_str(&format!("\n@theme inline {{\n{lines}}}\n"));
     }
     // Highlevel's own tokens are written whether they are set or not.
     let with_own = |mode: &str, set: &BTreeMap<String, String>| -> BTreeMap<String, String> {
@@ -514,7 +620,12 @@ pub fn css(tokens: &Tokens) -> String {
         all.extend(set.iter().map(|(n, v)| (n.clone(), v.clone())));
         all
     };
-    let light = with_own("light", &tokens.light);
+    let mut light = with_own("light", &tokens.light);
+    // A shadow set for dark alone still needs its light value, or the token
+    // would point at itself there.
+    for name in tokens.dark.keys().filter(|n| is_shadow(n) && !tokens.light.contains_key(*n) && !tokens.theme.contains_key(*n)) {
+        light.insert(name.clone(), default_of("light", name).unwrap_or("0 0 #0000").to_string());
+    }
     let both: String = tokens.theme.iter().chain(light.iter()).map(|(n, v)| line(n, v)).collect();
     if !both.is_empty() {
         out.push_str(&format!("\nhtml:root {{\n{both}}}\n"));
@@ -627,6 +738,33 @@ mod tests {
         assert!(value_problem(" ").is_some());
         assert!(name_ok("chart-1") && name_ok("font-heading"));
         assert!(!name_ok("--primary") && !name_ok("Primary") && !name_ok("1x"));
+    }
+
+    #[test]
+    fn shadows_follow_their_tokens_and_spacing_scales() {
+        let mut t = Tokens::default();
+        assert_eq!(shadow_preset(&t), Some("kit"));
+        assert_eq!(density(&t), Some(1.0));
+        t.theme.insert("spacing".into(), "0.225rem".into());
+        t.dark.insert("shadow-md".into(), "0 4px 8px rgb(0 0 0 / 0.5)".into());
+        assert_eq!(density(&t), Some(0.9));
+        assert_eq!(shadow_preset(&t), None);
+        let css = css(&t);
+        // Tailwind is told to read the shadow from its token, which light
+        // mode holds too, so that it never points at itself.
+        assert!(css.contains("@theme inline {\n    --shadow-md: var(--shadow-md);\n}"), "{css}");
+        assert!(css.contains("--shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);"), "{css}");
+        assert!(css.contains("html.dark {\n    --series-1: #338ced;") && css.contains("--shadow-md: 0 4px 8px rgb(0 0 0 / 0.5);"), "{css}");
+        assert!(css.contains("--spacing: 0.225rem;") && !css.contains("@theme {"), "{css}");
+        let raised = &SHADOW_PRESETS[2];
+        let mut t = Tokens::default();
+        for (i, step) in SHADOWS.iter().enumerate() {
+            t.light.insert(format!("shadow-{step}"), raised.light[i].into());
+            t.dark.insert(format!("shadow-{step}"), raised.dark.unwrap()[i].into());
+        }
+        assert_eq!(shadow_preset(&t), Some("raised"));
+        t.dark.clear();
+        assert_eq!(shadow_preset(&t), None);
     }
 
     #[test]

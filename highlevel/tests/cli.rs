@@ -1655,3 +1655,38 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
     assert_eq!(read("resources/views/app.blade.php"), blade);
     assert!(!dir.join("public/highlevel/favicon.svg").exists() && !dir.join("resources/js/components/highlevel/brand.tsx").exists());
 }
+
+#[test]
+fn the_shape_is_corners_spacing_and_shadows() {
+    let dir = project("shape");
+    write_bodies(&dir);
+    let tokens = |dir: &Path| -> serde_json::Value { serde_json::from_str::<serde_json::Value>(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap()["tokens"].clone() };
+    let said = highlevel(&dir, &["ui", "shape"]);
+    assert!(said.out.contains("Shape: corners of 0.5rem, the kit's spacing, the kit's shadows."), "{}", said.out);
+
+    let set = highlevel(&dir, &["ui", "shape", "--radius", "4px", "--density", "compact", "--shadows", "raised"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert!(set.out.contains("Set the shape: corners of 0.25rem, compact spacing (90%), raised shadows"), "{}", set.out);
+    let t = tokens(&dir);
+    assert_eq!(t["light"]["radius"], "0.25rem");
+    assert_eq!(t["theme"]["spacing"], "0.225rem");
+    assert_eq!(t["dark"]["shadow-lg"], "0 8px 16px -4px rgb(0 0 0 / 0.45), 0 20px 40px -8px rgb(0 0 0 / 0.5)");
+    let shown = json(&highlevel(&dir, &["--json", "ui", "shape"]));
+    assert_eq!(shown["shape"]["density"], 0.9);
+    assert_eq!(shown["shape"]["shadows"], "raised");
+
+    // The kit's again, and nothing of it is left in the entry.
+    assert_eq!(highlevel(&dir, &["ui", "shape", "--radius", "0.625rem", "--density", "default", "--shadows", "kit"]).code, 0);
+    let t = tokens(&dir);
+    assert!(t["light"].get("radius").is_none() && t["theme"].get("spacing").is_none() && t.get("dark").is_none_or(|d| d.get("shadow-lg").is_none()), "{t}");
+
+    // What cannot be is refused, and nothing is written.
+    for args in [["--radius", "huge"], ["--density", "2"], ["--shadows", "deep"]] {
+        let refused = highlevel(&dir, &[&["ui", "shape"][..], &args[..]].concat());
+        assert_ne!(refused.code, 0, "{args:?}");
+    }
+    assert_eq!(highlevel(&dir, &["ui", "shape", "--shadows", "flat"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let css = fs::read_to_string(dir.join("resources/css/highlevel.css")).unwrap();
+    assert!(css.contains("@theme inline {\n    --shadow-2xs: var(--shadow-2xs);") && css.contains("--shadow-sm: 0 0 #0000;"), "{css}");
+}

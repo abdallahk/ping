@@ -462,3 +462,127 @@ pub fn set_brand(ctx: &Ctx, args: &BrandArgs) -> Result<Edit, Failure> {
     })?;
     Ok(Edit { files: vec![file], other, summary: said, ..Edit::default() })
 }
+
+/// What changes in the shape; what is left out stays as it is.
+#[derive(Default)]
+pub struct ShapeArgs<'a> {
+    /// The corners: a length in rem or px.
+    pub radius: Option<&'a str>,
+    /// Spacing as a share of the kit's: `compact`, `default`, `comfortable`,
+    /// or a number from 0.75 to 1.25.
+    pub density: Option<&'a str>,
+    /// One of the shadow presets.
+    pub shadows: Option<&'a str>,
+}
+
+impl ShapeArgs<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.radius.is_none() && self.density.is_none() && self.shadows.is_none()
+    }
+}
+
+/// The densities that have names, as shares of the kit's spacing.
+pub const DENSITIES: [(&str, f64); 3] = [("compact", 0.9), ("default", 1.0), ("comfortable", 1.1)];
+
+/// A density as a share of the kit's spacing.
+fn density_of(text: &str) -> Result<f64, Failure> {
+    let ratio = match DENSITIES.iter().find(|(name, _)| *name == text) {
+        Some((_, r)) => *r,
+        None => text.trim_end_matches('%').parse::<f64>().map(|v| if text.ends_with('%') { v / 100.0 } else { v }).map_err(|_| {
+            Failure::Usage(format!("`{text}` is not a density: compact, default, comfortable, or a share of the kit's spacing from 0.75 to 1.25."))
+        })?,
+    };
+    if !(0.75..=1.25).contains(&ratio) {
+        return usage(format!("A density of {ratio} is too far from the kit's: from 0.75 to 1.25."));
+    }
+    Ok(ratio)
+}
+
+/// A corner's radius in rem, from rem or px.
+fn radius_of(text: &str) -> Result<String, Failure> {
+    let text = text.trim();
+    let rem = if let Some(v) = text.strip_suffix("rem") {
+        v.trim().parse::<f64>().ok()
+    } else if let Some(v) = text.strip_suffix("px") {
+        v.trim().parse::<f64>().ok().map(|px| px / 16.0)
+    } else {
+        text.parse::<f64>().ok().filter(|v| *v == 0.0)
+    };
+    match rem {
+        Some(r) if (0.0..=2.0).contains(&r) => Ok(format!("{}rem", trim_number(r))),
+        Some(_) => usage("Corners of more than 2rem (32px) are not corners any more."),
+        None => usage(format!("`{text}` is not a radius: a length such as 0.5rem or 8px.")),
+    }
+}
+
+fn trim_number(v: f64) -> String {
+    let s = format!("{:.4}", v);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The shape in words: `corners of 0.5rem, the kit's spacing, flat shadows`.
+pub fn shape_words(tokens: &Tokens) -> String {
+    let radius = ui::token(tokens, "light", "radius").unwrap_or_default();
+    let kit = ui::default_of("light", "radius").unwrap_or_default();
+    let corners = if radius == kit { format!("the kit's corners ({kit})") } else { format!("corners of {radius}") };
+    let spacing = match ui::density(tokens) {
+        Some(d) if (d - 1.0).abs() < 1e-9 => "the kit's spacing".to_string(),
+        Some(d) => match DENSITIES.iter().find(|(_, r)| (r - d).abs() < 1e-9) {
+            Some((name, _)) => format!("{name} spacing ({}%)", trim_number(d * 100.0)),
+            None => format!("spacing at {}% of the kit's", trim_number(d * 100.0)),
+        },
+        None => format!("spacing of {}", ui::token(tokens, "theme", "spacing").unwrap_or_default()),
+    };
+    let shadows = match ui::shadow_preset(tokens) {
+        Some("kit") => "the kit's shadows".to_string(),
+        Some(name) => format!("{name} shadows"),
+        None => "shadows of their own".to_string(),
+    };
+    format!("{corners}, {spacing}, {shadows}")
+}
+
+/// The shape of the pages: how round the corners are, how close things
+/// sit, and how the shadows fall. All of it is design tokens.
+pub fn set_shape(ctx: &Ctx, args: &ShapeArgs) -> Result<Edit, Failure> {
+    let radius = args.radius.map(radius_of).transpose()?;
+    let density = args.density.map(density_of).transpose()?;
+    let preset = match args.shadows {
+        Some(name) => Some(ui::SHADOW_PRESETS.iter().find(|p| p.name == name).ok_or_else(|| {
+            let names: Vec<&str> = ui::SHADOW_PRESETS.iter().map(|p| p.name).collect();
+            Failure::Usage(format!("`{name}` is not a set of shadows: {}.", names.join(", ")))
+        })?),
+        None => None,
+    };
+    let path = entry_file(ctx)?;
+    let mut said = String::new();
+    let file = rewrite(ctx, &path, "ui", None, |entry| {
+        let mut tokens = tokens_of(entry);
+        if let Some(r) = &radius {
+            tokens.light.insert("radius".into(), r.clone());
+            tokens.dark.remove("radius");
+        }
+        if let Some(d) = density {
+            tokens.theme.insert("spacing".into(), format!("{}rem", trim_number(0.25 * d)));
+        }
+        if let Some(p) = preset {
+            for (i, step) in ui::SHADOWS.iter().enumerate() {
+                let name = format!("shadow-{step}");
+                for mode in MODES {
+                    if let Some(set) = tokens.mode_mut(mode) {
+                        set.remove(&name);
+                    }
+                }
+                if !p.light[i].is_empty() {
+                    tokens.light.insert(name.clone(), p.light[i].into());
+                }
+                if let Some(dark) = p.dark {
+                    tokens.dark.insert(name, dark[i].into());
+                }
+            }
+        }
+        let tokens = tokens.trimmed();
+        said = format!("the shape: {}", shape_words(&tokens));
+        put_tokens(entry, &tokens);
+    })?;
+    Ok(Edit { files: vec![file], summary: said, ..Edit::default() })
+}

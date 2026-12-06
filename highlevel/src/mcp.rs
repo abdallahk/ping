@@ -364,6 +364,18 @@ const TOOLS: &[Tool] = &[
         reads: false,
     },
     Tool {
+        name: "ui_shape",
+        about: "The shape of the pages: how round the corners are, how close things sit, and how shadows fall. All three are design tokens: `radius`, Tailwind's `spacing` (the step `p-4`, `gap-4` and `h-9` are counted in) and its shadows, in light and dark. Leave out what stays as it is; with nothing given it says what the shape is.",
+        command: &["ui", "shape"],
+        args: &[
+            Arg::Opt("radius", "--radius", "How round the corners are: a length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
+            Arg::Opt("density", "--density", "How close things sit: compact (0.9), default, comfortable (1.1), or a share of the kit's spacing from 0.75 to 1.25."),
+            Arg::Opt("shadows", "--shadows", "How shadows fall: flat (buttons, fields and cards lie flat; menus and dialogs keep theirs), kit (Tailwind's) or raised (softer and wider, darker in dark mode)."),
+        ],
+        required: &[],
+        reads: false,
+    },
+    Tool {
         name: "ui_brand",
         about: "The app's brand: the mark in the sidebar, the header and the sign-in pages, the name beside it, and the browser's icon, which is drawn from the mark. The mark is one or two letters, a lucide icon, or an image given as a data: URL (SVG, PNG, JPEG, WebP or GIF, at most 1 MB), on a tile of the brand colour (`sidebar-primary`) as the kit draws its own. A new mark replaces the one there was. Leave out what stays as it is; with nothing given it says what the brand is.",
         command: &["ui", "brand"],
@@ -917,6 +929,8 @@ mod tests {
         let args = argv(tool("ui_appearance"), &input(json!({ "dark": true, "toggle": false, "default": "dark" }))).unwrap();
         assert_eq!(args, ["ui", "appearance", "--default", "dark", "--dark", "--no-toggle"]);
         assert_eq!(argv(tool("ui_appearance"), &input(json!({}))).unwrap(), ["ui", "appearance"]);
+        let args = argv(tool("ui_shape"), &input(json!({ "radius": "8px", "density": "compact", "shadows": "flat" }))).unwrap();
+        assert_eq!(args, ["ui", "shape", "--radius", "8px", "--density", "compact", "--shadows", "flat"]);
         // An image goes on standard input: a command line cannot hold a large one.
         let call = input(json!({ "letters": "S", "tile": false, "image": "data:image/svg+xml,x" }));
         assert_eq!(argv(tool("ui_brand"), &call).unwrap(), ["ui", "brand", "--letters", "S", "--no-tile", "--from-stdin"]);

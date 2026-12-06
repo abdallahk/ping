@@ -430,6 +430,23 @@ enum UiCmd {
         #[arg(long, hide = true)]
         from_stdin: bool,
     },
+    /// The shape of the pages: how round the corners are, how close things sit, and how shadows fall
+    ///
+    /// All three are design tokens: `radius`, Tailwind's `spacing` (the step
+    /// that `p-4`, `gap-4` and `h-9` are counted in), and its shadows from
+    /// `shadow-2xs` to `shadow-2xl`, in light and dark. Alone, it says what
+    /// the shape is.
+    Shape {
+        /// How round the corners are: a length such as 0.5rem or 8px (the kit's: 0.625rem)
+        #[arg(long)]
+        radius: Option<String>,
+        /// How close things sit: compact, default, comfortable, or a share of the kit's spacing from 0.75 to 1.25
+        #[arg(long)]
+        density: Option<String>,
+        /// How shadows fall: flat, kit or raised
+        #[arg(long)]
+        shadows: Option<String>,
+    },
     /// The icon a model has in the sidebar: a lucide-react name, such as `Receipt`
     Icon {
         model: String,
@@ -1105,6 +1122,13 @@ fn run(cli: &Cli) -> u8 {
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_brand(ctx, &args))
         }),
+        Cmd::Ui(UiCmd::Shape { radius, density, shadows }) => with(cli, |l| {
+            let args = ops::ShapeArgs { radius: radius.as_deref(), density: density.as_deref(), shadows: shadows.as_deref() };
+            if args.is_empty() {
+                return ui_shape(cli, l);
+            }
+            edit_cmd(cli, l, "Set", |ctx| ops::set_shape(ctx, &args))
+        }),
         Cmd::Ui(UiCmd::Appearance { default, dark, no_dark, toggle, no_toggle }) => with(cli, |l| {
             let args = ops::AppearanceArgs { default: default.as_deref(), dark: tristate(*dark, *no_dark), toggle: tristate(*toggle, *no_toggle) };
             if args.default.is_none() && args.dark.is_none() && args.toggle.is_none() {
@@ -1286,6 +1310,7 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
                     "icons": ui.icons, "tokens": ui.tokens, "effective": ui::effective(&ui.tokens),
                     "modes": ui::MODES, "nav": ui.nav, "appearance": ui.appearance,
                     "brand": ui.brand, "brand_icon": ui.brand_icon, "favicon": gen::brand::favicon_ready(ui),
+                    "shape": shape_json(&ui.tokens),
                     "menu": gen::screens::menu(&l.app),
                 },
             })
@@ -1301,6 +1326,7 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
     println!("\nNavigation: {}.", ops::nav_words(&ui.nav));
     println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
     println!("Brand: {}.", ops::brand_words(&ui.brand));
+    println!("Shape: {}.", ops::shape_words(&ui.tokens));
     if ui.tokens.is_empty() {
         println!("\nDesign tokens: the kit's own. Set one with `highlevel ui token <name> <value>`.");
         return OK;
@@ -1322,6 +1348,33 @@ fn tristate(on: bool, off: bool) -> Option<bool> {
         (_, true) => Some(false),
         _ => None,
     }
+}
+
+/// The shape of the pages, from the tokens.
+fn ui_shape(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(ui) = &l.app.ui else {
+        return fail(cli, "The app has no pages of its own. Turn them on with `highlevel add ui`.");
+    };
+    if cli.json {
+        println!("{}", json!({ "ok": true, "shape": shape_json(&ui.tokens) }));
+        return OK;
+    }
+    println!("Shape: {}.", ops::shape_words(&ui.tokens));
+    OK
+}
+
+fn shape_json(tokens: &ui::Tokens) -> Value {
+    json!({
+        "radius": ui::token(tokens, "light", "radius"),
+        "spacing": ui::token(tokens, "theme", "spacing"),
+        "density": ui::density(tokens),
+        "shadows": ui::shadow_preset(tokens),
+        "densities": ops::DENSITIES.iter().map(|(name, ratio)| json!({ "name": name, "ratio": ratio })).collect::<Vec<_>>(),
+        "presets": ui::SHADOW_PRESETS.iter().map(|p| json!({ "name": p.name, "about": p.about })).collect::<Vec<_>>(),
+    })
 }
 
 /// How the app is navigated, and light and dark.

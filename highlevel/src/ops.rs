@@ -13,7 +13,7 @@ mod screens;
 mod steps;
 
 pub use page_edit::{add_block, add_page, block, change_block, move_block, remove_block, remove_page, PageArgs, Place};
-pub use screens::{add_ui, appearance_words, brand_words, import_theme, nav_words, remove_ui, set_appearance, set_brand, set_icon, set_nav, set_token, AppearanceArgs, BrandArgs, NavArgs, UiArgs};
+pub use screens::{add_ui, appearance_words, brand_words, import_theme, nav_words, remove_ui, set_appearance, set_brand, set_icon, set_nav, set_shape, set_token, shape_words, AppearanceArgs, BrandArgs, NavArgs, ShapeArgs, UiArgs, DENSITIES};
 
 use crate::check;
 use crate::diag::Diagnostic;
