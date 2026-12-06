@@ -143,7 +143,8 @@ fn with_widgets(fields: Vec<Value>, given: Option<&Value>) -> Vec<Value> {
             let kind = f["kind"].as_str().unwrap_or_default().to_string();
             let values = f["values"].as_array().map(Vec::len).unwrap_or(0);
             let chosen = given.and_then(|g| g.get(&name).or_else(|| g.get(name.trim_end_matches("_id")))).and_then(Value::as_str);
-            f["widget"] = json!(chosen.unwrap_or_else(|| widget_for(&kind, values)));
+            let own = f["widget"].as_str().map(str::to_string);
+            f["widget"] = json!(chosen.map(str::to_string).or(own).unwrap_or_else(|| widget_for(&kind, values).to_string()));
             f
         })
         .collect()
@@ -383,7 +384,7 @@ pub const CATALOG: &[Component] = &[
             TITLE,
             MODEL,
             p("mode", "choice", "`create` a record, or `update` the record of the page.").of(&["create", "update"]),
-            p("fields", "fields", "The fields it asks for, from the request. All of them when left out."),
+            p("fields", "fields", "The fields it asks for, from the request, in this order. The model's form, in its order and sections, when left out."),
             WIDGET_PROP,
             p("submit", "text", "What its button says."),
         ],
@@ -588,6 +589,106 @@ pub fn request_fields<'a>(app: &'a AppManifest, model: &str, op: &str) -> Vec<&'
     let Some(entity) = app.entity(model) else { return Vec::new() };
     let Some(request) = app.requests.iter().find(|r| r.api == c.api && &r.name == name) else { return Vec::new() };
     request.fields.iter().filter_map(|f| entity.field(f)).filter(|f| f.column.is_some()).collect()
+}
+
+/// A model's form for an operation, as its `form` entry lays it out: the
+/// fields the request takes, each with what the entry says beside it (its
+/// glossary term, unless the entry gives `help`), and the sections they
+/// sit in. A field the request takes that the entry leaves out follows the
+/// rest, so a field added to a request is never lost from the pages.
+/// `only` narrows it to the fields a block names, in that order and
+/// without sections; `skip` leaves out the field the page fills in itself.
+pub fn form_of(app: &AppManifest, model: &str, op: &str, only: Option<&[String]>, skip: Option<&str>) -> Map<String, Value> {
+    let all: Vec<&FieldInfo> = request_fields(app, model, op).into_iter().filter(|f| Some(f.name.as_str()) != skip).collect();
+    let layout = app.forms.get(model);
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+    let flat = list(layout.and_then(|l| l.get("fields")));
+    let sections = list(layout.and_then(|l| l.get("sections")));
+    // Every field the entry names, with what it says of it, and its section.
+    let mut placed: Vec<(Option<usize>, String, Option<Map<String, Value>>)> = Vec::new();
+    let mut name_of = |item: &Value, section: Option<usize>| match item {
+        Value::String(name) => placed.push((section, name.clone(), None)),
+        Value::Object(map) => {
+            if let Some(name) = map.get("field").and_then(Value::as_str) {
+                placed.push((section, name.to_string(), Some(map.clone())));
+            }
+        }
+        _ => {}
+    };
+    flat.iter().for_each(|item| name_of(item, None));
+    for (i, s) in sections.iter().enumerate() {
+        list(s.get("fields")).iter().for_each(|item| name_of(item, Some(i)));
+    }
+    let said = |name: &str| placed.iter().find(|(_, n, _)| n == name).and_then(|(_, _, m)| m.as_ref());
+    let field = |f: &FieldInfo| -> Option<Value> {
+        let mut v = form_field(f)?;
+        if let Some(term) = app.glossary.get(&format!("{model}.{}", f.name)) {
+            v["help"] = json!(term);
+        }
+        if let Some(item) = said(&f.name) {
+            for key in ["label", "help", "placeholder", "prefix", "suffix", "widget", "span"] {
+                if let Some(x) = item.get(key) {
+                    v[key] = x.clone();
+                }
+            }
+            if let Some(when) = item.get("when").and_then(Value::as_object) {
+                let when: Map<String, Value> = when
+                    .iter()
+                    .map(|(k, x)| (column_of(app, model, k), if x.is_array() { x.clone() } else { json!([x]) }))
+                    .collect();
+                v["when"] = Value::Object(when);
+            }
+        }
+        Some(v)
+    };
+    let mut out = Map::new();
+    if let Some(only) = only {
+        let fields: Vec<Value> = only.iter().filter_map(|n| all.iter().find(|f| &f.name == n)).filter_map(|f| field(f)).collect();
+        out.insert("fields".into(), Value::Array(fields));
+        return out;
+    }
+    let mut fields: Vec<Value> = Vec::new();
+    let mut groups: Vec<Vec<Value>> = vec![Vec::new(); sections.len()];
+    for (section, name, _) in &placed {
+        let Some(f) = all.iter().find(|f| &f.name == name) else { continue };
+        let Some(v) = field(f) else { continue };
+        if let Some(i) = section {
+            groups[*i].push(v["name"].clone());
+        }
+        fields.push(v);
+    }
+    let rest: Vec<Value> = all.iter().filter(|f| !placed.iter().any(|(_, n, _)| n == &f.name)).filter_map(|f| field(f)).collect();
+    let mut shown: Vec<Value> = sections
+        .iter()
+        .zip(groups)
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(s, names)| {
+            let mut section = Map::new();
+            for key in ["title", "description", "columns", "collapsed"] {
+                if let Some(x) = s.get(key) {
+                    section.insert(key.into(), x.clone());
+                }
+            }
+            section.insert("fields".into(), Value::Array(names));
+            Value::Object(section)
+        })
+        .collect();
+    if !shown.is_empty() && !rest.is_empty() {
+        shown.push(json!({ "fields": rest.iter().map(|f| f["name"].clone()).collect::<Vec<_>>() }));
+    }
+    fields.extend(rest);
+    out.insert("fields".into(), Value::Array(fields));
+    if !shown.is_empty() {
+        out.insert("sections".into(), Value::Array(shown));
+    }
+    if let Some(columns) = layout.and_then(|l| l.get("columns")).filter(|c| !c.is_null()) {
+        out.insert("columns".into(), columns.clone());
+    }
+    if op == "create" {
+        let another = layout.and_then(|l| l.get("another")).and_then(Value::as_bool).unwrap_or(true);
+        out.insert("another".into(), json!(another));
+    }
+    out
 }
 
 pub const BUILT_IN: [(&str, &str); 3] = [("id", "integer"), ("created_at", "datetime"), ("updated_at", "datetime")];
@@ -988,15 +1089,16 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .unwrap_or_else(|| if ctx.view == "record" && ctx.model == Some(model.as_str()) { "update".into() } else { "create".into() });
-            let all = request_fields(app, &model, &mode);
-            let fields: Vec<&FieldInfo> = match strings(b.get("fields")) {
-                Some(names) => names.iter().filter_map(|n| all.iter().find(|f| &f.name == n).copied()).collect(),
-                None => all,
-            };
+            let only = strings(b.get("fields"));
+            let mut form = form_of(app, &model, &mode, only.as_deref(), None);
+            let fields = form.remove("fields").and_then(|f| f.as_array().cloned()).unwrap_or_default();
             copy(&mut out, b, &["title"]);
             put(&mut out, "model", json!(model));
             put(&mut out, "mode", json!(mode));
-            put(&mut out, "fields", Value::Array(with_widgets(fields.iter().filter_map(|f| form_field(f)).collect(), b.get("widgets"))));
+            put(&mut out, "fields", Value::Array(with_widgets(fields, b.get("widgets"))));
+            for (key, value) in form {
+                put(&mut out, &key, value);
+            }
             let submit = if mode == "update" { "Save".to_string() } else { format!("Create {}", words(&model).to_lowercase()) };
             put(&mut out, "submit", b.get("submit").cloned().unwrap_or_else(|| json!(submit)));
         }
@@ -1287,8 +1389,11 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
             if !controller_of(app, model).is_some_and(|c| has(c, op)) {
                 continue;
             }
-            let fields: Vec<Value> = request_fields(app, model, op).into_iter().filter(|f| f.name != field).filter_map(form_field).collect();
-            put(out, key, json!({ "fields": with_widgets(fields, b.get("widgets")), "submit": submit }));
+            let mut form = form_of(app, model, op, None, Some(&field));
+            let fields = form.remove("fields").and_then(|f| f.as_array().cloned()).unwrap_or_default();
+            form.insert("fields".into(), Value::Array(with_widgets(fields, b.get("widgets"))));
+            form.insert("submit".into(), json!(submit));
+            put(out, key, Value::Object(form));
         }
     }
 }

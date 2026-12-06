@@ -1050,7 +1050,7 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     let mut docs = Docs::load(ctx)?;
     docs.remove(|e| is(e, "model") && text(e, "name") == name);
     docs.remove(|e| {
-        (["policy", "event", "request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "model") == name)
+        (["policy", "event", "request", "resource", "controller", "form"].contains(&text(e, "kind")) && text(e, "model") == name)
             || (is(e, "listener") && events.contains(&text(e, "event")))
     });
     docs.each(|e| {
@@ -1128,6 +1128,7 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
             }
             "action" => steps::forget_field_in_tests(e, model, field),
             "page" => pages::remove_field(source, e, model, field),
+            "form" if own => pages::form_remove_field(e, field),
             _ => {}
         }
     });
@@ -1818,6 +1819,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
             }
             "job" | "action" | "notification" => renamer.entry(source, e),
             "page" => pages::rename_field(source, e, model, old, new),
+            "form" if own => pages::form_rename_field(e, old, new),
             _ => {}
         }
     });

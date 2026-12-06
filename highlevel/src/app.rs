@@ -103,6 +103,9 @@ pub struct AppManifest {
     /// Emitters write these as docblocks and comments.
     #[serde(default)]
     pub glossary: BTreeMap<String, String>,
+    /// How each model's records are asked for, by model: its `form` entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub forms: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -1141,6 +1144,15 @@ fn build(source: &Source) -> AppManifest {
         routes,
         schedules,
         glossary: source.glossary.iter().flat_map(|g| g.terms.clone()).collect(),
+        forms: source
+            .forms
+            .iter()
+            .map(|f| {
+                let d = &f.decl;
+                let form = serde_json::json!({ "columns": d.columns, "fields": d.fields, "sections": d.sections, "another": d.another });
+                (d.model.clone(), form)
+            })
+            .collect(),
         pages: Vec::new(),
     };
     manifest.pages = crate::pages::build(source, &manifest);

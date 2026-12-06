@@ -4,12 +4,14 @@
 import { Form, Link, router } from '@inertiajs/react';
 import {
     CheckIcon,
+    ChevronRightIcon,
     EllipsisIcon,
     LoaderCircleIcon,
     PlusIcon,
     Trash2Icon,
 } from 'lucide-react';
-import { useState } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -68,10 +70,57 @@ export type Field = {
     min?: number;
     max?: number;
     options?: string;
+    /** A line under the control: what the field is for. */
+    help?: string;
+    placeholder?: string;
+    /** Text before or after what is typed: `$`, `kg`. */
+    prefix?: string;
+    suffix?: string;
+    /** `full`: the field takes a whole row. */
+    span?: 'full';
+    /** Shown only while each of these fields holds one of its values. */
+    when?: Record<string, (string | boolean)[]>;
+};
+
+/** A titled part of a form, and its fields, by name. */
+export type Section = {
+    title?: string;
+    description?: string;
+    columns?: number;
+    /** Closed until the user opens it, or until something in it is wrong. */
+    collapsed?: boolean;
+    fields: string[];
 };
 
 /** The fields that take a whole row of the form. */
 const WIDE = ['textarea', 'radio'];
+
+/** Fields side by side, by how many a row holds. */
+const COLUMNS: Record<number, string> = {
+    1: '',
+    2: 'sm:grid-cols-2',
+    3: 'sm:grid-cols-2 lg:grid-cols-3',
+};
+
+/** A value as `when` compares it: yes and no as `1` and `0`. */
+function said(field: Field | undefined, value: unknown): string {
+    if (field?.kind === 'boolean' || typeof value === 'boolean') {
+        return truthy(value) ? '1' : '0';
+    }
+    return value === null || value === undefined ? '' : String(value as string);
+}
+
+/** Whether a field is shown, given the values of the fields it follows. */
+function shown(
+    field: Field,
+    fields: Field[],
+    live: Record<string, string>,
+): boolean {
+    return Object.entries(field.when ?? {}).every(([other, wanted]) => {
+        const of = fields.find((f) => f.name === other);
+        return wanted.some((w) => said(of, w) === live[other]);
+    });
+}
 
 /** What an input takes from a value the server gave. */
 function start(field: Field, value: unknown): string {
@@ -97,6 +146,10 @@ function truthy(value: unknown): boolean {
     return value === true || value === 1 || value === '1' || value === 'true';
 }
 
+/** An input with text before or after it, drawn as one box. */
+const box =
+    'flex h-9 w-full min-w-0 cursor-text items-center rounded-md border border-input bg-transparent shadow-xs transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-aria-invalid:border-destructive has-aria-invalid:ring-destructive/20 dark:has-aria-invalid:ring-destructive/40';
+
 const area =
     'flex min-h-24 w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:aria-invalid:ring-destructive/40';
 
@@ -105,22 +158,31 @@ export function Control({
     field,
     value,
     invalid,
+    onValue,
 }: {
     field: Field;
     value: unknown;
     invalid: boolean;
+    /** Told each value the user picks, for the fields that follow this one. */
+    onValue?: (value: string) => void;
 }) {
     const { links } = usePageState();
     const name = field.name;
     const values = field.values ?? [];
     const enumItems = options(values, true);
-    const aria = { 'aria-invalid': invalid || undefined, id: `field-${name}` };
+    const aria = {
+        'aria-invalid': invalid || undefined,
+        'aria-describedby': field.help ? `field-${name}-help` : undefined,
+        id: `field-${name}`,
+    };
+    const yesNo = (next: boolean) => onValue?.(next ? '1' : '0');
     switch (field.widget) {
         case 'switch':
             return (
                 <Switch
                     name={name}
                     defaultChecked={truthy(value)}
+                    onCheckedChange={yesNo}
                     label={field.label}
                 />
             );
@@ -129,6 +191,7 @@ export function Control({
                 <Check
                     name={name}
                     defaultChecked={truthy(value)}
+                    onCheckedChange={yesNo}
                     label={field.label}
                 />
             );
@@ -142,6 +205,7 @@ export function Control({
                         { value: '0', label: 'No' },
                     ]}
                     defaultValue={truthy(value) ? '1' : '0'}
+                    onValueChange={onValue}
                 />
             ) : (
                 <Segmented
@@ -149,6 +213,7 @@ export function Control({
                     label={field.label}
                     items={enumItems}
                     defaultValue={start(field, value) || null}
+                    onValueChange={onValue}
                 />
             );
         case 'radio':
@@ -161,6 +226,7 @@ export function Control({
                         { value: '0', label: 'No' },
                     ]}
                     defaultValue={truthy(value) ? '1' : '0'}
+                    onValueChange={onValue}
                 />
             ) : (
                 <RadioList
@@ -168,6 +234,7 @@ export function Control({
                     label={field.label}
                     items={enumItems}
                     defaultValue={start(field, value) || null}
+                    onValueChange={onValue}
                     required={field.required}
                 />
             );
@@ -185,7 +252,10 @@ export function Control({
                         url={url}
                         defaultValue={value as string | number | null}
                         required={field.required}
-                        placeholder={`Search ${words(field.options ?? '').toLowerCase()}s…`}
+                        placeholder={
+                            field.placeholder ??
+                            `Search ${words(field.options ?? '').toLowerCase()}s…`
+                        }
                     />
                 ) : (
                     <Input
@@ -204,7 +274,9 @@ export function Control({
                         name={name}
                         items={enumItems}
                         defaultValue={start(field, value) || null}
+                        onValueChange={(next) => onValue?.(next ?? '')}
                         required={field.required}
+                        placeholder={field.placeholder}
                     />
                 );
             }
@@ -212,10 +284,13 @@ export function Control({
                 <Select
                     name={name}
                     defaultValue={start(field, value) || null}
+                    onValueChange={(next) => onValue?.(String(next ?? ''))}
                     required={field.required}
                 >
                     <SelectTrigger {...aria} className="w-full">
-                        <SelectValue placeholder="Choose…" />
+                        <SelectValue
+                            placeholder={field.placeholder ?? 'Choose…'}
+                        />
                     </SelectTrigger>
                     <SelectContent>
                         {enumItems.map((o) => (
@@ -239,6 +314,7 @@ export function Control({
                     name={name}
                     defaultValue={start(field, value)}
                     required={field.required}
+                    placeholder={field.placeholder}
                     rows={4}
                     className={area}
                 />
@@ -262,17 +338,51 @@ export function Control({
                       : type === 'number'
                         ? 'any'
                         : undefined;
+            const typed = {
+                ...aria,
+                type,
+                name,
+                step,
+                min: field.min,
+                max: field.max,
+                defaultValue: start(field, value),
+                required: field.required,
+                placeholder: field.placeholder,
+                inputMode: type === 'number' ? ('decimal' as const) : undefined,
+            };
+            if (field.prefix || field.suffix) {
+                return (
+                    <div
+                        className={box}
+                        onClick={(e) =>
+                            e.currentTarget.querySelector('input')?.focus()
+                        }
+                    >
+                        {field.prefix && (
+                            <span className="pl-3 text-sm text-muted-foreground select-none">
+                                {field.prefix}
+                            </span>
+                        )}
+                        <input
+                            {...typed}
+                            className={cn(
+                                'h-full min-w-0 flex-1 bg-transparent px-3 text-base outline-none placeholder:text-muted-foreground md:text-sm',
+                                field.prefix && 'pl-1.5',
+                                field.suffix && 'pr-1.5',
+                                type === 'number' && 'tabular-nums',
+                            )}
+                        />
+                        {field.suffix && (
+                            <span className="pr-3 text-sm text-muted-foreground select-none">
+                                {field.suffix}
+                            </span>
+                        )}
+                    </div>
+                );
+            }
             return (
                 <Input
-                    {...aria}
-                    type={type}
-                    name={name}
-                    step={step}
-                    min={field.min}
-                    max={field.max}
-                    defaultValue={start(field, value)}
-                    required={field.required}
-                    inputMode={type === 'number' ? 'decimal' : undefined}
+                    {...typed}
                     className={type === 'number' ? 'tabular-nums' : undefined}
                 />
             );
@@ -280,22 +390,25 @@ export function Control({
     }
 }
 
-/** A field: its name, its control, and what is wrong with it. */
+/** A field: its name, its control, what is wrong with it, and what it is for. */
 function FieldRow({
     field,
     value,
     error,
+    onValue,
 }: {
     field: Field;
     value: unknown;
     error?: string;
+    onValue?: (value: string) => void;
 }) {
     const inline = field.widget === 'switch' || field.widget === 'checkbox';
     return (
         <div
             className={cn(
                 'grid content-start gap-2',
-                WIDE.includes(field.widget) && 'sm:col-span-2',
+                (WIDE.includes(field.widget) || field.span === 'full') &&
+                    'col-span-full',
             )}
         >
             {!inline && (
@@ -309,37 +422,181 @@ function FieldRow({
                     )}
                 </label>
             )}
-            <Control field={field} value={value} invalid={!!error} />
+            <Control
+                field={field}
+                value={value}
+                invalid={!!error}
+                onValue={onValue}
+            />
             {error && (
                 <p className="text-sm text-red-600 dark:text-red-400">
                     {error}
+                </p>
+            )}
+            {field.help && (
+                <p
+                    id={`field-${field.name}-help`}
+                    className="text-sm text-muted-foreground"
+                >
+                    {field.help}
                 </p>
             )}
         </div>
     );
 }
 
-/** The fields of a form, two to a row on a wide screen. */
+/** A section's title and what it holds, and the button that opens a closed one. */
+function SectionPart({
+    section,
+    wrong,
+    children,
+}: {
+    section: Section;
+    wrong: boolean;
+    children: ReactNode;
+}) {
+    const [open, setOpen] = useState(!section.collapsed);
+    // Something wrong inside a closed section opens it.
+    useEffect(() => {
+        if (wrong) {
+            setOpen(true);
+        }
+    }, [wrong]);
+    const id = useId();
+    const heading = section.title && (
+        <span className="grid gap-1 text-left">
+            <span className="text-sm font-medium">{section.title}</span>
+            {section.description && (
+                <span className="text-sm text-muted-foreground">
+                    {section.description}
+                </span>
+            )}
+        </span>
+    );
+    return (
+        <section className="grid gap-4 border-t pt-6 first:border-t-0 first:pt-0">
+            {section.collapsed && section.title ? (
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    aria-controls={id}
+                    onClick={() => setOpen((o) => !o)}
+                    className="flex items-start gap-2 rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                >
+                    <ChevronRightIcon
+                        aria-hidden="true"
+                        className={cn(
+                            'mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform',
+                            open && 'rotate-90',
+                        )}
+                    />
+                    {heading}
+                </button>
+            ) : (
+                heading
+            )}
+            {/* A closed section's fields are hidden, not gone: they are still sent. */}
+            <div id={id} hidden={!open}>
+                {children}
+            </div>
+        </section>
+    );
+}
+
+/**
+ * The fields of a form, two to a row on a wide screen, in their sections.
+ * A field that follows another's value is shown only while it holds one
+ * it waits for, and is not sent while it is hidden. What is wrong with a
+ * field the form does not show is said above it.
+ */
 export function Fields({
     fields,
     values,
     errors,
+    sections,
+    columns = 2,
 }: {
     fields: Field[];
     values: Record<string, unknown>;
     errors: Record<string, string | undefined>;
+    sections?: Section[];
+    columns?: number;
 }) {
-    return (
-        <div className="grid gap-x-4 gap-y-5 sm:grid-cols-2">
-            {fields.map((f) => (
-                <FieldRow
-                    key={f.name}
-                    field={f}
-                    value={values[f.name] ?? f.default}
-                    error={errors[f.name]}
-                />
+    const followed = new Set(fields.flatMap((f) => Object.keys(f.when ?? {})));
+    const [live, setLive] = useState<Record<string, string>>(() =>
+        Object.fromEntries(
+            [...followed].map((name) => {
+                const of = fields.find((f) => f.name === name);
+                return [name, said(of, values[name] ?? of?.default)];
+            }),
+        ),
+    );
+    const visible = fields.filter((f) => shown(f, fields, live));
+    const row = (f: Field) => (
+        <FieldRow
+            key={f.name}
+            field={f}
+            value={values[f.name] ?? f.default}
+            error={errors[f.name]}
+            onValue={
+                followed.has(f.name)
+                    ? (v) => setLive((l) => ({ ...l, [f.name]: v }))
+                    : undefined
+            }
+        />
+    );
+    const grid = (list: Field[], cols?: number) => (
+        <div className={cn('grid gap-x-4 gap-y-5', COLUMNS[cols ?? columns])}>
+            {list.map(row)}
+        </div>
+    );
+    const elsewhere = Object.entries(errors).filter(
+        ([name, message]) => message && !visible.some((f) => f.name === name),
+    );
+    const note = elsewhere.length > 0 && (
+        <div
+            role="alert"
+            className="mb-5 grid gap-1 border-l-2 border-red-600 pl-3 text-sm dark:border-red-400"
+        >
+            <p className="font-medium">It was not saved.</p>
+            {elsewhere.map(([name, message]) => (
+                <p key={name} className="text-muted-foreground">
+                    {message}
+                </p>
             ))}
         </div>
+    );
+    if (!sections || sections.length === 0) {
+        return (
+            <>
+                {note}
+                {grid(visible)}
+            </>
+        );
+    }
+    return (
+        <>
+            {note}
+            <div className="grid gap-6">
+                {sections.map((section, i) => {
+                    const list = section.fields.flatMap(
+                        (name) => visible.find((f) => f.name === name) ?? [],
+                    );
+                    if (list.length === 0) {
+                        return null;
+                    }
+                    return (
+                        <SectionPart
+                            key={section.title ?? i}
+                            section={section}
+                            wrong={list.some((f) => !!errors[f.name])}
+                        >
+                            {grid(list, section.columns)}
+                        </SectionPart>
+                    );
+                })}
+            </div>
+        </>
     );
 }
 
@@ -348,13 +605,70 @@ export function Busy() {
 }
 
 /**
+ * While a form holds changes it has not saved, leaving the page asks first:
+ * a link elsewhere in the app, and closing or reloading the tab.
+ */
+export function Unsaved({ dirty }: { dirty: boolean }) {
+    useEffect(() => {
+        if (!dirty) {
+            return;
+        }
+        const closing = (e: BeforeUnloadEvent) => e.preventDefault();
+        const off = router.on('before', (event) => {
+            const visit = event.detail.visit;
+            const away =
+                visit.method === 'get' &&
+                !visit.prefetch &&
+                visit.only.length === 0 &&
+                visit.url.pathname !== window.location.pathname;
+            if (away && !window.confirm('Leave without saving your changes?')) {
+                return false;
+            }
+        });
+        window.addEventListener('beforeunload', closing);
+        return () => {
+            off();
+            window.removeEventListener('beforeunload', closing);
+        };
+    }, [dirty]);
+    return null;
+}
+
+/** Ctrl or Cmd with S saves the form the user is in, when it can be saved. */
+export function saveKey(e: KeyboardEvent<HTMLElement>) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.currentTarget
+            .querySelector<HTMLButtonElement>('[data-save]:not(:disabled)')
+            ?.click();
+    }
+}
+
+/** The first field that is wrong, once it is drawn as wrong; else the first field. */
+export function focusFirst(root: HTMLElement | null, wrong = true) {
+    window.setTimeout(() => {
+        const at = root?.querySelector<HTMLElement>(
+            wrong
+                ? '[aria-invalid="true"]'
+                : 'input:not([type="hidden"]), textarea, [role="combobox"]',
+        );
+        at?.focus();
+        at?.scrollIntoView({ block: 'nearest' });
+    }, 50);
+}
+
+/**
  * A form for a new record or for this one. It is sent as the API's own
- * request would be, and says what went wrong next to the field.
+ * request would be, and says what went wrong next to the field. One for a
+ * new record can be sent to start another straight after.
  */
 export function FormBlock({ block }: { block: FormBlockSpec }) {
     const { forms } = usePageState();
     const to = forms[block.id];
     const what = words(block.model).toLowerCase();
+    const root = useRef<HTMLDivElement>(null);
+    const again = useRef(false);
+    const [round, setRound] = useState(0);
     if (!to) {
         return (
             <Panel title={block.title}>
@@ -366,63 +680,98 @@ export function FormBlock({ block }: { block: FormBlockSpec }) {
             </Panel>
         );
     }
+    const creating = block.mode === 'create';
     return (
         <Panel title={block.title} flush>
-            <Form
-                action={to.action}
-                method={to.method}
-                options={{ preserveScroll: true }}
-                setDefaultsOnSuccess
-            >
-                {({
-                    errors,
-                    processing,
-                    isDirty,
-                    reset,
-                    recentlySuccessful,
-                }) => (
-                    <>
-                        <div className="p-4 md:p-5">
-                            <Fields
-                                fields={block.fields}
-                                values={to.values}
-                                errors={errors}
-                            />
-                        </div>
-                        <footer className="flex items-center justify-end gap-2 border-t px-4 py-3">
-                            {recentlySuccessful && !isDirty && (
-                                <span className="mr-auto inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-                                    <CheckIcon
-                                        aria-hidden="true"
-                                        className="size-4"
-                                    />
-                                    Saved
-                                </span>
-                            )}
-                            {isDirty && (
+            <div ref={root} onKeyDown={saveKey}>
+                <Form
+                    action={to.action}
+                    method={to.method}
+                    transform={(data) =>
+                        again.current ? { ...data, _back: 1 } : data
+                    }
+                    options={{ preserveScroll: true, preserveState: creating }}
+                    setDefaultsOnSuccess={!creating}
+                    resetOnSuccess={creating}
+                    onSuccess={() => {
+                        if (again.current) {
+                            setRound((r) => r + 1);
+                            focusFirst(root.current, false);
+                        }
+                        again.current = false;
+                    }}
+                    onError={() => {
+                        again.current = false;
+                        focusFirst(root.current);
+                    }}
+                >
+                    {({
+                        errors,
+                        processing,
+                        isDirty,
+                        reset,
+                        recentlySuccessful,
+                    }) => (
+                        <>
+                            <Unsaved dirty={isDirty && !processing} />
+                            <div className="p-4 md:p-5">
+                                <Fields
+                                    key={round}
+                                    fields={block.fields}
+                                    sections={block.sections}
+                                    columns={block.columns}
+                                    values={to.values}
+                                    errors={errors}
+                                />
+                            </div>
+                            <footer className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
+                                {recentlySuccessful && !isDirty && (
+                                    <span className="mr-auto inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+                                        <CheckIcon
+                                            aria-hidden="true"
+                                            className="size-4"
+                                        />
+                                        Saved
+                                    </span>
+                                )}
+                                {isDirty && !creating && (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        onClick={() => reset()}
+                                        disabled={processing}
+                                    >
+                                        Undo changes
+                                    </Button>
+                                )}
+                                {creating && block.another && (
+                                    <Button
+                                        type="submit"
+                                        variant="outline"
+                                        onClick={() => {
+                                            again.current = true;
+                                        }}
+                                        disabled={processing}
+                                    >
+                                        Create and add another
+                                    </Button>
+                                )}
                                 <Button
-                                    type="button"
-                                    variant="ghost"
-                                    onClick={() => reset()}
-                                    disabled={processing}
+                                    type="submit"
+                                    data-save
+                                    disabled={
+                                        processing ||
+                                        (block.mode === 'update' && !isDirty)
+                                    }
                                 >
-                                    Undo changes
+                                    {processing && <Busy />}
+                                    {block.submit}
                                 </Button>
-                            )}
-                            <Button
-                                type="submit"
-                                disabled={
-                                    processing ||
-                                    (block.mode === 'update' && !isDirty)
-                                }
-                            >
-                                {processing && <Busy />}
-                                {block.submit}
-                            </Button>
-                        </footer>
-                    </>
-                )}
-            </Form>
+                            </footer>
+                        </>
+                    )}
+                </Form>
+            </div>
         </Panel>
     );
 }

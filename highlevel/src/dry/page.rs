@@ -1315,6 +1315,37 @@ mod tests {
     }
 
     #[test]
+    fn a_models_form_lays_out_every_form_of_it() {
+        let mut app = shop();
+        let form = crate::pages::form_of(&app, "Order", "update", None, None);
+        let titles: Vec<&Value> = form["sections"].as_array().unwrap().iter().map(|s| &s["title"]).collect();
+        assert_eq!(titles, [&json!("Order"), &json!("People"), &json!("Packing")]);
+        assert_eq!(form["sections"][1]["fields"], json!(["customer_id", "owner_id"]));
+        let field = |form: &Map<String, Value>, name: &str| form["fields"].as_array().unwrap().iter().find(|f| f["name"] == name).cloned().unwrap();
+        // What the glossary says of a field is the line under it, unless the form says otherwise.
+        assert_eq!(field(&form, "number")["help"], "The reference printed on the receipt.");
+        assert_eq!(field(&form, "note")["help"], "Printed on the packing slip.");
+        assert_eq!(field(&form, "note")["when"], json!({"status": ["paid", "shipped"]}));
+        assert_eq!(field(&form, "total")["prefix"], "$");
+        // Only a form for a new record offers another.
+        assert!(form.get("another").is_none());
+        assert_eq!(crate::pages::form_of(&app, "Order", "create", None, None)["another"], true);
+        // A block that names its fields asks those, in its order, without sections.
+        let only = crate::pages::form_of(&app, "Order", "update", Some(&["note".to_string(), "number".to_string()]), None);
+        assert_eq!(only["fields"].as_array().unwrap().iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("note"), json!("number")]);
+        assert!(only.get("sections").is_none());
+        // A field the requests take and the form leaves out still asked for, after the rest.
+        let entry = app.forms.get_mut("Order").unwrap();
+        entry["sections"][1]["fields"] = json!(["customer"]);
+        let form = crate::pages::form_of(&app, "Order", "update", None, None);
+        assert_eq!(form["sections"].as_array().unwrap().last().unwrap(), &json!({"fields": ["owner_id"]}));
+        // A model without a form is asked for as its request lists it.
+        let items = crate::pages::form_of(&app, "OrderItem", "create", None, Some("order"));
+        assert!(items.get("sections").is_none());
+        assert_eq!(items["fields"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
     fn the_sample_records_are_many_recent_and_in_order() {
         let app = shop();
         let now = parse_date(NOW).unwrap();

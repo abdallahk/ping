@@ -74,7 +74,7 @@ import {
 import type { Column, Row } from './format';
 import { ago, date, get, number, text, tone, words } from './format';
 import type { Field } from './forms';
-import { Busy, Fields } from './forms';
+import { Busy, Fields, focusFirst, saveKey } from './forms';
 import type {
     Filter,
     RelationForm,
@@ -1210,6 +1210,7 @@ function RelationDialog({
     given,
     onClose,
     onDone,
+    onSaved,
 }: {
     title: string;
     form: RelationForm;
@@ -1218,47 +1219,91 @@ function RelationDialog({
     values: Record<string, unknown>;
     given: Record<string, string | number>;
     onClose: () => void;
+    /** Saved: the dialog closes. */
     onDone: () => void;
+    /** Saved, and another is to follow: the dialog stays, empty again. */
+    onSaved: () => void;
 }) {
+    const root = useRef<HTMLDivElement>(null);
+    const again = useRef(false);
+    const [round, setRound] = useState(0);
     return (
         <Dialog open onOpenChange={(open) => !open && onClose()}>
             <DialogContent className="sm:max-w-xl">
-                <Form
-                    action={action}
-                    method={method}
-                    className="grid gap-6"
-                    transform={(data) => ({ ...data, ...given, _back: 1 })}
-                    options={{ preserveScroll: true, preserveState: true }}
-                    onSuccess={onDone}
-                >
-                    {({ errors, processing }) => (
-                        <>
-                            <DialogHeader>
-                                <DialogTitle className="font-medium">
-                                    {title}
-                                </DialogTitle>
-                            </DialogHeader>
-                            <Fields
-                                fields={form.fields}
-                                values={values}
-                                errors={errors}
-                            />
-                            <DialogFooter>
-                                <DialogClose
-                                    render={
-                                        <Button type="button" variant="ghost" />
-                                    }
-                                >
-                                    Cancel
-                                </DialogClose>
-                                <Button type="submit" disabled={processing}>
-                                    {processing && <Busy />}
-                                    {form.submit}
-                                </Button>
-                            </DialogFooter>
-                        </>
-                    )}
-                </Form>
+                <div ref={root} onKeyDown={saveKey}>
+                    <Form
+                        action={action}
+                        method={method}
+                        className="grid gap-6"
+                        transform={(data) => ({ ...data, ...given, _back: 1 })}
+                        options={{ preserveScroll: true, preserveState: true }}
+                        resetOnSuccess
+                        onSuccess={() => {
+                            if (!again.current) {
+                                onDone();
+                                return;
+                            }
+                            again.current = false;
+                            setRound((r) => r + 1);
+                            onSaved();
+                            focusFirst(root.current, false);
+                        }}
+                        onError={() => {
+                            again.current = false;
+                            focusFirst(root.current);
+                        }}
+                    >
+                        {({ errors, processing }) => (
+                            <>
+                                <DialogHeader>
+                                    <DialogTitle className="font-medium">
+                                        {title}
+                                    </DialogTitle>
+                                </DialogHeader>
+                                <Fields
+                                    key={round}
+                                    fields={form.fields}
+                                    sections={form.sections}
+                                    columns={form.columns}
+                                    values={values}
+                                    errors={errors}
+                                />
+                                <DialogFooter>
+                                    <DialogClose
+                                        render={
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                            />
+                                        }
+                                    >
+                                        Cancel
+                                    </DialogClose>
+                                    {method === 'post' && form.another && (
+                                        <Button
+                                            type="submit"
+                                            variant="outline"
+                                            onClick={() => {
+                                                again.current = true;
+                                            }}
+                                            disabled={processing}
+                                        >
+                                            Create and add another
+                                        </Button>
+                                    )}
+                                    <Button
+                                        type="submit"
+                                        data-save
+                                        disabled={processing}
+                                    >
+                                        {processing && <Busy />}
+                                        {form.submit}
+                                    </Button>
+                                </DialogFooter>
+                            </>
+                        )}
+                    </Form>
+                </div>
             </DialogContent>
         </Dialog>
     );
@@ -2116,6 +2161,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                     given={given}
                     onClose={() => setEditing(null)}
                     onDone={done}
+                    onSaved={reload}
                 />
             )}
             {editing !== null &&
@@ -2133,6 +2179,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                         given={given}
                         onClose={() => setEditing(null)}
                         onDone={done}
+                        onSaved={reload}
                     />
                 )}
             {block.views.length > 0 && (

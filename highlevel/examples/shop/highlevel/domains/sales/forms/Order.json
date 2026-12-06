@@ -1,0 +1,31 @@
+{
+  "kind": "form",
+  "model": "Order",
+  "sections": [
+    {
+      "title": "Order",
+      "fields": [
+        {"field": "number", "placeholder": "A-1001"},
+        "status",
+        {"field": "total", "prefix": "$"}
+      ]
+    },
+    {
+      "title": "People",
+      "description": "Who it is for, and who took it.",
+      "fields": ["customer", "owner"]
+    },
+    {
+      "title": "Packing",
+      "description": "What goes in the box with a paid order.",
+      "fields": [
+        {
+          "field": "note",
+          "help": "Printed on the packing slip.",
+          "placeholder": "Leave at the side door",
+          "when": {"status": ["paid", "shipped"]}
+        }
+      ]
+    }
+  ]
+}

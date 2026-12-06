@@ -121,11 +121,13 @@ export function Check({
     name,
     label,
     defaultChecked,
+    onCheckedChange,
     disabled,
 }: {
     name: string;
     label: string;
     defaultChecked?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
     disabled?: boolean;
 }) {
     return (
@@ -135,6 +137,7 @@ export function Check({
                 name={name}
                 value="1"
                 defaultChecked={defaultChecked}
+                onCheckedChange={(next) => onCheckedChange?.(next === true)}
                 disabled={disabled}
                 className={checkbox}
             >
@@ -213,6 +216,7 @@ export function RadioList({
     label,
     items,
     defaultValue,
+    onValueChange,
     required,
     disabled,
 }: {
@@ -220,6 +224,7 @@ export function RadioList({
     label?: string;
     items: Option[];
     defaultValue?: string | null;
+    onValueChange?: (value: string) => void;
     required?: boolean;
     disabled?: boolean;
 }) {
@@ -228,6 +233,7 @@ export function RadioList({
             name={name}
             aria-label={label}
             defaultValue={defaultValue}
+            onValueChange={(next) => onValueChange?.(String(next))}
             required={required}
             disabled={disabled}
             className="grid gap-2 sm:grid-cols-2"
@@ -770,6 +776,7 @@ export function Combobox({
     name,
     items,
     defaultValue,
+    onValueChange,
     required,
     disabled,
     placeholder = 'Choose…',
@@ -778,6 +785,7 @@ export function Combobox({
     name: string;
     items: Option[];
     defaultValue?: string | null;
+    onValueChange?: (value: string | null) => void;
     required?: boolean;
     disabled?: boolean;
     placeholder?: string;
@@ -792,7 +800,10 @@ export function Combobox({
             name={name}
             items={list}
             value={value}
-            onValueChange={setValue}
+            onValueChange={(next) => {
+                setValue(next);
+                onValueChange?.(next ? next.value : null);
+            }}
             itemToValue={(o: Option) => o.value}
             itemToLabel={(o: Option) => o.label}
             isItemEqualToValue={sameOption}

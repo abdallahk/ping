@@ -1342,8 +1342,13 @@ details.more > summary:hover { color: var(--ink); }
 .pv-dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 8px 12px; margin: 0; padding: 12px 14px 14px; }
 .pv-dl dt { color: var(--t-muted-foreground); }
 .pv-dl dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pv-form { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.pv-form { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+.pv-sect { display: flex; flex-direction: column; gap: 12px; }
+.pv-sect + .pv-sect { border-top: 1px solid var(--t-border); padding-top: 14px; }
+.pv-sect-head { display: flex; flex-direction: column; gap: 2px; }
+.pv-sect-head b { font-weight: 500; }
 .pv-field { display: flex; flex-direction: column; gap: 5px; }
+.pv-help { font-size: 11.5px; }
 .pv-label { font-weight: 500; font-size: 12px; }
 .pv-switch { position: relative; width: 28px; height: 16px; border-radius: 999px; background: var(--t-input); }
 .pv-switch i { position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--t-background); }

@@ -42,6 +42,7 @@ highlevel/
   domains/sales/models/Order.json         the same folders, per domain
   domains/sales/jobs/SendReceipt.json
   domains/sales/pages/Order.list.json     a model's page, when its blocks are changed
+  domains/sales/forms/Order.json          how a model's records are asked for
   native/                                 native function bodies: <name>.php, <name>.go, <name>.rs
   skills/                                 this file
   state/                                  written by the tool; never edited by hand
@@ -68,6 +69,7 @@ highlevel/
 | `glossary` | what things mean | docblocks and comments |
 | `ui` | the app's own pages, and how they look | `Http/Controllers/Web/XController.php`, `routes/highlevel/web.php`, `resources/js/pages/highlevel/`, `resources/css/highlevel.css` |
 | `page` | a page made of blocks: one of its own, or a model's list, create or record page | `Http/Controllers/Web/Pages/XController.php` (a model's: its web controller), routes, `resources/js/pages/highlevel/pages/x.tsx` |
+| `form` | how a model's records are asked for, on every page that asks | the fields of the pages' forms and dialogs |
 
 ## app
 
@@ -840,7 +842,7 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `timeline` | `title`, `model`, `date`, `show`, `description`, `where`, `limit` (default 10), `link` |
 | `kanban` | **`group`** (an enum: a column for each value), `title`, `model`, `card` (fields), `where`, `sort`, `limit` (default 20), `movable` (default true: a card moves when the user may update it), `link` |
 | `details` | `title`, `columns`. On a record's page only |
-| `form` | `title`, `model`, `mode` (`create`, or `update` the page's record), `fields`, `widgets`, `submit` |
+| `form` | `title`, `model`, `mode` (`create`, or `update` the page's record), `fields` (those it asks for, in its order; the model's [form](#form) when left out), `widgets`, `submit` |
 | `action` | **`endpoint`**, `title`, `description`, `widgets`, `submit` |
 
 `model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
@@ -877,6 +879,51 @@ A table is searched, filtered, sorted, grouped and paged on the server, and keep
 - **Relations.** On a record's page, a table whose `where` holds `"$record"` in a field that points to the page's model (`{"order": "$record"}`) lists what belongs to the record. A new one is made, and a row is changed, in a dialog on the page. The dialog uses the model's create and update rules, leaves out the field the record fills in, and goes back to the page once it is saved. "New" shows only where the policy lets the user make one, and "Edit" only on the rows it lets them change. With no search and no filters, the table sits under its title with how many it holds; with nothing in it, it says so.
 
 A block that reads records is drawn only for users the model's policy lets list it, and reads only what its `where` allows. The data of every block comes from the page's controller; `highlevel page data <Page>` shows what it would be, from sample records.
+
+## form
+
+How a model's records are asked for. A model has one `form` at most, and every form of the model follows it: its create page, the form on its record's page, and the dialogs other pages open to make or change one.
+
+```json
+{
+  "kind": "form",
+  "model": "Order",
+  "sections": [
+    {"title": "Order", "fields": [{"field": "number", "placeholder": "A-1001"}, "status", {"field": "total", "prefix": "$"}]},
+    {"title": "People", "description": "Who it is for, and who took it.", "fields": ["customer", "owner"]},
+    {"title": "Packing", "fields": [
+      {"field": "note", "help": "Printed on the packing slip.", "when": {"status": ["paid", "shipped"]}}
+    ]}
+  ]
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `model` | | the model |
+| `fields` | as the request lists them | the fields in order, for a form without sections |
+| `sections` | none | titled parts of the form, in order: `title`, `description`, `columns`, `collapsed` (closed until the user opens it, or until something in it is wrong; it needs a title) and `fields` |
+| `columns` | 2 | fields side by side on a wide screen, 1 to 3. A section may say otherwise |
+| `another` | true | a form for a new record has a second button, "Create and add another", that saves it and starts again |
+
+A field is its name, or an object:
+
+| Key | Meaning |
+| --- | --- |
+| `field` | the field, by name |
+| `label` | what it is called; its name in words by default |
+| `help` | a line under it. The glossary's term for `Order.note` when it has none |
+| `placeholder` | what an empty box shows |
+| `prefix`, `suffix` | text before or after what is typed, on a text, an email or a number: `$`, `kg` |
+| `widget` | how it is asked for, as a block's `widgets` say |
+| `span` | `full`: the field takes a whole row |
+| `when` | it is shown only while other fields of the form hold one of these values: an enum's values, or `true` or `false` |
+
+- A form asks for what its request takes: the create request's fields for a new record, the update request's for one that exists. A field the requests take and the form leaves out is asked for after the rest, so a field added to a request always reaches the pages.
+- A hidden field is not sent. A field a new record must be given cannot be hidden: `check` says so, and asks for it to be optional, to have a default, or to lose its `when`.
+- A form block's own `fields` asks for those fields in its order, without the sections. Its `widgets` win over the form's.
+- On every form, Ctrl or Cmd with S saves. Leaving the page with changes not saved asks first. When something is wrong, the first field that is wrong is focused, and a closed section opens to show it. A problem with a field the form does not show is said above the fields.
+- Renaming or removing a field changes the form with it, `when` included. A section left with nothing goes too.
 
 ## Not yet
 

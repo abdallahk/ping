@@ -353,3 +353,63 @@ pub fn remove_endpoint(page: &mut Entry, model: &str, name: &str) {
 pub fn is_empty(page: &Entry) -> bool {
     page.get("blocks").and_then(Value::as_array).is_none_or(Vec::is_empty)
 }
+
+/// Each field item of a `form` entry, wherever it is: its fields, and each section's.
+fn form_items(form: &mut Entry, visit: &mut dyn FnMut(&mut Vec<Value>)) {
+    if let Some(Value::Array(items)) = form.get_mut("fields") {
+        visit(items);
+    }
+    if let Some(Value::Array(sections)) = form.get_mut("sections") {
+        for section in sections.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(Value::Array(items)) = section.get_mut("fields") {
+                visit(items);
+            }
+        }
+    }
+}
+
+fn item_name(item: &Value) -> Option<&str> {
+    item.as_str().or_else(|| item.get("field").and_then(Value::as_str))
+}
+
+/// A field of the form's model is gone: from the form, from what other
+/// fields are shown on, and a section left with nothing goes too.
+pub fn form_remove_field(form: &mut Entry, field: &str) {
+    form_items(form, &mut |items| {
+        items.retain(|i| item_name(i) != Some(field));
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(Value::Object(when)) = item.get_mut("when") {
+                when.shift_remove(field);
+                if when.is_empty() {
+                    item.shift_remove("when");
+                }
+            }
+        }
+    });
+    if let Some(Value::Array(sections)) = form.get_mut("sections") {
+        sections.retain(|s| s.get("fields").and_then(Value::as_array).is_some_and(|f| !f.is_empty()));
+    }
+}
+
+/// A field of the form's model has a new name, there and where other fields are shown on it.
+pub fn form_rename_field(form: &mut Entry, old: &str, new: &str) {
+    form_items(form, &mut |items| {
+        for item in items.iter_mut() {
+            match item {
+                Value::String(name) if name == old => *name = new.to_string(),
+                Value::Object(map) => {
+                    if map.get("field").and_then(Value::as_str) == Some(old) {
+                        map.insert("field".into(), Value::from(new));
+                    }
+                    if let Some(Value::Object(when)) = map.get_mut("when") {
+                        if when.contains_key(old) {
+                            // Rebuilt, so the condition keeps its place among the others.
+                            *when = std::mem::take(when).into_iter().map(|(k, v)| (if k == old { new.to_string() } else { k }, v)).collect();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+}

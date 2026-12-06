@@ -43,6 +43,7 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
     c.glossary();
     c.ui();
     c.pages();
+    c.forms();
     c.d
 }
 
@@ -1462,6 +1463,69 @@ mod tests {
             "the default is not one of the enum's values",
             "`Customer` is a model, not a field type",
             "this default does not fit the type `text`",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+    }
+
+    /// A ticket with its pages: what a `form` entry may lay out.
+    const TICKET: &str = r#"{"kind": "model", "name": "Ticket", "fields": [
+            {"name": "title", "type": "text"}, {"name": "status", "type": "enum", "values": ["open", "closed"], "default": "open"},
+            {"name": "urgent", "type": "boolean", "default": false}, {"name": "reason", "type": "longtext", "optional": true},
+            {"name": "body", "type": "longtext"}, {"name": "secret", "type": "text", "optional": true}]},
+        {"kind": "policy", "name": "TicketPolicy", "model": "Ticket", "rules": {"list": ["authenticated"], "show": ["authenticated"], "create": ["authenticated"], "update": ["authenticated"]}},
+        {"kind": "request", "name": "StoreTicketRequest", "api": "v1", "model": "Ticket", "operation": "create", "fields": ["title", "status", "urgent", "reason", "body"]},
+        {"kind": "request", "name": "UpdateTicketRequest", "api": "v1", "model": "Ticket", "operation": "update", "fields": ["title", "status", "urgent", "reason", "body"]},
+        {"kind": "resource", "name": "TicketResource", "api": "v1", "model": "Ticket", "fields": ["id", "title"]},
+        {"kind": "controller", "name": "TicketController", "api": "v1", "model": "Ticket", "operations": ["list", "show", "create", "update"], "resource": "TicketResource",
+            "requests": {"create": "StoreTicketRequest", "update": "UpdateTicketRequest"}},
+        {"kind": "ui"}"#;
+
+    #[test]
+    fn a_form_lays_out_what_its_requests_take() {
+        let good = messages(&format!(
+            r#"[{TICKET}, {{"kind": "form", "model": "Ticket", "columns": 1, "sections": [
+                {{"title": "Ticket", "fields": [{{"field": "title", "placeholder": "What is wrong", "help": "One line."}}, "status", "body"]}},
+                {{"title": "More", "collapsed": true, "columns": 2, "fields": ["urgent", {{"field": "reason", "when": {{"status": "closed", "urgent": [true]}}}}]}}
+            ]}}]"#
+        ));
+        assert!(good.is_empty(), "{good:?}");
+
+        let msgs = messages(&format!(
+            r#"[{TICKET},
+            {{"kind": "form", "model": "Ticket", "columns": 4, "another": "yes", "fields": ["title"], "sections": [
+                {{"collapsed": true, "fields": ["titel", "title", "secret", {{"field": "status", "widget": "textarea"}}]}},
+                {{"title": "Rest", "colour": "red", "fields": [{{"field": "urgent", "prefix": "!", "placeholder": "Yes?"}},
+                    {{"field": "reason", "span": "half", "when": {{"urgent": "yes", "status": ["pending"], "title": "x", "reason": "closed"}}}},
+                    {{"field": "body", "when": {{"status": "open"}}}}, {{"help": "No field"}}]}},
+                {{"title": "Empty", "fields": []}}
+            ]}},
+            {{"kind": "form", "model": "Ticket"}},
+            {{"kind": "form", "model": "Tiket"}}]"#
+        ));
+        let all = msgs.join("\n");
+        for expected in [
+            "`columns` is 1, 2 or 3",
+            "`another` is true or false",
+            "a form has `fields` or `sections`, not both",
+            "a collapsed section needs a `title` to open it by",
+            "`Ticket` is never given `titel` from a form | did you mean `title`?",
+            "`title` is in the form twice",
+            "`Ticket` is never given `secret` from a form | add it to the fields of TicketController's requests",
+            "`status` is enum, which a textarea cannot ask for",
+            "a section has no `colour`",
+            "`urgent` is not typed into a box, so it has no prefix",
+            "`urgent` is not typed into or chosen from a box, so it has no placeholder",
+            "`span` is `full`",
+            "`urgent` is never \"yes\"",
+            "`status` is never \"pending\"",
+            "`title` is text, which a field cannot be shown on",
+            "`reason` cannot be shown on its own value",
+            "a new ticket must be given `body`, so it cannot be hidden",
+            "a field written as an object needs a `field`",
+            "a section needs its `fields`",
+            "`Ticket` has a form already",
+            "unknown model `Tiket` | did you mean `Ticket`?",
         ] {
             assert!(all.contains(expected), "missing: {expected}\n{all}");
         }

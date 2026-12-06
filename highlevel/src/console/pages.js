@@ -1275,11 +1275,29 @@ const DRAW = {
     h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Cell(ctx.record, c) : '—')]))),
   form(b, d, ctx) {
     const values = b.mode === 'update' ? ctx.record : null;
+    const fields = b.fields || [];
+    const valueOf = (f) => (values ? dig(values, f.name.replace(/_id$/, '')) : f.default);
+    // A field that follows another's value, as the form would start: shown or not.
+    const shown = (f) => Object.entries(f.when || {}).every(([name, wanted]) => {
+      const other = fields.find((x) => x.name === name);
+      const v = other ? valueOf(other) : undefined;
+      return wanted.some((w) => String(w) === String(v === true ? true : v === false ? false : v));
+    });
+    const visible = fields.filter(shown);
+    const field = (f) => h('div', { class: 'pv-field' },
+      h('span', { class: 'pv-label' }, f.label, f.required && h('span', { class: 'pv-muted' }, ' *')),
+      Widget(f, valueOf(f)),
+      f.help && h('span', { class: 'pv-help pv-muted' }, f.help));
+    const groups = (b.sections || []).length
+      ? b.sections.map((s) => ({ s, list: s.fields.map((n) => visible.find((f) => f.name === n)).filter(Boolean) })).filter((g) => g.list.length)
+      : [{ s: {}, list: visible }];
     return Card(b.title && h('span', {}, b.title),
-      h('div', { class: 'pv-form' }, (b.fields || []).map((f) => h('div', { class: 'pv-field' },
-        h('span', { class: 'pv-label' }, f.label, f.required && h('span', { class: 'pv-muted' }, ' *')),
-        Widget(f, values ? dig(values, f.name.replace(/_id$/, '')) : f.default)))),
-      h('div', { class: 'pv-foot' }, h('span', { class: 'pv-grow' }), h('span', { class: 'pv-btn primary' }, b.submit || (b.mode === 'update' ? 'Save' : 'Create'))));
+      h('div', { class: 'pv-form' }, groups.map(({ s, list }) => h('div', { class: 'pv-sect' },
+        s.title && h('div', { class: 'pv-sect-head' }, h('b', {}, s.collapsed ? '▸ ' + s.title : s.title), s.description && h('span', { class: 'pv-muted' }, s.description)),
+        !s.collapsed && list.map(field)))),
+      h('div', { class: 'pv-foot' }, h('span', { class: 'pv-grow' }),
+        b.mode === 'create' && b.another && h('span', { class: 'pv-btn outline' }, 'Create and add another'),
+        h('span', { class: 'pv-btn primary' }, b.submit || (b.mode === 'update' ? 'Save' : 'Create'))));
   },
   action: (b) => Card(null, h('div', { class: 'pv-action' },
     h('div', {}, h('b', {}, b.title || title(String(b.endpoint || '').split('.').pop())), b.description && h('p', { class: 'pv-muted' }, b.description)),
@@ -1297,14 +1315,18 @@ function Widget(f, v) {
     case 'checkbox':
       return h('span', { class: 'pv-switch' + (v ? ' on' : '') }, h('i'));
     case 'textarea':
-      return h('span', { class: 'pv-input tall' + (shown ? ' filled' : '') }, shown || '');
+      return h('span', { class: 'pv-input tall' + (shown ? ' filled' : '') }, shown || (f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder)) || '');
     case 'combobox':
     case 'select':
       return h('span', { class: 'pv-input' + (shown ? ' filled' : '') }, shown || 'Choose…', h('span', { class: 'pv-chev' }, '⌄'));
     case 'number':
-      return h('span', { class: 'pv-input pv-num' + (shown != null ? ' filled' : '') }, shown != null ? (f.kind === 'money' ? pvNumber(shown, 'money') : shown) : '');
+      return h('span', { class: 'pv-input pv-num' + (shown != null ? ' filled' : '') }, f.prefix && h('span', { class: 'pv-muted' }, f.prefix + ' '),
+        shown != null ? (f.kind === 'money' ? pvNumber(shown, 'money') : shown) : f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder),
+        f.suffix && h('span', { class: 'pv-muted' }, ' ' + f.suffix));
     default:
-      return h('span', { class: 'pv-input' + (shown ? ' filled' : '') }, shown || '');
+      return h('span', { class: 'pv-input' + (shown ? ' filled' : '') }, f.prefix && h('span', { class: 'pv-muted' }, f.prefix + ' '),
+        shown || (f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder)) || '',
+        f.suffix && h('span', { class: 'pv-muted' }, ' ' + f.suffix));
   }
 }
 

@@ -936,3 +936,199 @@ fn taken_name(name: &str) -> bool {
 fn noun(kind: &str) -> String {
     if kind == "custom" { "custom block".to_string() } else { kind.to_string() }
 }
+
+/// What a field of a `form` entry may say about itself.
+pub const FORM_FIELD_KEYS: [&str; 9] = ["field", "label", "help", "placeholder", "prefix", "suffix", "widget", "span", "when"];
+/// What a section of a `form` entry holds.
+pub const SECTION_KEYS: [&str; 5] = ["title", "description", "columns", "collapsed", "fields"];
+/// The kinds a field is typed into, where a prefix, a suffix and a placeholder go.
+const TYPED: [&str; 6] = ["text", "longtext", "email", "integer", "decimal", "money"];
+
+impl<'a> Ck<'a> {
+    /// Each model's `form`: one at most, of a model with pages, naming
+    /// only fields its requests take, each once, and shown on conditions
+    /// a user can meet.
+    pub(super) fn forms(&mut self) {
+        let mut seen: HashSet<&str> = HashSet::new();
+        for form in &self.src.forms {
+            let file = form.file.as_str();
+            let model = form.model.as_str();
+            if self.src.model(model).is_none() {
+                self.unknown("form", file, "model", "model", model, self.model_names());
+                continue;
+            }
+            if !seen.insert(model) {
+                self.err("form", file, "model", format!("`{model}` has a form already"));
+                continue;
+            }
+            // Without pages there is nothing to draw it in yet: it waits for them.
+            let Some(controller) = self.page_controller(model) else { continue };
+            // The fields some request of the pages' controller takes, and those a new record must be given.
+            let mut asked: Vec<&str> = Vec::new();
+            let mut required: Vec<&str> = Vec::new();
+            for (op, request) in &controller.requests {
+                let Some(r) = self.src.requests.iter().find(|r| &r.name == request) else { continue };
+                for name in &r.fields {
+                    if !asked.contains(&name.as_str()) {
+                        asked.push(name);
+                    }
+                    let needed = self.src.model(model).and_then(|m| m.field(name)).is_some_and(|f| !f.optional && f.default.is_none());
+                    if op == "create" && needed {
+                        required.push(name);
+                    }
+                }
+            }
+            for (key, value) in [("columns", &form.columns), ("another", &form.another)] {
+                match (key, value) {
+                    (_, None) => {}
+                    ("columns", Some(v)) if !v.as_u64().is_some_and(|n| (1..=3).contains(&n)) => self.err("form", file, "columns", "`columns` is 1, 2 or 3"),
+                    ("another", Some(v)) if !v.is_boolean() => self.err("form", file, "another", "`another` is true or false"),
+                    _ => {}
+                }
+            }
+            if !form.fields.is_empty() && !form.sections.is_empty() {
+                self.err_help("form", file, "fields", "a form has `fields` or `sections`, not both", "put the fields in the sections");
+            }
+            // Every field the form names, where it is named.
+            let mut items: Vec<(String, &serde_json::Map<String, Value>, String)> = Vec::new();
+            let mut list = |ck: &mut Self, fields: &'a [Value], at: &str| {
+                for (i, item) in fields.iter().enumerate() {
+                    let here = format!("{at}[{i}]");
+                    match item {
+                        Value::String(name) => items.push((name.clone(), EMPTY.get_or_init(serde_json::Map::new), here)),
+                        Value::Object(map) => match map.get("field").and_then(Value::as_str) {
+                            Some(name) => items.push((name.to_string(), map, here)),
+                            None => ck.err_help("form", file, here, "a field written as an object needs a `field`", "`{\"field\": \"note\", \"help\": \"Printed on the slip.\"}`"),
+                        },
+                        other => ck.err("form", file, here, format!("a field is its name or an object, not {}", what_is(other))),
+                    }
+                }
+            };
+            list(self, &form.fields, "fields");
+            for (s, section) in form.sections.iter().enumerate() {
+                let at = format!("sections[{s}]");
+                let Some(map) = section.as_object() else {
+                    self.err_help("form", file, at, "a section is an object", "`{\"title\": \"Customer\", \"fields\": [\"customer\"]}`");
+                    continue;
+                };
+                for key in map.keys().filter(|k| !SECTION_KEYS.contains(&k.as_str())) {
+                    let diag = Diagnostic::new("form", &Span::new(file, format!("{at}.{key}")), format!("a section has no `{key}`"));
+                    self.d.push(diag.help(suggest(key, SECTION_KEYS.iter().copied()).unwrap_or_else(|| format!("a section has {}", SECTION_KEYS.join(", ")))));
+                }
+                for key in ["title", "description"] {
+                    if map.get(key).is_some_and(|v| !v.is_string()) {
+                        self.err("form", file, format!("{at}.{key}"), format!("`{key}` is a text"));
+                    }
+                }
+                if map.get("columns").is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=3).contains(&n))) {
+                    self.err("form", file, format!("{at}.columns"), "`columns` is 1, 2 or 3");
+                }
+                if map.get("collapsed").is_some_and(|v| !v.is_boolean()) {
+                    self.err("form", file, format!("{at}.collapsed"), "`collapsed` is true or false");
+                }
+                if map.get("collapsed") == Some(&Value::Bool(true)) && !map.contains_key("title") {
+                    self.err_help("form", file, format!("{at}.collapsed"), "a collapsed section needs a `title` to open it by", "`\"title\": \"More\"`");
+                }
+                match map.get("fields").and_then(Value::as_array) {
+                    Some(fields) if !fields.is_empty() => list(self, fields, &format!("{at}.fields")),
+                    _ => self.err_help("form", file, format!("{at}.fields"), "a section needs its `fields`", "`\"fields\": [\"customer\", \"owner\"]`"),
+                }
+            }
+            let named: Vec<String> = items.iter().map(|(n, _, _)| n.clone()).collect();
+            let mut once: HashSet<&str> = HashSet::new();
+            for (name, map, here) in &items {
+                if !once.insert(name) {
+                    self.err("form", file, here.clone(), format!("`{name}` is in the form twice"));
+                    continue;
+                }
+                if !asked.contains(&name.as_str()) {
+                    let diag = Diagnostic::new("form", &Span::new(file, here.clone()), format!("`{model}` is never given `{name}` from a form"));
+                    self.d.push(match self.src.model(model).and_then(|m| m.field(name)) {
+                        Some(_) => diag.help(format!("add it to the fields of {}'s requests", controller.name)),
+                        None => match suggest(name, asked.iter().copied()) {
+                            Some(hint) => diag.help(hint),
+                            None => diag.help(format!("its requests take {}", asked.join(", "))),
+                        },
+                    });
+                    continue;
+                }
+                let Some(field) = self.src.model(model).and_then(|m| m.field(name)) else { continue };
+                let kind = field.kind.as_str();
+                for key in map.keys().filter(|k| !FORM_FIELD_KEYS.contains(&k.as_str())) {
+                    let diag = Diagnostic::new("form", &Span::new(file, format!("{here}.{key}")), format!("a field of a form has no `{key}`"));
+                    self.d.push(diag.help(suggest(key, FORM_FIELD_KEYS.iter().copied()).unwrap_or_else(|| format!("it has {}", FORM_FIELD_KEYS.join(", ")))));
+                }
+                for key in ["label", "help", "placeholder", "prefix", "suffix"] {
+                    if map.get(key).is_some_and(|v| !v.as_str().is_some_and(|t| !t.trim().is_empty())) {
+                        self.err("form", file, format!("{here}.{key}"), format!("`{key}` is a text"));
+                    }
+                }
+                let widget = map.get("widget").and_then(Value::as_str);
+                if let Some(w) = map.get("widget") {
+                    match w.as_str().and_then(|w| WIDGETS.iter().find(|(n, _)| *n == w)) {
+                        None => self.unknown("form", file, format!("{here}.widget"), "widget", &w.to_string(), WIDGETS.iter().map(|(n, _)| *n).collect()),
+                        Some((w, kinds)) if !kinds.contains(&kind) => self.err_help("form", file, format!("{here}.widget"), format!("`{name}` is {kind}, which a {w} cannot ask for"), format!("a {w} asks for {}", kinds.join(", "))),
+                        Some(_) => {}
+                    }
+                }
+                let typed = TYPED.contains(&kind) && !matches!(widget, Some("textarea")) && kind != "longtext";
+                for key in ["prefix", "suffix"] {
+                    if map.contains_key(key) && !typed {
+                        self.err_help("form", file, format!("{here}.{key}"), format!("`{name}` is not typed into a box, so it has no {key}"), "a prefix or a suffix goes on a text, an email or a number");
+                    }
+                }
+                let chosen = matches!(widget, Some("radio" | "toggle" | "switch" | "checkbox"));
+                if map.contains_key("placeholder") && (chosen || !(TYPED.contains(&kind) || kind == "enum" || kind == "belongs_to")) {
+                    self.err("form", file, format!("{here}.placeholder"), format!("`{name}` is not typed into or chosen from a box, so it has no placeholder"));
+                }
+                if map.get("span").is_some_and(|v| v != "full") {
+                    self.err_help("form", file, format!("{here}.span"), "`span` is `full`, for a field that takes a whole row", "`\"span\": \"full\"`");
+                }
+                let Some(when) = map.get("when") else { continue };
+                let Some(when) = when.as_object().filter(|w| !w.is_empty()) else {
+                    self.err_help("form", file, format!("{here}.when"), "`when` is an object of a field and its values", "`{\"status\": [\"paid\", \"shipped\"]}`");
+                    continue;
+                };
+                if required.contains(&name.as_str()) {
+                    self.err_help("form", file, format!("{here}.when"), format!("a new {} must be given `{name}`, so it cannot be hidden", crate::gen::screens::words(model).to_lowercase()), format!("make `{name}` optional, give it a default, or drop `when`"));
+                }
+                for (other, wanted) in when {
+                    let at = format!("{here}.when.{other}");
+                    if other == name {
+                        self.err("form", file, at, format!("`{name}` cannot be shown on its own value"));
+                        continue;
+                    }
+                    if !named.contains(other) && !asked.contains(&other.as_str()) {
+                        self.unknown("form", file, at, "field of the form", other, asked.clone());
+                        continue;
+                    }
+                    let Some(f) = self.src.model(model).and_then(|m| m.field(other)) else { continue };
+                    let values: Vec<&Value> = match wanted {
+                        Value::Array(list) if !list.is_empty() => list.iter().collect(),
+                        Value::Array(_) => {
+                            self.err("form", file, at, "`when` needs at least one value");
+                            continue;
+                        }
+                        one => vec![one],
+                    };
+                    for v in values {
+                        let fits = match f.kind.as_str() {
+                            "enum" => v.as_str().is_some_and(|t| f.values.iter().any(|x| x == t)),
+                            "boolean" => v.is_boolean(),
+                            _ => {
+                                self.err_help("form", file, at.clone(), format!("`{other}` is {}, which a field cannot be shown on", f.kind), "a field is shown on an enum's values, or on a yes or no");
+                                break;
+                            }
+                        };
+                        if !fits {
+                            let help = if f.kind == "enum" { format!("`{other}` is one of {}", f.values.join(", ")) } else { "`true` or `false`".to_string() };
+                            self.err_help("form", file, at.clone(), format!("`{other}` is never {v}"), help);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static EMPTY: std::sync::OnceLock<serde_json::Map<String, Value>> = std::sync::OnceLock::new();

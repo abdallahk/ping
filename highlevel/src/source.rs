@@ -21,9 +21,9 @@ use std::ops::Deref;
 /// Source files keyed by their path relative to the project root.
 pub type Files = BTreeMap<String, String>;
 
-pub const KINDS: [&str; 17] = [
+pub const KINDS: [&str; 18] = [
     "app", "model", "policy", "event", "listener", "job", "action", "notification", "command", "service",
-    "request", "resource", "controller", "schedule", "glossary", "ui", "page",
+    "request", "resource", "controller", "schedule", "glossary", "ui", "page", "form",
 ];
 
 pub const SCALARS: [&str; 9] =
@@ -64,6 +64,8 @@ pub struct Source {
     pub glossary: Vec<Entry<GlossaryDecl>>,
     /// Pages made of components: custom ones, and the views of models' resources written out.
     pub pages: Vec<Entry<PageDecl>>,
+    /// How a model's records are asked for, wherever a page asks for one.
+    pub forms: Vec<Entry<FormDecl>>,
     /// What the entries point to outside them: the brand's images, and the
     /// lines of its lucide icon. Read from the project beside the entries.
     pub assets: Assets,
@@ -361,6 +363,25 @@ pub struct ScheduleDecl {
 
 /// What things mean, by the same names the entries use. The emitters turn
 /// each into a docblock or a comment.
+/// How a model's records are asked for: its fields in order, in sections,
+/// each with what it says beside its control. Every form of the model
+/// follows it: its create page, its record's page, and the dialogs other
+/// pages open to make or change one. The props are checked by `check`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormDecl {
+    pub model: String,
+    /// Fields side by side on a wide screen: 1 to 3, 2 by default.
+    pub columns: Option<Value>,
+    /// The fields, in order, when the form has no sections.
+    #[serde(default)]
+    pub fields: Vec<Value>,
+    #[serde(default)]
+    pub sections: Vec<Value>,
+    /// A form for a new record offers to make another once it is saved. Yes by default.
+    pub another: Option<Value>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlossaryDecl {
@@ -500,6 +521,7 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                 "schedule" => source.schedules.extend(entry(file, value, &mut d)),
                 "glossary" => source.glossary.extend(entry(file, value, &mut d)),
                 "page" => source.pages.extend(entry(file, value, &mut d)),
+                "form" => source.forms.extend(entry(file, value, &mut d)),
                 other => {
                     let diag = Diagnostic::new("json", &Span::new(file, ""), format!("unknown kind `{other}`"));
                     d.push(diag.help(format!("kinds: {}", KINDS.join(", "))));

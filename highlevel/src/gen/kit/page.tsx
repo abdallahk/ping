@@ -18,7 +18,7 @@ import { PageContext, reloadRange } from './data';
 import type { Column, Row } from './format';
 import { fill } from './format';
 import { ActionBlock, FormBlock, HeaderButtons } from './forms';
-import type { Field } from './forms';
+import type { Field, Section } from './forms';
 import {
     ChartBlock,
     DetailsBlock,
@@ -193,7 +193,14 @@ export type TableBlockSpec = Base & {
     /** One is changed in a dialog, with these fields. */
     edit?: RelationForm;
 };
-export type RelationForm = { fields: Field[]; submit: string };
+/** The form of a record that belongs to the page's, in a dialog. */
+export type RelationForm = {
+    fields: Field[];
+    sections?: Section[];
+    columns?: number;
+    another?: boolean;
+    submit: string;
+};
 export type ListBlockSpec = Base & {
     type: 'list';
     title?: string;
@@ -242,6 +249,10 @@ export type FormBlockSpec = Base & {
     /** create or update. */
     mode: string;
     fields: Field[];
+    sections?: Section[];
+    columns?: number;
+    /** A new record's form offers to start another once it is saved. */
+    another?: boolean;
     submit: string;
 };
 export type ActionBlockSpec = Base & {

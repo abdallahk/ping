@@ -268,6 +268,12 @@ fn destructive_changes_need_consent() {
     let column = "        {\"field\": \"note\", \"limit\": 40, \"hidden\": true},\n";
     assert!(text.contains(column) && text.contains("\"note\", "), "{text}");
     fs::write(&page, text.replace(column, "").replace("\"note\", ", "")).unwrap();
+    // The form's section for it goes too.
+    let form = sales.join("forms/Order.json");
+    let text = fs::read_to_string(&form).unwrap();
+    let start = text.find(",\n    {\n      \"title\": \"Packing\"").expect(&text);
+    let end = start + text[start..].find("\n    }").unwrap() + "\n    }".len();
+    fs::write(&form, format!("{}{}", &text[..start], &text[end..])).unwrap();
 
     // Dropping the field loses data, and removing it from the API breaks clients.
     let refused = highlevel(&dir, &["apply"]);
@@ -404,6 +410,7 @@ fn entries_are_removed_renamed_and_changed() {
     assert_eq!(order["fields"][0], serde_json::json!({"name": "reference", "was": "number", "type": "text", "unique": true}));
     assert_eq!(entry("highlevel/domains/sales/requests/v1/StoreOrderRequest.json")["fields"][0], "reference");
     assert_eq!(entry("highlevel/domains/sales/resources/v1/OrderResource.json")["fields"][1], "reference");
+    assert_eq!(entry("highlevel/domains/sales/forms/Order.json")["sections"][0]["fields"][0]["field"], "reference");
     // A step that reaches into the record follows.
     let job = entry("highlevel/domains/sales/jobs/SendReceipt.json");
     assert_eq!(job["steps"][1]["args"][1], "$order.reference");
@@ -419,6 +426,8 @@ fn entries_are_removed_renamed_and_changed() {
     assert_eq!(ship["steps"][0]["where"], serde_json::json!({"state": "paid"}));
     assert_eq!(ship["steps"][1]["do"][0]["set"], serde_json::json!({"state": "shipped"}));
     assert_eq!(entry("highlevel/domains/sales/actions/Revenue.json")["steps"][0]["then"][0]["where"]["state"], serde_json::json!({"in": ["paid", "shipped"]}));
+    // A field the form shows on another's value follows that one.
+    assert_eq!(entry("highlevel/domains/sales/forms/Order.json")["sections"][2]["fields"][0]["when"], serde_json::json!({"state": ["paid", "shipped"]}));
     ok(&["rename", "field", "Order", "state", "status"]);
     ok(&["rename", "field", "OrderItem", "order", "purchase"]);
     assert_eq!(entry("highlevel/domains/sales/actions/PayOrder.json")["steps"][1]["where"], serde_json::json!({"purchase": "$order"}));
@@ -498,6 +507,10 @@ fn entries_are_removed_renamed_and_changed() {
     assert!(!dir.join("highlevel/domains/sales/events/PurchaseCreated.json").exists());
     ok(&["remove", "field", "Purchase", "note"]);
     assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/resources/v1/PurchaseResource.json")).unwrap().contains("note"));
+    // The form's section held only the note, and goes with it.
+    let form: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/domains/sales/forms/Purchase.json")).unwrap()).unwrap();
+    assert_eq!(form["model"], "Purchase");
+    assert_eq!(form["sections"].as_array().unwrap().len(), 2, "{form}");
     // What still depends on it stops the removal, and says why.
     let policy = highlevel(&dir, &["remove", "policy", "Customer", "delete"]);
     assert_eq!(policy.code, 1);
