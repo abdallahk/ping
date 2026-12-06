@@ -5,6 +5,7 @@ pub mod openapi;
 pub mod php;
 mod php_steps;
 mod php_tests;
+pub mod screens;
 
 #[derive(Debug, Clone)]
 pub struct GenFile {

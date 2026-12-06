@@ -1,0 +1,388 @@
+//! The screens and the design tokens they are drawn with.
+//!
+//! An app's own pages are generated on top of a shadcn Laravel starter kit
+//! (github.com/shadcn/laravel-starter-kits): its layout, its components and
+//! its sign-in stay as the kit has them, and Highlevel adds a page for every
+//! table and form its API serves.
+//!
+//! The look is a layer of design tokens over the kit's own. They are kept in
+//! the shape shadcn's registry gives a theme (`cssVars`: `theme`, `light`,
+//! `dark`), so a theme made for shadcn can be brought in as it is, and the
+//! app's own can be taken to any other shadcn project.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+/// The kits pages can be generated for.
+pub const KITS: [&str; 1] = ["react"];
+/// Kits the starter kits repository has that Highlevel does not draw for yet.
+pub const PLANNED_KITS: [&str; 2] = ["vue", "svelte"];
+/// Where a token applies: `theme` in both modes and to Tailwind's `@theme`,
+/// `light` in both unless `dark` says otherwise, `dark` in dark mode only.
+pub const MODES: [&str; 3] = ["theme", "light", "dark"];
+
+/// The kit's own tokens as it ships them (`resources/css/app.css`), in `:root`.
+pub const LIGHT: &[(&str, &str)] = &[
+    ("background", "oklch(1 0 0)"),
+    ("foreground", "oklch(0.145 0 0)"),
+    ("card", "oklch(1 0 0)"),
+    ("card-foreground", "oklch(0.145 0 0)"),
+    ("popover", "oklch(1 0 0)"),
+    ("popover-foreground", "oklch(0.145 0 0)"),
+    ("primary", "oklch(0.205 0 0)"),
+    ("primary-foreground", "oklch(0.985 0 0)"),
+    ("secondary", "oklch(0.97 0 0)"),
+    ("secondary-foreground", "oklch(0.205 0 0)"),
+    ("muted", "oklch(0.97 0 0)"),
+    ("muted-foreground", "oklch(0.556 0 0)"),
+    ("accent", "oklch(0.97 0 0)"),
+    ("accent-foreground", "oklch(0.205 0 0)"),
+    ("destructive", "oklch(0.577 0.245 27.325)"),
+    ("destructive-foreground", "oklch(0.577 0.245 27.325)"),
+    ("border", "oklch(0.922 0 0)"),
+    ("input", "oklch(0.922 0 0)"),
+    ("ring", "oklch(0.87 0 0)"),
+    ("chart-1", "oklch(0.646 0.222 41.116)"),
+    ("chart-2", "oklch(0.6 0.118 184.704)"),
+    ("chart-3", "oklch(0.398 0.07 227.392)"),
+    ("chart-4", "oklch(0.828 0.189 84.429)"),
+    ("chart-5", "oklch(0.769 0.188 70.08)"),
+    ("radius", "0.625rem"),
+    ("sidebar", "oklch(0.985 0 0)"),
+    ("sidebar-foreground", "oklch(0.145 0 0)"),
+    ("sidebar-primary", "oklch(0.205 0 0)"),
+    ("sidebar-primary-foreground", "oklch(0.985 0 0)"),
+    ("sidebar-accent", "oklch(0.97 0 0)"),
+    ("sidebar-accent-foreground", "oklch(0.205 0 0)"),
+    ("sidebar-border", "oklch(0.922 0 0)"),
+    ("sidebar-ring", "oklch(0.87 0 0)"),
+];
+
+/// The kit's own tokens in dark mode (`.dark`).
+pub const DARK: &[(&str, &str)] = &[
+    ("background", "oklch(0.145 0 0)"),
+    ("foreground", "oklch(0.985 0 0)"),
+    ("card", "oklch(0.145 0 0)"),
+    ("card-foreground", "oklch(0.985 0 0)"),
+    ("popover", "oklch(0.145 0 0)"),
+    ("popover-foreground", "oklch(0.985 0 0)"),
+    ("primary", "oklch(0.985 0 0)"),
+    ("primary-foreground", "oklch(0.205 0 0)"),
+    ("secondary", "oklch(0.269 0 0)"),
+    ("secondary-foreground", "oklch(0.985 0 0)"),
+    ("muted", "oklch(0.269 0 0)"),
+    ("muted-foreground", "oklch(0.708 0 0)"),
+    ("accent", "oklch(0.269 0 0)"),
+    ("accent-foreground", "oklch(0.985 0 0)"),
+    ("destructive", "oklch(0.396 0.141 25.723)"),
+    ("destructive-foreground", "oklch(0.637 0.237 25.331)"),
+    ("border", "oklch(0.269 0 0)"),
+    ("input", "oklch(0.269 0 0)"),
+    ("ring", "oklch(0.439 0 0)"),
+    ("chart-1", "oklch(0.488 0.243 264.376)"),
+    ("chart-2", "oklch(0.696 0.17 162.48)"),
+    ("chart-3", "oklch(0.769 0.188 70.08)"),
+    ("chart-4", "oklch(0.627 0.265 303.9)"),
+    ("chart-5", "oklch(0.645 0.246 16.439)"),
+    ("sidebar", "oklch(0.205 0 0)"),
+    ("sidebar-foreground", "oklch(0.985 0 0)"),
+    ("sidebar-primary", "oklch(0.985 0 0)"),
+    ("sidebar-primary-foreground", "oklch(0.985 0 0)"),
+    ("sidebar-accent", "oklch(0.269 0 0)"),
+    ("sidebar-accent-foreground", "oklch(0.985 0 0)"),
+    ("sidebar-border", "oklch(0.269 0 0)"),
+    ("sidebar-ring", "oklch(0.439 0 0)"),
+];
+
+/// The kit's own `@theme` values that a token can change.
+pub const THEME: &[(&str, &str)] = &[
+    (
+        "font-sans",
+        "'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji'",
+    ),
+    ("font-serif", "ui-serif, Georgia, Cambria, 'Times New Roman', Times, serif"),
+    ("font-mono", "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace"),
+];
+
+/// The design tokens an app sets over the kit's, in shadcn's `cssVars` shape.
+/// Only what differs from the kit is kept.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Tokens {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theme: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub light: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark: BTreeMap<String, String>,
+}
+
+impl Tokens {
+    pub fn is_empty(&self) -> bool {
+        self.theme.is_empty() && self.light.is_empty() && self.dark.is_empty()
+    }
+
+    pub fn mode(&self, mode: &str) -> Option<&BTreeMap<String, String>> {
+        match mode {
+            "theme" => Some(&self.theme),
+            "light" => Some(&self.light),
+            "dark" => Some(&self.dark),
+            _ => None,
+        }
+    }
+
+    pub fn mode_mut(&mut self, mode: &str) -> Option<&mut BTreeMap<String, String>> {
+        match mode {
+            "theme" => Some(&mut self.theme),
+            "light" => Some(&mut self.light),
+            "dark" => Some(&mut self.dark),
+            _ => None,
+        }
+    }
+
+    /// Drop what says the same as the kit, so only the app's own choices are kept.
+    pub fn trimmed(mut self) -> Tokens {
+        for mode in MODES {
+            let defaults = defaults(mode);
+            if let Some(set) = self.mode_mut(mode) {
+                set.retain(|name, value| defaults.iter().find(|(n, _)| n == name).is_none_or(|(_, d)| !same(d, value)));
+            }
+        }
+        self
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    squash(a) == squash(b)
+}
+
+/// The kit's own tokens for a mode.
+pub fn defaults(mode: &str) -> &'static [(&'static str, &'static str)] {
+    match mode {
+        "theme" => THEME,
+        "light" => LIGHT,
+        "dark" => DARK,
+        _ => &[],
+    }
+}
+
+/// The value the kit gives a token in a mode, if it has one.
+pub fn default_of(mode: &str, name: &str) -> Option<&'static str> {
+    defaults(mode).iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
+/// Whether a name can be a token: what follows `--` in CSS.
+pub fn name_ok(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.len() <= 60
+}
+
+/// What is wrong with a token's value, if anything. A value is written into
+/// CSS as it is, so it may not end the declaration it is in.
+pub fn value_problem(value: &str) -> Option<&'static str> {
+    if value.trim().is_empty() {
+        return Some("a token needs a value");
+    }
+    if value.len() > 300 {
+        return Some("the value is longer than 300 characters");
+    }
+    if value.chars().any(|c| matches!(c, ';' | '{' | '}' | '<' | '>' | '\\') || c.is_control()) {
+        return Some("the value may not hold ; { } < > \\ or a line break");
+    }
+    if value.matches('(').count() != value.matches(')').count() {
+        return Some("the brackets in the value do not match");
+    }
+    if value.matches('\'').count() % 2 == 1 || value.matches('"').count() % 2 == 1 {
+        return Some("a quote in the value is not closed");
+    }
+    None
+}
+
+/// The value as CSS takes it. Older shadcn themes give colours as bare HSL
+/// channels (`222.2 84% 4.9%`); those are wrapped in `hsl()`.
+pub fn css_value(value: &str) -> String {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    let number = |s: &str| s.parse::<f64>().is_ok();
+    let percent = |s: &str| s.strip_suffix('%').is_some_and(number);
+    if parts.len() == 3 && number(parts[0]) && percent(parts[1]) && percent(parts[2]) {
+        return format!("hsl({value})");
+    }
+    value.trim().to_string()
+}
+
+const CSS_HEADER: &str = "/*\n * Generated by Highlevel. Do not edit this file.\n * The design tokens are in highlevel/ui.json: change them there, or in the\n * console's Design view, and run `highlevel apply`.\n *\n * They are laid over the starter kit's own tokens in resources/css/app.css.\n * The selectors here weigh a little more than the kit's (`html:root` over\n * `:root`, `html.dark` over `.dark`), so whichever order the files load in,\n * a token set here wins and every other token keeps the kit's value.\n */\n";
+
+/// The stylesheet that lays the tokens over the kit's.
+pub fn css(tokens: &Tokens) -> String {
+    let mut out = String::from(CSS_HEADER);
+    let line = |name: &str, value: &str| format!("    --{name}: {};\n", css_value(value));
+    // A name Tailwind does not know yet is declared to it, so that it makes
+    // utilities for it (`font-heading` gives `font-heading`).
+    let new_theme: String = tokens
+        .theme
+        .iter()
+        .filter(|(name, _)| default_of("theme", name).is_none())
+        .map(|(name, value)| line(name, value))
+        .collect();
+    if !new_theme.is_empty() {
+        out.push_str(&format!("\n@theme {{\n{new_theme}}}\n"));
+    }
+    let both: String = tokens.theme.iter().chain(tokens.light.iter()).map(|(n, v)| line(n, v)).collect();
+    if !both.is_empty() {
+        out.push_str(&format!("\nhtml:root {{\n{both}}}\n"));
+    }
+    // A light token outweighs the kit's dark one, so a token set for light
+    // alone is given the kit's dark value again here.
+    let mut dark: BTreeMap<&str, String> = BTreeMap::new();
+    for name in tokens.light.keys() {
+        if let Some(kit) = default_of("dark", name) {
+            dark.insert(name, kit.to_string());
+        }
+    }
+    for (name, value) in &tokens.dark {
+        dark.insert(name, value.clone());
+    }
+    if !dark.is_empty() {
+        let lines: String = dark.iter().map(|(n, v)| line(n, v)).collect();
+        out.push_str(&format!("\nhtml.dark {{\n{lines}}}\n"));
+    }
+    out
+}
+
+/// Every token as the screens have it: the kit's, then the app's over them.
+pub fn effective(tokens: &Tokens) -> Value {
+    let mut out = Map::new();
+    for mode in MODES {
+        let mut set: BTreeMap<String, Value> = BTreeMap::new();
+        for (name, value) in defaults(mode) {
+            set.insert(name.to_string(), json!({ "value": value, "kit": value, "set": false }));
+        }
+        for (name, value) in tokens.mode(mode).into_iter().flatten() {
+            let kit = default_of(mode, name);
+            set.insert(name.clone(), json!({ "value": value, "kit": kit, "set": true }));
+        }
+        out.insert(mode.to_string(), json!(set));
+    }
+    Value::Object(out)
+}
+
+/// The tokens as a shadcn registry item of type `registry:theme`, with every
+/// token the screens use, so it says the same in a project with other defaults.
+/// `npx shadcn add` takes it as it is.
+pub fn registry_item(name: &str, tokens: &Tokens) -> Value {
+    let mut vars = Map::new();
+    for mode in MODES {
+        let mut set: BTreeMap<String, String> = defaults(mode).iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        if mode == "theme" {
+            set.clear();
+        }
+        for (n, v) in tokens.mode(mode).into_iter().flatten() {
+            set.insert(n.clone(), css_value(v));
+        }
+        if !set.is_empty() {
+            vars.insert(mode.to_string(), json!(set));
+        }
+    }
+    json!({
+        "$schema": "https://ui.shadcn.com/schema/registry-item.json",
+        "name": name,
+        "type": "registry:theme",
+        "title": format!("{name}"),
+        "description": "Design tokens of a Highlevel app.",
+        "cssVars": vars,
+    })
+}
+
+/// Read a theme: a shadcn registry item (anything with `cssVars`), or the
+/// `cssVars` object itself. What says the same as the kit is left out.
+pub fn read_theme(value: &Value) -> Result<Tokens, String> {
+    let vars = value.get("cssVars").unwrap_or(value);
+    let Some(object) = vars.as_object() else {
+        return Err("a theme is a shadcn registry item with `cssVars`, or the `cssVars` object itself".into());
+    };
+    let mut tokens = Tokens::default();
+    for (mode, set) in object {
+        let Some(target) = tokens.mode_mut(mode) else {
+            return Err(format!("`cssVars.{mode}` is not something a theme has; it has theme, light and dark"));
+        };
+        let Some(set) = set.as_object() else {
+            return Err(format!("`cssVars.{mode}` is an object of token names and values"));
+        };
+        for (name, v) in set {
+            let name = name.trim_start_matches("--");
+            let text = match v {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => return Err(format!("`cssVars.{mode}.{name}` is not a text value")),
+            };
+            if !name_ok(name) {
+                return Err(format!("`{name}` cannot be a token name: lowercase letters, digits and dashes"));
+            }
+            if let Some(problem) = value_problem(&text) {
+                return Err(format!("`cssVars.{mode}.{name}`: {problem}"));
+            }
+            target.insert(name.to_string(), css_value(&text));
+        }
+    }
+    Ok(tokens.trimmed())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_cannot_leave_their_declaration() {
+        assert!(value_problem("oklch(0.5 0.2 250)").is_none());
+        assert!(value_problem("'Inter', sans-serif").is_none());
+        assert!(value_problem("red; } body { display: none").is_some());
+        assert!(value_problem("oklch(0.5").is_some());
+        assert!(value_problem("'Inter").is_some());
+        assert!(value_problem(" ").is_some());
+        assert!(name_ok("chart-1") && name_ok("font-heading"));
+        assert!(!name_ok("--primary") && !name_ok("Primary") && !name_ok("1x"));
+    }
+
+    #[test]
+    fn a_light_token_keeps_the_kits_dark_one() {
+        let mut t = Tokens::default();
+        t.light.insert("primary".into(), "oklch(0.55 0.22 263)".into());
+        t.light.insert("radius".into(), "0.3rem".into());
+        t.theme.insert("font-heading".into(), "Georgia, serif".into());
+        let css = css(&t);
+        assert!(css.contains("@theme {\n    --font-heading: Georgia, serif;\n}"));
+        assert!(css.contains("html:root {\n    --font-heading: Georgia, serif;\n    --primary: oklch(0.55 0.22 263);\n    --radius: 0.3rem;\n}"));
+        // The kit's dark primary comes back; the radius is the same in both modes.
+        assert!(css.contains("html.dark {\n    --primary: oklch(0.985 0 0);\n}"));
+        assert!(!css.contains("@theme {\n    --font-sans"));
+    }
+
+    #[test]
+    fn themes_come_in_and_go_out_in_shadcns_shape() {
+        let item = json!({
+            "name": "ocean", "type": "registry:theme",
+            "cssVars": {
+                "theme": {"font-sans": "Inter, sans-serif"},
+                "light": {"primary": "221.2 83.2% 53.3%", "background": "oklch(1 0 0)", "--ring": "oklch(0.6 0.2 250)"},
+                "dark": {"primary": "oklch(0.7 0.15 250)"}
+            }
+        });
+        let t = read_theme(&item).unwrap();
+        assert_eq!(t.light.get("primary").unwrap(), "hsl(221.2 83.2% 53.3%)");
+        // The same as the kit, so not kept.
+        assert!(!t.light.contains_key("background"));
+        assert_eq!(t.light.get("ring").unwrap(), "oklch(0.6 0.2 250)");
+        let out = registry_item("shop", &t);
+        assert_eq!(out["type"], "registry:theme");
+        assert_eq!(out["cssVars"]["light"]["primary"], "hsl(221.2 83.2% 53.3%)");
+        assert_eq!(out["cssVars"]["light"]["background"], "oklch(1 0 0)");
+        assert_eq!(out["cssVars"]["dark"]["primary"], "oklch(0.7 0.15 250)");
+        assert_eq!(read_theme(&out).unwrap(), t);
+        assert!(read_theme(&json!({"cssVars": {"light": {"primary": "red; x"}}})).is_err());
+        assert!(read_theme(&json!({"cssVars": {"night": {}}})).is_err());
+    }
+}

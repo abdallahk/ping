@@ -17,6 +17,7 @@ mod project;
 mod schema;
 mod source;
 mod stdlib;
+mod ui;
 
 use app::AppManifest;
 use clap::{Args, Parser, Subcommand};
@@ -1045,6 +1046,61 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Put the pages into the starter kit: the tokens' stylesheet into
+/// resources/css/app.css, and the sidebar group into the kit's sidebar. Each
+/// is one line, added once; a file that does not look as the kit has it is
+/// left alone and said so.
+fn wire_kit(project: &Project) -> Result<(Vec<String>, Vec<String>), String> {
+    const CSS: &str = "resources/css/app.css";
+    const SIDEBAR: &str = "resources/js/components/app-sidebar.tsx";
+    let (mut wired, mut notes) = (Vec::new(), Vec::new());
+    match project.read(CSS) {
+        Some(text) if text.contains("highlevel.css") => {}
+        Some(text) => {
+            let line = "@import './highlevel.css';";
+            let mut lines: Vec<&str> = text.lines().collect();
+            let at = lines.iter().rposition(|l| l.trim_start().starts_with("@import")).map(|i| i + 1).unwrap_or(0);
+            lines.insert(at, line);
+            project.write(CSS, &(lines.join("\n") + "\n"))?;
+            wired.push(format!("Imported the design tokens in {CSS}."));
+        }
+        None => notes.push(format!("Import resources/css/highlevel.css from your stylesheet (`@import './highlevel.css';` in {CSS}) for the design tokens.")),
+    }
+    match project.read(SIDEBAR) {
+        Some(text) if text.contains("HighlevelNav") => {}
+        Some(text) if text.contains("<NavMain items={mainNavItems} />") => {
+            let import = "import { HighlevelNav } from '@/components/highlevel/nav';";
+            let mut out = String::new();
+            let mut imported = false;
+            for line in text.lines() {
+                out.push_str(line);
+                out.push('\n');
+                if !imported && line.starts_with("import { NavMain }") {
+                    out.push_str(import);
+                    out.push('\n');
+                    imported = true;
+                }
+                if let Some(indent) = line.strip_suffix("<NavMain items={mainNavItems} />") {
+                    out.push_str(&format!("{indent}<HighlevelNav />\n"));
+                }
+            }
+            if !imported {
+                out = format!("{import}\n{out}");
+            }
+            if !text.ends_with('\n') {
+                out.pop();
+            }
+            project.write(SIDEBAR, &out)?;
+            wired.push(format!("Added the app's pages to the sidebar in {SIDEBAR}."));
+        }
+        Some(_) => notes.push(format!("Add `<HighlevelNav />` from '@/components/highlevel/nav' to the sidebar ({SIDEBAR}) to list the app's pages.")),
+        None => notes.push(
+            "The pages are drawn for the shadcn Laravel starter kit (php-react). Make the app with `laravel new my-app --react`, then `npx shadcn add shadcn/laravel-starter-kits/php-react`.".into(),
+        ),
+    }
+    Ok((wired, notes))
+}
+
 fn uses_token_auth(app: &AppManifest) -> bool {
     app.apis.iter().any(|a| a.auth == "token")
 }
@@ -1151,8 +1207,20 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         Ok(wired) => wired,
         Err(e) => return fail(cli, &e),
     };
+    let (kit_wired, kit_notes) = if l.app.ui.is_some() {
+        match wire_kit(&l.project) {
+            Ok(done) => done,
+            Err(e) => return fail(cli, &e),
+        }
+    } else {
+        (Vec::new(), Vec::new())
+    };
 
-    let mut next: Vec<String> = Vec::new();
+    let mut next: Vec<String> = kit_notes;
+    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
+    if pages_changed && l.project.root.join("package.json").exists() {
+        next.push("Run `npm run build`, or keep `npm run dev` running: Wayfinder writes the routes the pages use, and Vite builds them.".into());
+    }
     if uses_token_auth(&l.app) {
         if !has_package(&l.project, "laravel/sanctum") {
             next.push("The API uses token auth: run `php artisan install:api` to add Laravel Sanctum.".into());
@@ -1207,6 +1275,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         out["applied"] = json!(true);
         out["stubs_created"] = json!(new_stubs);
         out["provider_registered"] = json!(wired);
+        out["kit_wired"] = json!(kit_wired);
         out["next"] = json!(next);
         println!("{out}");
         return OK;
@@ -1220,6 +1289,9 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     }
     if wired {
         println!("Registered App\\Providers\\HighlevelServiceProvider in bootstrap/providers.php.");
+    }
+    for line in &kit_wired {
+        println!("{line}");
     }
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));

@@ -157,6 +157,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(routes(app, api).of("routes", &api.version));
     }
     files.extend(super::php_tests::generate(app));
+    files.extend(super::screens::generate(app));
     if app.stores_notifications() {
         files.push(GenFile::new("database/migrations/2026_01_01_000000_highlevel_notifications.php", NOTIFICATIONS_TABLE));
     }
@@ -734,7 +735,7 @@ fn paths(fields: &[String]) -> Vec<Vec<&str>> {
 }
 
 /// Relations a resource reads, so the controller can eager-load them.
-fn loaded_relations(fields: &[String]) -> Vec<String> {
+pub(super) fn loaded_relations(fields: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for path in paths(fields) {
         if path.len() == 2 && !out.iter().any(|r| r == path[0]) {
@@ -779,12 +780,144 @@ fn resource(app: &AppManifest, res: &ResourceInfo) -> GenFile {
 
 // --------------------------------------------------------- controllers
 
+/// How a list operation reads what it is asked for: the checks on the
+/// query string, where the query starts (a search, or the table), the
+/// filters and the order. The API and the pages list records the same way.
+pub(super) struct ListQuery {
+    pub validate: String,
+    pub start: String,
+    pub filters: String,
+    pub sort: String,
+    /// The checks use `Rule`.
+    pub rule_class: bool,
+}
+
+pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) -> ListQuery {
+    let model = res.entity.as_str();
+    let entity = app.entity(model);
+    let searchable = entity.is_some_and(|e| !e.searchable.is_empty());
+    let mut rule_class = false;
+    let mut filters = String::new();
+    let mut checks = String::new();
+    if searchable {
+        checks.push_str("            'search' => ['nullable', 'string', 'max:255'],\n");
+    }
+    for name in &res.filters {
+        let field = entity.and_then(|e| e.field(name));
+        let column = field.and_then(|f| f.column.clone()).unwrap_or_else(|| name.clone());
+        let kind = field.map(|f| f.kind.as_str()).unwrap_or_default();
+        // What is sent is checked first, so a value of the wrong kind
+        // is the caller's mistake (422) and never reaches the database.
+        let (check, value) = match kind {
+            "enum" => {
+                rule_class = true;
+                let values: Vec<String> = field.map(|f| f.values.iter().map(|v| q(v)).collect()).unwrap_or_default();
+                (format!("Rule::in({})", list(&values)), format!("$request->query({})", q(name)))
+            }
+            "integer" | "belongs_to" => (q("integer"), format!("(int) $request->query({})", q(name))),
+            "decimal" | "money" => (q("numeric"), format!("$request->query({})", q(name))),
+            "boolean" => (q("in:0,1,true,false"), format!("$request->boolean({})", q(name))),
+            "date" | "datetime" => (q("date"), format!("$request->query({})", q(name))),
+            _ => (q("string"), format!("$request->query({})", q(name))),
+        };
+        checks.push_str(&format!("            {} => ['nullable', {check}],\n", q(name)));
+        filters.push_str(&format!(
+            "        if ($request->filled({n})) {{\n            $query->where({c}, {value});\n        }}\n",
+            n = q(name),
+            c = q(&column)
+        ));
+    }
+    let validate = if checks.is_empty() {
+        String::new()
+    } else {
+        format!("\n        $request->validate([\n{checks}        ]);\n")
+    };
+    // With a search, records come best match first unless a sort is asked for.
+    let by_id = if searchable {
+        "        if (! $search) {\n            $query->orderBy('id');\n        }\n"
+    } else {
+        "        $query->orderBy('id');\n"
+    };
+    let sort = if res.sorts.is_empty() {
+        by_id.to_string()
+    } else {
+        let allowed: Vec<String> = res.sorts.iter().map(|s| q(s)).collect();
+        format!(
+            "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        if (in_array($column, {}, true)) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n{by_id}",
+            list(&allowed)
+        )
+    };
+    let start = if searchable {
+        let eager = if with.is_empty() {
+            String::new()
+        } else {
+            format!("->query(fn ($records) => $records{with})")
+        };
+        format!(
+            "        // A search is answered by the search engine (Laravel Scout). It takes the same filters and sorts.\n        $search = $request->filled('search');\n        $query = $search\n            ? {model}::search((string) $request->query('search')){eager}\n            : {model}::query(){with};\n"
+        )
+    } else {
+        format!("        $query = {model}::query(){with};\n")
+    };
+    ListQuery { validate, start, filters, sort, rule_class }
+}
+
+/// What an endpoint takes besides its record: the checks on it, and the
+/// arguments its action is called with, in order.
+pub(super) struct Inputs {
+    pub rules: String,
+    pub passed: Vec<String>,
+    pub uses: Vec<String>,
+    pub rule_class: bool,
+}
+
+pub(super) fn endpoint_inputs(app: &AppManifest, action: &ActionInfo, on_record: bool) -> Inputs {
+    let mut uses = Vec::new();
+    let mut rule_class = false;
+    let mut rules = String::new();
+    let mut passed: Vec<String> = if on_record { vec!["$record".to_string()] } else { Vec::new() };
+    for input in action.params.iter().skip(usize::from(on_record)) {
+        let name = q(&input.name);
+        let record = input.kind == "User" || app.entity(&input.kind).is_some();
+        let check = match input.kind.as_str() {
+            "integer" => "'integer'".to_string(),
+            "decimal" | "money" => "'numeric'".to_string(),
+            "boolean" => "'boolean'".to_string(),
+            "date" | "datetime" => "'date'".to_string(),
+            "email" => "'email', 'max:255'".to_string(),
+            "text" => "'string', 'max:255'".to_string(),
+            "longtext" => "'string'".to_string(),
+            model => {
+                rule_class = true;
+                uses.push(format!("use {};", model_class(app, model)));
+                format!("'integer', Rule::exists({model}::class, 'id')")
+            }
+        };
+        rules.push_str(&format!("            {name} => [{}, {check}],\n", if input.optional { "'nullable'" } else { "'required'" }));
+        let value = format!("$input[{name}]");
+        passed.push(match (record, input.kind.as_str(), input.optional) {
+            (true, model, false) => format!("{model}::findOrFail({value})"),
+            (true, model, true) => format!("isset({value}) ? {model}::find({value}) : null"),
+            (_, "date" | "datetime", false) => {
+                uses.push("use Illuminate\\Support\\Carbon;".to_string());
+                format!("Carbon::parse({value})")
+            }
+            (_, "date" | "datetime", true) => {
+                uses.push("use Illuminate\\Support\\Carbon;".to_string());
+                format!("isset({value}) ? Carbon::parse({value}) : null")
+            }
+            (_, _, true) => format!("{value} ?? null"),
+            _ => value,
+        });
+    }
+    Inputs { rules, passed, uses, rule_class }
+}
+
 fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     let (ns, dir) = home(&res.domain);
     let v = studly(&res.api);
     let v = v.as_str();
     let model = res.entity.as_str();
-    let entity = app.entity(model);
     let shape = res.resource.as_str();
     let exposed = app
         .resources
@@ -807,71 +940,10 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     };
 
     let mut methods = Vec::new();
-    let searchable = entity.is_some_and(|e| !e.searchable.is_empty());
     let mut rule_class = false;
     if has("list") {
-        let mut filters = String::new();
-        let mut checks = String::new();
-        if searchable {
-            checks.push_str("            'search' => ['nullable', 'string', 'max:255'],\n");
-        }
-        for name in &res.filters {
-            let field = entity.and_then(|e| e.field(name));
-            let column = field.and_then(|f| f.column.clone()).unwrap_or_else(|| name.clone());
-            let kind = field.map(|f| f.kind.as_str()).unwrap_or_default();
-            // What is sent is checked first, so a value of the wrong kind
-            // is the caller's mistake (422) and never reaches the database.
-            let (check, value) = match kind {
-                "enum" => {
-                    rule_class = true;
-                    let values: Vec<String> = field.map(|f| f.values.iter().map(|v| q(v)).collect()).unwrap_or_default();
-                    (format!("Rule::in({})", list(&values)), format!("$request->query({})", q(name)))
-                }
-                "integer" | "belongs_to" => (q("integer"), format!("(int) $request->query({})", q(name))),
-                "decimal" | "money" => (q("numeric"), format!("$request->query({})", q(name))),
-                "boolean" => (q("in:0,1,true,false"), format!("$request->boolean({})", q(name))),
-                "date" | "datetime" => (q("date"), format!("$request->query({})", q(name))),
-                _ => (q("string"), format!("$request->query({})", q(name))),
-            };
-            checks.push_str(&format!("            {} => ['nullable', {check}],\n", q(name)));
-            filters.push_str(&format!(
-                "        if ($request->filled({n})) {{\n            $query->where({c}, {value});\n        }}\n",
-                n = q(name),
-                c = q(&column)
-            ));
-        }
-        let validate = if checks.is_empty() {
-            String::new()
-        } else {
-            format!("\n        $request->validate([\n{checks}        ]);\n")
-        };
-        // With a search, records come best match first unless a sort is asked for.
-        let by_id = if searchable {
-            "        if (! $search) {\n            $query->orderBy('id');\n        }\n"
-        } else {
-            "        $query->orderBy('id');\n"
-        };
-        let sort = if res.sorts.is_empty() {
-            by_id.to_string()
-        } else {
-            let allowed: Vec<String> = res.sorts.iter().map(|s| q(s)).collect();
-            format!(
-                "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        if (in_array($column, {}, true)) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n{by_id}",
-                list(&allowed)
-            )
-        };
-        let start = if searchable {
-            let eager = if relations.is_empty() {
-                String::new()
-            } else {
-                format!("->query(fn ($records) => $records{with})")
-            };
-            format!(
-                "        // A search is answered by the search engine (Laravel Scout). It takes the same filters and sorts.\n        $search = $request->filled('search');\n        $query = $search\n            ? {model}::search((string) $request->query('search')){eager}\n            : {model}::query(){with};\n"
-            )
-        } else {
-            format!("        $query = {model}::query(){with};\n")
-        };
+        let ListQuery { validate, start, filters, sort, rule_class: uses_rule } = list_query(app, res, &with);
+        rule_class |= uses_rule;
         methods.push(fill(
             "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n{{validate}}\n{{start}}{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection($query->paginate($perPage));\n    }\n",
             &[("model", model), ("shape", shape), ("validate", &validate), ("start", &start), ("filters", &filters), ("sort", &sort)],
@@ -910,42 +982,9 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
         let on_record = e.on == "record";
         needs_gate = true;
         extra_uses.push(format!("use {};", action_class_name(action)));
-        let mut rules = String::new();
-        let mut passed: Vec<String> = if on_record { vec!["$record".to_string()] } else { Vec::new() };
-        for input in action.params.iter().skip(usize::from(on_record)) {
-            let name = q(&input.name);
-            let record = input.kind == "User" || app.entity(&input.kind).is_some();
-            let check = match input.kind.as_str() {
-                "integer" => "'integer'".to_string(),
-                "decimal" | "money" => "'numeric'".to_string(),
-                "boolean" => "'boolean'".to_string(),
-                "date" | "datetime" => "'date'".to_string(),
-                "email" => "'email', 'max:255'".to_string(),
-                "text" => "'string', 'max:255'".to_string(),
-                "longtext" => "'string'".to_string(),
-                model => {
-                    rule_class = true;
-                    extra_uses.push(format!("use {};", model_class(app, model)));
-                    format!("'integer', Rule::exists({model}::class, 'id')")
-                }
-            };
-            rules.push_str(&format!("            {name} => [{}, {check}],\n", if input.optional { "'nullable'" } else { "'required'" }));
-            let value = format!("$input[{name}]");
-            passed.push(match (record, input.kind.as_str(), input.optional) {
-                (true, model, false) => format!("{model}::findOrFail({value})"),
-                (true, model, true) => format!("isset({value}) ? {model}::find({value}) : null"),
-                (_, "date" | "datetime", false) => {
-                    extra_uses.push("use Illuminate\\Support\\Carbon;".to_string());
-                    format!("Carbon::parse({value})")
-                }
-                (_, "date" | "datetime", true) => {
-                    extra_uses.push("use Illuminate\\Support\\Carbon;".to_string());
-                    format!("isset({value}) ? Carbon::parse({value}) : null")
-                }
-                (_, _, true) => format!("{value} ?? null"),
-                _ => value,
-            });
-        }
+        let Inputs { rules, passed, uses: input_uses, rule_class: uses_rule } = endpoint_inputs(app, action, on_record);
+        rule_class |= uses_rule;
+        extra_uses.extend(input_uses);
         let validate = if rules.is_empty() {
             String::new()
         } else {
@@ -1397,6 +1436,9 @@ fn provider(app: &AppManifest) -> GenFile {
             "        $this->loadRoutesFrom(base_path('routes/highlevel/api_{}.php'));\n",
             api.version
         ));
+    }
+    if app.ui.is_some() {
+        boot.push_str("        $this->loadRoutesFrom(base_path('routes/highlevel/web.php'));\n");
     }
     // Policies are registered by name, so they are found wherever their domain puts them.
     if !app.policies.is_empty() {

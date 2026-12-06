@@ -60,6 +60,9 @@ pub struct AppManifest {
     pub domains: Vec<String>,
     /// API versions and how each checks tokens.
     pub apis: Vec<ApiInfo>,
+    /// The app's own pages and their design tokens, when it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui: Option<UiInfo>,
 
     // The registries.
     /// The data model: one per model entry.
@@ -243,6 +246,21 @@ pub struct ApiInfo {
     /// Anyone may create an account at `auth/register`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub register: bool,
+}
+
+/// The app's own pages, on top of a shadcn Laravel starter kit.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiInfo {
+    pub kit: String,
+    /// The API whose controllers the pages are drawn from.
+    pub api: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "crate::ui::Tokens::is_empty")]
+    pub tokens: crate::ui::Tokens,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub icons: BTreeMap<String, String>,
 }
 
 /// The validated input of one write endpoint.
@@ -1063,6 +1081,14 @@ fn build(source: &Source) -> AppManifest {
     domains.sort();
     domains.dedup();
 
+    let ui = source.ui.as_ref().map(|u| UiInfo {
+        kit: u.kit.clone(),
+        api: u.api.clone().or_else(|| apis.first().map(|a| a.version.clone())).unwrap_or_default(),
+        prefix: u.prefix.clone().map(|p| p.trim_matches('/').to_string()).filter(|p| !p.is_empty()),
+        tokens: u.tokens.clone().trimmed(),
+        icons: u.icons.clone(),
+    });
+
     AppManifest {
         format: FORMAT,
         name: app.map(|a| a.name.clone()).unwrap_or_default(),
@@ -1072,6 +1098,7 @@ fn build(source: &Source) -> AppManifest {
         connections: app.map(|a| a.connections.clone()).unwrap_or_default(),
         domains,
         apis,
+        ui,
         entities,
         observers,
         policies,

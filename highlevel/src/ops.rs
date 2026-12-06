@@ -1037,6 +1037,9 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
         if let (true, Some(Value::Array(fields))) = (is(e, "model"), e.get_mut("fields")) {
             fields.retain(|f| !(f["type"] == "has_many" && f["model"] == name));
         }
+        if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
+            icons.remove(name);
+        }
     });
     let names = docs.removed_names();
     docs.forget_terms(&names);
@@ -1251,6 +1254,10 @@ pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
             if let Some(Value::Array(apis)) = e.get_mut("apis") {
                 apis.retain(|a| a.get("version").and_then(Value::as_str) != Some(version));
             }
+        }
+        // The pages are drawn from the first API left.
+        if is(e, "ui") && text(e, "api") == version {
+            e.remove("api");
         }
     });
     let mut summary = format!("API {version}");
@@ -1664,6 +1671,10 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
             if text(returns, "type") == old {
                 set(returns, "type", new);
             }
+        }
+        // The icon the model has in the sidebar.
+        if let (true, Some(Value::Object(icons))) = (kind == "ui", e.get_mut("icons")) {
+            *icons = std::mem::take(icons).into_iter().map(|(k, v)| (if k == old { new.to_string() } else { k }, v)).collect();
         }
     });
     docs.rename_terms(&|key| {

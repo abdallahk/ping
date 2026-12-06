@@ -1,0 +1,24 @@
+{
+  "kind": "ui",
+  "kit": "react",
+  "api": "v1",
+  "tokens": {
+    "light": {
+      "primary": "oklch(0.546 0.245 262.881)",
+      "ring": "oklch(0.707 0.165 254.624)",
+      "sidebar-primary": "oklch(0.546 0.245 262.881)",
+      "radius": "0.5rem"
+    },
+    "dark": {
+      "primary": "oklch(0.707 0.165 254.624)",
+      "ring": "oklch(0.546 0.245 262.881)",
+      "sidebar-primary": "oklch(0.707 0.165 254.624)"
+    }
+  },
+  "icons": {
+    "Customer": "Users",
+    "Order": "Receipt",
+    "OrderItem": "Package",
+    "PageView": "ChartLine"
+  }
+}

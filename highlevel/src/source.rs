@@ -21,9 +21,9 @@ use std::ops::Deref;
 /// Source files keyed by their path relative to the project root.
 pub type Files = BTreeMap<String, String>;
 
-pub const KINDS: [&str; 15] = [
+pub const KINDS: [&str; 16] = [
     "app", "model", "policy", "event", "listener", "job", "action", "notification", "command", "service",
-    "request", "resource", "controller", "schedule", "glossary",
+    "request", "resource", "controller", "schedule", "glossary", "ui",
 ];
 
 pub const SCALARS: [&str; 9] =
@@ -46,6 +46,8 @@ impl<T> Deref for Entry<T> {
 #[derive(Debug, Default)]
 pub struct Source {
     pub app: Option<Entry<AppDecl>>,
+    /// The screens, and the design tokens they are drawn with.
+    pub ui: Option<Entry<UiDecl>>,
     pub models: Vec<Entry<ModelDecl>>,
     pub policies: Vec<Entry<PolicyDecl>>,
     pub events: Vec<Entry<EventInfo>>,
@@ -78,6 +80,30 @@ pub struct AppDecl {
     pub connections: BTreeMap<String, String>,
     #[serde(default)]
     pub apis: Vec<ApiInfo>,
+}
+
+fn react() -> String {
+    "react".to_string()
+}
+
+/// The app's own pages, generated on top of a shadcn Laravel starter kit,
+/// and the design tokens laid over the kit's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiDecl {
+    /// The starter kit the app was made from: `react` (php-react).
+    #[serde(default = "react")]
+    pub kit: String,
+    /// The API whose controllers, requests and resources the pages use. The first one by default.
+    pub api: Option<String>,
+    /// A path the pages are served under: `admin` gives `/admin/orders`.
+    pub prefix: Option<String>,
+    /// Design tokens over the kit's, in the shape of shadcn's `cssVars`.
+    #[serde(default)]
+    pub tokens: crate::ui::Tokens,
+    /// The icon each model has in the sidebar: a lucide-react name, `Receipt`.
+    #[serde(default)]
+    pub icons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -380,6 +406,19 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                             ));
                         } else {
                             source.app = Some(app);
+                        }
+                    }
+                }
+                "ui" => {
+                    if let Some(ui) = entry::<UiDecl>(file, value, &mut d) {
+                        if let Some(first) = &source.ui {
+                            d.push(Diagnostic::new(
+                                "ui",
+                                &Span::new(file, ""),
+                                format!("the screens are declared twice; they are already in {}", first.file),
+                            ));
+                        } else {
+                            source.ui = Some(ui);
                         }
                     }
                 }

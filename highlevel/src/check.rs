@@ -40,6 +40,7 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
     c.api_entries();
     c.schedules();
     c.glossary();
+    c.ui();
     c.d
 }
 
@@ -723,6 +724,88 @@ impl<'a> Ck<'a> {
     }
 
     // ---------------------------------------------------------------- API
+
+    /// The screens: the kit they are drawn for, the API they are drawn from,
+    /// where they are served and the tokens they are drawn with.
+    fn ui(&mut self) {
+        let Some(ui) = &self.src.ui else { return };
+        let file = ui.file.as_str();
+        if !crate::ui::KITS.contains(&ui.kit.as_str()) {
+            if crate::ui::PLANNED_KITS.contains(&ui.kit.as_str()) {
+                self.err_help("ui", file, "kit", format!("pages are not generated for the {} kit yet", ui.kit), "kits: react");
+            } else {
+                self.unknown("ui", file, "kit", "kit", &ui.kit, crate::ui::KITS.to_vec());
+            }
+        }
+        let versions: Vec<&str> = self.src.app.iter().flat_map(|a| a.apis.iter().map(|api| api.version.as_str())).collect();
+        let api = match &ui.api {
+            Some(v) => {
+                if !versions.contains(&v.as_str()) {
+                    self.unknown("ui", file, "api", "API", v, versions.clone());
+                }
+                Some(v.as_str())
+            }
+            None => versions.first().copied(),
+        };
+        if api.is_none() {
+            self.err_help(
+                "ui",
+                file,
+                "api",
+                "the pages are drawn from an API, and the app has none",
+                "add one with `highlevel add api v1`",
+            );
+        }
+        let prefix = ui.prefix.as_deref().map(|p| p.trim_matches('/')).unwrap_or_default();
+        let segment_ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !prefix.is_empty() && !prefix.split('/').all(segment_ok) {
+            self.err_help("ui", file, "prefix", format!("`{prefix}` cannot be a path"), "lowercase words with dashes, separated by `/`: `admin`");
+        }
+        // Paths the kit and Laravel serve themselves.
+        const TAKEN: [&str; 16] = [
+            "dashboard", "settings", "login", "logout", "register", "forgot-password", "reset-password", "email",
+            "user", "two-factor-challenge", "confirm-password", "verify-email", "up", "storage", "api", "build",
+        ];
+        let first = prefix.split('/').next().unwrap_or_default();
+        if TAKEN.contains(&first) {
+            self.err_help("ui", file, "prefix", format!("`/{first}` is a path the starter kit serves already"), "choose another prefix, such as `admin`");
+        }
+        if prefix.is_empty() {
+            for c in self.src.controllers.iter().filter(|c| Some(c.api.as_str()) == api) {
+                let segment = crate::names::url_segment(&c.entity);
+                if TAKEN.contains(&segment.as_str()) {
+                    self.err_help(
+                        "ui",
+                        file,
+                        "prefix",
+                        format!("the pages of {} would be at `/{segment}`, which the starter kit serves already", c.entity),
+                        "serve the pages under a prefix: `\"prefix\": \"admin\"`",
+                    );
+                }
+            }
+        }
+        for mode in crate::ui::MODES {
+            for (name, value) in ui.tokens.mode(mode).into_iter().flatten() {
+                let at = format!("tokens.{mode}.{name}");
+                if !crate::ui::name_ok(name) {
+                    self.err_help("ui", file, at.clone(), format!("`{name}` cannot be a token name"), "lowercase letters, digits and dashes, without the leading `--`: `primary`, `chart-1`");
+                }
+                if let Some(problem) = crate::ui::value_problem(value) {
+                    self.err("ui", file, at, problem);
+                }
+            }
+        }
+        let models = self.model_names();
+        for (model, icon) in &ui.icons {
+            if !models.contains(&model.as_str()) {
+                self.unknown("ui", file, format!("icons.{model}"), "model", model, models.clone());
+            }
+            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
+            if !ok {
+                self.err_help("ui", file, format!("icons.{model}"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `Receipt`, `Users`, `Package`");
+            }
+        }
+    }
 
     fn api_entries(&mut self) {
         let mut seen = HashSet::new();
