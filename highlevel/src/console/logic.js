@@ -396,8 +396,8 @@ function StepForm(step, owner, path, redraw) {
 /// The steps of a job or an action as a list that is edited in place, blocks inside blocks.
 function StepList(d, owner, steps, base, save) {
   const all = owner.steps || [];
-  const close = () => { d.path = null; d.draft = null; d.step = null; };
-  const open = (path, step) => { d.path = path; d.draft = step ? draftOf(step) : blankStep('call'); d.step = path[0]; redrawDrawer(); render(); };
+  const close = () => { d.path = null; d.draft = null; d.step = null; d.insert = false; };
+  const open = (path, step, insert) => { d.path = path; d.draft = step ? draftOf(step) : blankStep('call'); d.step = path[0]; d.insert = !!insert; redrawDrawer(); render(); };
   const change = (edit) => { const next = copy(all); edit(next); save(next, close); };
   const editor = (path, adding) => h('div', { class: 'inline-edit' },
     StepForm(d.draft, owner, path, redrawDrawer),
@@ -405,7 +405,8 @@ function StepList(d, owner, steps, base, save) {
       button(adding ? 'Add step' : 'Save step', () => {
         const v = verbOf(d.draft);
         if (v === 'call' && !d.draft.call) return showError([{ text: 'Choose the function this step calls.' }]);
-        change((next) => { const [list, i] = blockAt(next, path); list[i] = tidyStep(d.draft); });
+        // A step put in before another one moves the rest down; one that is changed stays where it is.
+        change((next) => { const [list, i] = blockAt(next, path); if (d.insert) list.splice(i, 0, tidyStep(d.draft)); else list[i] = tidyStep(d.draft); });
       }, 'primary'),
       button('Cancel', () => { close(); redrawDrawer(); render(); }),
       !adding && button('Remove', () => change((next) => { const [list, i] = blockAt(next, path); list.splice(i, 1); }), 'danger')));
@@ -413,10 +414,11 @@ function StepList(d, owner, steps, base, save) {
   return h('div', { class: 'step-block' },
     h('ol', { class: 'list steps' }, steps.map((s, i) => {
       const path = [...base, i];
-      if (samePath(d.path, path)) return h('li', { class: 'editing' }, editor(path, false));
+      const here = samePath(d.path, path);
+      if (here && !d.insert) return h('li', { class: 'editing' }, editor(path, false));
       const move = (by) => (e) => { e.stopPropagation(); change((next) => { const [list] = blockAt(next, path); const [x] = list.splice(i, 1); list.splice(i + by, 0, x); }); };
       const v = verbOf(s);
-      return h('li', { class: 'step-item' },
+      return [here && h('li', { class: 'editing' }, editor(path, true)), h('li', { class: 'step-item' },
         h('div', { class: 'pick-row', onclick: () => open(path, s) },
           h('span', { class: 'step-line' }, stepLine(s)),
           h('span', { class: 'row-actions' },
@@ -424,7 +426,7 @@ function StepList(d, owner, steps, base, save) {
             h('button', { class: 'x', title: 'Move down', disabled: i === steps.length - 1, onclick: move(1) }, '↓'))),
         v === 'if' && [h('div', { class: 'block' }, h('span', { class: 'block-label' }, 'then'), StepList(d, owner, s.then || [], [...path, 'then'], save)),
           h('div', { class: 'block' }, h('span', { class: 'block-label' }, 'else'), StepList(d, owner, s.else || [], [...path, 'else'], save))],
-        v === 'each' && h('div', { class: 'block' }, h('span', { class: 'block-label' }, 'each ' + (s.as || 'item')), StepList(d, owner, s.do || [], [...path, 'do'], save)));
+        v === 'each' && h('div', { class: 'block' }, h('span', { class: 'block-label' }, 'each ' + (s.as || 'item')), StepList(d, owner, s.do || [], [...path, 'do'], save)))];
     })),
     adding ? editor([...base, steps.length], true) : button('+ Step', () => open([...base, steps.length], null), base.length ? 'small' : ''));
 }
@@ -555,9 +557,9 @@ function ordered(entry, order) {
 function stepsSection(d, ref, lead) {
   const o = ref.entry;
   if (d.path && !d.draft) {
-    // Opened at a step inside a block, from a workflow.
+    // Opened at a step inside a block, from a workflow: to change the step there, or to put a new one in before it.
     const [list, at] = blockAt(copy(o.steps || []), d.path);
-    d.draft = list[at] ? draftOf(list[at]) : blankStep('call');
+    d.draft = list[at] && !d.insert ? draftOf(list[at]) : blankStep('call');
     d.step = d.path[0];
   } else if (d.step !== undefined && d.step !== null && !d.path) {
     d.path = [d.step];

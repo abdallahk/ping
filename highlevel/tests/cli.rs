@@ -813,7 +813,7 @@ fn the_console_serves_the_same_operations() {
     let token = token_in(&page);
     assert_eq!(get("/api/state", "").0, 403);
     assert_eq!(get("/api/state", "guess").0, 403);
-    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/play.js", "/wizard.js", "/console.css"] {
+    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/play.js", "/compose.js", "/wizard.js", "/console.css"] {
         assert_eq!(get(script, "").0, 200, "{script}");
     }
     let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);

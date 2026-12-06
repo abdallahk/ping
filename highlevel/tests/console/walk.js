@@ -430,6 +430,93 @@ async function main() {
   await page.fill('.rail-filter', '');
   await page.keyboard.press('Escape');
   await shot('entry');
+
+  // Composing: a new way in is made with its work, and its steps are added on the workflow.
+  await page.click('.new-entry');
+  await page.selectOption('[data-new=model]', 'Order');
+  await page.fill('[data-new=name]', 'cancel');
+  check('a new endpoint names its action and shows its address', (await page.inputValue('[data-new=work]')) === 'CancelOrder' && (await page.innerText('.new-address')) === 'POST /api/v1/orders/{id}/cancel');
+  await page.selectOption('[data-new=allow]', 'role:admin');
+  await page.fill('[data-new=about]', 'Cancels an order that was not paid.');
+  await page.selectOption('.step-form select.kind', 'update');
+  await page.fill(labelled('The record') + ' input', '$order');
+  await press('+ Field');
+  await page.selectOption('.step-form .field-row select', 'note');
+  await page.fill('.step-form .field-row input', 'cancelled');
+  await shot('compose');
+  await press('Create it');
+  await settled();
+  const cancel = '#ep-post-api-v1-orders-id-cancel';
+  await page.waitForSelector(cancel);
+  const cancelled = () => entry(shop, 'domains/sales/actions/CancelOrder.json');
+  check('one form makes the endpoint, its action and its rule',
+    JSON.stringify(cancelled().params) === '[{"name":"order","type":"Order"}]' && JSON.stringify(cancelled().steps) === '[{"update":"$order","set":{"note":"cancelled"}}]'
+    && entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'cancel' && e.action === 'CancelOrder')
+    && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.cancel) === '["role:admin"]'
+    && entry(shop, 'glossary.json').terms.CancelOrder === 'Cancels an order that was not paid.');
+  check('and leaves it open for its next step', (await page.innerText('.drawer-head')).includes('CancelOrder') && (await page.locator('.drawer .step-form').count()) === 1
+    && (await page.locator(cancel + ' .add-last .add-point.on').count()) === 1);
+  await page.selectOption('.step-form select.fn', 'log.info');
+  await page.fill('.step-form input >> nth=0', '$order.number');
+  await press('Add step');
+  await settled();
+  check('the next step is added at the end', cancelled().steps.length === 2 && cancelled().steps[1].call === 'log.info');
+  await page.hover(cancel + ' .region-action');
+  await page.click(cancel + ' .region-action .stem > .add-point');
+  await page.waitForSelector('.drawer .editing .step-form');
+  await page.selectOption('.step-form select.kind', 'fail');
+  await page.fill('.step-form input >> nth=0', 'A paid order cannot be cancelled.');
+  await page.fill('.step-form .cond input >> nth=0', '$order.status');
+  await page.selectOption('.step-form .cond select', 'is.equal');
+  await page.fill('.step-form .cond input >> nth=1', 'paid');
+  await shot('compose-step');
+  await press('Add step');
+  await settled();
+  check('a plus on the line puts a step in between', cancelled().steps.length === 3 && cancelled().steps[1].fail === 'A paid order cannot be cancelled.' && cancelled().steps[2].call === 'log.info');
+  await page.click(cancel + ' .add-first .add-point');
+  await page.waitForSelector('.drawer .editing .step-form');
+  await page.selectOption('.step-form select.fn', 'log.warning');
+  await page.fill('.step-form input >> nth=0', 'cancelling');
+  await press('Add step');
+  await settled();
+  check('or before the first', cancelled().steps.length === 4 && cancelled().steps[0].call === 'log.warning' && 'update' in cancelled().steps[1]);
+  await page.keyboard.press('Escape');
+  await page.click(cancel + ' .play');
+  await ended('204');
+  await played(cancel);
+  check('what was composed is played at once', (await ran(cancel + ' .node-write')) === 'done' && (await ran(cancel + ' .node-fail')) === 'skipped' && (await page.innerText('.fx-write')).includes('cancelled'));
+  await page.selectOption('[data-scenario=id]', '2');
+  await page.click('.play-again');
+  await ended('422');
+  await played(cancel);
+  check('and its refusal undoes the write before it', (await ran(cancel + ' .region-action')) === 'undone' && (await page.locator('.fx-write.undone').count()) === 1);
+  await page.keyboard.press('Escape');
+  const had = await page.evaluate(() => ['schedule', 'event'].map((k) => document.querySelectorAll('.wf-' + k).length));
+  await page.click('.new-entry');
+  await page.selectOption('[data-new=how]', 'schedule');
+  await page.fill('[data-new=cadence]', 'hourly');
+  await page.fill('[data-new=work]', 'Tidy');
+  await page.fill('.step-form input >> nth=0', 'tidying');
+  await press('Create it');
+  await settled();
+  check('a schedule is composed with its job', entry(shop, 'jobs/Tidy.json').steps[0].call === 'log.info' && JSON.stringify(entry(shop, 'schedules.json')).includes('"Tidy"')
+    && (await page.locator('.wf-schedule').count()) === had[0] + 1);
+  await page.click('.new-entry');
+  await page.selectOption('[data-new=how]', 'record');
+  await page.selectOption('[data-new=model]', 'Customer');
+  await page.selectOption('[data-new=moment]', 'deleted');
+  await page.fill('[data-new=work]', 'ForgetCustomer');
+  await page.fill('.step-form input >> nth=0', '$customer.name');
+  await press('Create it');
+  await settled();
+  check('and a record changing with the job that listens', JSON.stringify(entry(shop, 'domains/sales/jobs/ForgetCustomer.json').params) === '[{"name":"customer","type":"Customer"}]'
+    && (await page.locator('.wf-event').count()) === had[1] + 1 && (await page.innerText('.wf-event:has-text("Customer deleted")')).includes('ForgetCustomer'));
+  await page.click('.new-entry');
+  await page.selectOption('[data-new=model]', 'Order');
+  await page.fill('[data-new=name]', 'cancel');
+  await press('Create it');
+  check('a name that is taken is refused, and nothing is made', (await page.innerText('.drawer .refused')).includes('already is an action called CancelOrder'));
+  await page.keyboard.press('Escape');
   await page.click('.seg button:has-text("Storyboard")');
   await page.waitForSelector('#lane-Order');
   check('the storyboard is where it was left', (await at())[1] > 400);

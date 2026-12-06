@@ -663,3 +663,23 @@ details.more > summary:hover { color: var(--accent); }
 .btn.quiet:hover { color: var(--accent); border-color: transparent; }
 .btn .tri { border-width: 4.5px; border-left-width: 7px; }
 .drawer-play .drawer-foot { justify-content: flex-start; flex-direction: row-reverse; }
+
+/* ---------------------------------------------------------------- composing on the workflow */
+
+.add-point { width: 17px; height: 17px; border-radius: 50%; border: 1.5px solid var(--line-2); background: var(--surface); color: var(--ink-2); font-size: 13px; line-height: 1; padding: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; opacity: 0; transition: opacity .12s, transform .12s, border-color .12s, color .12s; z-index: 1; }
+.stem > .add-point { position: absolute; left: -9.5px; top: 50%; margin-top: -10px; }
+.region:hover > .wf-flow > .wf-row > .wf-col .add-point, .add-point:focus-visible, .add-point.on { opacity: 1; }
+.add-point:hover, .add-point.on { border-color: var(--accent); color: var(--accent); transform: scale(1.18); }
+.add-point.on { background: var(--accent); color: #fff; }
+.add-row > .wf-col { width: auto; }
+.add-first { height: 0; position: relative; }
+.add-first .add-point { position: absolute; left: 18.5px; top: -13px; }
+.add-last .add-point { opacity: 1; width: auto; height: auto; border-radius: 999px; border-style: dashed; padding: 3px 11px 4px 9px; gap: 5px; font-size: 12px; margin-left: 4px; background: transparent; }
+.add-last .add-point:hover, .add-last .add-point.on { transform: none; border-style: solid; }
+.add-last .add-point.on { background: var(--accent); }
+.wf.played .add-point { display: none; }
+.new-entry { width: 100%; margin: 10px 0 2px; padding: 8px 10px; font-size: 13px; }
+.new-lanes { margin-top: 28px; }
+.new-address { margin: -3px 0 0; padding: 5px 9px; background: var(--sunk); border-radius: 7px; color: var(--ink-2); overflow-wrap: anywhere; }
+.given { padding: 6px 0; color: var(--ink-2); font-size: 13px; }
+

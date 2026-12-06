@@ -15,7 +15,7 @@ let nodeSeq = 0;
 /// Whether the panel that is open is about what a node stands for.
 function nodeOn(target) {
   const d = S.drawer;
-  if (!d || !target || d.type !== target.type) return false;
+  if (!d || !target || d.type !== target.type || d.insert) return false;
   const same = (key) => (d[key] == null ? null : d[key]) === (target[key] == null ? null : target[key]);
   if (!['model', 'op', 'job', 'action', 'notification'].every(same)) return false;
   const at = d.path || (d.step != null ? [d.step] : null);
@@ -113,8 +113,30 @@ function EventBranches(model, on, ctx, at) {
   return out;
 }
 
-/// The steps of a job or an action, each as a row. `base` is the path of the block they are in.
+/// A place between two steps where one can be added: the plus on the line.
+function AddPoint(owner, path, where) {
+  const name = owner.ref.entry.name;
+  const d = S.drawer;
+  const on = !!d && d.insert && d.type === owner.kind && d[owner.kind] === name && samePath(d.path, path);
+  const id = 'n' + (nodeSeq++);
+  const open = (e) => { e.stopPropagation(); openPanel(owner.kind, { [owner.kind]: name, path, insert: true }, id); };
+  const point = h('button', { id, type: 'button', class: 'add-point' + (on ? ' on' : ''), title: 'Add a step here', 'aria-label': 'Add a step here, in ' + name, onclick: open }, '+', where === 'last' && h('span', {}, 'step'));
+  return where ? h('div', { class: 'wf-row add-row add-' + where }, h('div', { class: 'wf-col' }, point)) : point;
+}
+
+/// The steps of a job or an action, each as a row, with a place to add one before, between and after them.
+/// `base` is the path of the block they are in.
 function StepRows(steps, owner, ctx, base) {
+  const rows = StepCards(steps, owner, ctx, base);
+  const at = (i) => [...(base || []), i];
+  rows.forEach((row, i) => {
+    const stem = i < rows.length - 1 && row.querySelector(':scope > .wf-col > .stem');
+    if (stem) stem.append(AddPoint(owner, at(i + 1)));
+  });
+  return [rows.length ? AddPoint(owner, at(0), 'first') : null, ...rows, AddPoint(owner, at(rows.length), 'last')];
+}
+
+function StepCards(steps, owner, ctx, base) {
   const entry = owner.ref.entry;
   return (steps || []).map((step, i) => {
     const path = [...(base || []), i];
@@ -349,6 +371,7 @@ function EntryRail() {
   const groups = entryGroups();
   return h('nav', { class: 'rail rail-entry' },
     h('input', { type: 'search', class: 'rail-filter', placeholder: 'Find an entry point…', value: S.entryFilter || '', spellcheck: 'false', oninput: (e) => { S.entryFilter = e.target.value; filterEntries(); } }),
+    h('button', { class: 'new-lane new-entry', type: 'button', onclick: () => openPanel('new-entry') }, '+ New entry point'),
     groups.map((g) => h('div', { 'data-group': g.key, class: 'rail-group' },
       h('div', { class: 'rail-head' }, g.label, h('span', { class: 'sub' }, g.items.length)),
       g.items.map((item) => h('a', { class: 'rail-link ep-link', href: '#' + item.id, title: item.title, 'data-search': item.search, onclick: (e) => { e.preventDefault(); focusId(item.id); } }, item.label)))),
@@ -358,7 +381,7 @@ function EntryRail() {
       h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings')));
 }
 
-const LEGEND_PLAY = 'Press play on any of them for a dry run: it is played in memory on sample records, and nothing is written, sent or started.';
+const LEGEND_PLAY = 'Add a step where a plus is, and press play for a dry run: it is played in memory on sample records, and nothing is written, sent or started.';
 const LEGEND = [['gate', 'checks, and may refuse'], ['input', 'what is sent'], ['read', 'reads records'], ['write', 'writes records'], ['start', 'starts a job'], ['tell', 'tells someone'], ['answer', 'answers'], ['fail', 'refuses']];
 
 function Workflow(item) {
@@ -383,6 +406,7 @@ function EntryCanvas() {
       h('header', { class: 'lane-head' }, h('h2', {}, g.label), h('span', { class: 'how' }, g.about + ' · ' + g.items.length + (g.items.length === 1 ? ' way in' : ' ways in'))),
       h('div', { class: 'wfs' }, g.items.map(Workflow)))),
     !groups.length && h('div', { class: 'blank' }, h('p', {}, 'Nothing leads into the app yet. Put an entity in the API, schedule a job, or start one when a record changes.')),
+    h('div', { class: 'new-lanes' }, h('button', { class: 'new-lane', type: 'button', onclick: () => openPanel('new-entry') }, '+ Entry point')),
     h('p', { class: 'ep-none muted', hidden: true }, 'No entry point matches.'),
   ];
 }
