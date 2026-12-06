@@ -31,6 +31,8 @@ enum Arg {
     Joined(&'static str, &'static str, &'static str),
     /// `--flag a --flag b`.
     Repeated(&'static str, &'static str, &'static str),
+    /// `--flag step --flag step`, where a step is a text or an object.
+    Steps(&'static str, &'static str, &'static str),
     /// `--flag` when true.
     Flag(&'static str, &'static str, &'static str),
     /// One of a few words, in place.
@@ -50,6 +52,8 @@ struct Tool {
 }
 
 const FIELD: &str = "A field as name:type, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`. Types: text, longtext, email, integer, decimal, money, boolean, date, datetime, enum(a,b). A `?` after the type makes the field optional: `note:text?`. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n).";
+
+const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be given as an object, as it is stored: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"each\": \"$orders\", \"as\": \"order\", \"do\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. See the `functions` tool for what `call` can name.";
 
 const TOOLS: &[Tool] = &[
     Tool { name: "check", about: "Check the app's entries and report every problem, each with its file, the place inside the entry and a suggested fix.", command: &["check"], args: &[], required: &[], reads: true },
@@ -157,12 +161,12 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_job",
-        about: "Add a job: a list of function calls that runs on a queue worker, or in place with sync.",
+        about: "Add a job: steps that run on a queue worker, or in place with sync. A job gives nothing back; for steps that are called and return something, add an action.",
         command: &["add", "job"],
         args: &[
             Arg::Pos("name", "The job's name, capitalised: SendReceipt."),
             Arg::Repeated("params", "--param", "Parameters as name:type."),
-            Arg::Repeated("steps", "--do", "Steps in order, each a call: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. See the `functions` tool."),
+            Arg::Steps("steps", "--do", STEPS),
             Arg::Flag("sync", "--sync", "Run in the calling process (needs a timeout)."),
             Arg::Opt("timeout", "--timeout", "Seconds before the job is stopped."),
             Arg::Opt("queue", "--queue", "The queue to run on."),
@@ -170,6 +174,57 @@ const TOOLS: &[Tool] = &[
             Arg::Opt("domain", "--domain", "File the job under a domain."),
         ],
         required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_action",
+        about: "Add an action: steps that other steps call by name and that an endpoint can serve. It can take parameters and give something back. What it writes is kept in one database transaction.",
+        command: &["add", "action"],
+        args: &[
+            Arg::Pos("name", "The action's name, capitalised: PayOrder."),
+            Arg::Repeated("params", "--param", "Parameters as name:type. `Order[]` is a list, `text?` may be nothing."),
+            Arg::Opt("returns", "--returns", "What it gives back: `Order`, `Order[]`, `decimal`, `Order?`."),
+            Arg::Steps("steps", "--do", STEPS),
+            Arg::Flag("no_transaction", "--no-transaction", "Do not keep its writes in one database transaction."),
+            Arg::Opt("domain", "--domain", "File the action under a domain."),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_notification",
+        about: "Add a notification: a message a `notify` step sends to a user, or to a record that has an email address. Texts can put values in: `Order {order.number}`; `recipient` is who it is sent to.",
+        command: &["add", "notification"],
+        args: &[
+            Arg::Pos("name", "The notification's name, capitalised: OrderShipped."),
+            Arg::Opt("to", "--to", "The model it is sent to (default User)."),
+            Arg::Repeated("params", "--param", "Parameters as name:type."),
+            Arg::Joined("via", "--via", "How it is sent: mail (the default), database."),
+            Arg::Opt("subject", "--subject", "The mail's subject."),
+            Arg::Repeated("lines", "--line", "The lines of the mail's text, in order."),
+            Arg::Opt("action_text", "--action-text", "The text of a button under the lines."),
+            Arg::Opt("action_url", "--action-url", "Where the button leads."),
+            Arg::Repeated("data", "--data", "What is kept with a stored notification, as key=value: `order_id=order.id`."),
+            Arg::Flag("queued", "--queued", "Send it from a queue worker."),
+            Arg::Opt("domain", "--domain", "File the notification under a domain."),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_endpoint",
+        about: "Serve an action from a model's API, beside list, show, create, update and delete: `POST /orders/{id}/pay`. On a record the action is given the record as its first parameter; its other parameters are what the caller sends; what it returns is the answer.",
+        command: &["add", "endpoint"],
+        args: &[
+            Arg::Pos("model", "The model whose controller serves it."),
+            Arg::Pos("name", "The endpoint's name, lowercase with underscores: pay, mark_shipped."),
+            Arg::Pos("action", "The action it runs."),
+            Arg::Opt("api", "--api", "The API version (default v1)."),
+            Arg::Opt("method", "--method", "The HTTP method: get, post (the default), put, patch or delete."),
+            Arg::Flag("collection", "--collection", "Serve it on the collection (/orders/summary) instead of on one record."),
+            Arg::Opt("allow", "--allow", "Who may call it: public, authenticated, role:<name>, owner:<field>; several separated by commas. An endpoint needs a rule to be served."),
+        ],
+        required: &["model", "name", "action"],
         reads: false,
     },
     Tool {
@@ -194,9 +249,9 @@ const TOOLS: &[Tool] = &[
         about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is reported.",
         command: &["remove"],
         args: &[
-            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "hook", "schedule", "term"]),
-            Arg::PosList("names", "What identifies it: model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]."),
-            Arg::Opt("api", "--api", "With resource: the API version it is taken out of (default v1)."),
+            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term"]),
+            Arg::PosList("names", "What identifies it: model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]."),
+            Arg::Opt("api", "--api", "With resource or endpoint: the API version it is taken out of (default v1)."),
         ],
         required: &["what", "names"],
         reads: false,
@@ -206,8 +261,8 @@ const TOOLS: &[Tool] = &[
         about: "Rename something everywhere it is named. A renamed model or field keeps its data: the next apply renames the table or column.",
         command: &["rename"],
         args: &[
-            Arg::Sub("what", "What to rename.", &["model", "field", "job", "native"]),
-            Arg::PosList("names", "model → [Old, New]; field → [Model, old, new]; job → [Old, New]; native → [old, new]."),
+            Arg::Sub("what", "What to rename.", &["model", "field", "job", "native", "action", "notification"]),
+            Arg::PosList("names", "model → [Old, New]; field → [Model, old, new]; job → [Old, New]; native → [old, new]; action → [Old, New]; notification → [Old, New]."),
         ],
         required: &["what", "names"],
         reads: false,
@@ -234,6 +289,9 @@ fn schema(tool: &Tool) -> Value {
             Arg::Pos(name, about) | Arg::Opt(name, _, about) => (name, json!({ "type": "string", "description": about })),
             Arg::PosList(name, about) | Arg::Joined(name, _, about) | Arg::Repeated(name, _, about) => {
                 (name, json!({ "type": "array", "items": { "type": "string" }, "description": about }))
+            }
+            Arg::Steps(name, _, about) => {
+                (name, json!({ "type": "array", "items": { "anyOf": [{ "type": "string" }, { "type": "object" }] }, "description": about }))
             }
             Arg::Flag(name, _, about) => (name, json!({ "type": "boolean", "description": about })),
             Arg::Choice(name, about, values) | Arg::Sub(name, about, values) => {
@@ -265,7 +323,7 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
         .args
         .iter()
         .map(|a| match a {
-            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
         })
         .collect();
     if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
@@ -311,6 +369,18 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
                     if !items.is_empty() {
                         options.push(flag.to_string());
                         options.push(items.join(","));
+                    }
+                }
+            }
+            Arg::Steps(name, flag, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    let items = value.as_array().ok_or_else(|| format!("`{name}` is a list of steps"))?;
+                    for item in items {
+                        options.push(flag.to_string());
+                        options.push(match item {
+                            Value::Object(_) => item.to_string(),
+                            other => text(other).ok_or_else(|| format!("a step in `{name}` is a text or an object"))?,
+                        });
                     }
                 }
             }
@@ -515,6 +585,8 @@ mod tests {
         assert_eq!(args, ["add", "resource", "--fields", "id,total", "--filter", "status", "Order"]);
         let args = argv(tool("add_job"), &input(json!({ "name": "Send", "params": ["order:Order"], "steps": ["a(order)", "b()"], "sync": true, "timeout": 30 }))).unwrap();
         assert_eq!(args, ["add", "job", "--param", "order:Order", "--do", "a(order)", "--do", "b()", "--sync", "--timeout", "30", "Send"]);
+        let args = argv(tool("add_action"), &input(json!({ "name": "Pay", "returns": "Order", "steps": ["a(order)", {"return": "$order"}] }))).unwrap();
+        assert_eq!(args, ["add", "action", "--returns", "Order", "--do", "a(order)", "--do", "{\"return\":\"$order\"}", "Pay"]);
         let args = argv(tool("remove"), &input(json!({ "what": "field", "names": ["Order", "note"] }))).unwrap();
         assert_eq!(args, ["remove", "field", "Order", "note"]);
         let args = argv(tool("remove"), &input(json!({ "what": "resource", "names": ["Order"], "api": "v2" }))).unwrap();
@@ -530,7 +602,7 @@ mod tests {
     fn a_wrong_call_is_explained() {
         assert_eq!(argv(tool("add_field"), &input(json!({ "model": "Order" }))).unwrap_err(), "`add_field` needs `field`");
         assert!(argv(tool("check"), &input(json!({ "force": true }))).unwrap_err().contains("takes no `force`"));
-        assert!(argv(tool("rename"), &input(json!({ "what": "table", "names": [] }))).unwrap_err().contains("one of: model, field, job, native"));
+        assert!(argv(tool("rename"), &input(json!({ "what": "table", "names": [] }))).unwrap_err().contains("one of: model, field, job, native, action, notification"));
     }
 
     #[test]

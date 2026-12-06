@@ -387,3 +387,33 @@ input[type=text]:focus, select:focus, textarea:focus { outline: 2px solid var(--
   .wizard { grid-template-columns: 1fr; }
   .wizard-side { position: static; height: auto; }
 }
+
+/* Logic: steps of every kind, actions, notifications, endpoints. */
+.verb { color: var(--accent); font-weight: 600; }
+.step-line .fname, .screen .fname { font-family: var(--mono); font-size: .92em; }
+.nested { white-space: normal; }
+.arrow .when { font-size: 10.5px; }
+.screen .inner { list-style: none; margin: 6px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; }
+.screen .inner .inner { margin-top: 4px; }
+.block-label { display: inline-block; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-3); margin: 4px 0 2px; }
+.step-block { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.step-block > .list { width: 100%; }
+.steps li.step-item { display: block; padding: 0; }
+.steps li.step-item > .pick-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 7px; }
+.steps li.step-item > .pick-row::before { counter-increment: step; content: counter(step); width: 18px; height: 18px; border-radius: 50%; background: var(--ink); color: var(--paper); font-size: 10.5px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.steps li.step-item > .pick-row .step-line { flex: 1; min-width: 0; }
+.block { margin: 2px 0 6px 17px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
+.block .steps { counter-reset: step; }
+.cond { display: flex; gap: 6px; }
+.cond input { flex: 1; min-width: 0; }
+.cond select { flex: none; width: auto; }
+.field-row .check { flex: none; font-size: 12px; }
+.mail { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.mail p { margin: 0; color: var(--ink-3); }
+.mail-subject { font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.mail .fake-btn { align-self: flex-start; }
+.endpoints { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
+.endpoints li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.endpoints .about { flex-basis: 100%; color: var(--ink-3); font-size: 11px; }
+.lane.note-lane .frame { width: 260px; }
+.lane:not(.flow) .frames > .frame:nth-child(13) { width: 268px; }

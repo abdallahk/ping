@@ -3,6 +3,7 @@
 
 pub mod openapi;
 pub mod php;
+mod php_steps;
 mod php_tests;
 
 #[derive(Debug, Clone)]
@@ -76,6 +77,9 @@ pub fn stub(lang: &str, app: &AppManifest, n: &ServiceInfo) -> String {
 }
 
 fn go_type(ty: &TypeInfo) -> String {
+    if ty.list {
+        return format!("[]{}", go_type(&TypeInfo { list: false, optional: false, ..ty.clone() }));
+    }
     let base = match ty.kind.as_str() {
         "integer" => "int64".to_string(),
         "boolean" => "bool".to_string(),
@@ -110,6 +114,10 @@ fn go_stub(n: &ServiceInfo) -> String {
 }
 
 fn rust_type(ty: &TypeInfo, param: bool) -> String {
+    if ty.list {
+        let item = rust_type(&TypeInfo { list: false, optional: false, ..ty.clone() }, false);
+        return if param { format!("&[{item}]") } else { format!("Vec<{item}>") };
+    }
     let base = match ty.kind.as_str() {
         "integer" => "i64".to_string(),
         "boolean" => "bool".to_string(),

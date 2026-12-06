@@ -192,6 +192,15 @@ fn actor(token_api: bool, rule: Option<&Vec<Allow>>, on_record: bool) -> Actor {
     Actor::Nobody
 }
 
+/// Where the records of a route's model are served: `/api/v1/orders`.
+fn collection(route: &Route) -> String {
+    match route.path.split_once("/{id}") {
+        Some((base, _)) => base.to_string(),
+        None if route.action.is_some() => route.path.rsplit_once('/').map(|(base, _)| base.to_string()).unwrap_or_default(),
+        None => route.path.clone(),
+    }
+}
+
 /// The exposed fields as `assertJsonStructure` takes them.
 fn structure(fields: &[String]) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -244,21 +253,26 @@ impl Case<'_> {
         }
     }
 
-    fn method(&self, op: &str) -> (&'static str, bool) {
-        match op {
-            "list" => ("getJson", false),
-            "create" => ("postJson", false),
-            "show" => ("getJson", true),
-            "update" => ("patchJson", true),
-            _ => ("deleteJson", true),
-        }
+    /// The test call for a route, and whether the route is on one record.
+    fn method(&self, route: &Route) -> (&'static str, bool) {
+        let method = match route.method.as_str() {
+            "GET" => "getJson",
+            "POST" => "postJson",
+            "PUT" => "putJson",
+            "PATCH" => "patchJson",
+            _ => "deleteJson",
+        };
+        (method, route.path.contains("{id}"))
     }
 
     /// A call to the endpoint with nothing worth sending, for the tests of who gets in.
-    fn bare_call(&self, op: &str) -> String {
-        let (method, on_record) = self.method(op);
-        let target = if on_record { format!("\"{}/{{$record->id}}\"", self.uri) } else { q(&self.uri) };
-        let body = if matches!(op, "create" | "update") { ", []" } else { "" };
+    fn bare_call(&self, route: &Route) -> String {
+        let (method, _) = self.method(route);
+        let target = match route.path.split_once("{id}") {
+            Some((before, after)) => format!("\"{before}{{$record->id}}{after}\""),
+            None => q(&route.path),
+        };
+        let body = if matches!(method, "postJson" | "putJson" | "patchJson") && (route.action.is_none() || !route.inputs.is_empty()) { ", []" } else { "" };
         format!("$this->{method}({target}{body})")
     }
 
@@ -269,21 +283,21 @@ impl Case<'_> {
     /// The tests of who is let in, which every operation has.
     fn access(&self, route: &Route) -> String {
         let op = route.operation.as_str();
-        let (_, on_record) = self.method(op);
+        let (_, on_record) = self.method(route);
         let mut out = String::new();
         let record = if on_record { self.record("") } else { String::new() };
         if route.auth == "token" {
             out.push_str(&format!(
                 "\n    public function test_{op}_needs_a_token(): void\n    {{\n{record}{}{}->assertStatus(401);\n    }}\n",
                 if record.is_empty() { "        " } else { "\n        " },
-                self.bare_call(op)
+                self.bare_call(route)
             ));
         }
         let open = self.rule(op).is_some_and(|r| r.contains(&Allow::Public) || r.contains(&Allow::Authenticated));
         if self.token_api && !open {
             out.push_str(&format!(
                 "\n    public function test_{op}_is_refused_to_a_user_the_policy_does_not_name(): void\n    {{\n        Sanctum::actingAs($this->user());\n{record}\n        {}->assertStatus(403);\n    }}\n",
-                self.bare_call(op)
+                self.bare_call(route)
             ));
         }
         // A record's owner is let in whatever their role.
@@ -291,12 +305,13 @@ impl Case<'_> {
             Allow::Owner { field } => Some(field),
             _ => None,
         });
-        if let (true, true, Some(field)) = (self.token_api, on_record, owner) {
+        // Whether an action then goes through depends on what it is sent.
+        if let (true, true, Some(field), None) = (self.token_api, on_record, owner, &route.action) {
             let status = if op == "delete" { 204 } else { 200 };
             out.push_str(&format!(
                 "\n    public function test_{op}_is_allowed_to_the_{field}_of_the_record(): void\n    {{\n        Sanctum::actingAs($user = $this->user());\n{}\n        {}->assertStatus({status});\n    }}\n",
                 self.record(&format!("[{} => $user->id]", q(&format!("{field}_id")))),
-                self.bare_call(op)
+                self.bare_call(route)
             ));
         }
         out
@@ -315,7 +330,7 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
     let v = studly(&c.api);
     let entity = app.entity(&c.entity);
     let routes: Vec<&Route> = app.routes.iter().filter(|r| r.api == c.api && r.controller == c.name).collect();
-    let fields = routes.iter().find(|r| !r.fields.is_empty()).map(|r| r.fields.clone()).unwrap_or_default();
+    let fields = routes.iter().find(|r| r.action.is_none() && !r.fields.is_empty()).map(|r| r.fields.clone()).unwrap_or_default();
     let Some(entity) = entity else {
         return GenFile::new(format!("tests/Feature/Highlevel/Api/{v}/{}Test.php", c.entity), String::new());
     };
@@ -324,7 +339,7 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
         app,
         entity,
         model: &c.entity,
-        uri: routes.first().map(|r| r.path.replace("/{id}", "")).unwrap_or_default(),
+        uri: routes.first().map(|r| collection(r)).unwrap_or_default(),
         token_api,
         connection: entity.named_connection().map(|n| format!(", {}", q(n))).unwrap_or_default(),
         shape: structure(&fields),
@@ -335,12 +350,26 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
 
     for route in &routes {
         let op = route.operation.as_str();
-        let (_, on_record) = case.method(op);
+        let (_, on_record) = case.method(route);
         let who = actor(token_api, case.rule(op), on_record);
         let allowed = !matches!(who, Actor::Nobody);
         let (sign_in, state) = case.sign_in(&who);
         methods.push_str(&case.access(route));
         if !allowed {
+            continue;
+        }
+        if route.action.is_some() {
+            // What the action does is the application's to test; what the endpoint
+            // refuses to pass on to it is tested here.
+            let required: Vec<String> = route.inputs.iter().filter(|p| !p.optional).map(|p| q(&p.name)).collect();
+            if !required.is_empty() {
+                let record = if on_record { case.record(&state) } else { String::new() };
+                methods.push_str(&format!(
+                    "\n    public function test_{op}_checks_what_is_sent(): void\n    {{\n{sign_in}{record}\n        {}\n            ->assertStatus(422)\n            ->assertJsonValidationErrors({});\n    }}\n",
+                    case.bare_call(route),
+                    list(&required)
+                ));
+            }
             continue;
         }
         match op {

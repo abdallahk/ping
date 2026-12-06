@@ -8,5 +8,11 @@
   "resource": "OrderResource",
   "requests": {"create": "StoreOrderRequest", "update": "UpdateOrderRequest"},
   "filters": ["status", "customer"],
-  "sorts": ["total", "created_at"]
+  "sorts": ["total", "created_at"],
+  "endpoints": [
+    {"name": "pay", "action": "PayOrder"},
+    {"name": "ship_paid", "on": "collection", "action": "ShipPaidOrders"},
+    {"name": "revenue", "method": "get", "on": "collection", "action": "Revenue"},
+    {"name": "add_item", "action": "AddItem"}
+  ]
 }

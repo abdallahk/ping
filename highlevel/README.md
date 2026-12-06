@@ -17,13 +17,13 @@ dev   | Console  http://127.0.0.1:7878/
 dev   | Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.
 ```
 
-This is the v0.2 prototype: the back end of a Laravel PHP app, generated from the entries, and the console over them.
+This is the v0.3 prototype: the back end of a Laravel PHP app, generated from the entries, its logic included, and the console over them.
 
 ## The console
 
 - **Wizard**: six steps from an empty folder to an app with entities, access rules and an API: the app, what it runs on, the API, the entities, who may use each, create.
-- **Storyboards**: each entity is a lane of frames drawn as the screens they imply. Entity (fields, relations, search), Table (columns, filters, sorting, sample rows), New form and Edit form (inputs with the control each type calls for), Access (who may do what), Triggers (jobs a change starts). Click a frame to change it.
-- **Flows**: each job is what starts it, then its steps in order, each a function call with its arguments, result and condition.
+- **Storyboards**: each entity is a lane of frames drawn as the screens they imply. Entity (fields, relations, search), Table (columns, filters, sorting, sample rows), New form and Edit form (inputs with the control each type calls for), Access (who may do what), Triggers (jobs a change starts), Actions (what a record offers beyond the usual five). Click a frame to change it.
+- **Flows**: each job and each action is what starts or calls it, then its steps in order, in words, with the steps of an `if` or a `for each` inside it. Every kind of step has a form. Each notification is drawn as the mail it sends.
 - **Review and apply**: the database, API and file changes, with a tick box for each consent. Under `highlevel dev` changes are applied as you make them.
 - **Agent**: a panel to work with a coding agent that uses the same operations, so the storyboard changes as it works. Claude first, through the Claude Code installed on your computer, with a Claude subscription or an API key. Highlevel holds no key and no sign-in. OpenAI is next.
 - **The same operations**: every change in the console is a command of the CLI, with the same checks. A change the app would not be valid with is refused, says why, and writes nothing.
@@ -48,22 +48,45 @@ There is no language to learn. Structure is JSON, one entry per thing, named in 
 }
 ```
 
-Logic is a list of function calls. A set of standard functions can be called directly; anything else is a native function, declared as an entry and written by hand in `highlevel/native/`:
+Logic is a list of steps, and each step does one thing: call a function, branch, go through a list, read or write records, start a job, send a notification, give a value back, or refuse. An **action** is steps with a name:
 
 ```json
 {
-  "kind": "job",
-  "name": "PruneDrafts",
-  "run": "sync",
-  "timeout": 60,
+  "kind": "action",
+  "name": "PayOrder",
+  "params": [{"name": "order", "type": "Order"}],
+  "returns": {"type": "Order"},
   "steps": [
-    {"call": "prune_drafts", "args": [30], "as": "removed"},
-    {"call": "is.greater", "args": ["$removed", 0], "as": "any_removed"},
-    {"call": "str.join", "args": ["Draft orders removed: ", "$removed"], "as": "message"},
-    {"call": "log.info", "args": ["$message"], "when": "$any_removed"}
+    {"fail": {"text": "Order {order.number} is not a draft."}, "status": 409,
+     "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$order.status", "draft"]}]}},
+    {"update": "$order", "set": {"status": "paid"}},
+    {"notify": "$order.customer", "with": "OrderPaid", "args": ["$order"]},
+    {"dispatch": "SendReceipt", "args": ["$order"]},
+    {"return": "$order"}
   ]
 }
 ```
+
+A controller serves it with `"endpoints": [{"name": "pay", "action": "PayOrder"}]`: `POST /api/v1/orders/{id}/pay`, guarded by the policy's `pay` rule, in the OpenAPI document and the generated tests. Its writes are one database transaction, and the notification and the job wait for the commit. It becomes this PHP:
+
+```php
+public function handle(Order $order): Order
+{
+    return DB::transaction(function () use ($order) {
+        if (! ($order->status == 'draft')) {
+            throw new \Highlevel\Failed('Order ' . $order->number . ' is not a draft.', 409);
+        }
+        $order->update([
+            'status' => 'paid',
+        ]);
+        DB::afterCommit(fn () => Notification::send($order->customer, new OrderPaid($order)));
+        SendReceipt::dispatch($order)->afterCommit();
+        return $order;
+    });
+}
+```
+
+A set of standard functions can be called directly; what the steps cannot say is a native function, declared as an entry and written by hand in `highlevel/native/`.
 
 A glossary explains things under the same names, and its text becomes the docblocks and comments of the generated code:
 
@@ -89,18 +112,23 @@ highlevel add model Order number:text:unique total:money
 highlevel add policy Order list,show,create,update=authenticated delete=role:admin
 highlevel add resource Order
 highlevel add term Order.total "What the customer pays, tax included."
+highlevel add action CancelOrder --param order:Order --returns Order \
+    --do '{"update": "$order", "set": {"note": "cancelled"}}' --do '{"return": "$order"}'
+highlevel add endpoint Order cancel CancelOrder --allow role:admin
 highlevel plan
 highlevel apply
 php artisan migrate
 ```
 
-`highlevel add` is a shorthand; everything it writes is plain JSON that can be edited by hand or by an agent. `examples/shop/highlevel/` is a complete app: two domains, four models, a second database connection, an API, two jobs, two schedules, a glossary and two native functions with their PHP bodies. `examples/shop/tests/HighlevelTest.php` is a Laravel feature test for the app it generates.
+`highlevel add` is a shorthand; everything it writes is plain JSON that can be edited by hand or by an agent. `examples/shop/highlevel/` is a complete app: two domains, four models, a second database connection, an API, two jobs, four actions served as endpoints, two notifications, two schedules, a glossary and two native functions with their PHP bodies. `examples/shop/tests/HighlevelTest.php` is a Laravel feature test for the app it generates.
 
 ## What it does
 
-- **Entries**: the app, models, policies, events, listeners, jobs, commands, services (native functions), requests, resources, controllers, schedules and the glossary, each a JSON object that says what it is with `"kind"`.
-- **Functions**: a job's steps call standard functions (`str.*`, `num.*`, `is.*`, `date.*`, `log.*`, `mail.*`, `cache.*`, `http.*`, `storage.*`) and native ones. Every call is checked: the function, the number of arguments, their types, and every `$reference`. `highlevel functions` lists them.
-- **Glossary**: terms keyed by entry name, `Model.field` or `Job.<step number>` become class docblocks, `@property` lines and step comments.
+- **Entries**: the app, models, policies, events, listeners, jobs, actions, notifications, commands, services (native functions), requests, resources, controllers, schedules and the glossary, each a JSON object that says what it is with `"kind"`.
+- **Steps**: `call`, `if`, `each`, `find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`, `create`, `update`, `delete`, `dispatch`, `notify`, `return`, `stop` and `fail`, with `when` on any of them. A value can be a `$reference`, a nested call, or a text with values put in. Every step is checked against the models, the functions and what earlier steps left behind: a field that does not exist, a value of the wrong type, a loop over something that is not a list, a path that ends without the promised `return`.
+- **Actions, notifications, endpoints**: an action is called by steps or served as an endpoint of a model's own; its writes succeed or fail together. A notification goes out by mail, is kept in the app, or both, in place or from the queue.
+- **Functions**: a step calls standard functions (`str.*`, `num.*`, `is.*`, `list.*`, `date.*`, `auth.*`, `log.*`, `mail.*`, `cache.*`, `http.*`, `storage.*`), native ones and actions. `highlevel functions` lists them.
+- **Glossary**: terms keyed by entry name, `Model.field` or `Job.<step number>` (jobs and actions) become class docblocks, `@property` lines and step comments.
 - **Domains**: `"domain": "Sales"` groups a domain's models, policies, jobs and HTTP classes under `app/Domains/Sales/`.
 - **Check**: every problem in one run, with the file, the place inside the entry and a suggested fix.
 - **Plan and apply**: shows the changes first; writes Eloquent models, observers, policies, events, listeners, queued jobs, console commands, middleware, form requests, API resources, controllers, routes, scheduler entries and migrations.
@@ -112,14 +140,14 @@ php artisan migrate
 - **Factories and tests**: a factory for every model, and feature tests for every endpoint that check who is let in, what it takes and what it answers. `php artisan test tests/Feature/Highlevel` runs them.
 - **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
 - **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them. A renamed model or field keeps its data, a changed field is altered in place, and fields that clients filter or sort by are indexed.
-- **Editing**: `add`, `remove`, `rename` and `change` edit the entries and keep every reference in step; `diff` shows what changed since the last apply. Hand-written code that names what was renamed or removed is pointed out, not rewritten.
+- **Editing**: `add`, `remove`, `rename` and `change` edit the entries and keep every reference in step, inside steps and notification texts too; `diff` shows what changed since the last apply. Hand-written code that names what was renamed or removed is pointed out, not rewritten.
 - **Running**: `highlevel dev` runs the app, a queue worker, the scheduler and the console, and applies and migrates each time an entry changes, without a restart. `highlevel schedule run <Job>` runs a job once, now.
 - **Agents**: `highlevel mcp` serves the same commands to coding agents as tools over the Model Context Protocol. Every command also prints JSON with `--json`. The console's agent panel is Claude Code given that server.
 - **Checked writes**: `highlevel write` writes an entry file, or several together, only if the whole app is valid with them. It is what the console uses for edits in place.
 - **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 
-Not yet: loops and branches in jobs, actions, notifications and custom endpoints (the logic API, next); generating the storyboard's screens as the app's own pages; the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
+Not yet: generating the storyboard's screens as the app's own pages (next); the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
 
 ## Documents
 
@@ -132,15 +160,15 @@ Not yet: loops and branches in jobs, actions, notifications and custom endpoints
 cargo test
 ```
 
-Unit tests cover the source reader, the checker, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the MCP tool table, the console's guard on its API and the reading of an agent's output. `tests/cli.rs` drives the binary through whole projects: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, a destructive change, every edit command, checked writes, a `dev` session with its console and a job run against a stand-in for PHP, a conversation with the MCP server, and the console's HTTP API from an empty folder to an applied app, with an agent run, resumed and stopped against a stand-in for Claude Code.
+Unit tests cover the source reader, the checker, the reading and checking of every kind of step, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the MCP tool table, the console's guard on its API and the reading of an agent's output. `tests/cli.rs` drives the binary through whole projects: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, a destructive change, every edit command, checked writes, a `dev` session with its console and a job run against a stand-in for PHP, a conversation with the MCP server, and the console's HTTP API from an empty folder to an applied app, with an agent run, resumed and stopped against a stand-in for Claude Code.
 
-`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, then every editor on the example app, each change checked in the entry files, a refusal, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
+`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, then every editor on the example app (a step added inside a loop, an endpoint, a new action and a notification among them), each change checked in the entry files, refusals, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
 
 ```
 cargo build && node tests/console/walk.js
 ```
 
-`tests/e2e/run.sh` tests the generated code itself against real databases. It builds a Laravel app, generates the example into it, and for each of SQLite, PostgreSQL, MySQL and MariaDB runs the migrations, the feature test of the API (sign-in and search included), the tests Highlevel generates for the app, the same searches answered by a real Meilisearch, a call to every endpoint held against the generated OpenAPI document, a round of renames and column changes that must keep the data, a full rollback, a job run by hand, and a `highlevel dev` session in which a field added while the app is served reaches the API, the same through the console running beside it, and a dropped column that waits for consent given in the console. The databases and Meilisearch run in Docker (`tests/e2e/docker-compose.yml`); PHP, Composer and the binary run on the host.
+`tests/e2e/run.sh` tests the generated code itself against real databases. It builds a Laravel app, generates the example into it, and for each of SQLite, PostgreSQL, MySQL and MariaDB runs the migrations, the feature test of the API (sign-in, search, and actions that write, fail and roll back, loop and notify), the tests Highlevel generates for the app, the same searches answered by a real Meilisearch, a call to every endpoint held against the generated OpenAPI document, a round of renames and column changes that must keep the data, a full rollback, a job run by hand, and a `highlevel dev` session in which a field added while the app is served reaches the API, the same through the console running beside it, and a dropped column that waits for consent given in the console. The databases and Meilisearch run in Docker (`tests/e2e/docker-compose.yml`); PHP, Composer and the binary run on the host.
 
 ```
 tests/e2e/run.sh              # every database

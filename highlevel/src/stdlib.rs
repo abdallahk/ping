@@ -10,7 +10,8 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct StdFn {
     pub name: &'static str,
-    /// (name, type). Types: text, integer, decimal, boolean, datetime, any.
+    /// (name, type). Types: text, integer, decimal, boolean, datetime, any, list.
+    /// A returned type that ends in `?` may be nothing.
     pub params: &'static [(&'static str, &'static str)],
     pub returns: Option<&'static str>,
     /// The primitive the app must declare to call it.
@@ -70,7 +71,16 @@ pub const FUNCTIONS: &[StdFn] = &[
     f("is.present", &[("value", "any")], B, None, "Whether a value is there and not blank", "filled({0})"),
     f("is.greater", &[("a", "decimal"), ("b", "decimal")], B, None, "a > b", "{0} > {1}"),
     f("is.less", &[("a", "decimal"), ("b", "decimal")], B, None, "a < b", "{0} < {1}"),
+    f("is.at_least", &[("a", "decimal"), ("b", "decimal")], B, None, "a >= b", "{0} >= {1}"),
+    f("is.at_most", &[("a", "decimal"), ("b", "decimal")], B, None, "a <= b", "{0} <= {1}"),
     f("is.not", &[("value", "boolean")], B, None, "The opposite", "! {0}"),
+    f("is.both", &[("a", "boolean"), ("b", "boolean")], B, None, "Whether both are true", "{0} && {1}"),
+    f("is.either", &[("a", "boolean"), ("b", "boolean")], B, None, "Whether at least one is true", "{0} || {1}"),
+    // Lists
+    f("list.count", &[("list", "list")], I, None, "How many there are in a list", "collect({0})->count()"),
+    f("list.is_empty", &[("list", "list")], B, None, "Whether a list has nothing in it", "collect({0})->isEmpty()"),
+    // Who is calling
+    f("auth.user", &[], Some("User?"), None, "The signed-in user, when the work is done for a request", "\\Illuminate\\Support\\Facades\\Auth::user()"),
     // Dates
     f("date.now", &[], DT, None, "The current moment", "now()"),
     f("date.today", &[], DT, None, "The start of today", "today()"),
@@ -96,12 +106,6 @@ pub const FUNCTIONS: &[StdFn] = &[
 
 pub fn find(name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.name == name)
-}
-
-/// The part of a standard function's name before the dot. A native function
-/// has no dot in its name, so the two can never collide.
-pub fn is_standard_name(name: &str) -> bool {
-    name.contains('.')
 }
 
 /// Whether a value of type `actual` can be passed where `expected` is asked for.
@@ -134,7 +138,8 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for function in FUNCTIONS {
             assert!(seen.insert(function.name), "{} is listed twice", function.name);
-            assert!(is_standard_name(function.name), "{}", function.name);
+            // A native function has no dot in its name, so the two can never collide.
+            assert!(function.name.contains('.'), "{}", function.name);
             for (i, _) in function.params.iter().enumerate() {
                 assert!(function.php.contains(&format!("{{{i}}}")), "{} never uses argument {i}", function.name);
             }

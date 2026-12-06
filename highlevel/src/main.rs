@@ -8,6 +8,7 @@ mod console;
 mod dev;
 mod diag;
 mod gen;
+mod logic;
 mod mcp;
 mod names;
 mod ops;
@@ -232,6 +233,17 @@ enum Remove {
     Native { name: String },
     /// Remove a job, with its command, listeners and schedules
     Job { name: String },
+    /// Remove an action
+    Action { name: String },
+    /// Remove a notification
+    Notification { name: String },
+    /// Stop serving an endpoint: `remove endpoint Order pay`
+    Endpoint {
+        model: String,
+        name: String,
+        #[arg(long, default_value = "v1")]
+        api: String,
+    },
     /// Stop a model from being searched, or a search from looking in the fields named
     Search { model: String, fields: Vec<String> },
     /// Stop a job from starting when a record is created, updated or deleted
@@ -256,6 +268,10 @@ enum Rename {
     Job { old: String, new: String },
     /// Rename a native function, the steps that call it and its bodies
     Native { old: String, new: String },
+    /// Rename an action, the steps that call it and the endpoints that serve it
+    Action { old: String, new: String },
+    /// Rename a notification and the steps that send it
+    Notification { old: String, new: String },
 }
 
 #[derive(Subcommand)]
@@ -347,12 +363,84 @@ enum Add {
         /// Times to retry after a failure
         #[arg(long)]
         retries: Option<u32>,
-        /// Steps, in order, each a call: "fn(arg)", "result = fn(arg)", "fn(arg) when result"
-        #[arg(long = "do", value_name = "CALL")]
+        /// Steps, in order. A call is "fn(arg)", "result = fn(arg)" or "fn(arg) when result"; any other step is JSON
+        #[arg(long = "do", value_name = "STEP")]
         steps: Vec<String>,
         /// File the job under a domain, for example Sales
         #[arg(long)]
         domain: Option<String>,
+    },
+    /// Add an action, steps that are called and can give something back: `add action PayOrder --param order:Order --returns Order --do '{"update": "$order", "set": {"status": "paid"}}' --do '{"return": "$order"}'`
+    Action {
+        name: String,
+        /// Parameters as name:type; `Order[]` is a list
+        #[arg(long = "param", value_name = "NAME:TYPE")]
+        params: Vec<String>,
+        /// What it gives back: a type, `Order[]` for a list, `Order?` when it may be nothing
+        #[arg(long)]
+        returns: Option<String>,
+        /// Steps, in order. A call is "fn(arg)", "result = fn(arg)" or "fn(arg) when result"; any other step is JSON
+        #[arg(long = "do", value_name = "STEP")]
+        steps: Vec<String>,
+        /// Do not keep the action's writes in one database transaction
+        #[arg(long)]
+        no_transaction: bool,
+        /// File the action under a domain, for example Sales
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    /// Add a notification: `add notification OrderShipped --param order:Order --subject "Order {order.number} has shipped" --line "It is on its way."`
+    Notification {
+        name: String,
+        /// The model it is sent to (default: User)
+        #[arg(long)]
+        to: Option<String>,
+        /// Parameters as name:type
+        #[arg(long = "param", value_name = "NAME:TYPE")]
+        params: Vec<String>,
+        /// How it is sent: mail (the default), database, or both
+        #[arg(long, value_delimiter = ',')]
+        via: Vec<String>,
+        /// The mail's subject; `{order.number}` puts a value in
+        #[arg(long)]
+        subject: Option<String>,
+        /// A line of the mail's text, in order
+        #[arg(long = "line", value_name = "TEXT")]
+        lines: Vec<String>,
+        /// The text of a button under the lines (with --action-url)
+        #[arg(long, requires = "action_url")]
+        action_text: Option<String>,
+        /// Where the button leads
+        #[arg(long, requires = "action_text")]
+        action_url: Option<String>,
+        /// What is kept with a stored notification, as key=value: `order_id=order.id`
+        #[arg(long = "data", value_name = "KEY=VALUE")]
+        data: Vec<String>,
+        /// Send it from a queue worker instead of in place
+        #[arg(long)]
+        queued: bool,
+        /// File the notification under a domain, for example Sales
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    /// Serve an action from a model's API: `add endpoint Order pay PayOrder --allow owner:customer`
+    Endpoint {
+        model: String,
+        /// The endpoint's name, lowercase: `pay` is served at /orders/{id}/pay
+        name: String,
+        /// The action it runs; on a record, the action takes the record first
+        action: String,
+        #[arg(long, default_value = "v1")]
+        api: String,
+        /// get, post (the default), put, patch or delete
+        #[arg(long)]
+        method: Option<String>,
+        /// Serve it on the collection (/orders/summary) instead of on one record
+        #[arg(long)]
+        collection: bool,
+        /// Who may call it: public, authenticated, role:<name> or owner:<field>, several separated by commas
+        #[arg(long)]
+        allow: Option<String>,
     },
     /// Make a model searchable: `add search Customer name email`
     Search {
@@ -453,6 +541,9 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Api { version } => ops::remove_api(ctx, version),
                 Remove::Native { name } => ops::remove_native(ctx, name),
                 Remove::Job { name } => ops::remove_job(ctx, name),
+                Remove::Action { name } => ops::remove_action(ctx, name),
+                Remove::Notification { name } => ops::remove_notification(ctx, name),
+                Remove::Endpoint { model, name, api } => ops::remove_endpoint(ctx, model, name, api),
                 Remove::Search { model, fields } => ops::remove_search(ctx, model, fields),
                 Remove::Hook { model, on, job } => ops::remove_hook(ctx, model, on, job),
                 Remove::Schedule { job, cadence } => ops::remove_schedule(ctx, job, cadence.as_deref()),
@@ -465,6 +556,8 @@ fn run(cli: &Cli) -> u8 {
                 Rename::Field { model, old, new } => ops::rename_field(ctx, model, old, new),
                 Rename::Job { old, new } => ops::rename_job(ctx, old, new),
                 Rename::Native { old, new } => ops::rename_native(ctx, old, new),
+                Rename::Action { old, new } => ops::rename_action(ctx, old, new),
+                Rename::Notification { old, new } => ops::rename_notification(ctx, old, new),
             })
         }),
         Cmd::Change(Change::Field { model, field }) => {
@@ -569,6 +662,18 @@ fn app_name(l: &Loaded) -> &str {
     if l.app.name.is_empty() { "app" } else { &l.app.name }
 }
 
+/// The actions and notifications of an app, for a summary that lists them only when there are any.
+fn more(actions: usize, notifications: usize) -> String {
+    let mut out = String::new();
+    if actions > 0 {
+        out.push_str(&format!(", {}", count(actions, "action", "actions")));
+    }
+    if notifications > 0 {
+        out.push_str(&format!(", {}", count(notifications, "notification", "notifications")));
+    }
+    out
+}
+
 fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -669,6 +774,8 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
                     "models": a.entities.len(),
                     "controllers": a.controllers.len(),
                     "jobs": a.jobs.len(),
+                    "actions": a.actions.len(),
+                    "notifications": a.notifications.len(),
                     "schedules": a.schedules.len(),
                     "native_functions": a.services.len(),
                 },
@@ -676,12 +783,13 @@ fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
         );
     } else {
         println!(
-            "The app is valid: {}, {}, {}, {}, {}.",
+            "The app is valid: {}, {}, {}, {}, {}{}.",
             count(a.entities.len(), "model", "models"),
             count(a.controllers.len(), "API controller", "API controllers"),
             count(a.jobs.len(), "job", "jobs"),
             count(a.schedules.len(), "schedule", "schedules"),
             count(a.services.len(), "native function", "native functions"),
+            more(a.actions.len(), a.notifications.len()),
         );
     }
     OK
@@ -1154,6 +1262,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "targets": targets,
                 "counts": {
                     "models": s.entities.len(), "controllers": resources, "jobs": s.jobs.len(),
+                    "actions": s.actions.len(), "notifications": s.notifications.len(),
                     "schedules": s.schedules.len(), "native_functions": s.services.len(),
                 },
                 "generated_files": manifest.files.len(),
@@ -1172,12 +1281,13 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     println!("{} (Highlevel {VERSION})", app_name(l));
     println!("  folder     {}", p.root.display());
     println!(
-        "  app        {}, {}, {}, {}, {}",
+        "  app        {}, {}, {}, {}, {}{}",
         count(s.entities.len(), "model", "models"),
         count(resources, "API controller", "API controllers"),
         count(s.jobs.len(), "job", "jobs"),
         count(s.schedules.len(), "schedule", "schedules"),
         count(s.services.len(), "native function", "native functions"),
+        more(s.actions.len(), s.notifications.len()),
     );
     println!("  targets    {}", targets.join(", "));
     println!("  generated  {}", count(manifest.files.len(), "file", "files"));
@@ -1386,6 +1496,44 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
                 queue: queue.as_deref(),
                 retries: *retries,
                 steps,
+            },
+        ),
+        Add::Action { name, params, returns, steps, no_transaction, domain } => ops::add_action(
+            ctx,
+            &ops::ActionArgs {
+                name,
+                domain: domain.as_deref(),
+                params,
+                returns: returns.as_deref(),
+                no_transaction: *no_transaction,
+                steps,
+            },
+        ),
+        Add::Notification { name, to, params, via, subject, lines, action_text, action_url, data, queued, domain } => ops::add_notification(
+            ctx,
+            &ops::NotificationArgs {
+                name,
+                domain: domain.as_deref(),
+                to: to.as_deref(),
+                params,
+                via,
+                subject: subject.as_deref(),
+                lines,
+                action: action_text.as_deref().zip(action_url.as_deref()),
+                data,
+                queued: *queued,
+            },
+        ),
+        Add::Endpoint { model, name, action, api, method, collection, allow } => ops::add_endpoint(
+            ctx,
+            &ops::EndpointArgs {
+                model,
+                name,
+                action,
+                api,
+                method: method.as_deref(),
+                collection: *collection,
+                allow: allow.as_deref(),
             },
         ),
         Add::Search { model, fields, engine } => ops::add_search(ctx, model, fields, engine.as_deref()),
@@ -1653,7 +1801,7 @@ fn format_cmd(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
-/// What a step can call: the standard functions, and the app's native ones.
+/// What a step can call: the standard functions, the app's native ones and its actions.
 fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
@@ -1661,6 +1809,7 @@ fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
     let wanted = |name: &str| prefix.is_none_or(|p| name.starts_with(p));
     let standard: Vec<&stdlib::StdFn> = stdlib::FUNCTIONS.iter().filter(|f| wanted(f.name)).collect();
     let native: Vec<&app::ServiceInfo> = l.app.services.iter().filter(|s| wanted(&s.name)).collect();
+    let actions: Vec<&app::ActionInfo> = l.app.actions.iter().filter(|a| wanted(&a.name)).collect();
     if cli.json {
         // One list, so a caller need not know where a function comes from to find it.
         let mut rows: Vec<serde_json::Value> = standard
@@ -1679,6 +1828,14 @@ fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
                 "returns": s.returns.as_ref().map(|t| t.text()), "uses": s.uses, "about": l.app.term(&s.name),
             }));
         }
+        for a in &actions {
+            let params: Vec<serde_json::Value> =
+                a.params.iter().map(|p| json!({ "name": p.name, "type": p.ty().text() })).collect();
+            rows.push(json!({
+                "name": a.name, "kind": "action", "params": params,
+                "returns": a.returns.as_ref().map(|t| t.text()), "uses": null, "about": l.app.term(&a.name),
+            }));
+        }
         println!("{}", json!({ "ok": true, "functions": rows }));
         return OK;
     }
@@ -1694,6 +1851,10 @@ fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
     for s in &native {
         let params = s.params.iter().map(|p| format!("{}: {}", p.name, p.ty().text())).collect();
         rows.push((s.name.clone(), signature(params, s.returns.as_ref().map(|t| t.text())), format!("{} (native)", l.app.term(&s.name).unwrap_or("Written in highlevel/native/"))));
+    }
+    for a in &actions {
+        let params = a.params.iter().map(|p| format!("{}: {}", p.name, p.ty().text())).collect();
+        rows.push((a.name.clone(), signature(params, a.returns.as_ref().map(|t| t.text())), format!("{} (action)", l.app.term(&a.name).unwrap_or("Steps in highlevel/"))));
     }
     if rows.is_empty() {
         println!("No function starts with `{}`.", prefix.unwrap_or_default());

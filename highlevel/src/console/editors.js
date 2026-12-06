@@ -160,7 +160,7 @@ DRAWERS.entity = (d) => {
     body: [
       sec('What it is',
         h('div', { class: 'inline' },
-          input(d.meaning !== undefined ? d.meaning : (glossary()[d.model] || ''), (v) => { d.meaning = v; }, { placeholder: 'One or two plain sentences: what a ' + lower(d.model) + ' is.' }),
+          input(d.meaning !== undefined ? d.meaning : (glossary()[d.model] || ''), (v) => { d.meaning = v; }, { placeholder: 'One or two plain sentences: what ' + an(d.model) + ' is.' }),
           button('Save', () => {
             const text = (d.meaning || '').trim();
             act(text ? tool('add_term', { term: d.model, text }) : tool('remove', { what: 'term', names: [d.model] }), () => { d.meaning = undefined; });
@@ -450,7 +450,7 @@ DRAWERS.triggers = (d) => {
     over: d.model,
     title: 'Triggers',
     body: [
-      para('Jobs that start when a ' + lower(d.model) + ' is created, updated or deleted.'),
+      para('Jobs that start when ' + an(d.model) + ' is created, updated or deleted.'),
       h('ul', { class: 'list' }, hooks.map((hook) => h('li', {},
         h('span', {}, 'when ' + hook.on + ' → '), h('strong', {}, hook.job),
         h('span', { class: 'row-actions' },
@@ -463,178 +463,9 @@ DRAWERS.triggers = (d) => {
             select(d.on, ['created', 'updated', 'deleted'].map((x) => [x, 'when ' + x]), (v) => { d.on = v; }),
             select(d.pick, fitting, (v) => { d.pick = v; }),
             button('Add', () => act(tool('add_hook', { model: d.model, on: d.on, job: d.pick })), 'primary'))
-          : para('No job takes a ' + lower(d.model) + ' yet. A job started this way is given the record as its one parameter.'),
-        h('div', { class: 'actions' }, button('+ New job for a ' + lower(d.model), () => openPanel('new-job', { takes: d.model })))),
+          : para('No job takes ' + an(d.model) + ' yet. A job started this way is given the record as its one parameter.'),
+        h('div', { class: 'actions' }, button('+ New job for ' + an(d.model), () => openPanel('new-job', { takes: d.model })))),
     ],
-  };
-};
-
-// ---------------------------------------------------------------- jobs
-
-/// What a step can refer to: the job's parameters, their fields, and earlier results.
-function refsAt(job, at) {
-  const out = [];
-  for (const p of job.params || []) {
-    out.push('$' + p.name);
-    for (const f of storedFields(p.type)) if (f.type !== 'belongs_to') out.push('$' + p.name + '.' + f.name);
-  }
-  (job.steps || []).slice(0, at).forEach((s) => { if (s.as) out.push('$' + s.as); });
-  return out;
-}
-
-const argShown = (arg) => (arg === undefined || arg === null ? '' : typeof arg === 'string' ? arg : JSON.stringify(arg));
-function argRead(text, type) {
-  const t = text.trim();
-  if (t.startsWith('$')) return t;
-  if (/^-?\d+(\.\d+)?$/.test(t) && type !== 'text') return Number(t);
-  if ((t === 'true' || t === 'false') && type !== 'text') return t === 'true';
-  return text;
-}
-
-function StepForm(step, job, at, redraw) {
-  const fns = functions();
-  const fn = fns.find((f) => f.name === step.call);
-  const groups = {};
-  for (const f of fns) {
-    const group = f.kind === 'native' ? 'This app’s own' : f.name.split('.')[0];
-    (groups[group] = groups[group] || []).push(f);
-  }
-  const refs = refsAt(job, at);
-  step.args = step.args || [];
-  return h('div', { class: 'step-form' },
-    field('Call', h('select', { onchange: (e) => { step.call = e.target.value; step.args = []; redraw(); } },
-      !fn && h('option', { value: step.call || '', selected: true }, step.call || 'Choose a function…'),
-      Object.keys(groups).map((group) => h('optgroup', { label: group }, groups[group].map((f) => h('option', { value: f.name, selected: f.name === step.call }, f.name))))),
-    fn ? fn.about : null),
-    fn && fn.params.map((p, i) => field(title(p.name) + ' (' + p.type + ')',
-      input(argShown(step.args[i]), (v) => { step.args[i] = argRead(v, p.type); }, { list: 'refs', placeholder: 'a value, or $name' }))),
-    h('datalist', { id: 'refs' }, refs.map((r) => h('option', { value: r }))),
-    refs.length ? h('p', { class: 'hint' }, 'Refer to: ', refs.map((r) => code(r + ' '))) : '',
-    fn && fn.returns && field('Keep the result as', input(step.as || '', (v) => { step.as = v.trim(); }, { placeholder: 'a name for later steps (optional)' })),
-    field('Only when', input(step.when || '', (v) => { step.when = v.trim(); }, { list: 'refs', placeholder: 'always' }), 'A yes/no result of an earlier step, such as $any_removed.'));
-}
-
-function tidyStep(step) {
-  const out = { call: step.call };
-  if ((step.args || []).length) out.args = step.args.map((a) => (a === undefined ? '' : a));
-  if (step.as) out.as = step.as;
-  if (step.when) out.when = step.when.startsWith('$') ? step.when : '$' + step.when;
-  return out;
-}
-
-DRAWERS.job = (d) => {
-  const ref = named('job', d.job);
-  const j = ref.entry;
-  const steps = j.steps || [];
-  const starts = startsOf(d.job);
-  const redraw = redrawDrawer;
-  if (d.step !== undefined && d.step !== null && (!d.draft || d.drafted !== d.step)) {
-    d.draft = copy(steps[d.step] || { call: '', args: [] });
-    d.drafted = d.step;
-  }
-  if (!d.set) d.set = { run: j.run === 'sync' ? 'sync' : 'async', timeout: j.timeout || '', retries: j.retries || '', queue: j.queue || '' };
-  const write = (entry, done) => saveEntries([[ref, entry]], done);
-  const withSteps = (next) => ({ ...copy(j), steps: next });
-  const closeStep = () => { d.step = null; d.draft = null; d.drafted = null; };
-  const move = (i, by) => { const next = copy(steps); const [x] = next.splice(i, 1); next.splice(i + by, 0, x); write(withSteps(next), closeStep); };
-
-  const stepEditor = () => h('div', { class: 'inline-edit' },
-    StepForm(d.draft, j, d.step, redraw),
-    h('div', { class: 'actions' },
-      button(d.step >= steps.length ? 'Add step' : 'Save step', () => {
-        if (!d.draft.call) return showError([{ text: 'Choose the function this step calls.' }]);
-        const next = copy(steps);
-        next[d.step] = tidyStep(d.draft);
-        write(withSteps(next), closeStep);
-      }, 'primary'),
-      button('Cancel', () => { closeStep(); redraw(); render(); }),
-      d.step < steps.length && steps.length > 1 && button('Remove', () => write(withSteps(steps.filter((_, i) => i !== d.step)), closeStep), 'danger')));
-
-  const noParams = !(j.params || []).length;
-  if (!d.cadence) d.cadence = '';
-  return {
-    over: 'Job',
-    title: d.job,
-    body: [
-      sec('Steps', para('Each step calls one function. A later step can use what an earlier one kept.'),
-        h('ol', { class: 'list steps' }, steps.map((s, i) => (d.step === i
-          ? h('li', { class: 'editing' }, stepEditor())
-          : h('li', { class: 'pick-row', onclick: () => { d.step = i; redraw(); render(); } },
-            h('span', { class: 'step-line' }, s.as && [h('span', { class: 'ref' }, s.as), ' = '], h('strong', {}, s.call), '(', (s.args || []).map((a, k) => [k ? ', ' : '', argText(a)]), ')', s.when && h('span', { class: 'muted' }, ' if ' + String(s.when).replace(/^\$/, ''))),
-            h('span', { class: 'row-actions' },
-              h('button', { class: 'x', title: 'Move up', disabled: i === 0, onclick: (e) => { e.stopPropagation(); move(i, -1); } }, '↑'),
-              h('button', { class: 'x', title: 'Move down', disabled: i === steps.length - 1, onclick: (e) => { e.stopPropagation(); move(i, 1); } }, '↓')))))),
-        d.step !== null && d.step !== undefined && d.step >= steps.length ? stepEditor() : button('+ Step', () => { d.step = steps.length; redraw(); })),
-      sec('What starts it',
-        h('ul', { class: 'list' },
-          starts.hooks.map((s) => h('li', {}, 'when ', h('strong', {}, s.model), ' is ' + s.on,
-            h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'hook', names: [s.model, s.on, d.job] })) }, '×')))),
-          starts.schedules.map((s) => h('li', {}, h('strong', {}, s.when), s.timezone ? ' (' + s.timezone + ')' : '',
-            h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'schedule', names: [d.job, s.when] })) }, '×')))),
-          starts.commands.map((c) => h('li', {}, code('php artisan ' + c.signature))),
-          !starts.hooks.length && !starts.schedules.length && !starts.commands.length && h('li', { class: 'muted' }, 'Nothing yet.')),
-        noParams
-          ? [h('div', { class: 'inline' },
-            input(d.cadence, (v) => { d.cadence = v; }, { placeholder: 'daily at 02:00', list: 'cadences' }),
-            h('datalist', { id: 'cadences' }, ['every 5 minutes', 'hourly', 'daily at 02:00', 'weekly on monday at 08:00', 'monthly on 1 at 00:00'].map((c) => h('option', { value: c }))),
-            button('Schedule', () => { if (d.cadence.trim()) act(tool('add_schedule', { cadence: d.cadence.trim(), job: d.job }), () => { d.cadence = ''; }); })),
-          S.state.laravel && h('div', { class: 'actions' }, button('Run once now', async () => {
-            const ran = await tool('schedule_run', { job: d.job });
-            toast(ran.ok ? d.job + ' ran.' : problems(ran).map((p) => p.text).join(' '), ran.ok ? 'ok' : 'bad');
-          }))]
-          : para('It is given ', (j.params || []).map((p, i) => [i ? ', ' : '', code(p.name + ': ' + p.type)]), '. Start it from that entity’s Triggers frame.')),
-      sec('How it runs',
-        h('div', { class: 'row2' },
-          field('Where', select(d.set.run, [['async', 'On the queue'], ['sync', 'In place']], (v) => { d.set.run = v; })),
-          field('Queue', input(d.set.queue, (v) => { d.set.queue = v.trim(); }, { placeholder: 'default' }))),
-        h('div', { class: 'row2' },
-          field('Stop after (seconds)', input(d.set.timeout, (v) => { d.set.timeout = v.trim(); }, { inputmode: 'numeric' })),
-          field('Tries', input(d.set.retries, (v) => { d.set.retries = v.trim(); }, { inputmode: 'numeric' }))),
-        h('div', { class: 'actions' }, button('Save', () => {
-          const next = copy(j);
-          if (d.set.run === 'sync') next.run = 'sync'; else delete next.run;
-          for (const key of ['timeout', 'retries']) { if (d.set[key]) next[key] = Number(d.set[key]); else delete next[key]; }
-          if (d.set.queue) next.queue = d.set.queue; else delete next.queue;
-          const { steps: kept, ...head } = next;
-          write({ ...head, steps: kept }, () => { d.set = null; });
-        }))),
-      sec('Rename or remove',
-        h('div', { class: 'inline' },
-          input(d.rename !== undefined ? d.rename : d.job, (v) => { d.rename = v.trim(); }),
-          button('Rename', () => { const to = d.rename; if (to && to !== d.job) act(tool('rename', { what: 'job', names: [d.job, to] }), () => { d.job = to; d.rename = undefined; }); })),
-        h('div', { class: 'actions' },
-          button('Remove ' + d.job, () => { if (confirm('Remove ' + d.job + ', with its triggers and schedules?')) act(tool('remove', { what: 'job', names: [d.job] }), () => { S.drawer = null; }); }, 'danger'),
-          button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
-    ],
-  };
-};
-
-DRAWERS['new-job'] = (d) => {
-  if (!d.spec) d.spec = { name: '', domain: '', takes: d.takes || '', run: 'async', timeout: '30', step: { call: 'log.info', args: [''] } };
-  const spec = d.spec;
-  const shape = { params: spec.takes ? [{ name: lower(spec.takes).replace(/ /g, '_'), type: spec.takes }] : [], steps: [] };
-  return {
-    over: 'New',
-    title: 'Job',
-    body: [
-      h('div', { class: 'row2' },
-        field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'SendReceipt', autofocus: true }), 'What it does, capitalised.'),
-        field('Is given', select(spec.takes, [['', 'Nothing'], ...modelNames().map((m) => [m, 'A ' + lower(m)])], (v) => { spec.takes = v; redrawDrawer(); }), 'A job started by a record takes that record.')),
-      h('div', { class: 'row2' },
-        field('Runs', select(spec.run, [['async', 'On the queue'], ['sync', 'In place']], (v) => { spec.run = v; })),
-        field('Stop after (seconds)', input(spec.timeout, (v) => { spec.timeout = v.trim(); }, { inputmode: 'numeric' }))),
-      sec('First step', StepForm(spec.step, shape, 0, redrawDrawer), para('A job does at least one thing. Add the rest once it exists.')),
-    ],
-    foot: button('Create job', () => {
-      if (!/^[A-Z][A-Za-z0-9]*$/.test(spec.name)) return showError([{ text: 'Name the job with a capitalised word, such as SendReceipt.' }]);
-      if (!spec.step.call) return showError([{ text: 'Choose the function its first step calls.' }]);
-      const entry = { kind: 'job', name: spec.name };
-      if (shape.params.length) entry.params = shape.params;
-      if (spec.run === 'sync') entry.run = 'sync';
-      if (spec.timeout) entry.timeout = Number(spec.timeout);
-      entry.steps = [tidyStep(spec.step)];
-      act(writeFiles({ ['highlevel/jobs/' + spec.name + '.json']: entry }), () => { S.drawer = { type: 'job', job: spec.name }; });
-    }, 'primary'),
   };
 };
 
@@ -645,7 +476,7 @@ DRAWERS.functions = (d) => {
   const native = fns.filter((f) => f.kind === 'native');
   const written = Object.fromEntries(((S.state.status && S.state.status.native_functions) || []).map((n) => [n.name, n.php]));
   const groups = {};
-  for (const f of fns.filter((x) => x.kind !== 'native')) (groups[f.name.split('.')[0]] = groups[f.name.split('.')[0]] || []).push(f);
+  for (const f of fns.filter((x) => x.kind === 'standard')) (groups[f.name.split('.')[0]] = groups[f.name.split('.')[0]] || []).push(f);
   if (!d.spec) d.spec = { name: '', params: [], returns: '', uses: [] };
   const spec = d.spec;
   const types = [...VALUE_TYPES, ...modelNames()];
@@ -654,7 +485,7 @@ DRAWERS.functions = (d) => {
     over: 'Logic',
     title: 'Functions',
     body: [
-      para('A step of a job calls one function. The standard ones are built in; a native one is written by hand, once per language, in ', code('highlevel/native/'), '.'),
+      para('A step can call a function. The standard ones are built in; a native one is written by hand, once per language, in ', code('highlevel/native/'), '. An action is called the same way.'),
       sec('This app’s own',
         h('ul', { class: 'list' }, native.map((f) => h('li', {},
           h('span', { class: 'sig' }, signature(f)),

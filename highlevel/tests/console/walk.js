@@ -61,6 +61,7 @@ async function main() {
   page.on('dialog', (d) => d.accept());
   const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, name + '.png') }); };
   const press = (label) => page.click('button:has-text("' + label + '")');
+  const labelled = (label) => '.drawer .field:has(.field-label:text-is("' + label + '"))';
   const settled = () => page.waitForFunction(() => !document.body.classList.contains('busy'));
 
   console.log('The wizard, from an empty folder');
@@ -100,7 +101,8 @@ async function main() {
   console.log('The storyboards of the example app');
   await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));
   await page.waitForSelector('#lane-Order');
-  check('four entities and two flows are drawn', (await page.locator('.lane:not(.flow)').count()) === 4 && (await page.locator('.lane.flow').count()) === 2);
+  check('four entities and two flows are drawn', (await page.locator('.lane:not(.flow)').count()) === 4 && (await page.locator('.lane.job-lane').count()) === 2);
+  check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 4 && (await page.locator('.lane.note-lane').count()) === 2);
   check('the table is drawn from the resource', (await page.locator('#lane-Order .rows th').allInnerTexts()).join(' ').toUpperCase().includes('NUMBER'));
   await shot('board');
 
@@ -173,7 +175,7 @@ async function main() {
   // A flow: add a step that uses an earlier result, and a schedule.
   await page.click('#flow-PruneDrafts .frame >> nth=0');
   await press('+ Step');
-  await page.selectOption('.step-form select', 'log.warning');
+  await page.selectOption('.step-form select.fn', 'log.warning');
   await page.fill('.step-form input >> nth=0', '$message');
   await page.fill('.step-form input >> nth=-1', '$any_removed');
   await shot('job-add-step');
@@ -187,6 +189,74 @@ async function main() {
   check('the schedule is added', JSON.stringify(entry(shop, 'schedules.json')).includes('every 5 minutes'));
   check('the flow is drawn with its steps', (await page.locator('#flow-PruneDrafts .frame').count()) === 7);
   await shot('job');
+
+  // Actions: steps of every kind, blocks inside blocks, and the endpoints that run them.
+  await page.keyboard.press('Escape');
+  await page.locator('#action-ShipPaidOrders').scrollIntoViewIfNeeded();
+  check('an action is drawn with what calls it and its steps', (await page.locator('#action-PayOrder .frame').count()) === 9);
+  await shot('action-lanes');
+  await page.click('#action-ShipPaidOrders .frame >> nth=0');
+  await shot('action');
+  await page.click('.drawer .block button:has-text("+ Step")');
+  await page.selectOption('.step-form select.kind', 'dispatch');
+  await page.selectOption(labelled('Job') + ' select', 'SendReceipt');
+  await page.fill(labelled('Order (Order)') + ' input', '$order');
+  await page.fill('.step-form .cond input >> nth=0', '$order.total');
+  await page.selectOption('.step-form .cond select', 'is.at_least');
+  await page.fill('.step-form .cond input >> nth=1', '100');
+  await shot('action-add-step');
+  await press('Add step');
+  await settled();
+  const ship = () => entry(shop, 'domains/sales/actions/ShipPaidOrders.json');
+  check('a step is added inside the loop, with its condition', JSON.stringify(ship().steps[1].do[2]) === JSON.stringify({ dispatch: 'SendReceipt', args: ['$order'], when: { call: 'is.at_least', args: ['$order.total', 100] } }));
+  await page.click('.drawer .pick-row:has(.step-line) >> nth=0');
+  await page.fill(labelled('At most') + ' input', '50');
+  await shot('action-edit-query');
+  await press('Save step');
+  await settled();
+  check('a query is changed in its form and keeps the rest', ship().steps[0].limit === 50 && ship().steps[0].where.status === 'paid' && ship().steps[0].sort === 'created_at');
+
+  await page.click('#lane-Order .frame >> nth=6');
+  await page.fill(labelled('Called') + ' input', 'settle');
+  await page.selectOption(labelled('Runs') + ' select', 'PayOrder');
+  await page.selectOption(labelled('Who may') + ' select', 'role:admin');
+  await shot('endpoints');
+  await page.click('.drawer .actions button:text-is("Add")');
+  await settled();
+  check('an endpoint is added with who may call it', entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'settle' && e.action === 'PayOrder')
+    && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle) === '["role:admin"]');
+  check('and is drawn on the entity', (await page.locator('#lane-Order .endpoints li').count()) === 5);
+
+  await page.click('.rail-head:has-text("Actions") .add');
+  await page.fill('.drawer input >> nth=0', 'ReopenOrder');
+  await page.selectOption(labelled('Is given') + ' select', 'Order');
+  await page.selectOption('.step-form select.kind', 'update');
+  await page.fill(labelled('The record') + ' input', '$order');
+  await press('+ Field');
+  await page.selectOption('.step-form .field-row select', 'status');
+  await page.fill('.step-form .field-row input', 'draft');
+  await shot('new-action');
+  await press('Create action');
+  await settled();
+  check('an action is created in its domain, changing the record it is given', JSON.stringify(entry(shop, 'domains/sales/actions/ReopenOrder.json').steps[0]) === JSON.stringify({ update: '$order', set: { status: 'draft' } }));
+
+  await page.click('#note-OrderPaid .frame >> nth=0');
+  await page.fill(labelled('Subject') + ' input', 'Thank you for order {order.number}');
+  await page.check('.drawer >> text=kept in the app');
+  await page.click('.drawer .actions button:text-is("Save")');
+  await settled();
+  check('a notification kept in the app with nothing to keep is refused', await page.isVisible('.refused'));
+  await press('+ Value');
+  const keptRow = '.drawer .field-row:has(input[placeholder="a value, or $name"]) input';
+  await page.fill(keptRow + ' >> nth=0', 'order_id');
+  await page.fill(keptRow + ' >> nth=1', '$order.id');
+  await shot('notification');
+  await page.click('.drawer .actions button:text-is("Save")');
+  await settled();
+  const paid = entry(shop, 'domains/sales/notifications/OrderPaid.json');
+  check('a notification is changed: what it says and how it goes out', paid.subject === 'Thank you for order {order.number}' && paid.via.includes('database') && paid.via.includes('mail') && paid.data.order_id === '$order.id');
+  await page.locator('#note-OrderPaid').scrollIntoViewIfNeeded();
+  await shot('notification-lane');
 
   // A new job and a new entity.
   await page.click('.rail-head:has-text("Flows") .add');

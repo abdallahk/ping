@@ -21,9 +21,9 @@ use std::ops::Deref;
 /// Source files keyed by their path relative to the project root.
 pub type Files = BTreeMap<String, String>;
 
-pub const KINDS: [&str; 13] = [
-    "app", "model", "policy", "event", "listener", "job", "command", "service", "request", "resource",
-    "controller", "schedule", "glossary",
+pub const KINDS: [&str; 15] = [
+    "app", "model", "policy", "event", "listener", "job", "action", "notification", "command", "service",
+    "request", "resource", "controller", "schedule", "glossary",
 ];
 
 pub const SCALARS: [&str; 9] =
@@ -51,6 +51,8 @@ pub struct Source {
     pub events: Vec<Entry<EventInfo>>,
     pub listeners: Vec<Entry<ListenerDecl>>,
     pub jobs: Vec<Entry<JobDecl>>,
+    pub actions: Vec<Entry<ActionDecl>>,
+    pub notifications: Vec<Entry<NotificationDecl>>,
     pub commands: Vec<Entry<CommandInfo>>,
     pub services: Vec<Entry<ServiceDecl>>,
     pub requests: Vec<Entry<RequestInfo>>,
@@ -173,8 +175,11 @@ pub struct JobDecl {
     #[serde(default)]
     pub retries: u32,
     pub timeout: Option<u32>,
+    /// Whether its writes share one database transaction; yes when absent.
+    pub transaction: Option<bool>,
+    /// What it does, in order. Read by `logic::parse`.
     #[serde(default)]
-    pub steps: Vec<StepDecl>,
+    pub steps: Vec<Value>,
 }
 
 impl JobDecl {
@@ -183,22 +188,55 @@ impl JobDecl {
     }
 }
 
-/// One function call.
+/// A list of steps with a name, parameters and a result: called by other
+/// steps like a function, and served by a controller as an endpoint.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StepDecl {
-    /// A standard function (`mail.send`) or a native one (`send_receipt`).
-    pub call: String,
-    /// A string that starts with `$` refers to a parameter or an earlier
-    /// result, and may reach into it: `$order.customer.email`. Anything else
-    /// is the value itself. `$$` starts a text that begins with a dollar sign.
+pub struct ActionDecl {
+    pub name: String,
+    pub domain: Option<String>,
     #[serde(default)]
-    pub args: Vec<Value>,
-    /// A name for what the call returns, for later steps.
-    #[serde(rename = "as")]
-    pub result: Option<String>,
-    /// Run the step only when this reference is true.
-    pub when: Option<String>,
+    pub params: Vec<ParamInfo>,
+    pub returns: Option<TypeInfo>,
+    /// Whether its writes share one database transaction; yes when absent.
+    pub transaction: Option<bool>,
+    #[serde(default)]
+    pub steps: Vec<Value>,
+}
+
+/// A message to a user or to another record that can be written to.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationDecl {
+    pub name: String,
+    pub domain: Option<String>,
+    /// The model that is notified; `User` when absent.
+    pub to: Option<String>,
+    #[serde(default)]
+    pub params: Vec<ParamInfo>,
+    /// How it is delivered: `mail`, `database`.
+    #[serde(default)]
+    pub via: Vec<String>,
+    /// The mail's subject, a text with `{references}`.
+    pub subject: Option<String>,
+    /// The mail's paragraphs, each a text with `{references}`.
+    #[serde(default)]
+    pub lines: Vec<String>,
+    /// A button in the mail.
+    pub action: Option<LinkDecl>,
+    /// What the database channel stores, by name.
+    #[serde(default)]
+    pub data: serde_json::Map<String, Value>,
+    /// Sent by a queue worker instead of in place.
+    #[serde(default)]
+    pub queued: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkDecl {
+    pub text: String,
+    pub url: String,
 }
 
 /// A native function: declared here, written by hand in `highlevel/native/`.
@@ -244,6 +282,14 @@ impl Source {
 
     pub fn job(&self, name: &str) -> Option<&Entry<JobDecl>> {
         self.jobs.iter().find(|j| j.name == name)
+    }
+
+    pub fn action(&self, name: &str) -> Option<&Entry<ActionDecl>> {
+        self.actions.iter().find(|a| a.name == name)
+    }
+
+    pub fn notification(&self, name: &str) -> Option<&Entry<NotificationDecl>> {
+        self.notifications.iter().find(|n| n.name == name)
     }
 
     pub fn service(&self, name: &str) -> Option<&Entry<ServiceDecl>> {
@@ -339,6 +385,8 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                 "event" => source.events.extend(entry(file, value, &mut d)),
                 "listener" => source.listeners.extend(entry(file, value, &mut d)),
                 "job" => source.jobs.extend(entry(file, value, &mut d)),
+                "action" => source.actions.extend(entry(file, value, &mut d)),
+                "notification" => source.notifications.extend(entry(file, value, &mut d)),
                 "command" => source.commands.extend(entry(file, value, &mut d)),
                 "service" => source.services.extend(entry(file, value, &mut d)),
                 "request" => source.requests.extend(entry(file, value, &mut d)),

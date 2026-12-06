@@ -1,0 +1,24 @@
+{
+  "kind": "action",
+  "name": "Revenue",
+  "domain": "Sales",
+  "params": [
+    {"name": "since", "type": "date", "optional": true}
+  ],
+  "returns": {"type": "decimal"},
+  "steps": [
+    {
+      "if": {"call": "is.present", "args": ["$since"]},
+      "then": [
+        {
+          "sum": "Order.total",
+          "where": {"status": {"in": ["paid", "shipped"]}, "created_at": {"gte": "$since"}},
+          "as": "recent"
+        },
+        {"return": "$recent"}
+      ]
+    },
+    {"sum": "Order.total", "where": {"status": {"in": ["paid", "shipped"]}}, "as": "total"},
+    {"return": "$total"}
+  ]
+}

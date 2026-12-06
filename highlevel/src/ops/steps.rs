@@ -1,0 +1,419 @@
+//! Renames inside steps.
+//!
+//! A step can name a model, a field, a job, a function or a notification,
+//! at any depth: in a reference, in a `where`, in a text. A rename follows
+//! all of them, so that what was valid before it is valid after it.
+//!
+//! The steps are changed as the JSON they are written in, never by reading
+//! them into the step types and writing those back, so a rename touches
+//! nothing else in a file.
+
+use crate::source::Source;
+use crate::stdlib;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// What each name in scope holds: the name of a model, or of a plain type.
+type Types = BTreeMap<String, String>;
+
+const MODEL_VERBS: [&str; 5] = ["find", "first", "query", "count", "create"];
+const AGGREGATES: [&str; 4] = ["sum", "avg", "min", "max"];
+
+/// One rename, to be carried through every entry that has steps or texts.
+#[derive(Default)]
+pub struct Rename<'a> {
+    /// A field of a model: (model, old, new).
+    pub field: Option<(&'a str, &'a str, &'a str)>,
+    pub model: Option<(&'a str, &'a str)>,
+    pub job: Option<(&'a str, &'a str)>,
+    /// A native function or an action: whatever `call` names.
+    pub function: Option<(&'a str, &'a str)>,
+    pub notification: Option<(&'a str, &'a str)>,
+}
+
+fn renamed(pair: Option<(&str, &str)>, value: &mut Value) {
+    if let Some((old, new)) = pair {
+        if value.as_str() == Some(old) {
+            *value = Value::from(new);
+        }
+    }
+}
+
+/// What a `$reference` holds, followed through the records it reaches into.
+fn kind(source: &Source, types: &Types, path: &str) -> Option<String> {
+    let mut parts = path.split('.');
+    let mut current = types.get(parts.next()?).cloned();
+    for part in parts {
+        current = source.model(&current?).and_then(|m| m.field(part)).and_then(|f| f.model.clone());
+    }
+    current
+}
+
+fn returns(source: &Source, function: &str) -> Option<String> {
+    if let Some(standard) = stdlib::find(function) {
+        return standard.returns.map(|ty| ty.trim_end_matches('?').to_string());
+    }
+    let declared = match source.action(function) {
+        Some(action) => action.returns.as_ref(),
+        None => source.service(function).and_then(|s| s.returns.as_ref()),
+    };
+    declared.map(|ty| ty.kind.clone())
+}
+
+/// What an argument holds, when that is a record.
+fn kind_of(source: &Source, types: &Types, value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) if text.starts_with('$') && !text.starts_with("$$") => kind(source, types, &text[1..]),
+        Value::Object(map) => map.get("call").and_then(Value::as_str).and_then(|name| returns(source, name)),
+        _ => None,
+    }
+}
+
+fn is_arg(map: &Map<String, Value>) -> bool {
+    map.contains_key("call") || (map.len() == 1 && map.contains_key("text"))
+}
+
+impl Rename<'_> {
+    /// A path with the renamed field in it under its new name, if it passes through it.
+    fn path(&self, source: &Source, types: &Types, path: &str) -> Option<String> {
+        let (model, old, new) = self.field?;
+        let mut parts: Vec<String> = path.split('.').map(str::to_string).collect();
+        let mut current = types.get(&parts[0]).cloned();
+        let mut changed = false;
+        for part in parts.iter_mut().skip(1) {
+            let Some(of) = current else { break };
+            current = source.model(&of).and_then(|m| m.field(part)).and_then(|f| f.model.clone());
+            if of == model && part == old {
+                *part = new.to_string();
+                changed = true;
+            }
+        }
+        changed.then(|| parts.join("."))
+    }
+
+    /// A text with `{references}` in it; `{{` and `}}` are braces.
+    fn text(&self, source: &Source, types: &Types, text: &mut Value) {
+        let Some(old) = text.as_str() else { return };
+        let mut out = String::new();
+        let mut rest = old;
+        while let Some(at) = rest.find(['{', '}']) {
+            out.push_str(&rest[..at]);
+            let tail = &rest[at..];
+            if tail.starts_with("{{") || tail.starts_with("}}") {
+                out.push_str(&tail[..2]);
+                rest = &tail[2..];
+            } else if let (true, Some(end)) = (tail.starts_with('{'), tail.find('}')) {
+                let path = &tail[1..end];
+                out.push('{');
+                out.push_str(&self.path(source, types, path.trim()).unwrap_or_else(|| path.to_string()));
+                out.push('}');
+                rest = &tail[end + 1..];
+            } else {
+                out.push_str(&tail[..1]);
+                rest = &tail[1..];
+            }
+        }
+        out.push_str(rest);
+        if out != old {
+            *text = Value::from(out);
+        }
+    }
+
+    fn arg(&self, source: &Source, types: &Types, value: &mut Value) {
+        match value {
+            Value::String(text) if text.starts_with('$') && !text.starts_with("$$") => {
+                if let Some(now) = self.path(source, types, &text[1..]) {
+                    *value = Value::from(format!("${now}"));
+                }
+            }
+            Value::Object(map) if map.contains_key("call") => {
+                renamed(self.function, &mut map["call"]);
+                self.args(source, types, map);
+            }
+            Value::Object(map) if map.len() == 1 && map.contains_key("text") => self.text(source, types, &mut map["text"]),
+            _ => {}
+        }
+    }
+
+    fn args(&self, source: &Source, types: &Types, step: &mut Map<String, Value>) {
+        for arg in step.get_mut("args").and_then(Value::as_array_mut).into_iter().flatten() {
+            self.arg(source, types, arg);
+        }
+    }
+
+    /// The name of a field of `model`, under its new name if it is the one renamed.
+    fn field_name(&self, model: Option<&str>, name: &str) -> Option<String> {
+        let (of, old, new) = self.field?;
+        (model == Some(of) && name == old).then(|| new.to_string())
+    }
+
+    /// `where` and `set`: an object keyed by the fields of a model.
+    fn fields(&self, source: &Source, types: &Types, model: Option<&str>, value: &mut Value) {
+        let Some(map) = value.as_object_mut() else { return };
+        let before = std::mem::take(map);
+        for (field, mut value) in before {
+            match &mut value {
+                // A test: `{"gt": 100}`, `{"in": [1, 2]}`.
+                Value::Object(test) if !is_arg(test) => {
+                    for tested in test.values_mut() {
+                        match tested {
+                            Value::Array(items) => items.iter_mut().for_each(|item| self.arg(source, types, item)),
+                            one => self.arg(source, types, one),
+                        }
+                    }
+                }
+                other => self.arg(source, types, other),
+            }
+            map.insert(self.field_name(model, &field).unwrap_or(field), value);
+        }
+    }
+
+    fn sort(&self, model: Option<&str>, value: &mut Value) {
+        let one = |value: &mut Value| {
+            let Some(text) = value.as_str() else { return };
+            let (minus, name) = if let Some(name) = text.strip_prefix('-') { ("-", name) } else { ("", text) };
+            if let Some(now) = self.field_name(model, name) {
+                *value = Value::from(format!("{minus}{now}"));
+            }
+        };
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(one),
+            single => one(single),
+        }
+    }
+
+    fn block(&self, source: &Source, types: &Types, step: &mut Map<String, Value>, key: &str, item: Option<(String, Option<String>)>) {
+        let mut inner = types.clone();
+        if let Some((name, holds)) = item {
+            match holds {
+                Some(holds) => inner.insert(name, holds),
+                None => inner.remove(&name),
+            };
+        }
+        if let Some(Value::Array(steps)) = step.get_mut(key) {
+            self.steps(source, &mut inner, steps);
+        }
+    }
+
+    /// Steps, in order: what one step names is in scope for the steps after it.
+    pub fn steps(&self, source: &Source, types: &mut Types, steps: &mut [Value]) {
+        for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+            // What the step works on is read before anything in it is renamed.
+            let word = |key: &str| step.get(key).and_then(Value::as_str).map(str::to_string);
+            let mut model = MODEL_VERBS.iter().find_map(|verb| word(verb));
+            let aggregate = AGGREGATES.iter().find(|verb| step.contains_key(**verb)).copied();
+            if let Some(verb) = aggregate {
+                model = word(verb).and_then(|text| text.split_once('.').map(|(model, _)| model.to_string()));
+            }
+            if let Some(record) = step.get("update") {
+                model = kind_of(source, types, record);
+            }
+            let each = step.get("each").map(|list| kind_of(source, types, list));
+            let called = word("call").and_then(|name| returns(source, &name));
+            let result = word("as");
+
+            for key in ["when", "id", "if", "each", "update", "delete", "notify", "return", "fail"] {
+                if let Some(value) = step.get_mut(key) {
+                    self.arg(source, types, value);
+                }
+            }
+            self.args(source, types, step);
+            if let Some(value) = step.get_mut("where") {
+                self.fields(source, types, model.as_deref(), value);
+            }
+            if let Some(value) = step.get_mut("set") {
+                self.fields(source, types, model.as_deref(), value);
+            }
+            if let Some(value) = step.get_mut("sort") {
+                self.sort(model.as_deref(), value);
+            }
+
+            // The names a step is made of.
+            for verb in MODEL_VERBS {
+                if let Some(value) = step.get_mut(verb) {
+                    renamed(self.model, value);
+                }
+            }
+            if let Some(value) = aggregate.and_then(|verb| step.get_mut(verb)) {
+                if let Some((of, field)) = value.as_str().and_then(|text| text.split_once('.')) {
+                    let field = self.field_name(Some(of), field).unwrap_or_else(|| field.to_string());
+                    let of = self.model.filter(|(old, _)| *old == of).map_or(of, |(_, new)| new);
+                    *value = Value::from(format!("{of}.{field}"));
+                }
+            }
+            for (key, pair) in [("call", self.function), ("dispatch", self.job), ("with", self.notification)] {
+                if let Some(value) = step.get_mut(key) {
+                    renamed(pair, value);
+                }
+            }
+
+            // Inside a block, the names given so far; an `each` adds the item it goes through.
+            let item = result.clone().filter(|_| each.is_some()).map(|name| (name, each.clone().flatten()));
+            self.block(source, types, step, "then", None);
+            self.block(source, types, step, "else", None);
+            self.block(source, types, step, "do", item);
+
+            // What the step leaves behind for the steps after it.
+            if let (Some(name), None) = (result, &each) {
+                let holds = if step.contains_key("count") {
+                    Some("integer".to_string())
+                } else if aggregate.is_some() {
+                    Some("decimal".to_string())
+                } else if step.contains_key("call") {
+                    called
+                } else {
+                    model
+                };
+                match holds {
+                    Some(holds) => types.insert(name, holds),
+                    None => types.remove(&name),
+                };
+            }
+        }
+    }
+
+    /// An entry that has steps or texts: a job, an action, a notification.
+    pub fn entry(&self, source: &Source, e: &mut Map<String, Value>) {
+        let kind = e.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+        if !["job", "action", "notification"].contains(&kind.as_str()) {
+            return;
+        }
+        let mut types: Types = e
+            .get("params")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some((p["name"].as_str()?.to_string(), p["type"].as_str()?.to_string())))
+            .collect();
+        if kind == "notification" {
+            types.insert("recipient".to_string(), e.get("to").and_then(Value::as_str).unwrap_or("User").to_string());
+            if let Some(subject) = e.get_mut("subject") {
+                self.text(source, &types, subject);
+            }
+            for line in e.get_mut("lines").and_then(Value::as_array_mut).into_iter().flatten() {
+                self.text(source, &types, line);
+            }
+            for text in e.get_mut("action").and_then(Value::as_object_mut).into_iter().flat_map(|link| link.values_mut()) {
+                self.text(source, &types, text);
+            }
+            for value in e.get_mut("data").and_then(Value::as_object_mut).into_iter().flat_map(|data| data.values_mut()) {
+                self.arg(source, &types, value);
+            }
+            if let Some(to) = e.get_mut("to") {
+                renamed(self.model, to);
+            }
+            return;
+        }
+        if let Some(Value::Array(steps)) = e.get_mut("steps") {
+            self.steps(source, &mut types, steps);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn source() -> Source {
+        let files = [(
+            "highlevel/app.json".to_string(),
+            json!([
+                {"kind": "app", "name": "shop"},
+                {"kind": "model", "name": "Customer", "fields": [{"name": "name", "type": "text"}]},
+                {"kind": "model", "name": "Order", "fields": [
+                    {"name": "total", "type": "money"},
+                    {"name": "status", "type": "text"},
+                    {"name": "customer", "type": "belongs_to", "model": "Customer"}
+                ]}
+            ])
+            .to_string(),
+        )]
+        .into_iter()
+        .collect();
+        crate::source::load(&files).0
+    }
+
+    fn after(rename: Rename, mut entry: Value) -> Value {
+        rename.entry(&source(), entry.as_object_mut().unwrap());
+        entry
+    }
+
+    #[test]
+    fn a_field_is_renamed_wherever_a_step_names_it() {
+        let entry = json!({"kind": "action", "name": "Close", "params": [{"name": "order", "type": "Order"}], "steps": [
+            {"query": "Order", "where": {"total": {"gt": "$order.total"}, "status": "open"}, "sort": "-total", "as": "bigger"},
+            {"each": "$bigger", "as": "other", "do": [
+                {"if": {"call": "is.greater", "args": ["$other.total", 100]}, "then": [
+                    {"update": "$other", "set": {"total": 0, "status": {"text": "was {other.total} {{total}}"}}}
+                ]}
+            ]},
+            {"sum": "Order.total", "as": "total"},
+            {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"}
+        ]});
+        let now = after(Rename { field: Some(("Order", "total", "amount")), ..Rename::default() }, entry);
+        assert_eq!(
+            now["steps"],
+            json!([
+                {"query": "Order", "where": {"amount": {"gt": "$order.amount"}, "status": "open"}, "sort": "-amount", "as": "bigger"},
+                {"each": "$bigger", "as": "other", "do": [
+                    {"if": {"call": "is.greater", "args": ["$other.amount", 100]}, "then": [
+                        {"update": "$other", "set": {"amount": 0, "status": {"text": "was {other.amount} {{total}}"}}}
+                    ]}
+                ]},
+                {"sum": "Order.amount", "as": "total"},
+                {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"}
+            ])
+        );
+        // The same name on another model is another field.
+        let entry = json!({"kind": "job", "name": "J", "params": [{"name": "order", "type": "Order"}], "steps": [
+            {"call": "log.info", "args": ["$order.customer.name"]},
+            {"first": "Customer", "where": {"name": "Ada"}, "as": "ada"}
+        ]});
+        let now = after(Rename { field: Some(("Customer", "name", "full_name")), ..Rename::default() }, entry);
+        assert_eq!(now["steps"][0]["args"][0], "$order.customer.full_name");
+        assert_eq!(now["steps"][1]["where"], json!({"full_name": "Ada"}));
+    }
+
+    #[test]
+    fn names_are_renamed_at_any_depth() {
+        let entry = json!({"kind": "job", "name": "J", "steps": [
+            {"if": true, "then": [
+                {"find": "Order", "id": 1, "as": "order"},
+                {"dispatch": "Bill", "args": ["$order"]},
+                {"notify": "$order.customer", "with": "Shipped"},
+                {"call": "tax", "args": [{"call": "tax", "args": [1]}]}
+            ], "else": [{"count": "Order", "as": "n"}, {"max": "Order.total", "as": "top"}]}
+        ]});
+        let rename = Rename {
+            model: Some(("Order", "Sale")),
+            job: Some(("Bill", "Charge")),
+            function: Some(("tax", "vat")),
+            notification: Some(("Shipped", "Sent")),
+            ..Rename::default()
+        };
+        assert_eq!(
+            after(rename, entry)["steps"],
+            json!([{"if": true, "then": [
+                {"find": "Sale", "id": 1, "as": "order"},
+                {"dispatch": "Charge", "args": ["$order"]},
+                {"notify": "$order.customer", "with": "Sent"},
+                {"call": "vat", "args": [{"call": "vat", "args": [1]}]}
+            ], "else": [{"count": "Sale", "as": "n"}, {"max": "Sale.total", "as": "top"}]}])
+        );
+    }
+
+    #[test]
+    fn a_notification_follows_a_field_in_its_texts() {
+        let entry = json!({"kind": "notification", "name": "Shipped", "to": "Customer", "params": [{"name": "order", "type": "Order"}],
+            "subject": "Hello {recipient.name}", "lines": ["Order of {order.total}."],
+            "action": {"text": "See it", "url": "https://shop.test/{order.total}"}, "data": {"total": "$order.total"}});
+        let now = after(Rename { field: Some(("Order", "total", "amount")), ..Rename::default() }, entry.clone());
+        assert_eq!(now["lines"][0], "Order of {order.amount}.");
+        assert_eq!(now["action"]["url"], "https://shop.test/{order.amount}");
+        assert_eq!(now["data"], json!({"total": "$order.amount"}));
+        let now = after(Rename { field: Some(("Customer", "name", "full_name")), model: Some(("Customer", "Buyer")), ..Rename::default() }, entry);
+        assert_eq!(now["subject"], "Hello {recipient.full_name}");
+        assert_eq!(now["to"], "Buyer");
+    }
+}

@@ -1,0 +1,12 @@
+{
+  "kind": "notification",
+  "name": "OrderPaid",
+  "domain": "Sales",
+  "to": "Customer",
+  "params": [
+    {"name": "order", "type": "Order"}
+  ],
+  "subject": "Order {order.number} is paid",
+  "lines": ["Hello {recipient.name},", "We received {order.total} for order {order.number}."],
+  "action": {"text": "See the order", "url": "https://shop.test/orders/{order.id}"}
+}

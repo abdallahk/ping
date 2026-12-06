@@ -1,0 +1,25 @@
+{
+  "kind": "action",
+  "name": "PayOrder",
+  "domain": "Sales",
+  "params": [
+    {"name": "order", "type": "Order"}
+  ],
+  "returns": {"type": "Order"},
+  "steps": [
+    {
+      "fail": {"text": "Order {order.number} is not a draft."},
+      "status": 409,
+      "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$order.status", "draft"]}]}
+    },
+    {"count": "OrderItem", "where": {"order": "$order"}, "as": "lines"},
+    {
+      "fail": "An order with nothing on it cannot be paid.",
+      "when": {"call": "is.equal", "args": ["$lines", 0]}
+    },
+    {"update": "$order", "set": {"status": "paid"}},
+    {"notify": "$order.customer", "with": "OrderPaid", "args": ["$order"]},
+    {"dispatch": "SendReceipt", "args": ["$order"]},
+    {"return": "$order"}
+  ]
+}

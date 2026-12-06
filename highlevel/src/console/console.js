@@ -226,6 +226,9 @@ function saveEntries(changes, done) {
 const words = (name) => String(name).replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 const title = (name) => { const w = words(name); return w.charAt(0).toUpperCase() + w.slice(1); };
 const lower = (name) => words(name).toLowerCase();
+/// The name of an entity in a sentence: `a customer`, `an order`.
+const an = (model) => (/^[aeio]/i.test(model) ? 'an ' : 'a ') + lower(model);
+const An = (model) => 'A' + an(model).slice(1);
 function plural(word) {
   if (/(s|x|z|ch|sh)$/i.test(word)) return word + 'es';
   if (/[^aeiou]y$/i.test(word)) return word.slice(0, -1) + 'ies';
@@ -287,7 +290,7 @@ function openPanel(type, more) {
   render();
   if (type === 'agent') { agentStatus(); agentPoll(true); }
   // Keep what is being changed in view beside the drawer.
-  const lane = more && document.getElementById(more.model ? 'lane-' + more.model : 'flow-' + more.job);
+  const lane = more && document.getElementById(more.model ? 'lane-' + more.model : more.action ? 'action-' + more.action : more.notification ? 'note-' + more.notification : 'flow-' + more.job);
   if (lane) lane.scrollIntoView({ block: 'nearest' });
 }
 
@@ -333,6 +336,12 @@ function Rail() {
     h('div', { class: 'rail-head' }, 'Flows', h('button', { class: 'add', title: 'Add a job', onclick: () => openPanel('new-job') }, '+')),
     jobs().map((j) => link(j.entry.name, 'flow-' + j.entry.name, (j.entry.steps || []).length || '')),
     !jobs().length && h('p', { class: 'rail-empty' }, 'None yet.'),
+    h('div', { class: 'rail-head' }, 'Actions', h('button', { class: 'add', title: 'Add an action', onclick: () => openPanel('new-action') }, '+')),
+    actions().map((a) => link(a.entry.name, 'action-' + a.entry.name, (a.entry.steps || []).length || '')),
+    !actions().length && h('p', { class: 'rail-empty' }, 'None yet.'),
+    h('div', { class: 'rail-head' }, 'Notifications', h('button', { class: 'add', title: 'Add a notification', onclick: () => openPanel('new-notification') }, '+')),
+    notifications().map((n) => link(n.entry.name, 'note-' + n.entry.name)),
+    !notifications().length && h('p', { class: 'rail-empty' }, 'None yet.'),
     h('div', { class: 'rail-foot' },
       h('button', { class: 'rail-link', onclick: () => openPanel('functions') }, 'Functions', h('span', { class: 'sub' }, natives ? natives + ' native' : '')),
       h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings'),
@@ -340,7 +349,8 @@ function Rail() {
 }
 
 function Frame(number, label, target, body, note) {
-  const on = S.drawer && target && S.drawer.type === target.type && S.drawer.model === target.model && S.drawer.op === target.op && S.drawer.job === target.job && S.drawer.step === target.step;
+  const same = (key) => S.drawer[key] === target[key] || (S.drawer[key] == null && target[key] == null);
+  const on = S.drawer && target && S.drawer.type === target.type && ['model', 'op', 'job', 'action', 'notification', 'step'].every(same);
   return h('article', {
     class: 'frame' + (on ? ' on' : ''), tabindex: '0', role: 'button',
     onclick: () => target && openPanel(target.type, target),
@@ -437,7 +447,8 @@ function AccessScreen(name) {
   const policy = policyOf(name);
   if (!policy) return h('div', { class: 'blank' }, h('p', {}, 'No rules: nobody may use it through the API.'), h('span', { class: 'link' }, 'Say who may'));
   const rules = policy.entry.rules || {};
-  return h('table', { class: 'access' }, h('tbody', {}, OPS.map((op) => h('tr', {},
+  const own = controllersOf(name).flatMap((c) => (c.entry.endpoints || []).map((e) => e.name));
+  return h('table', { class: 'access' }, h('tbody', {}, [...OPS, ...new Set(own)].map((op) => h('tr', {},
     h('th', {}, op),
     h('td', {}, (rules[op] || []).length ? rules[op].map((w) => h('span', { class: 'who who-' + w.split(':')[0] }, whoText(w))) : h('span', { class: 'who none' }, 'no one'))))));
 }
@@ -470,24 +481,9 @@ function EntityLane(m) {
       Arrow('guarded by'),
       Frame(5, 'Access', { type: 'access', model: name }, AccessScreen(name)),
       Arrow('sets off'),
-      Frame(6, 'Triggers', { type: 'triggers', model: name }, TriggersScreen(name))));
-}
-
-function argText(arg) {
-  if (typeof arg === 'string') return arg.startsWith('$') ? h('span', { class: 'ref' }, arg.slice(1)) : h('span', { class: 'lit' }, '“' + arg + '”');
-  return h('span', { class: 'lit' }, JSON.stringify(arg));
-}
-
-function StepScreen(step) {
-  const fn = functions().find((f) => f.name === step.call);
-  const args = step.args || [];
-  return [
-    step.as && h('div', { class: 'as' }, h('span', { class: 'ref' }, step.as), ' ='),
-    h('div', { class: 'call' }, h('strong', {}, step.call), fn && fn.kind === 'native' ? tag('native', 'native') : ''),
-    h('ul', { class: 'args' }, args.map((arg, i) => h('li', {}, h('span', { class: 'pname' }, fn && fn.params[i] ? fn.params[i].name : 'arg ' + (i + 1)), argText(arg)))),
-    fn && h('p', { class: 'foot' }, fn.about || '', fn.returns ? ' Returns ' + fn.returns + '.' : ''),
-    !fn && h('p', { class: 'foot bad' }, 'There is no such function.'),
-  ];
+      Frame(6, 'Triggers', { type: 'triggers', model: name }, TriggersScreen(name)),
+      Arrow('and offers'),
+      Frame(7, 'Actions', { type: 'endpoints', model: name }, ActionsScreen(name))));
 }
 
 function StartScreen(job) {
@@ -502,23 +498,6 @@ function StartScreen(job) {
       none && h('li', { class: 'muted' }, 'Nothing starts it yet.')),
     (j.params || []).length ? h('p', { class: 'foot' }, 'Given ', j.params.map((p, i) => [i ? ', ' : '', h('span', { class: 'ref' }, p.name), ' (' + p.type + ')'])) : '',
   ];
-}
-
-function FlowLane(job) {
-  const j = job.entry;
-  const steps = j.steps || [];
-  const how = [j.run === 'sync' ? 'runs in place' : 'runs on the queue' + (j.queue ? ' “' + j.queue + '”' : ''), j.timeout && 'stops after ' + j.timeout + ' s', j.retries && 'tried ' + j.retries + ' times'].filter(Boolean).join(' · ');
-  const meaning = glossary()[j.name];
-  return h('section', { class: 'lane flow', id: 'flow-' + j.name },
-    h('header', { class: 'lane-head' }, h('h2', {}, j.name), j.domain && tag(j.domain, 'domain'), h('span', { class: 'how' }, how), meaning && h('p', { class: 'meaning' }, meaning)),
-    h('div', { class: 'frames' },
-      Frame('▸', 'Starts', { type: 'job', job: j.name }, StartScreen(job)),
-      steps.map((step, i) => [
-        Arrow(step.when ? 'if ' + String(step.when).replace(/^\$/, '') : ''),
-        Frame(i + 1, 'Step', { type: 'job', job: j.name, step: i }, StepScreen(step), glossary()[j.name + '.' + (i + 1)]),
-      ]),
-      Arrow(),
-      h('button', { class: 'frame add-frame', onclick: () => openPanel('job', { job: j.name, step: steps.length }) }, '+ step')));
 }
 
 function Notices() {
@@ -543,7 +522,13 @@ function Board() {
     h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Entity'),
     h('h1', { class: 'section' }, 'Flows', h('span', {}, 'Jobs: what starts each one, then its steps in order.')),
     js.map(FlowLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, '+ Job'));
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, '+ Job'),
+    h('h1', { class: 'section' }, 'Actions', h('span', {}, 'Work with a name: steps that are called, by an endpoint or by another step, and that can give something back.')),
+    actions().map(ActionLane),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-action') }, '+ Action'),
+    h('h1', { class: 'section' }, 'Notifications', h('span', {}, 'What the app tells people: who it is for, how it reaches them and what it says.')),
+    notifications().map(NotificationLane),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-notification') }, '+ Notification'));
 }
 
 // ---------------------------------------------------------------- drawing
@@ -608,6 +593,8 @@ async function poll() {
   // A drawer about something that is gone closes; one being typed in is left alone.
   if (S.drawer && S.drawer.model && !named('model', S.drawer.model)) S.drawer = null;
   if (S.drawer && S.drawer.job && !named('job', S.drawer.job)) S.drawer = null;
+  if (S.drawer && S.drawer.action && !named('action', S.drawer.action)) S.drawer = null;
+  if (S.drawer && S.drawer.notification && !named('notification', S.drawer.notification)) S.drawer = null;
   render();
   if (!typing()) redrawDrawer();
 }

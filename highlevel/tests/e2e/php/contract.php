@@ -138,6 +138,22 @@ $call('GET', '/api/v1/order-items', null, $admin, 200);
 $call('GET', "/api/v1/order-items/{$item}", null, $admin, 200);
 $call('PATCH', "/api/v1/order-items/{$item}", ['quantity' => 3], $admin, 200);
 $call('DELETE', "/api/v1/order-items/{$item}", null, $admin, 204);
+
+// Endpoints of the app's own: an action behind a rule, its inputs, what it gives back and how it refuses.
+$draft = $call('POST', '/api/v1/orders', ['number' => 'A-3', 'customer_id' => $customer, 'owner_id' => $staff->id], $admin, 201)['data']['id'];
+$call('POST', "/api/v1/orders/{$draft}/pay", null, null, 401);
+$call('POST', "/api/v1/orders/{$draft}/pay", null, $guest, 403);
+$call('POST', "/api/v1/orders/{$draft}/pay", null, $admin, 422);
+$call('POST', "/api/v1/orders/{$draft}/add-item", ['description' => 'Widget'], $admin, 422);
+$call('POST', "/api/v1/orders/{$draft}/add-item", ['description' => 'Widget', 'quantity' => 2, 'unit_price' => 5.25], $admin, 200);
+$call('POST', "/api/v1/orders/{$draft}/pay", null, $admin, 200);
+$call('POST', "/api/v1/orders/{$draft}/pay", null, $admin, 409);
+$call('POST', "/api/v1/orders/{$draft}/add-item", ['description' => 'Late', 'quantity' => 1, 'unit_price' => 1], $admin, 409);
+$call('POST', '/api/v1/orders/999999/pay', null, $admin, 404);
+$call('GET', '/api/v1/orders/revenue', null, $guest, 403);
+$call('GET', '/api/v1/orders/revenue?since=2020-01-01', null, $admin, 200);
+$call('GET', '/api/v1/orders/revenue?since=soon', null, $admin, 422);
+$call('POST', '/api/v1/orders/ship-paid', null, $admin, 200);
 $call('DELETE', "/api/v1/orders/{$order}", null, $admin, 204);
 $call('DELETE', "/api/v1/customers/{$customer}", null, $guest, 403);
 

@@ -96,7 +96,7 @@ fn check_plan_apply_cycle() {
         serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/app.json")).unwrap()).unwrap();
     assert_eq!(app["domains"], serde_json::json!(["Analytics", "Sales"]));
     assert_eq!(app["connections"]["analytics"], "sqlite");
-    assert_eq!(app["routes"].as_array().unwrap().len(), 21);
+    assert_eq!(app["routes"].as_array().unwrap().len(), 25);
     let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
     assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
     assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
@@ -142,7 +142,7 @@ fn check_plan_apply_cycle() {
     let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
     assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
     assert_eq!(listed["entries"][0]["files"][0], "app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php");
-    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 21);
+    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 25);
     assert_eq!(highlevel(&dir, &["registry", "nonsense"]).code, 1);
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
@@ -374,6 +374,23 @@ fn entries_are_removed_renamed_and_changed() {
     let job = entry("highlevel/domains/sales/jobs/SendReceipt.json");
     assert_eq!(job["steps"][1]["args"][1], "$order.reference");
     assert!(entry("highlevel/glossary.json")["terms"]["Order.reference"].is_string());
+    // So does a text, in a step or in a notification, and what a notification keeps.
+    assert_eq!(entry("highlevel/domains/sales/actions/PayOrder.json")["steps"][0]["fail"]["text"], "Order {order.reference} is not a draft.");
+    let shipped = entry("highlevel/domains/sales/notifications/OrderShipped.json");
+    assert_eq!(shipped["subject"], "Order {order.reference} has shipped");
+    assert_eq!(shipped["data"]["number"], "$order.reference");
+    // A field named in a `where`, a `set` or a `sort` is that model's field.
+    ok(&["rename", "field", "Order", "status", "state"]);
+    let ship = entry("highlevel/domains/sales/actions/ShipPaidOrders.json");
+    assert_eq!(ship["steps"][0]["where"], serde_json::json!({"state": "paid"}));
+    assert_eq!(ship["steps"][1]["do"][0]["set"], serde_json::json!({"state": "shipped"}));
+    assert_eq!(entry("highlevel/domains/sales/actions/Revenue.json")["steps"][0]["then"][0]["where"]["state"], serde_json::json!({"in": ["paid", "shipped"]}));
+    ok(&["rename", "field", "Order", "state", "status"]);
+    ok(&["rename", "field", "OrderItem", "order", "purchase"]);
+    assert_eq!(entry("highlevel/domains/sales/actions/PayOrder.json")["steps"][1]["where"], serde_json::json!({"purchase": "$order"}));
+    assert_eq!(entry("highlevel/domains/sales/actions/AddItem.json")["steps"][1]["set"]["purchase"], "$order");
+    ok(&["rename", "field", "OrderItem", "purchase", "order"]);
+    ok(&["check"]);
 
     // A model takes the entries named after it along, and their files.
     let renamed = ok(&["rename", "model", "Order", "Purchase"]);
@@ -389,6 +406,23 @@ fn entries_are_removed_renamed_and_changed() {
     assert_eq!(entry("highlevel/domains/sales/models/Customer.json")["fields"][2]["model"], "Purchase");
     assert_eq!(entry("highlevel/domains/sales/jobs/SendReceipt.json")["params"][0]["type"], "Purchase");
     assert_eq!(entry("highlevel/services/send_receipt.json")["params"][0]["type"], "Purchase");
+    // Steps that name the model follow; an action keeps the name it was given.
+    let ship = entry("highlevel/domains/sales/actions/ShipPaidOrders.json");
+    assert_eq!(ship["steps"][0]["query"], "Purchase");
+    assert_eq!(entry("highlevel/domains/sales/actions/Revenue.json")["steps"][1]["sum"], "Purchase.total");
+    assert_eq!(entry("highlevel/domains/sales/actions/PayOrder.json")["params"][0]["type"], "Purchase");
+    assert_eq!(entry("highlevel/domains/sales/controllers/v1/PurchaseController.json")["endpoints"][0]["action"], "PayOrder");
+    assert!(entry("highlevel/domains/sales/policies/PurchasePolicy.json")["rules"]["pay"].is_array());
+    // An action, a notification and a job are renamed wherever a step or an endpoint names them.
+    ok(&["rename", "action", "PayOrder", "PayPurchase"]);
+    assert_eq!(entry("highlevel/domains/sales/controllers/v1/PurchaseController.json")["endpoints"][0]["action"], "PayPurchase");
+    assert!(entry("highlevel/glossary.json")["terms"]["PayPurchase.3"].is_string());
+    ok(&["rename", "notification", "OrderPaid", "PurchasePaid"]);
+    assert_eq!(entry("highlevel/domains/sales/actions/PayPurchase.json")["steps"][4]["with"], "PurchasePaid");
+    ok(&["rename", "job", "SendReceipt", "MailReceipt"]);
+    assert_eq!(entry("highlevel/domains/sales/actions/PayPurchase.json")["steps"][5]["dispatch"], "MailReceipt");
+    ok(&["rename", "job", "MailReceipt", "SendReceipt"]);
+    ok(&["check"]);
     assert!(entry("highlevel/glossary.json")["terms"]["Purchase.reference"].is_string());
 
     // The plan renames the table and the column; nothing is dropped.
@@ -438,7 +472,21 @@ fn entries_are_removed_renamed_and_changed() {
     assert_eq!(model.code, 1);
     assert!(model.err.contains("Customer"), "{}", model.err);
     assert!(dir.join("highlevel/domains/sales/models/Customer.json").exists());
+    ok(&["remove", "endpoint", "Purchase", "add_item"]);
+    assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/policies/PurchasePolicy.json")).unwrap().contains("add_item"));
     ok(&["remove", "resource", "OrderItem"]);
+    // Steps that still work on the model stop its removal.
+    let used = highlevel(&dir, &["remove", "model", "OrderItem"]);
+    assert_eq!(used.code, 1);
+    assert!(used.err.contains("AddItem"), "{}", used.err);
+    ok(&["remove", "action", "AddItem"]);
+    // An action that an endpoint serves stays while it does.
+    let served = highlevel(&dir, &["remove", "action", "PayPurchase"]);
+    assert_eq!(served.code, 1);
+    assert!(served.err.contains("PurchaseController"), "{}", served.err);
+    ok(&["remove", "endpoint", "Purchase", "pay"]);
+    ok(&["remove", "action", "PayPurchase"]);
+    ok(&["remove", "notification", "PurchasePaid"]);
     let gone = ok(&["remove", "model", "OrderItem"]);
     assert!(gone.out.contains("policy OrderItemPolicy"), "{}", gone.out);
     // The list of items on the other side went with it.
@@ -765,7 +813,7 @@ fn the_console_serves_the_same_operations() {
     let token = token_in(&page);
     assert_eq!(get("/api/state", "").0, 403);
     assert_eq!(get("/api/state", "guess").0, 403);
-    for script in ["/console.js", "/editors.js", "/wizard.js", "/console.css"] {
+    for script in ["/console.js", "/editors.js", "/logic.js", "/wizard.js", "/console.css"] {
         assert_eq!(get(script, "").0, 200, "{script}");
     }
     let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);
@@ -1016,7 +1064,7 @@ fn a_model_can_be_searched() {
     let dir = project("search");
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Customer.php")).unwrap();
-    assert!(model.contains("use HasFactory, Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
+    assert!(model.contains("use HasFactory, Notifiable, Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
     let controller = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/CustomerController.php")).unwrap();
     assert!(controller.contains("Customer::search((string) $request->query('search'))"), "{controller}");
     // Meilisearch is told what each index is searched, filtered and sorted by.
@@ -1073,6 +1121,11 @@ fn each_api_version_has_an_openapi_document() {
     let printed = highlevel(&dir, &["openapi"]);
     assert_eq!(printed.code, 0, "{}", printed.err);
     assert_eq!(json(&printed), written);
+    // An endpoint that answers with order items needs their resource; it goes first.
+    let needed = highlevel(&dir, &["remove", "resource", "OrderItem"]);
+    assert_eq!(needed.code, 1);
+    assert!(needed.err.contains("`AddItem` returns a `OrderItem`, which has no resource in v1 to shape it"), "{}", needed.err);
+    assert_eq!(highlevel(&dir, &["remove", "endpoint", "Order", "add_item"]).code, 0);
     assert_eq!(highlevel(&dir, &["remove", "resource", "OrderItem"]).code, 0);
     assert!(json(&highlevel(&dir, &["openapi", "--api", "v1"]))["paths"].get("/api/v1/order-items").is_none());
     let unknown = highlevel(&dir, &["openapi", "--api", "v9"]);
@@ -1116,6 +1169,7 @@ fn models_get_factories_and_endpoints_get_tests() {
     assert!(dir.join("tests/Feature/Highlevel/Api/V1/AuthTest.php").exists());
 
     // The tests are generated files: they go when what they test goes.
+    assert_eq!(highlevel(&dir, &["remove", "endpoint", "Order", "add_item"]).code, 0);
     assert_eq!(highlevel(&dir, &["remove", "resource", "OrderItem"]).code, 0);
     assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
     assert!(!dir.join("tests/Feature/Highlevel/Api/V1/OrderItemTest.php").exists());

@@ -1,0 +1,26 @@
+{
+  "kind": "action",
+  "name": "ShipPaidOrders",
+  "domain": "Sales",
+  "returns": {"type": "integer"},
+  "steps": [
+    {
+      "query": "Order",
+      "where": {"status": "paid"},
+      "sort": "created_at",
+      "limit": 100,
+      "as": "orders"
+    },
+    {
+      "each": "$orders",
+      "as": "order",
+      "do": [
+        {"update": "$order", "set": {"status": "shipped"}},
+        {"notify": "$order.owner", "with": "OrderShipped", "args": ["$order"]}
+      ]
+    },
+    {"call": "Revenue", "as": "revenue"},
+    {"call": "log.info", "args": [{"text": "Paid orders are shipped. Revenue so far: {revenue}"}]},
+    {"return": {"call": "list.count", "args": ["$orders"]}}
+  ]
+}

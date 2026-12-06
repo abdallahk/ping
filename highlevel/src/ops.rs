@@ -7,10 +7,11 @@
 //! `artisan make:model -mcr`: `add resource` writes a request, a resource
 //! and a controller, each of which can then be edited on its own.
 
+mod steps;
+
 use crate::check;
 use crate::diag::Diagnostic;
 use crate::names::{snake, studly, table_name};
-use crate::stdlib;
 use std::collections::BTreeMap;
 use crate::project::{Project, DIR};
 use crate::source::{self, Files, Source};
@@ -272,8 +273,13 @@ fn param(arg: &str) -> Result<Value, Failure> {
     }
 }
 
+/// A type as it is typed: `Order`, `text?`, `Order[]` for a list.
 fn type_entry(name: Option<&str>, ty: &str) -> Value {
     let (ty, optional) = match ty.strip_suffix('?') {
+        Some(inner) => (inner, true),
+        None => (ty, false),
+    };
+    let (ty, list) = match ty.strip_suffix("[]") {
         Some(inner) => (inner, true),
         None => (ty, false),
     };
@@ -282,6 +288,9 @@ fn type_entry(name: Option<&str>, ty: &str) -> Value {
         out.insert("name".into(), Value::from(name));
     }
     out.insert("type".into(), Value::from(ty));
+    if list {
+        out.insert("list".into(), Value::from(true));
+    }
     if optional {
         out.insert("optional".into(), Value::from(true));
     }
@@ -306,10 +315,19 @@ fn split_args(text: &str) -> Vec<String> {
     out
 }
 
-/// A call written on the command line, as a step entry:
-/// `send_receipt(order)`, `count = prune_drafts(7)`, `log.info("Done") when found`.
-/// A bare word is a reference; a number, `true`, `false` or quoted text is a value.
+/// A step written on the command line. A call has a short form:
+/// `send_receipt(order)`, `count = prune_drafts(7)`, `log.info("Done") when found`,
+/// where a bare word is a reference and a number, `true`, `false` or quoted
+/// text is a value. Any other step is written as it is stored, in JSON:
+/// `{"find": "Order", "id": "$id", "as": "order"}`.
 pub fn step(text: &str) -> Result<Value, String> {
+    if text.trim_start().starts_with('{') {
+        return match serde_json::from_str::<Value>(text) {
+            Ok(step @ Value::Object(_)) => Ok(step),
+            Ok(_) => Err(format!("`{text}` is not a step: a step is a JSON object.")),
+            Err(e) => Err(format!("`{text}` is not a step: {e}.")),
+        };
+    }
     let bad = || format!("`{text}` is not a call. Write it as `function(arg, arg)`, for example `send_receipt(order)`.");
     let (head, tail) = text.rsplit_once(')').ok_or_else(bad)?;
     let (head, args) = head.split_once('(').ok_or_else(bad)?;
@@ -484,6 +502,180 @@ pub fn add_job(ctx: &Ctx, args: &JobArgs) -> Result<Edit, Failure> {
         );
         files.push(create(ctx, Source::path(args.domain, "commands", None, &name), command)?);
         summary.push_str(&format!(" and command {signature}"));
+    }
+    Ok(Edit { files, summary, ..Edit::default() })
+}
+
+pub struct ActionArgs<'a> {
+    pub name: &'a str,
+    pub domain: Option<&'a str>,
+    pub params: &'a [String],
+    pub returns: Option<&'a str>,
+    /// Do not wrap the action's writes in one transaction.
+    pub no_transaction: bool,
+    pub steps: &'a [String],
+}
+
+/// Add an action: steps that are called, and that can give something back.
+pub fn add_action(ctx: &Ctx, args: &ActionArgs) -> Result<Edit, Failure> {
+    if ctx.source.action(args.name).is_some() {
+        return usage(format!("Action `{}` already exists.", args.name));
+    }
+    let params: Vec<Value> = args.params.iter().map(|p| param(p)).collect::<Result<_, _>>()?;
+    let steps: Vec<Value> = args.steps.iter().map(|s| step(s).map_err(Failure::Usage)).collect::<Result<_, _>>()?;
+    let mut entry = with_domain(json!({ "kind": "action", "name": args.name }), args.domain);
+    if !params.is_empty() {
+        entry["params"] = Value::Array(params);
+    }
+    if let Some(returns) = args.returns {
+        entry["returns"] = type_entry(None, returns);
+    }
+    if args.no_transaction {
+        entry["transaction"] = json!(false);
+    }
+    entry["steps"] = Value::Array(steps);
+    let file = create(ctx, Source::path(args.domain, "actions", None, args.name), entry)?;
+    Ok(Edit { files: vec![file], summary: format!("action {}", args.name), ..Edit::default() })
+}
+
+pub struct NotificationArgs<'a> {
+    pub name: &'a str,
+    pub domain: Option<&'a str>,
+    /// The model it is sent to; a user when not given.
+    pub to: Option<&'a str>,
+    pub params: &'a [String],
+    pub via: &'a [String],
+    pub subject: Option<&'a str>,
+    pub lines: &'a [String],
+    /// A button: its text and where it leads.
+    pub action: Option<(&'a str, &'a str)>,
+    /// What is kept with a stored notification, as key=value.
+    pub data: &'a [String],
+    pub queued: bool,
+}
+
+/// Add a notification: a message to a user, or to a record with an address.
+pub fn add_notification(ctx: &Ctx, args: &NotificationArgs) -> Result<Edit, Failure> {
+    if ctx.source.notification(args.name).is_some() {
+        return usage(format!("Notification `{}` already exists.", args.name));
+    }
+    let params: Vec<Value> = args.params.iter().map(|p| param(p)).collect::<Result<_, _>>()?;
+    let mut entry = with_domain(json!({ "kind": "notification", "name": args.name }), args.domain);
+    if let Some(to) = args.to {
+        entry["to"] = json!(to);
+    }
+    if !params.is_empty() {
+        entry["params"] = Value::Array(params);
+    }
+    if !args.via.is_empty() {
+        entry["via"] = json!(args.via);
+    }
+    if let Some(subject) = args.subject {
+        entry["subject"] = json!(subject);
+    }
+    if !args.lines.is_empty() {
+        entry["lines"] = json!(args.lines);
+    }
+    if let Some((text, url)) = args.action {
+        entry["action"] = json!({ "text": text, "url": url });
+    }
+    if !args.data.is_empty() {
+        let mut data = Map::new();
+        for pair in args.data {
+            let Some((key, value)) = pair.split_once('=').filter(|(key, value)| !key.trim().is_empty() && !value.trim().is_empty()) else {
+                return usage(format!("`{pair}` is not a value to keep. Write it as key=value, for example `order_id=order.id`."));
+            };
+            let value = value.trim();
+            // As in a call: a bare word is a reference, anything else a value.
+            let value = match scalar_value(value) {
+                Value::String(word) if !value.starts_with(['"', '\'']) => Value::from(format!("${word}")),
+                Value::String(text) if text.starts_with('$') => Value::from(format!("${text}")),
+                other => other,
+            };
+            data.insert(key.trim().to_string(), value);
+        }
+        entry["data"] = Value::Object(data);
+    }
+    if args.queued {
+        entry["queued"] = json!(true);
+    }
+    let file = create(ctx, Source::path(args.domain, "notifications", None, args.name), entry)?;
+    Ok(Edit { files: vec![file], summary: format!("notification {}", args.name), ..Edit::default() })
+}
+
+pub struct EndpointArgs<'a> {
+    pub model: &'a str,
+    pub name: &'a str,
+    pub action: &'a str,
+    pub api: &'a str,
+    pub method: Option<&'a str>,
+    /// Serve it on the collection (`/orders/summary`) instead of on one record.
+    pub collection: bool,
+    /// Who may call it, as a policy rule takes it: `authenticated`, `role:admin,owner:customer`.
+    pub allow: Option<&'a str>,
+}
+
+/// Serve an action from a model's controller: `POST /orders/{id}/pay`.
+pub fn add_endpoint(ctx: &Ctx, args: &EndpointArgs) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(args.model) else {
+        return usage(format!("There is no model `{}`.", args.model));
+    };
+    let Some(controller) = ctx.source.controllers.iter().find(|c| c.entity == args.model && c.api == args.api) else {
+        return usage(format!(
+            "`{}` is not exposed in API {}. Expose it first: `highlevel add resource {} --api {}`.",
+            args.model, args.api, args.model, args.api
+        ));
+    };
+    if controller.endpoints.iter().any(|e| e.name == args.name) {
+        return usage(format!("{} already has an endpoint `{}`.", controller.name, args.name));
+    }
+    let mut endpoint = json!({ "name": args.name });
+    if let Some(method) = args.method {
+        endpoint["method"] = json!(method.to_lowercase());
+    }
+    if args.collection {
+        endpoint["on"] = json!("collection");
+    }
+    endpoint["action"] = json!(args.action);
+    let mut files = vec![rewrite(ctx, &controller.file, "controller", Some(&controller.name), |entry| {
+        if !entry.get("endpoints").is_some_and(Value::is_array) {
+            entry.insert("endpoints".into(), json!([]));
+        }
+        if let Some(Value::Array(endpoints)) = entry.get_mut("endpoints") {
+            endpoints.push(endpoint);
+        }
+    })?];
+    let mut summary = format!("endpoint {} on {}", args.name, controller.name);
+    // Nothing is served unguarded: the rule goes in with the endpoint.
+    if let Some(allow) = args.allow {
+        let who: Vec<Value> = allow.split(',').map(|w| Value::from(w.trim())).collect();
+        match ctx.source.policy_of(args.model) {
+            Some(policy) => {
+                // The policy may share the controller's file, so it is changed in what that file has become.
+                let mut scratch = ctx.files.clone();
+                scratch.extend(files.iter().cloned());
+                let inner = Ctx { project: ctx.project, files: &scratch, source: ctx.source };
+                let rule = rewrite(&inner, &policy.file, "policy", Some(&policy.name), |entry| {
+                    if !entry.get("rules").is_some_and(Value::is_object) {
+                        entry.insert("rules".into(), json!({}));
+                    }
+                    if let Some(Value::Object(rules)) = entry.get_mut("rules") {
+                        rules.insert(args.name.to_string(), Value::Array(who));
+                    }
+                })?;
+                files.retain(|(path, _)| *path != rule.0);
+                files.push(rule);
+            }
+            None => {
+                let name = format!("{}Policy", args.model);
+                let entry = with_domain(
+                    json!({ "kind": "policy", "name": name, "model": args.model, "rules": { args.name: who } }),
+                    m.domain.as_deref(),
+                );
+                files.push(create(ctx, Source::path(m.domain.as_deref(), "policies", None, &name), entry)?);
+            }
+        }
+        summary.push_str(&format!(", allowed to {allow}"));
     }
     Ok(Edit { files, summary, ..Edit::default() })
 }
@@ -750,6 +942,28 @@ impl Docs {
         });
     }
 
+    /// Drop the policy rules that guarded endpoints no controller serves any more.
+    fn forget_endpoint_rules(&mut self) {
+        let mut served: Vec<(String, String)> = Vec::new();
+        self.each(|e| {
+            if is(e, "controller") {
+                let model = text(e, "model").to_string();
+                for endpoint in e.get("endpoints").and_then(Value::as_array).into_iter().flatten() {
+                    served.push((model.clone(), endpoint["name"].as_str().unwrap_or_default().to_string()));
+                }
+            }
+        });
+        self.each(|e| {
+            if !is(e, "policy") {
+                return;
+            }
+            let model = text(e, "model").to_string();
+            if let Some(Value::Object(rules)) = e.get_mut("rules") {
+                rules.retain(|op, _| check::OPERATIONS.contains(&op.as_str()) || served.iter().any(|(of, name)| *of == model && name == op));
+            }
+        });
+    }
+
     /// Move the glossary's terms from one name to another, keeping their order.
     fn rename_terms(&mut self, change: &dyn Fn(&str) -> Option<String>) {
         self.each(|e| {
@@ -927,6 +1141,7 @@ pub fn remove_resource(ctx: &Ctx, model: &str, api: &str) -> Result<Edit, Failur
     if count == 0 {
         return usage(format!("`{model}` is not exposed in API {api}."));
     }
+    docs.forget_endpoint_rules();
     let names = docs.removed_names();
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
@@ -1027,6 +1242,7 @@ pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
     }
     let mut docs = Docs::load(ctx)?;
     docs.remove(|e| ["request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "api") == version);
+    docs.forget_endpoint_rules();
     let names = docs.removed_names();
     docs.forget_terms(&names);
     docs.each(|e| {
@@ -1095,6 +1311,51 @@ pub fn remove_job(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
     Ok(docs.finish(ctx, summary))
+}
+
+/// Take an action out. A step or an endpoint that still calls it is reported by the check.
+pub fn remove_action(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    if ctx.source.action(name).is_none() {
+        return usage(format!("There is no action `{name}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "action") && text(e, "name") == name);
+    docs.forget_terms(&[name.to_string()]);
+    Ok(docs.finish(ctx, format!("action {name}")))
+}
+
+/// Take a notification out. A step that still sends it is reported by the check.
+pub fn remove_notification(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    if ctx.source.notification(name).is_none() {
+        return usage(format!("There is no notification `{name}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "notification") && text(e, "name") == name);
+    docs.forget_terms(&[name.to_string()]);
+    Ok(docs.finish(ctx, format!("notification {name}")))
+}
+
+/// Stop serving an endpoint, and drop the policy rule that existed only for it.
+pub fn remove_endpoint(ctx: &Ctx, model: &str, name: &str, api: &str) -> Result<Edit, Failure> {
+    let serves = |c: &&source::Entry<crate::app::ControllerInfo>| c.entity == model && c.endpoints.iter().any(|e| e.name == name);
+    let Some(controller) = ctx.source.controllers.iter().filter(|c| c.api == api).find(serves) else {
+        return usage(format!("`{model}` has no endpoint `{name}` in API {api}."));
+    };
+    let controller = controller.name.clone();
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if is(e, "controller") && text(e, "name") == controller && text(e, "api") == api {
+            if let Some(Value::Array(endpoints)) = e.get_mut("endpoints") {
+                endpoints.retain(|endpoint| endpoint["name"] != name);
+                if endpoints.is_empty() {
+                    e.shift_remove("endpoints");
+                }
+            }
+        }
+    });
+    // Another API version may serve an endpoint of the same name under the same rule; then the rule stays.
+    docs.forget_endpoint_rules();
+    Ok(docs.finish(ctx, format!("endpoint {name} from {controller}")))
 }
 
 /// Stop a job from starting when something happens to a model.
@@ -1247,13 +1508,16 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     names.insert(old.to_string(), new.to_string());
     let renamed = |name: &str| names.get(name).cloned();
 
+    let renamer = steps::Rename { model: Some((old, new)), ..steps::Rename::default() };
     let mut docs = Docs::load(ctx)?;
     docs.each(|e| {
         let kind = text(e, "kind").to_string();
+        // What the steps and texts say of the model, read while it still has its old name.
+        renamer.entry(ctx.source, e);
         if kind == "model" && text(e, "name") == old {
             set(e, "name", new);
             remember(e, old, applied);
-        } else if let Some(now) = (kind != "model" && kind != "service" && kind != "job").then(|| renamed(text(e, "name"))).flatten() {
+        } else if let Some(now) = (!["model", "service", "job", "action", "notification"].contains(&kind.as_str())).then(|| renamed(text(e, "name"))).flatten() {
             set(e, "name", &now);
         }
         for key in ["model", "event", "resource"] {
@@ -1302,30 +1566,6 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     Ok(edit)
 }
 
-/// Follow a `$reference` through the records it reaches into, and rename
-/// one field of one model wherever the path passes through it.
-fn rename_in_path(
-    source: &Source,
-    types: &BTreeMap<String, String>,
-    path: &str,
-    model: &str,
-    old: &str,
-    new: &str,
-) -> Option<String> {
-    let mut parts: Vec<String> = path.split('.').map(str::to_string).collect();
-    let mut current = types.get(&parts[0]).cloned();
-    let mut changed = false;
-    for part in parts.iter_mut().skip(1) {
-        let Some(of) = current else { break };
-        current = source.model(&of).and_then(|m| m.field(part)).and_then(|f| f.model.clone());
-        if of == model && part == old {
-            *part = new.to_string();
-            changed = true;
-        }
-    }
-    changed.then(|| parts.join("."))
-}
-
 /// Rename a field, wherever it is named. Its column is renamed with its values.
 pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit, Failure> {
     let Some(m) = ctx.source.model(model) else {
@@ -1346,6 +1586,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
             .unwrap_or(false)
     });
     let source = ctx.source;
+    let renamer = steps::Rename { field: Some((model, old, new)), ..steps::Rename::default() };
     let mut docs = Docs::load(ctx)?;
     docs.each(|e| {
         let own = text(e, "model") == model;
@@ -1387,38 +1628,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
                     None => (of == model).then(|| exact(path)).flatten(),
                 });
             }
-            "job" => {
-                // What each name holds: the parameters, then each step's result.
-                let mut types: BTreeMap<String, String> = e
-                    .get("params")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|p| (p["name"].as_str().unwrap_or_default().to_string(), p["type"].as_str().unwrap_or_default().to_string()))
-                    .collect();
-                let fix = |value: &mut Value, types: &BTreeMap<String, String>| {
-                    let Some(path) = value.as_str().and_then(|s| s.strip_prefix('$')).filter(|p| !p.starts_with('$')) else { return };
-                    if let Some(now) = rename_in_path(source, types, path, model, old, new) {
-                        *value = Value::from(format!("${now}"));
-                    }
-                };
-                for step in e.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
-                    for arg in step.get_mut("args").and_then(Value::as_array_mut).into_iter().flatten() {
-                        fix(arg, &types);
-                    }
-                    if let Some(when) = step.get_mut("when") {
-                        fix(when, &types);
-                    }
-                    let call = step["call"].as_str().unwrap_or_default();
-                    let returns = match stdlib::find(call) {
-                        Some(function) => function.returns.map(str::to_string),
-                        None => source.service(call).and_then(|s| s.returns.as_ref()).map(|t| t.kind.clone()),
-                    };
-                    if let (Some(name), Some(ty)) = (step["as"].as_str(), returns) {
-                        types.insert(name.to_string(), ty);
-                    }
-                }
-            }
+            "job" | "action" | "notification" => renamer.entry(source, e),
             _ => {}
         }
     });
@@ -1449,9 +1659,12 @@ pub fn rename_job(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     names.insert(old.to_string(), new.to_string());
     let renamed = |name: &str| names.get(name).cloned();
 
+    let renamer = steps::Rename { job: Some((old, new)), ..steps::Rename::default() };
     let mut docs = Docs::load(ctx)?;
     docs.each(|e| {
         let kind = text(e, "kind").to_string();
+        // A step that dispatches the job names it too.
+        renamer.entry(ctx.source, e);
         if kind == "job" && text(e, "name") == old {
             set(e, "name", new);
         } else if ["command", "listener", "schedule"].contains(&kind.as_str()) && text(e, "job") == old {
@@ -1483,16 +1696,13 @@ pub fn rename_native(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     if ctx.source.service(new).is_some() {
         return usage(format!("There is already a native function `{new}`."));
     }
+    let renamer = steps::Rename { function: Some((old, new)), ..steps::Rename::default() };
     let mut docs = Docs::load(ctx)?;
     docs.each(|e| {
         if is(e, "service") && text(e, "name") == old {
             set(e, "name", new);
         }
-        for step in e.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
-            if step["call"] == old {
-                step["call"] = Value::from(new);
-            }
-        }
+        renamer.entry(ctx.source, e);
     });
     docs.rename_terms(&|key| (key == old).then(|| new.to_string()));
     docs.rename_file(old, new);
@@ -1517,6 +1727,58 @@ pub fn rename_native(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         summary.push_str(&format!(". Its body moved to {}", moved.join(", ")));
     }
     Ok(docs.finish(ctx, summary))
+}
+
+/// Rename an action: its entry, every step that calls it and every endpoint that serves it.
+pub fn rename_action(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    if ctx.source.action(old).is_none() {
+        return usage(format!("There is no action `{old}`."));
+    }
+    valid_name(new, true, "action")?;
+    if ctx.source.action(new).is_some() {
+        return usage(format!("There is already an action `{new}`."));
+    }
+    let renamer = steps::Rename { function: Some((old, new)), ..steps::Rename::default() };
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if is(e, "action") && text(e, "name") == old {
+            set(e, "name", new);
+        }
+        renamer.entry(ctx.source, e);
+        for endpoint in e.get_mut("endpoints").and_then(Value::as_array_mut).into_iter().flatten() {
+            if endpoint["action"] == old {
+                endpoint["action"] = Value::from(new);
+            }
+        }
+    });
+    docs.rename_terms(&|key| {
+        let (head, rest) = key.split_once('.').map_or((key, None), |(h, r)| (h, Some(r)));
+        (head == old).then(|| rest.map_or(new.to_string(), |r| format!("{new}.{r}")))
+    });
+    docs.rename_file(old, new);
+    Ok(docs.finish(ctx, format!("action {old} to {new}")))
+}
+
+/// Rename a notification, and every step that sends it.
+pub fn rename_notification(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    if ctx.source.notification(old).is_none() {
+        return usage(format!("There is no notification `{old}`."));
+    }
+    valid_name(new, true, "notification")?;
+    if ctx.source.notification(new).is_some() {
+        return usage(format!("There is already a notification `{new}`."));
+    }
+    let renamer = steps::Rename { notification: Some((old, new)), ..steps::Rename::default() };
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if is(e, "notification") && text(e, "name") == old {
+            set(e, "name", new);
+        }
+        renamer.entry(ctx.source, e);
+    });
+    docs.rename_terms(&|key| (key == old).then(|| new.to_string()));
+    docs.rename_file(old, new);
+    Ok(docs.finish(ctx, format!("notification {old} to {new}")))
 }
 
 #[cfg(test)]

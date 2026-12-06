@@ -1,0 +1,37 @@
+{
+  "kind": "action",
+  "name": "AddItem",
+  "domain": "Sales",
+  "params": [
+    {"name": "order", "type": "Order"},
+    {"name": "description", "type": "text"},
+    {"name": "quantity", "type": "integer"},
+    {"name": "unit_price", "type": "money"}
+  ],
+  "returns": {"type": "OrderItem"},
+  "steps": [
+    {
+      "fail": "Only a draft order can be added to.",
+      "status": 409,
+      "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$order.status", "draft"]}]}
+    },
+    {
+      "create": "OrderItem",
+      "set": {
+        "order": "$order",
+        "description": "$description",
+        "quantity": "$quantity",
+        "unit_price": "$unit_price"
+      },
+      "as": "item"
+    },
+    {"call": "num.multiply", "args": ["$quantity", "$unit_price"], "as": "line"},
+    {"call": "num.add", "args": ["$order.total", "$line"], "as": "total"},
+    {
+      "fail": "An order cannot come to more than 10000.",
+      "when": {"call": "is.greater", "args": ["$total", 10000]}
+    },
+    {"update": "$order", "set": {"total": "$total"}},
+    {"return": "$item"}
+  ]
+}

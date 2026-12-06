@@ -2,14 +2,20 @@
 
 namespace Tests\Feature;
 
+use App\Domains\Sales\Actions\AddItem;
+use App\Domains\Sales\Actions\Revenue;
 use App\Domains\Sales\Jobs\PruneDrafts;
 use App\Domains\Sales\Jobs\SendReceipt;
 use App\Domains\Sales\Models\Customer;
 use App\Domains\Sales\Models\Order;
+use App\Domains\Sales\Models\OrderItem;
+use App\Domains\Sales\Notifications\OrderPaid;
+use App\Domains\Sales\Notifications\OrderShipped;
 use App\Domains\Analytics\Models\PageView;
 use App\Models\User;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -210,6 +216,99 @@ class HighlevelTest extends TestCase
         Sanctum::actingAs($this->user('admin'));
         $this->getJson('/api/v1/page-views')->assertOk()->assertJsonCount(1, 'data');
         $this->getJson('/api/v1/page-views/1')->assertStatus(404);
+    }
+
+    public function test_an_endpoint_runs_an_action(): void
+    {
+        Queue::fake();
+        Notification::fake();
+        $owner = $this->user();
+        $customer = Customer::create(['name' => 'Ada', 'email' => 'ada@example.com']);
+        $order = Order::create(['number' => 'A-1', 'customer_id' => $customer->id, 'owner_id' => $owner->id]);
+        $pay = "/api/v1/orders/{$order->id}/pay";
+
+        // The endpoint has a rule of its own: the owner or an admin.
+        $this->postJson($pay)->assertStatus(401);
+        Sanctum::actingAs($this->user());
+        $this->postJson($pay)->assertStatus(403);
+        Sanctum::actingAs($owner);
+        $this->postJson('/api/v1/orders/0/pay')->assertStatus(404);
+
+        // A `fail` step answers with its message and its status, and nothing is sent.
+        $this->postJson($pay)->assertStatus(422)->assertJsonPath('message', 'An order with nothing on it cannot be paid.');
+        Notification::assertNothingSent();
+
+        // What the caller sends is checked against the action's parameters.
+        $add = "/api/v1/orders/{$order->id}/add-item";
+        $this->postJson($add, ['quantity' => 'two'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['description', 'quantity', 'unit_price']);
+        $this->postJson($add, ['description' => 'Widget', 'quantity' => 2, 'unit_price' => 5.25])
+            ->assertOk()
+            ->assertJsonPath('data.description', 'Widget')
+            ->assertJsonPath('data.quantity', 2);
+        $this->assertSame('10.50', $order->refresh()->total);
+
+        // The answer has the shape of the model's resource, relations included.
+        $this->postJson($pay)
+            ->assertOk()
+            ->assertJsonPath('data.status', 'paid')
+            ->assertJsonPath('data.customer.name', 'Ada');
+        Notification::assertSentTo($customer, OrderPaid::class, fn (OrderPaid $sent) => $sent->order->is($order));
+        Queue::assertPushed(SendReceipt::class, fn (SendReceipt $job) => $job->order->is($order));
+
+        $this->postJson($pay)->assertStatus(409)->assertJsonPath('message', 'Order A-1 is not a draft.');
+        $this->postJson($add, ['description' => 'Late', 'quantity' => 1, 'unit_price' => 1])->assertStatus(409);
+    }
+
+    public function test_an_action_that_fails_leaves_nothing_behind(): void
+    {
+        $owner = $this->user();
+        $customer = Customer::create(['name' => 'Ada', 'email' => 'ada@example.com']);
+        $order = Order::create(['number' => 'A-1', 'customer_id' => $customer->id, 'owner_id' => $owner->id]);
+        Sanctum::actingAs($owner);
+
+        // The line is written before the limit is checked; the refusal takes it back out.
+        $this->postJson("/api/v1/orders/{$order->id}/add-item", ['description' => 'Yacht', 'quantity' => 1, 'unit_price' => 10000.01])
+            ->assertStatus(422)
+            ->assertJsonPath('message', 'An order cannot come to more than 10000.');
+        $this->assertSame(0, OrderItem::count());
+        $this->assertSame('0.00', $order->refresh()->total);
+
+        // Called from code, an action is a class with one method.
+        $item = app(AddItem::class)->handle($order, 'Dinghy', 2, '4999.99');
+        $this->assertTrue($item->order->is($order));
+        $this->assertSame('9999.98', $order->refresh()->total);
+    }
+
+    public function test_actions_query_loop_and_notify(): void
+    {
+        $owner = $this->user();
+        $customer = Customer::create(['name' => 'Ada', 'email' => 'ada@example.com']);
+        foreach (['A-1' => 'paid', 'A-2' => 'paid', 'A-3' => 'draft'] as $number => $status) {
+            Order::create(['number' => $number, 'status' => $status, 'total' => 10, 'customer_id' => $customer->id, 'owner_id' => $owner->id]);
+        }
+        Order::where('number', 'A-1')->update(['created_at' => now()->subYear()]);
+
+        // An endpoint on the collection is not read as a record's id.
+        Sanctum::actingAs($owner);
+        $this->getJson('/api/v1/orders/revenue')->assertStatus(403);
+        $this->postJson('/api/v1/orders/ship-paid')->assertStatus(403);
+        Sanctum::actingAs($this->user('admin'));
+        $this->getJson('/api/v1/orders/revenue')->assertOk()->assertJsonPath('data', fn ($sum) => (float) $sum === 20.0);
+        $this->getJson('/api/v1/orders/revenue?since='.now()->subMonth()->toDateString())
+            ->assertOk()->assertJsonPath('data', fn ($sum) => (float) $sum === 10.0);
+        $this->getJson('/api/v1/orders/revenue?since=soon')->assertStatus(422)->assertJsonValidationErrors(['since']);
+        $this->assertSame(20.0, (float) app(Revenue::class)->handle(null));
+
+        // Each paid order is shipped, and whoever took it is told: by mail and in the database.
+        $this->postJson('/api/v1/orders/ship-paid')->assertOk()->assertJsonPath('data', 2);
+        $this->assertSame(['shipped', 'shipped', 'draft'], Order::orderBy('number')->pluck('status')->all());
+        $this->assertSame(2, $owner->notifications()->count());
+        $kept = $owner->notifications()->get()->map(fn ($n) => $n->data['number'])->sort()->values()->all();
+        $this->assertSame(['A-1', 'A-2'], $kept);
+        $this->assertSame(OrderShipped::class, $owner->notifications()->first()->type);
+        $this->postJson('/api/v1/orders/ship-paid')->assertOk()->assertJsonPath('data', 0);
     }
 
     public function test_jobs_call_native_functions(): void

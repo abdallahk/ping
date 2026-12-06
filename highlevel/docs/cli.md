@@ -2,7 +2,7 @@
 
 One binary, installed once per machine. It works on the project in the current folder, or the nearest parent folder that has `highlevel/app.json`.
 
-Each command is marked with the version it arrived in (**v0.1**, **v0.2**: both work in this prototype) or **planned** (designed, prints a notice and exits with code 2).
+Each command is marked with the version it arrived in (**v0.1**, **v0.2**, **v0.3**: all work in this prototype) or **planned** (designed, prints a notice and exits with code 2).
 
 The command line is one of three ways to the same operations. The [console](#the-console) is the main one: the app composed in the browser. Agents get the operations as tools from `highlevel mcp`.
 
@@ -67,7 +67,7 @@ Rewrites every source file in the layout `add` uses: one key per line in an entr
 
 ### `highlevel functions [prefix]` — v0.1
 
-Lists what a job's step can call: the standard functions, then the app's native ones, each with its parameters, what it returns and what it does. With a prefix it lists only the names that start with it.
+Lists what a `call` step can call: the standard functions, then the app's native ones and its actions, each with its parameters, what it returns and what it does. With a prefix it lists only the names that start with it.
 
 ```
 $ highlevel functions str.s
@@ -75,7 +75,7 @@ str.slug         (text: text) -> text                A URL-safe form: `Hello Wor
 str.starts_with  (text: text, part: text) -> boolean  Whether the text starts with the part
 ```
 
-A standard function that needs a primitive says so (`needs mail`). A native function shows its glossary term.
+A standard function that needs a primitive says so (`needs mail`). A native function and an action show their glossary term.
 
 ### `highlevel status` — v0.1
 
@@ -196,6 +196,13 @@ highlevel add resource Order --fields id,number,total --filter status --sort tot
 highlevel add native send_receipt --param order:Order --uses mail
 highlevel add job SendReceipt --param order:Order --retries 3 --do "send_receipt(order)" --do "log.info(order.number)"
 highlevel add hook Order created SendReceipt
+highlevel add notification OrderPaid --to Customer --param order:Order --subject "Order {order.number} is paid" --line "Thank you, {recipient.name}."
+highlevel add action PayOrder --param order:Order --returns Order --domain Sales \
+    --do '{"fail": "Only a draft can be paid.", "status": 409, "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$order.status", "draft"]}]}}' \
+    --do '{"update": "$order", "set": {"status": "paid"}}' \
+    --do '{"notify": "$order.customer", "with": "OrderPaid", "args": ["$order"]}' \
+    --do '{"return": "$order"}'
+highlevel add endpoint Order pay PayOrder --allow owner:owner,role:admin
 highlevel add schedule "daily at 02:00" PruneDrafts
 highlevel add term Order.total "What the customer pays, tax included."
 ```
@@ -204,7 +211,7 @@ highlevel add term Order.total "What the customer pays, tax included."
 
 Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`.
 
-Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns, and `fn(a) when result` to run it only when an earlier result is true. A bare word is a reference to a parameter or an earlier result (`order`, `order.customer.email`); numbers, `true`, `false` and quoted text are values.
+A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(a)` to name what it returns, and `fn(a) when result` to run it only when an earlier result is true. A bare word is a reference to a parameter or an earlier result (`order`, `order.customer.email`); numbers, `true`, `false` and quoted text are values. Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `fail` and the rest) is given as its JSON, exactly as the entry holds it; the steps are described in `highlevel/skills/spec.md`. A `--do` that starts with `{` is read as JSON.
 
 | Command | Writes | Options |
 | --- | --- | --- |
@@ -216,11 +223,14 @@ Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns
 | `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
+| `add action <Name>` | an action | `--domain Name`, `--param name:type` (repeat; `Order[]` is a list), `--returns type` (`Order[]` for a list, `Order?` when it may be nothing), `--do <step>` (repeat), `--no-transaction` |
+| `add notification <Name>` | a notification | `--domain Name`, `--to Model`, `--param name:type` (repeat), `--via mail,database`, `--subject`, `--line` (repeat), `--action-text` and `--action-url`, `--data key=value` (repeat), `--queued` |
+| `add endpoint <Model> <name> <Action>` | an endpoint on the model's controller, and its policy rule with `--allow` | `--api v1`, `--method get\|post\|put\|patch\|delete`, `--collection`, `--allow <who>` |
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
-| `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for a job's first step |
+| `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
 
-Planned: `add endpoint`, `add page`.
+`add action`, `add notification` and `add endpoint` arrived in v0.3. Planned: `add page`.
 
 ### `highlevel remove …` — v0.1
 
@@ -236,6 +246,9 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove search <Model> [fields…]` | only the fields named, or the whole search when none is |
 | `remove native <name>` | its stubs. A body written by hand is kept, and the command says where |
 | `remove job <Name>` | its command, the listeners that start it, its schedules, and events nothing else listens to |
+| `remove action <Name>` | its glossary terms. An endpoint that serves it, or a step that calls it, stops the removal |
+| `remove notification <Name>` | its glossary term. A step that sends it stops the removal |
+| `remove endpoint <Model> <name>` | its policy rule (`--api v1`) |
 | `remove hook <Model> <created\|updated\|deleted> <Job>` | the event, when nothing else listens to it |
 | `remove schedule <Job> ["<cadence>"]` | the cadence is needed when the job has several schedules |
 | `remove term <term>` | |
@@ -251,8 +264,10 @@ Renames something everywhere it is named, and keeps its data.
 | Command | Follows it |
 | --- | --- |
 | `rename model <Old> <New>` | relations and parameters of that type, and the entries `add` named after it: `OrderPolicy`, `OrderCreated`, `StoreOrderRequest`, `OrderResource`, `OrderController`, their listeners, files and glossary terms |
-| `rename field <Model> <old> <new>` | requests, resources (including `customer.name` paths in other resources), filters, sorts, `owner:` rules, `$record.field` references in job steps, and the glossary |
-| `rename job <Old> <New>` | its command and signature, listeners, schedules and glossary terms |
+| `rename field <Model> <old> <new>` | requests, resources (including `customer.name` paths in other resources), filters, sorts, `owner:` rules, and the glossary; in the steps of jobs and actions, at any depth, `$record.field` references, `where`, `set` and `sort`, and `Order.total` in a `sum`; in notifications, `{order.field}` in their texts |
+| `rename job <Old> <New>` | its command and signature, listeners, schedules, the `dispatch` steps that start it, and glossary terms |
+| `rename action <Old> <New>` | the steps that call it, the endpoints that serve it, and glossary terms |
+| `rename notification <Old> <New>` | the `notify` steps that send it, and its glossary term |
 | `rename native <old> <new>` | every step that calls it, the glossary, and its bodies in `highlevel/native/` |
 
 A renamed model or field records its old name as `"was"`. At the next `apply` the table or column is renamed, with its rows, its indexes and its foreign keys, instead of being dropped and created. The model's routes change with its name, so `apply` asks for `--allow-breaking`.
@@ -339,7 +354,7 @@ The page is built into the binary; nothing is installed or downloaded. It reads 
 
 **The wizard.** In a folder with no project, or a project with no entities, the console opens as a wizard of six steps: the app (name, time zone, database), what it runs on (queue, scheduler, mail, search, cache, storage), the API (sign-in, registration, version), the entities with their fields (from nothing, or from an example), who may use each, and a last step that lists what will be written and writes it. It can be opened again from the storyboard.
 
-**Storyboards.** After that, every entity is a lane of six frames, drawn as the screens they imply:
+**Storyboards.** After that, every entity is a lane of seven frames, drawn as the screens they imply:
 
 | Frame | Shows | Changes |
 | --- | --- | --- |
@@ -349,8 +364,13 @@ The page is built into the binary; nothing is installed or downloaded. It reads 
 | Edit form | the inputs that may be changed afterwards | the same |
 | Access | who may list, show, create, update and delete | add and remove: anyone, signed-in users, a role, its owner |
 | Triggers | the jobs started when a record is created, updated or deleted | add and remove |
+| Actions | what can be done with a record beyond the usual five: a button for each endpoint, the action it runs and who may | add and remove endpoints; start a new action for the entity |
 
-Every job is a flow: what starts it (a record changing, a schedule, a command), then one frame per step, each a function call with its arguments, the name its result is kept under and its condition. Steps are added, changed, reordered and removed there; so are schedules. Functions, the app's settings and each entry's raw JSON have panels of their own.
+Every job is a flow: what starts it (a record changing, a schedule, a command), then one frame per step, in words: `orders = all Orders where status = "paid"`, `for each order in orders` with the steps inside it, `tell order.owner: OrderShipped(order)`. Every action is a flow of the same kind (v0.3): what calls it (the endpoints that serve it, the steps that call it), what it is given and gives back, then its steps. Every notification is drawn as what it is: who sends it, the mail as it will read, and what is kept in the app.
+
+Steps are added, changed, reordered and removed in the flow's panel. Each kind of step has a form of its own: the function and its arguments; the entity, the conditions and the order of a query; the fields a `create` or an `update` sets; the job to start; the notification and who it goes to. `if` and `each` hold steps of their own, edited in place, blocks inside blocks. A condition is two values and a comparison, or written out when it is more than that. The form lists what can be referred to at that point: the parameters, and what earlier steps kept.
+
+Functions, the app's settings and each entry's raw JSON have panels of their own.
 
 The screens are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. They are what version 0.4 will generate as the app's own pages.
 
@@ -411,7 +431,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
 | `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
 | `format` | `format` |
-| `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name |
+| `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |
 | `remove`, `rename` | `remove <what> …` and `rename <what> …`: `what` and the list of `names` that follow it |
 | `change_field` | `change field` |
 | `write` | `write`, with the `file` and its `content` as JSON text, or `delete` |
@@ -423,7 +443,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 
 | Command | Version | Purpose |
 | --- | --- | --- |
-| `highlevel fn test <name>` | v0.3 | Run a function's examples, or call it with arguments. |
+| `highlevel fn test <name>` | v0.4 | Run a function's examples, or call it with arguments. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
 | `highlevel deploy <platform>` | v0.5 | Deploy the generated app. |
 
@@ -450,7 +470,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 | --- | --- |
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
-| v0.3 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. Composed as flows in the console. |
-| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. |
+| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame. |
+| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. `highlevel fn test`. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

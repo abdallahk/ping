@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 3] = [
+const SCRIPTS: [(&str, &str); 4] = [
     ("/console.js", include_str!("console/console.js")),
     ("/editors.js", include_str!("console/editors.js")),
+    ("/logic.js", include_str!("console/logic.js")),
     ("/wizard.js", include_str!("console/wizard.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
@@ -434,8 +435,11 @@ impl Console {
 /// The console on its own, without the app running beside it.
 pub fn serve(root: &Path, opts: &Options) -> Result<(), String> {
     let console = Arc::new(bind(root, opts).map_err(|e| format!("{e}. Pass --port to use another port, or --port 0 for any free one."))?);
-    println!("Highlevel console: {}", console.url);
-    println!("Press Ctrl-C to stop.");
+    // Whoever started the console may stop reading what it prints; it serves on regardless.
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "Highlevel console: {}\nPress Ctrl-C to stop.", console.url);
+    }
     let _ = std::io::stdout().flush();
     {
         let console = console.clone();

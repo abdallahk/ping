@@ -102,6 +102,21 @@ fn taken(app: &AppManifest, entity: &str, f: &FieldInfo) -> Value {
     described(schema, app, &format!("{entity}.{}", f.name))
 }
 
+/// A single value of a type, as JSON carries it.
+fn plain(kind: &str) -> Value {
+    match kind {
+        "integer" => json!({ "type": "integer" }),
+        "decimal" | "money" => json!({ "type": "number" }),
+        "boolean" => json!({ "type": "boolean" }),
+        "date" => json!({ "type": "string", "format": "date" }),
+        "datetime" => json!({ "type": "string", "format": "date-time" }),
+        "email" => json!({ "type": "string", "format": "email", "maxLength": 255 }),
+        "text" => json!({ "type": "string", "maxLength": 255 }),
+        "longtext" => json!({ "type": "string" }),
+        _ => json!({}),
+    }
+}
+
 fn object(properties: Map<String, Value>, required: Vec<String>) -> Value {
     let mut schema = json!({ "type": "object", "properties": properties });
     if !required.is_empty() {
@@ -165,6 +180,15 @@ fn words(name: &str) -> String {
     crate::names::snake(name).replace('_', " ")
 }
 
+/// With a capital first letter.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 fn data(schema: Value) -> Value {
     json!({ "type": "object", "properties": { "data": schema }, "required": ["data"] })
 }
@@ -208,7 +232,13 @@ fn operation(app: &AppManifest, api: &ApiInfo, route: &Route) -> Value {
         "required": ["token", "user"],
     }));
 
+    let action = route.action.as_ref().and_then(|name| app.action(name));
     let (id, summary) = match route.operation.as_str() {
+        op if route.action.is_some() => {
+            let on = if route.path.contains("{id}") { one.clone() } else { many.clone() };
+            let told = action.and_then(|a| app.glossary.get(&a.name));
+            (format!("{}{}", crate::gen::php::camel(op), route.entity), told.cloned().unwrap_or_else(|| format!("{} ({on})", sentence(&words(&studly(op))))))
+        }
         "list" => (format!("list{}", studly(&table_name(&route.entity))), format!("List {many}")),
         "show" => (format!("show{}", route.entity), format!("Show one {one}")),
         "create" => (format!("create{}", route.entity), format!("Create one {one}")),
@@ -252,9 +282,42 @@ fn operation(app: &AppManifest, api: &ApiInfo, route: &Route) -> Value {
         parameters.push(json!({ "name": "page", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1, "default": 1 } }));
     }
 
+    if route.action.is_some() && matches!(route.method.as_str(), "GET" | "DELETE") {
+        for p in &route.inputs {
+            let record = p.kind == "User" || app.entity(&p.kind).is_some();
+            let schema = if record { json!({ "type": "integer" }) } else { plain(&p.kind) };
+            let mut parameter = json!({ "name": p.name, "in": "query", "required": !p.optional, "schema": schema });
+            if record {
+                parameter["description"] = Value::from(format!("The id of a {}.", words(&p.kind)));
+            }
+            parameters.push(parameter);
+        }
+    }
+
     let mut responses = Map::new();
     let record = || data(shape.clone().unwrap_or_else(|| json!({})));
     match route.operation.as_str() {
+        _ if route.action.is_some() => match &route.returns {
+            None => drop(responses.insert("204".into(), json!({ "description": "Done; there is nothing to answer with." }))),
+            Some(ty) => {
+                let shaped = app
+                    .resources
+                    .iter()
+                    .find(|r| r.api == route.api && r.entity == ty.kind && (r.entity != route.entity || controller.is_some_and(|c| c.resource == r.name)))
+                    .map(|r| reference("schemas", &r.name));
+                let mut schema = shaped.unwrap_or_else(|| match ty.kind.as_str() {
+                    // As a resource shows one: text, so that no digit is lost on the way.
+                    "decimal" | "money" => json!({ "type": "string", "format": "decimal" }),
+                    kind => plain(kind),
+                });
+                if ty.list {
+                    schema = json!({ "type": "array", "items": schema });
+                } else if ty.optional {
+                    schema = nullable(schema);
+                }
+                responses.insert("200".into(), answer("What the action gives back.", data(schema)));
+            }
+        },
         "list" => {
             let page = json!({
                 "type": "object",
@@ -286,9 +349,31 @@ fn operation(app: &AppManifest, api: &ApiInfo, route: &Route) -> Value {
         responses.insert("404".into(), reference("responses", "NotFound"));
     }
     let checked = matches!(route.operation.as_str(), "create" | "update" | "register" | "login")
+        || route.action.is_some()
         || (route.operation == "list" && (route.search || !route.filters.is_empty()));
     if checked {
         responses.insert("422".into(), reference("responses", "Invalid"));
+    }
+    // Where an action refuses to go on, it says so with a status of its own.
+    for step in action.map(|a| crate::logic::all(&a.steps)).unwrap_or_default() {
+        let crate::logic::Does::Fail { message, status } = &step.does else { continue };
+        let said = match message {
+            crate::logic::Arg::Value(Value::String(text)) => text.clone(),
+            _ => "The action refused to go on.".to_string(),
+        };
+        let refusal = json!({ "type": "object", "properties": { "message": { "type": "string" } }, "required": ["message"] });
+        if *status == 422 {
+            // The status of a value that is not valid, too: that answer also says which fields.
+            let mut schema = refusal;
+            schema["properties"]["errors"] = json!({
+                "type": "object",
+                "description": "What is wrong with each field, by field name, when it is what was sent that is not valid.",
+                "additionalProperties": { "type": "array", "items": { "type": "string" } },
+            });
+            responses.insert("422".into(), answer("What was sent is not valid, or the action refused to go on.", schema));
+        } else if !responses.contains_key(&status.to_string()) {
+            responses.insert(status.to_string(), answer(&said, refusal));
+        }
     }
     if route.middleware.iter().any(|m| m == crate::app::THROTTLE) {
         responses.insert("429".into(), reference("responses", "TooManyRequests"));
@@ -329,6 +414,23 @@ fn operation(app: &AppManifest, api: &ApiInfo, route: &Route) -> Value {
         json!({ "type": "object", "properties": properties, "required": required })
     };
     let request = match route.operation.as_str() {
+        // What a GET or a DELETE is sent goes in the query, listed with the parameters.
+        _ if route.action.is_some() && matches!(route.method.as_str(), "GET" | "DELETE") => None,
+        _ if route.action.is_some() => {
+            let mut properties = Map::new();
+            let mut required = Vec::new();
+            for p in &route.inputs {
+                let record = p.kind == "User" || app.entity(&p.kind).is_some();
+                let mut schema = if record { json!({ "type": "integer", "description": format!("The id of a {}.", words(&p.kind)) }) } else { plain(&p.kind) };
+                if p.optional {
+                    schema = nullable(schema);
+                } else {
+                    required.push(p.name.clone());
+                }
+                properties.insert(p.name.clone(), schema);
+            }
+            (!properties.is_empty()).then(|| object(properties, required))
+        }
         "create" | "update" => input(&route.operation),
         "login" => Some(credentials(json!({}))),
         "register" => Some(credentials(json!({

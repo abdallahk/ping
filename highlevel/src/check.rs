@@ -7,10 +7,9 @@
 
 use crate::cadence;
 use crate::diag::{Diagnostic, Span};
-use crate::source::{Entry, JobDecl, ModelDecl, Source, StepDecl, SCALARS};
-use crate::stdlib;
+use crate::source::{Entry, JobDecl, ModelDecl, Source, SCALARS};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 pub const LANGUAGES: [&str; 3] = ["php", "go", "rust"];
 pub const PRIMITIVES: [&str; 9] =
@@ -25,6 +24,8 @@ const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
 pub const OPERATIONS: [&str; 5] = ["list", "show", "create", "update", "delete"];
 const MOMENTS: [&str; 3] = ["created", "updated", "deleted"];
 
+mod steps;
+
 pub fn check(source: &Source) -> Vec<Diagnostic> {
     let mut c = Ck { src: source, d: Vec::new() };
     c.app();
@@ -32,6 +33,8 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
     c.policies();
     c.services();
     c.jobs();
+    c.actions();
+    c.notifications();
     c.events_and_listeners();
     c.commands();
     c.api_entries();
@@ -86,21 +89,6 @@ pub fn parse_who(text: &str) -> Result<crate::app::Allow, String> {
         Some(("role", role)) if is_lower_name(role) => Ok(Allow::Role { role: role.to_string() }),
         Some(("owner", field)) if is_lower_name(field) => Ok(Allow::Owner { field: field.to_string() }),
         _ => Err(format!("`{text}` does not say who is allowed")),
-    }
-}
-
-/// What a `$reference` or a value in a step's arguments is.
-pub enum Arg<'a> {
-    /// A parameter or an earlier result, and the fields reached into.
-    Ref(Vec<&'a str>),
-    Value(Value),
-}
-
-pub fn parse_arg(value: &Value) -> Arg<'_> {
-    match value {
-        Value::String(s) if s.starts_with("$$") => Arg::Value(Value::from(&s[1..])),
-        Value::String(s) if s.starts_with('$') => Arg::Ref(s[1..].split('.').collect()),
-        other => Arg::Value(other.clone()),
     }
 }
 
@@ -498,9 +486,18 @@ impl<'a> Ck<'a> {
             }
             for (op, who) in &p.rules {
                 let at = format!("{}: rules.{op}", p.name);
-                if !OPERATIONS.contains(&op.as_str()) {
-                    self.err_help("policy", file, at.clone(), format!("unknown operation `{op}`"), "operations: list, show, create, update, delete");
+                // An endpoint of the model's own is guarded by a rule of the same name.
+                let endpoint = self.src.controllers.iter().filter(|c| c.entity == p.model).flat_map(|c| &c.endpoints).find(|e| e.name == *op);
+                if !OPERATIONS.contains(&op.as_str()) && endpoint.is_none() {
+                    self.err_help(
+                        "policy",
+                        file,
+                        at.clone(),
+                        format!("unknown operation `{op}`"),
+                        "operations: list, show, create, update, delete, or the name of one of the model's own endpoints",
+                    );
                 }
+                let no_record = op == "list" || op == "create" || endpoint.is_some_and(|e| e.on == "collection");
                 if who.is_empty() {
                     self.err_help("policy", file, at.clone(), format!("`{op}` lists nobody"), "remove the line to deny it to everyone, or name who is allowed");
                 }
@@ -526,7 +523,7 @@ impl<'a> Ck<'a> {
                                     "owner:<field> needs a `belongs_to` field whose model is `User`",
                                 );
                             }
-                            if op == "list" || op == "create" {
+                            if no_record {
                                 self.err_help(
                                     "policy",
                                     file,
@@ -640,167 +637,8 @@ impl<'a> Ck<'a> {
                     "a sync job holds up whatever started it; add `\"timeout\": 30`",
                 );
             }
-            if job.steps.is_empty() {
-                self.err_help(
-                    "job",
-                    file,
-                    job.name.clone(),
-                    format!("job `{}` does nothing", job.name),
-                    "add a step: `{\"call\": \"some_function\"}`",
-                );
-            }
-            // What later steps can refer to: the parameters, then each named result.
-            let mut scope: BTreeMap<&str, String> =
-                job.params.iter().map(|p| (p.name.as_str(), p.kind.clone())).collect();
-            for (i, step) in job.steps.iter().enumerate() {
-                self.step(job, i + 1, step, &mut scope);
-            }
-        }
-    }
-
-    /// The type a `$reference` comes to, following fields through relations.
-    fn ref_type(&mut self, file: &str, at: &str, path: &[&str], scope: &BTreeMap<&str, String>) -> Option<String> {
-        let Some(mut ty) = scope.get(path[0]).cloned() else {
-            let diag = Diagnostic::new("job", &Span::new(file, at), format!("unknown reference `${}`", path[0]));
-            self.d.push(match suggest(path[0], scope.keys().copied()) {
-                Some(hint) => diag.help(hint),
-                None => diag.help("a reference is one of the job's parameters, or the `as` name of an earlier step"),
-            });
-            return None;
-        };
-        for segment in &path[1..] {
-            ty = match (ty.as_str(), *segment) {
-                (_, "id") => "integer".to_string(),
-                (_, "created_at" | "updated_at") => "datetime".to_string(),
-                ("User", "name") => "text".to_string(),
-                ("User", "email") => "email".to_string(),
-                ("User", _) | ("any", _) => "any".to_string(),
-                (model, field) => {
-                    let Some(m) = self.src.model(model) else {
-                        self.err("job", file, at, format!("`{segment}` cannot be read from a `{model}`; only a model has fields"));
-                        return None;
-                    };
-                    match m.field(field) {
-                        None => {
-                            let options: Vec<&str> = m.fields.iter().map(|f| f.name.as_str()).collect();
-                            self.unknown("job", file, at, &format!("field of {model}"), field, options);
-                            return None;
-                        }
-                        Some(f) if f.kind == "has_many" => {
-                            self.err("job", file, at, format!("`{field}` is a list of records and cannot be passed in v0.1"));
-                            return None;
-                        }
-                        Some(f) if f.kind == "belongs_to" => f.model.clone().unwrap_or_default(),
-                        Some(f) => f.kind.clone(),
-                    }
-                }
-            };
-        }
-        Some(ty)
-    }
-
-    fn step(&mut self, job: &'a Entry<JobDecl>, number: usize, step: &'a StepDecl, scope: &mut BTreeMap<&'a str, String>) {
-        let file = job.file.as_str();
-        let at = format!("{}: steps.{number}", job.name);
-        // (parameter name, type) of the function called, and what it returns.
-        let (params, returns): (Vec<(String, String)>, Option<String>) = if stdlib::is_standard_name(&step.call) {
-            let Some(function) = stdlib::find(&step.call) else {
-                self.unknown("job", file, at, "standard function", &step.call, stdlib::FUNCTIONS.iter().map(|f| f.name).collect());
-                return;
-            };
-            if let Some(primitive) = function.uses {
-                if !self.src.primitive(primitive) {
-                    self.err_help(
-                        "app",
-                        file,
-                        at.clone(),
-                        format!("`{}` uses `{primitive}`, but the app does not declare it", function.name),
-                        format!("add `\"{primitive}\": \"<provider>\"` to the app's primitives"),
-                    );
-                }
-            }
-            (
-                function.params.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect(),
-                function.returns.map(str::to_string),
-            )
-        } else {
-            let Some(service) = self.src.service(&step.call) else {
-                let options: Vec<&str> = self.src.services.iter().map(|s| s.name.as_str()).collect();
-                let diag = Diagnostic::new("job", &Span::new(file, at), format!("unknown function `{}`", step.call));
-                self.d.push(match suggest(&step.call, options.into_iter()) {
-                    Some(hint) => diag.help(hint),
-                    None => diag.help(format!(
-                        "declare it with `highlevel add native {}`, or see `highlevel functions` for the standard ones",
-                        step.call
-                    )),
-                });
-                return;
-            };
-            (
-                service.params.iter().map(|p| (p.name.clone(), p.kind.clone())).collect(),
-                service.returns.as_ref().map(|t| t.kind.clone()),
-            )
-        };
-        if params.len() != step.args.len() {
-            self.err(
-                "job",
-                file,
-                at.clone(),
-                format!("`{}` takes {} argument(s), but {} were given", step.call, params.len(), step.args.len()),
-            );
-        }
-        for (value, (name, expected)) in step.args.iter().zip(&params) {
-            match parse_arg(value) {
-                Arg::Ref(path) => {
-                    if let Some(actual) = self.ref_type(file, &at, &path, scope) {
-                        if !stdlib::fits(&actual, expected) {
-                            self.err(
-                                "job",
-                                file,
-                                at.clone(),
-                                format!("`${}` is `{actual}`, but `{}` expects `{expected}` for `{name}`", path.join("."), step.call),
-                            );
-                        }
-                    }
-                }
-                Arg::Value(v) => {
-                    if !literal_fits(&v, expected) {
-                        self.err("job", file, at.clone(), format!("this value does not fit `{expected}`, the type of `{name}`"));
-                    }
-                }
-            }
-        }
-        if let Some(when) = &step.when {
-            match parse_arg(&Value::from(when.as_str())) {
-                Arg::Ref(path) => {
-                    if let Some(actual) = self.ref_type(file, &at, &path, scope) {
-                        if !stdlib::fits(&actual, "boolean") {
-                            self.err_help(
-                                "job",
-                                file,
-                                at.clone(),
-                                format!("`when` needs a boolean, but `${}` is `{actual}`", path.join(".")),
-                                "test a value in an earlier step, such as `is.greater`, and refer to its result",
-                            );
-                        }
-                    }
-                }
-                Arg::Value(_) => self.err_help("job", file, at.clone(), "`when` takes a reference", "for example `\"when\": \"$is_large\"`"),
-            }
-        }
-        if let Some(name) = &step.result {
-            if !is_lower_name(name) {
-                self.err("name", file, at.clone(), "result names are lowercase with underscores");
-            }
-            match returns {
-                None => self.err("job", file, at, format!("`{}` returns nothing, so there is no result to name", step.call)),
-                Some(_) if scope.contains_key(name.as_str()) => {
-                    self.err("name", file, at, format!("`{name}` is already a parameter or an earlier result"))
-                }
-                Some(ty) => {
-                    scope.insert(name.as_str(), ty);
-                }
-            }
+            let body = steps::Body { file, name: &job.name, what: "job", returns: None };
+            self.body(&body, &job.steps, &job.params);
         }
     }
 
@@ -1064,6 +902,7 @@ impl<'a> Ck<'a> {
             for key in c.requests.keys().filter(|k| *k != "create" && *k != "update") {
                 self.err_help("api", file, format!("{}: requests.{key}", c.name), format!("`{key}` takes no input"), "requests: create, update");
             }
+            self.endpoints(c, model);
             for name in &c.filters {
                 if !model.field(name).is_some_and(|f| f.kind != "has_many") {
                     let options: Vec<&str> = model.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.as_str()).collect();
@@ -1076,6 +915,78 @@ impl<'a> Ck<'a> {
                     let mut options: Vec<&str> = model.fields.iter().filter(|f| !f.is_relation()).map(|f| f.name.as_str()).collect();
                     options.extend(RESERVED_FIELDS);
                     self.unknown("api", file, format!("{}: sorts", c.name), "sortable field", name, options);
+                }
+            }
+        }
+    }
+
+    /// The endpoints a controller adds to the usual five.
+    fn endpoints(&mut self, c: &'a Entry<crate::app::ControllerInfo>, model: &'a Entry<ModelDecl>) {
+        let file = c.file.as_str();
+        let mut names = HashSet::new();
+        for e in &c.endpoints {
+            let at = format!("{}: endpoints.{}", c.name, e.name);
+            if !is_lower_name(&e.name) {
+                self.err_help("name", file, at.clone(), "endpoint names are lowercase with underscores", "for example `pay` or `mark_shipped`");
+            }
+            if OPERATIONS.contains(&e.name.as_str()) {
+                self.err_help("api", file, at.clone(), format!("`{}` is one of the usual operations", e.name), "give the endpoint another name, or list it under `operations`");
+            }
+            if !names.insert(e.name.as_str()) {
+                self.err("api", file, at.clone(), format!("endpoint `{}` is declared twice", e.name));
+            }
+            if !["get", "post", "put", "patch", "delete"].contains(&e.method.as_str()) {
+                self.err_help("api", file, at.clone(), format!("unknown method `{}`", e.method), "methods: get, post, put, patch, delete");
+            }
+            if e.on != "record" && e.on != "collection" {
+                self.err_help("api", file, at.clone(), format!("an endpoint is on a `record` or on the `collection`, not on `{}`", e.on), "`record` serves `/orders/{id}/pay`; `collection` serves `/orders/pay`");
+            }
+            // Nothing is served unguarded.
+            let policy = self.src.policy_of(&c.entity);
+            if !policy.is_some_and(|p| p.rules.get(&e.name).is_some_and(|who| !who.is_empty())) {
+                let help = match policy {
+                    Some(p) => format!("add `\"{}\": [\"authenticated\"]` (or another rule) to `rules` in policy {}", e.name, p.name),
+                    None => format!("add a policy: `highlevel add policy {} {}=authenticated`", c.entity, e.name),
+                };
+                self.err_help("policy", file, at.clone(), format!("`{}` exposes `{}`, but `{}` has no policy rule for it", c.name, e.name, c.entity), help);
+            }
+            let Some(action) = self.src.action(&e.action) else {
+                let options: Vec<&str> = self.src.actions.iter().map(|a| a.name.as_str()).collect();
+                self.unknown("api", file, at, "action", &e.action, options);
+                continue;
+            };
+            let on_record = e.on == "record";
+            if on_record && !action.params.first().is_some_and(|p| p.kind == model.name && !p.optional && !p.list) {
+                self.err_help(
+                    "api",
+                    file,
+                    at.clone(),
+                    format!("`{}` cannot serve an endpoint on a `{}` record", action.name, model.name),
+                    format!("the action is given the record first: its first parameter must be a `{}`", model.name),
+                );
+            }
+            for input in action.params.iter().skip(usize::from(on_record)) {
+                if input.list {
+                    self.err_help(
+                        "api",
+                        file,
+                        at.clone(),
+                        format!("`{}` takes a list for `{}`, which an endpoint cannot be sent yet", action.name, input.name),
+                        "take single values, or records by their id",
+                    );
+                }
+            }
+            if let Some(returns) = &action.returns {
+                let scalar = SCALARS.contains(&returns.kind.as_str());
+                let shaped = self.src.resources.iter().any(|r| r.api == c.api && r.entity == returns.kind);
+                if !scalar && !shaped {
+                    self.err_help(
+                        "api",
+                        file,
+                        at,
+                        format!("`{}` returns a `{}`, which has no resource in {} to shape it", action.name, returns.kind, c.api),
+                        format!("add one with `highlevel add resource {}`, or return a single value", returns.kind),
+                    );
                 }
             }
         }
@@ -1140,10 +1051,13 @@ impl<'a> Ck<'a> {
             known.push(m.name.clone());
             known.extend(m.fields.iter().map(|f| format!("{}.{}", m.name, f.name)));
         }
-        for j in &src.jobs {
-            known.push(j.name.clone());
-            known.extend((1..=j.steps.len()).map(|n| format!("{}.{n}", j.name)));
+        // A step is named by where it is: `SendReceipt.2`, `SendReceipt.2.then.1`.
+        for (name, steps) in src.jobs.iter().map(|j| (&j.name, &j.steps)).chain(src.actions.iter().map(|a| (&a.name, &a.steps))) {
+            known.push(name.clone());
+            let steps = crate::logic::parse(steps).0;
+            known.extend(crate::logic::all(&steps).iter().map(|step| format!("{name}.{}", step.at)));
         }
+        known.extend(src.notifications.iter().map(|e| e.name.clone()));
         known.extend(src.policies.iter().map(|e| e.name.clone()));
         known.extend(src.events.iter().map(|e| e.name.clone()));
         known.extend(src.listeners.iter().map(|e| e.name.clone()));
@@ -1193,8 +1107,12 @@ mod tests {
     const APP: &str = r#"{"kind": "app", "name": "shop", "primitives": {"queue": "database"}, "apis": [{"version": "v1", "auth": "token"}]}"#;
 
     fn messages(entries: &str) -> Vec<String> {
+        messages_in(APP, entries)
+    }
+
+    fn messages_in(app: &str, entries: &str) -> Vec<String> {
         let mut files = Files::new();
-        files.insert("highlevel/app.json".into(), APP.into());
+        files.insert("highlevel/app.json".into(), app.into());
         files.insert("highlevel/test.json".into(), entries.into());
         let (source, diags) = load(&files);
         assert!(diags.is_empty(), "json: {diags:?}");
@@ -1268,6 +1186,99 @@ mod tests {
             assert!(all.contains(expected), "missing: {expected}\n{all}");
         }
         assert_eq!(msgs.len(), 8, "{all}");
+    }
+
+    const MAILING: &str = r#"{"kind": "app", "name": "shop", "primitives": {"queue": "database", "mail": "log"}, "apis": [{"version": "v1", "auth": "token"}]}"#;
+
+    /// A note with stars, and what its endpoints need around them.
+    const STARS: &str = r#"
+        {"kind": "model", "name": "Note", "fields": [{"name": "body", "type": "text"}, {"name": "stars", "type": "integer", "default": 0}, {"name": "owner", "type": "belongs_to", "model": "User"}]},
+        {"kind": "policy", "name": "NotePolicy", "model": "Note", "rules": {"list": ["authenticated"], "star": ["owner:owner"], "tidy": ["role:admin"]}},
+        {"kind": "resource", "name": "NoteResource", "api": "v1", "model": "Note", "fields": ["id", "body"]},
+        {"kind": "notification", "name": "Starred", "params": [{"name": "note", "type": "Note"}], "subject": "Note {note.id} has {note.stars} stars", "lines": ["Well done, {recipient.name}."]},
+        {"kind": "job", "name": "Tell", "params": [{"name": "note", "type": "Note"}], "steps": [{"call": "log.info", "args": ["$note.body"]}]}"#;
+
+    #[test]
+    fn every_kind_of_step_passes_when_it_fits() {
+        let msgs = messages_in(
+            MAILING,
+            &format!(
+                r#"[{STARS},
+            {{"kind": "controller", "name": "NoteController", "api": "v1", "model": "Note", "operations": ["list"], "resource": "NoteResource",
+              "endpoints": [{{"name": "star", "action": "Star"}}, {{"name": "tidy", "on": "collection", "method": "delete", "action": "Tidy"}}]}},
+            {{"kind": "action", "name": "Star", "params": [{{"name": "note", "type": "Note"}}, {{"name": "by", "type": "integer", "optional": true}}], "returns": {{"type": "Note"}}, "steps": [
+                {{"if": {{"call": "is.greater", "args": ["$note.stars", 99]}}, "then": [{{"fail": {{"text": "Note {{note.id}} has enough."}}, "status": 409}}], "else": [{{"call": "log.info", "args": ["$note.body"]}}]}},
+                {{"update": "$note", "set": {{"stars": {{"call": "num.add", "args": ["$note.stars", 1]}}}}}},
+                {{"notify": "$note.owner", "with": "Starred", "args": ["$note"]}},
+                {{"dispatch": "Tell", "args": ["$note"], "delay": 60}},
+                {{"return": "$note"}}
+            ]}},
+            {{"kind": "action", "name": "Tidy", "returns": {{"type": "integer"}}, "steps": [
+                {{"call": "auth.user", "as": "me"}},
+                {{"return": 0, "when": {{"call": "is.empty", "args": ["$me"]}}}},
+                {{"first": "Note", "where": {{"owner": "$me"}}, "sort": "-stars", "as": "best"}},
+                {{"find": "Note", "id": 1, "as": "one"}},
+                {{"query": "Note", "where": {{"stars": {{"lt": 1}}, "body": {{"contains": "draft"}}}}, "sort": ["stars", "-id"], "limit": 50, "as": "notes"}},
+                {{"each": "$notes", "as": "note", "do": [{{"delete": "$note"}}]}},
+                {{"count": "Note", "as": "left"}},
+                {{"sum": "Note.stars", "where": {{"stars": {{"gte": 1}}}}, "as": "stars"}},
+                {{"create": "Note", "set": {{"body": {{"text": "{{left}} notes are left"}}, "owner": "$one.owner"}}, "as": "made"}},
+                {{"call": "Star", "args": ["$made"]}},
+                {{"return": "$left"}}
+            ]}}]"#
+            ),
+        );
+        assert!(msgs.is_empty(), "{msgs:#?}");
+    }
+
+    #[test]
+    fn steps_that_do_not_fit_say_why() {
+        let msgs = messages_in(
+            MAILING,
+            &format!(
+                r#"[{STARS},
+            {{"kind": "controller", "name": "NoteController", "api": "v1", "model": "Note", "operations": ["list"], "resource": "NoteResource",
+              "endpoints": [{{"name": "tidy", "on": "collection", "action": "Tidy"}}, {{"name": "count", "action": "Tally"}}]}},
+            {{"kind": "action", "name": "Tidy", "returns": {{"type": "integer"}}, "steps": [
+                {{"query": "Note", "where": {{"bodi": "x"}}, "sort": "-starz", "as": "notes"}},
+                {{"each": "$notes", "as": "note", "do": [{{"count": "Note", "as": "left"}}, {{"stop": true}}]}},
+                {{"each": "$left", "as": "n", "do": []}},
+                {{"update": "$notes", "set": {{"stars": 0}}}},
+                {{"create": "Note", "set": {{"body": "x"}}, "as": "made"}},
+                {{"find": "Nite", "id": 1, "as": "gone"}},
+                {{"sum": "Note.body", "as": "total"}},
+                {{"notify": "$made", "with": "Starred", "args": ["$made"]}},
+                {{"dispatch": "Tel", "args": []}},
+                {{"fail": "No.", "status": 200}},
+                {{"return": 1}}
+            ]}},
+            {{"kind": "action", "name": "Tally", "steps": [{{"call": "Tally"}}, {{"return": 1}}]}}]"#
+            ),
+        );
+        let all = msgs.join("\n");
+        for expected in [
+            "unknown field of Note `bodi` | did you mean `body`?",
+            "unknown field of Note `starz` | did you mean `stars`?",
+            "unknown reference `$left`",
+            "`do` is empty, so this `each` does nothing",
+            "unknown operation `star`",
+            "`stop` gives nothing back, but `Tidy` returns `integer`",
+            "`update` takes a record, but `$notes` is `Note[]` | go through the list with `each`",
+            "`create` leaves out `owner`, which a `Note` needs",
+            "unknown model `Nite` | did you mean `Note`?",
+            "`sum` works on numbers, and `Note.body` is `text`",
+            "`Starred` is sent to a `User`, but `$made` is `Note`",
+            "unknown job `Tel` | did you mean `Tell`?",
+            "`status` is an HTTP error status, from 400 to 599",
+            "this step is never reached; the steps end before it",
+            "action `Tally` returns nothing",
+            "action `Tally` calls itself",
+            "`NoteController` exposes `count`, but `Note` has no policy rule for it",
+            "`Tally` cannot serve an endpoint on a `Note` record",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+        assert_eq!(msgs.len(), 18, "{all}");
     }
 
     #[test]

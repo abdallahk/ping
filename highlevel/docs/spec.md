@@ -1,10 +1,10 @@
-# Highlevel entries (v0.1)
+# Highlevel entries (v0.3)
 
 This file is copied into every project as `highlevel/skills/spec.md`. It is the reference for people and for coding agents.
 
 A Highlevel project is a Laravel app with a `highlevel/` folder. The JSON files in that folder describe the app as a set of **entries**: a model, a policy, a job, a controller. `highlevel apply` turns them into ordinary Laravel code. The entries are the source of truth: change the entries, never the generated files.
 
-There is no language to learn. Structure is JSON. Logic is a list of function calls: a large set of standard functions can be called directly, and anything else is a native function, declared as an entry and written by hand.
+There is no language to learn. Structure is JSON. Logic is a list of **steps**, each of which does one thing: call a function, read or write records, branch, go through a list, start a job, send a notification. A large set of standard functions can be called directly, and anything the steps cannot say is a native function, declared as an entry and written by hand.
 
 ## Rules that always hold
 
@@ -33,7 +33,8 @@ highlevel/
   services/send_receipt.json              native function declarations
   models/Warehouse.json                   entries that belong to no domain:
   policies/, events/, listeners/,         one folder per kind
-  jobs/, commands/
+  jobs/, commands/, actions/,
+  notifications/
   requests/v1/, resources/v1/,            API entries, by API version
   controllers/v1/
   domains/sales/models/Order.json         the same folders, per domain
@@ -52,7 +53,9 @@ highlevel/
 | `policy` | who may do what to a model | `Policies/XPolicy.php` |
 | `event` | a moment in a model's life | `Events/XCreated.php`, `Observers/XObserver.php` |
 | `listener` | starts a job when an event happens | `Listeners/JobOnXCreated.php` |
-| `job` | a list of function calls | `Jobs/X.php` |
+| `job` | steps that run in the background or on a schedule | `Jobs/X.php` |
+| `action` | steps with a name, called by other steps or served as an endpoint | `Actions/X.php` |
+| `notification` | a message to a user or another record, by mail or kept in the app | `Notifications/X.php` |
 | `command` | runs a job from the terminal | `Console/Commands/RunX.php` |
 | `service` | a native function | a typed wrapper in `app/Highlevel/Native.php` |
 | `request` | the checked input of a write endpoint | `Http/Requests/Api/V1/StoreXRequest.php` |
@@ -187,7 +190,7 @@ An index is named after the model's table, so a renamed model starts a new index
 }
 ```
 
-Operations: `list`, `show`, `create`, `update`, `delete`. Each lists who is allowed; any one of them is enough.
+Operations: `list`, `show`, `create`, `update`, `delete`, and the name of each of the model's own [endpoints](#endpoints-of-your-own) (`pay`). Each lists who is allowed; any one of them is enough.
 
 | Who | Allows |
 | --- | --- |
@@ -196,7 +199,7 @@ Operations: `list`, `show`, `create`, `update`, `delete`. Each lists who is allo
 | `role:admin` | users whose `role` is `admin` |
 | `owner:field` | the user that `belongs_to` field points to; not valid for `list` or `create` |
 
-An operation that is not listed is denied to everyone. A model has at most one policy.
+An operation that is not listed is denied to everyone. A model has at most one policy. `owner:field` is not valid for an endpoint on the collection either: there is no record to own.
 
 ## event and listener
 
@@ -241,27 +244,7 @@ A listener starts a job when the event happens. The job must take exactly one pa
 | `queue` | the queue to run on |
 | `steps` | what the job does, in order |
 
-### Steps
-
-A step is one function call.
-
-| Key | Meaning |
-| --- | --- |
-| `call` | the function: a standard one (`str.upper`) or a native one (`send_receipt`) |
-| `args` | what to pass it, in order |
-| `as` | a name for what it returns, for later steps to use |
-| `when` | run the step only when this reference is true |
-
-An argument is a value or a reference:
-
-- A string that starts with `$` is a **reference** to a parameter or to an earlier step's result: `"$order"`, `"$removed"`.
-- A reference can reach into a record: `"$order.number"`, `"$order.customer.email"`. A relation that is not set reads as nothing instead of failing.
-- Anything else is the value itself: `30`, `true`, `"Draft orders removed: "`.
-- A text that really starts with a dollar sign is written with two: `"$$9.99"`.
-
-`check` knows every function's parameters and what it returns, so it rejects a call with the wrong number of arguments, an argument of the wrong type, a reference to something that does not exist, and a `when` that is not a true-or-false value. Conditions are computed by a step of their own (`is.greater`, `is.equal`, `str.contains`) and named with `as`.
-
-There are no loops or branches beyond `when`. Logic that needs them belongs in a native function.
+The steps are described under [Steps](#steps). A job gives nothing back, so it cannot `return`; `stop` ends it early and `fail` fails it, which the queue then retries as `retries` says.
 
 A job with no parameters can be run by hand through a command entry.
 
@@ -273,9 +256,131 @@ A job with no parameters can be run by hand through a command entry.
 
 `php artisan job:prune-drafts` runs the job in place; `--queue` hands it to the queue workers instead. The job must take no parameters. `highlevel add job` writes the command entry with the job when the job has none.
 
+## action
+
+```json
+{
+  "kind": "action",
+  "name": "PayOrder",
+  "domain": "Sales",
+  "params": [{"name": "order", "type": "Order"}],
+  "returns": {"type": "Order"},
+  "steps": [
+    {"fail": {"text": "Order {order.number} is not a draft."}, "status": 409,
+     "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$order.status", "draft"]}]}},
+    {"count": "OrderItem", "where": {"order": "$order"}, "as": "lines"},
+    {"fail": "An order with nothing on it cannot be paid.", "when": {"call": "is.equal", "args": ["$lines", 0]}},
+    {"update": "$order", "set": {"status": "paid"}},
+    {"notify": "$order.customer", "with": "OrderPaid", "args": ["$order"]},
+    {"dispatch": "SendReceipt", "args": ["$order"]},
+    {"return": "$order"}
+  ]
+}
+```
+
+An action is a piece of work with a name. A step calls it like a function (`{"call": "PayOrder", "args": ["$order"]}`), and a controller can serve it as an [endpoint of its own](#endpoints-of-your-own).
+
+| Key | Meaning |
+| --- | --- |
+| `params` | what it is given, as for a job. `"list": true` makes a parameter a list. |
+| `returns` | what it gives back: `{"type": "Order"}`, with `"list": true` for a list and `"optional": true` when it may be nothing. Left out, it gives nothing back. |
+| `transaction` | `false` to run its writes one by one. By default everything an action writes is one database transaction: when a step fails, nothing is kept. |
+| `steps` | what it does, in order |
+
+- An action that returns something must end every path with `return`; `check` says which path does not.
+- Inside the transaction, a job a step starts and a notification it sends wait for the commit. Nothing is said about what is then undone.
+- An action cannot call itself, directly or through another action.
+
+## notification
+
+```json
+{
+  "kind": "notification",
+  "name": "OrderShipped",
+  "domain": "Sales",
+  "params": [{"name": "order", "type": "Order"}],
+  "via": ["mail", "database"],
+  "subject": "Order {order.number} has shipped",
+  "lines": ["Hello {recipient.name},", "Order {order.number} is on its way."],
+  "action": {"text": "See the order", "url": "https://shop.test/orders/{order.id}"},
+  "data": {"order_id": "$order.id", "number": "$order.number"},
+  "queued": true
+}
+```
+
+A notification is a message the app sends when a `notify` step says so.
+
+| Key | Meaning |
+| --- | --- |
+| `to` | the model it is sent to. `User` by default. Any model with a field of type `email` can be mailed. |
+| `params` | what it is given, as for a job |
+| `via` | `["mail"]` (the default), `["database"]`, or both. `mail` needs the app's `mail` primitive. |
+| `subject`, `lines` | the mail: its subject and its paragraphs. `{order.number}` puts a value in; `{recipient.name}` reads from whoever it is sent to. A real brace is written twice: `{{`. |
+| `action` | a button under the lines: its `text` and the `url` it leads to |
+| `data` | what is kept with a notification stored in the app, by name. Needed with `database`. |
+| `queued` | `true` sends it from a queue worker, after the caller's transaction commits |
+
+A notification kept in the app is a row of Laravel's `notifications` table, which `apply` creates when a notification asks for it, and the model it is sent to is `Notifiable`: `$user->notifications`.
+
+## Steps
+
+A job and an action are a list of steps. Each step is a JSON object that does one thing, named by its **verb**:
+
+| Step | Does |
+| --- | --- |
+| `{"call": "str.upper", "args": ["$name"], "as": "shout"}` | calls a function: a standard one, a native one or an action. `as` names what it returns. |
+| `{"if": <condition>, "then": [steps], "else": [steps]}` | runs one list of steps or the other. `else` is optional. |
+| `{"each": "$orders", "as": "order", "do": [steps]}` | runs the steps once for every item of a list |
+| `{"find": "Order", "id": "$id", "as": "order"}` | reads one record by its id. No such record ends the steps with "not found" (404 from an endpoint). |
+| `{"first": "Order", "where": {…}, "sort": "-created_at", "as": "latest"}` | reads the first record that matches, or nothing |
+| `{"query": "Order", "where": {…}, "sort": ["status", "-total"], "limit": 100, "as": "orders"}` | reads every record that matches, as a list |
+| `{"count": "Order", "where": {…}, "as": "open"}` | counts the records that match |
+| `{"sum": "Order.total", "where": {…}, "as": "revenue"}` | one number from a field of the matches. Also `avg`, `min`, `max`. |
+| `{"create": "OrderItem", "set": {"order": "$order", "quantity": 1}, "as": "item"}` | stores a new record. Every field without a default must be set. |
+| `{"update": "$order", "set": {"status": "paid"}}` | changes a record |
+| `{"delete": "$order"}` | deletes a record |
+| `{"dispatch": "SendReceipt", "args": ["$order"], "delay": 60}` | starts a job. `delay` is in seconds; `"run": "sync"` or `"async"` overrides the job's own mode. |
+| `{"notify": "$order.customer", "with": "OrderPaid", "args": ["$order"]}` | sends a notification to a record, or to each record of a list. Nobody there, nothing sent. |
+| `{"return": "$order"}` | ends the steps and gives a value back. Actions only. |
+| `{"stop": true}` | ends the steps quietly. What was written is kept. |
+| `{"fail": "The order is closed.", "status": 409}` | ends the steps with an error. An action's writes are undone. `status` is the HTTP status an endpoint answers with, 422 unless given. |
+
+Every step except `if` also takes `"when": <condition>`: the step runs only when it holds. A condition is a true-or-false value: a reference to one (`"$any_removed"`) or a call that gives one (`{"call": "is.greater", "args": ["$total", 100]}`).
+
+### Values
+
+Wherever a value goes (an argument, a `set`, a `where`, an `id`, what is returned), it is one of four things:
+
+- A string that starts with `$` is a **reference** to a parameter or to an earlier step's `as`: `"$order"`, `"$removed"`. It can reach into a record: `"$order.number"`, `"$order.customer.email"`. A relation that is not set reads as nothing instead of failing.
+- `{"call": "num.add", "args": ["$order.total", 5]}` is **what a call returns**, so that a small computation does not need a step and a name of its own. Calls nest.
+- `{"text": "Order {order.number} is paid"}` is a **text** with values put in. A real brace is written twice: `{{`.
+- Anything else is the value itself: `30`, `true`, `null`, `"draft"`. A text that really starts with a dollar sign is written with two: `"$$9.99"`.
+
+A name given with `as` inside `then`, `else` or `do` is known only inside that block.
+
+### Matching records
+
+`where` is an object of fields and what each must be. Every line must hold.
+
+```json
+{"where": {"status": "paid", "total": {"gte": 100}, "customer": "$customer", "note": null}}
+```
+
+A bare value means "is". Otherwise the test is named: `is`, `not`, `gt`, `gte`, `lt`, `lte`, `in` (a list of values), `contains`, `starts_with`, `ends_with`. A relation is matched by a record or an id; `null` matches a field that is empty. `id`, `created_at` and `updated_at` can be matched and sorted by like any field.
+
+`sort` is a field, or a list of them; a leading `-` sorts from high to low.
+
+### What `check` holds steps to
+
+`check` knows every function's parameters and what it returns, every model's fields and what every earlier step left behind. It rejects, among others: a call with too few or too many arguments, or one of the wrong type; a reference to something that does not exist or is not known yet; a field the model does not have, an enum value it does not have, a required field left out of a `create`; `each` over something that is not a list, `update` of a list; a `when` or an `if` that is not true-or-false; a notification sent to the wrong kind of record; a step after the steps have ended; an action whose steps can end without the `return` it promises.
+
+Optional parameters at the end of a job, an action, a notification or a native function may be left out of `args`.
+
+There is no `while` and no recursion: steps always end. What needs either belongs in a native function.
+
 ## Functions
 
-`highlevel functions` lists everything a step can call. `highlevel functions str.` lists the ones whose name starts with `str.`.
+`highlevel functions` lists everything a `call` step can call: the standard functions, the app's native functions and its actions. `highlevel functions str.` lists the ones whose name starts with `str.`.
 
 ### Standard functions
 
@@ -311,7 +416,14 @@ Built in, and the same in every target language. Their names always have a dot.
 | `is.present(value: any)` | boolean | Whether a value is there and not blank |
 | `is.greater(a: decimal, b: decimal)` | boolean | a > b |
 | `is.less(a: decimal, b: decimal)` | boolean | a < b |
+| `is.at_least(a: decimal, b: decimal)` | boolean | a >= b |
+| `is.at_most(a: decimal, b: decimal)` | boolean | a <= b |
 | `is.not(value: boolean)` | boolean | The opposite |
+| `is.both(a: boolean, b: boolean)` | boolean | Whether both are true |
+| `is.either(a: boolean, b: boolean)` | boolean | Whether at least one is true |
+| `list.count(list: list)` | integer | How many there are in a list |
+| `list.is_empty(list: list)` | boolean | Whether a list has nothing in it |
+| `auth.user()` | User, or nothing | The signed-in user, when the work is done for a request |
 | `date.now()` | datetime | The current moment |
 | `date.today()` | datetime | The start of today |
 | `date.add_days(date: datetime, days: integer)` | datetime | A date moved by a number of days |
@@ -331,7 +443,7 @@ Built in, and the same in every target language. Their names always have a dot.
 | `storage.exists(path: text)` | boolean | Whether a file exists (needs the `storage` primitive) |
 | `storage.delete(path: text)` |  | Delete a file (needs the `storage` primitive) |
 
-A number of any kind fits where a `decimal` is asked for; an `integer` must be a whole number. `any` takes any value.
+A number of any kind fits where a `decimal` is asked for; an `integer` must be a whole number. `num.add`, `num.subtract`, `num.multiply`, `num.min`, `num.max` and `num.abs` give a whole number back when everything they are given is whole, so `{"call": "num.add", "args": ["$post.likes", 1]}` can be stored in an integer field. `any` takes any value.
 
 ### Native functions: the `service` entry
 
@@ -417,6 +529,32 @@ Three entries expose a model through an API. `highlevel add resource Order` writ
 - Every exposed operation needs a rule in the model's policy. `check` refuses otherwise.
 - An operation whose policy rule is `public` is reachable without a token, even when the API's `auth` is `token`. A token that is sent still identifies the caller.
 
+### Endpoints of your own
+
+Beyond the five operations, a controller can serve actions:
+
+```json
+"endpoints": [
+  {"name": "pay", "action": "PayOrder"},
+  {"name": "revenue", "method": "get", "on": "collection", "action": "Revenue"}
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `name` | lowercase with underscores. `pay` is served at `POST /api/v1/orders/{id}/pay`, `mark_shipped` at `/mark-shipped`. |
+| `action` | the action it runs |
+| `on` | `record` (the default): the URL names one record, which the action is given as its first parameter. `collection`: the URL is `/api/v1/orders/revenue`, and the action is given no record. |
+| `method` | `post` (the default), `get`, `put`, `patch` or `delete` |
+
+- Who may call it is the policy rule of the same name: `"pay": ["owner:owner", "role:admin"]`. `check` refuses an endpoint without one.
+- The action's other parameters are the endpoint's input, checked by their types before the action runs: in the body, or in the query string for `get` and `delete`. A parameter that is a record is sent as its id.
+- What the action returns is the answer: a record through the model's resource, a list of them, a single value as `{"data": 1200.5}`, or 204 when it returns nothing.
+- A `fail` step answers with its `status` and `{"message": "…"}`.
+- The OpenAPI document and the generated tests cover them like any other endpoint.
+
+`highlevel add endpoint Order pay PayOrder --allow owner:owner,role:admin` adds the endpoint and its rule.
+
 ### The OpenAPI document
 
 `apply` writes `openapi/<version>.json` for each API version: an OpenAPI 3.1 document with every endpoint, its parameters, what it takes and what it answers, who is allowed to call it, and the glossary's text as descriptions. Resources and requests appear under their own names (`OrderResource`, `StoreOrderRequest`). A decimal is a number in a request and text in a response (`"19.90"`), so that no digit is lost. `highlevel openapi` prints the document for the entries as they are now.
@@ -486,7 +624,7 @@ The glossary says what things mean, under the same names the entries use. Wherev
 | --- | --- | --- |
 | `Order` | any entry, by its name | the docblock of the class generated from it |
 | `Order.total` | a field of a model | an `@property` line in the model's docblock |
-| `SendReceipt.1` | a step of a job, by its number, counting from 1 | a comment above that step |
+| `SendReceipt.1` | a step of a job or an action, by its number, counting from 1 | a comment above that step |
 | `prune_drafts` | a native function | the docblock of its wrapper, and its line in `highlevel functions` |
 
 ```php
@@ -515,7 +653,7 @@ Everything Highlevel knows about the app as applied is JSON in `highlevel/state/
 
   `models`, `observers`, `policies`, `events`, `listeners`, `jobs`, `commands`, `notifications`, `services`, `actions`, `middleware`, `requests`, `resources`, `controllers`, `routes`, `schedules`.
 
-  Tables and columns, observers, routes and middleware are worked out, not written by hand. `notifications` and `actions` are empty in v0.1.
+  Tables and columns, observers, routes and middleware are worked out, not written by hand.
 - The manifest is the only thing the code generators read. `files.json` records which registry entry each generated file was written from, and the hash of its content.
 - `plan` compares the entries with `app.json`. An API change that would break a client, such as a removed route or field, stops `apply` unless `--allow-breaking` is passed.
 - Schema changes are worked out from the models, saved as batch records in `migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`. The batch records are the source of truth for the schema; if `schema.json` disagrees with them, `plan` and `apply` stop, and `highlevel state --repair` rebuilds it.
@@ -537,4 +675,4 @@ Highlevel records a hash of every file it writes. A generated file edited by han
 
 ## Not yet
 
-Loops and branches in jobs, actions, notifications, custom endpoints, UI pages, and the Go and Rust emitters.
+UI pages, and the Go and Rust emitters.
