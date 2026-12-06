@@ -14,7 +14,7 @@ const TYPE_WORDS = {
 
 // S is everything the page knows. `state` is the server's answer; the rest is
 // what is open on the page.
-const S = { state: null, rev: null, entries: [], drawer: null, wizard: null, toast: null, busy: false, agent: null };
+const S = { state: null, rev: null, entries: [], drawer: null, wizard: null, toast: null, busy: false, agent: null, runs: {} };
 
 // ---------------------------------------------------------------- elements
 
@@ -269,6 +269,8 @@ function nameField(model) {
 
 async function reload() {
   const state = await api('GET', '/api/state');
+  // What was dry-run is how the app worked before the entries changed.
+  if (S.rev !== null && (state.rev || '') !== S.rev && typeof forgetRuns === 'function') forgetRuns();
   S.state = state;
   S.rev = state.rev || '';
   index(state);

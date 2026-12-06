@@ -331,6 +331,96 @@ async function main() {
   await page.click('.drawer .close');
   check('a schedule runs its job', (await page.innerText('.wf-schedule >> nth=0')).includes('PruneDrafts') && (await page.locator('.wf-schedule >> nth=0').locator('.node-step').count()) >= 4);
   check('a record changing starts what listens', (await page.innerText('.wf-event >> nth=0')).includes('SendReceipt'));
+
+  // The play button: a dry run of an entry point, played back over its cards.
+  const played = (id) => page.waitForSelector(id + '[data-played=done]');
+  const ended = (status) => page.waitForFunction((want) => { const el = document.querySelector('.drawer-play .outcome-status'); return el && el.textContent === want; }, status);
+  const ran = (sel) => page.locator(sel).evaluateAll((els) => els.map((el) => el.dataset.ran || '-').join(','));
+  const allRan = async (sel, state) => (await ran(sel)).split(',').every((got) => got === state);
+  check('every entry point has a play button', (await page.locator('.wf .play').count()) === ways);
+  await page.click(pay + ' .play');
+  await ended('200');
+  await played(pay);
+  check('play runs it dry and shows the answer it would give',
+    (await page.innerText(pay + ' .ran-chip')) === '200' && (await page.innerText('.outcome pre')).includes('"status": "paid"') && (await page.innerText('.outcome-asked')).includes('/api/v1/orders/1/pay'));
+  check('each card says what happened there',
+    (await ran(pay + ' .node-gate')) === 'done,done,done'
+    && (await page.innerText(pay + ' .node-gate >> nth=0')).includes('is signed in')
+    && (await ran(pay + ' .node-fail')) === 'skipped,skipped'
+    && (await page.innerText(pay + ' .node-write .ran')).includes('“draft” → “paid”')
+    && (await ran(pay + ' .node-answer >> nth=-1')) === 'done');
+  check('and what it set off: the notification sent, the job run from the queue',
+    (await ran(pay + ' .wf-spawns .node-note')) === 'sent' && (await allRan(pay + ' .wf-spawns .region-job', 'done'))
+    && (await page.locator(pay + ' .wf-spawns .region-job > .region-head .ran').allInnerTexts()).some((said) => said.includes('on a queue worker')));
+  check('the drawer lists what it would do, and what stands in for code written by hand',
+    (await page.locator('.fx-write').count()) === 1 && (await page.innerText('.fx-tell')).includes('Tells Ada Lovelace') && (await page.innerText('.fx-tell .mail')).includes('order A-1001')
+    && (await page.innerText('.fx-start >> nth=0')).includes('SendReceipt') && (await page.locator('[data-pretend=send_receipt]').count()) === 1
+    && (await page.locator('.trace-row').count()) > 10);
+  await shot('play');
+  await page.selectOption('[data-scenario=as]', 'guest');
+  await page.click('.play-again');
+  await ended('401');
+  await played(pay);
+  check('played again as nobody, it stops at the door',
+    (await ran(pay + ' .node-gate')) === 'refused,-,-' && (await page.locator(pay + ' .node-write[data-ran]').count()) === 0 && (await page.innerText(pay + ' .ran-chip')) === '401'
+    && (await page.innerText('.drawer-play .sec >> nth=0')).includes('Nothing is written'));
+  await page.selectOption('[data-scenario=as]', '1');
+  await page.selectOption('[data-scenario=id]', '2');
+  await page.click('.play-again');
+  await ended('409');
+  await played(pay);
+  check('on an order that is not a draft, a step refuses and the action is undone',
+    (await ran(pay + ' .node-fail')) === 'refused,-' && (await ran(pay + ' .region-action')) === 'undone' && (await page.innerText('.outcome pre')).includes('is not a draft'));
+  await shot('play-refused');
+  await page.selectOption('[data-scenario=id]', '0');
+  await page.click('.play-again');
+  await ended('404');
+  await played(pay);
+  check('and a record that does not exist is not found', (await ran(pay + ' .node-gate')) === 'done,refused,-');
+  // By now the form for a new order no longer asks for its owner, which the database needs: a dry run finds that out.
+  const broken = '#ep-post-api-v1-orders';
+  await page.evaluate((id) => focusId(id.slice(1)), broken);
+  await page.click(broken + ' .play');
+  await ended('500');
+  await played(broken);
+  check('a request the code would choke on says why', (await page.innerText('.outcome-broke')).includes('owner would be left empty') && (await ran(broken + ' .node-write')) === 'failed' && (await page.innerText(broken + ' .ran-chip')) === '500');
+  const create = '#ep-post-api-v1-customers';
+  await page.evaluate((id) => focusId(id.slice(1)), create);
+  await page.click(create + ' .play');
+  await ended('201');
+  await played(create);
+  check('creating a record is played with values that fit', (await ran(create + ' .node-write')) === 'done' && (await page.inputValue('[data-input=name]')) !== '' && (await page.locator('.fx-write').count()) === 1);
+  await page.fill('[data-input=name]', '');
+  await page.click('.play-again');
+  await ended('422');
+  await played(create);
+  check('what is sent can be changed: without a name it does not fit', (await ran(create + ' .node-input')) === 'refused' && (await page.innerText('.outcome pre')).includes('name field is required') && (await page.locator('.fx-write').count()) === 0);
+  const shipped = '#ep-post-api-v1-orders-ship-paid';
+  await page.evaluate((id) => focusId(id.slice(1)), shipped);
+  await page.click(shipped + ' .play');
+  await ended('200');
+  await played(shipped);
+  check('a loop and a called action are played through',
+    (await ran(shipped + ' .region-each')) === 'done' && (await page.innerText(shipped + ' .region-each .node-write .ran')).includes('“shipped”')
+    && (await page.innerText(shipped + ' .region-action .region-action > .region-head .ran')).includes('revenue ='));
+  const nightly = await page.locator('.wf-schedule:has-text("PruneDrafts") >> nth=0').getAttribute('id');
+  await page.evaluate((id) => focusId(id), nightly);
+  await page.click('#' + nightly + ' .play');
+  await ended('Done');
+  await page.fill('[data-pretend=prune_drafts]', '4');
+  await page.click('.play-again');
+  await page.waitForFunction(() => { const el = document.querySelector('.drawer-play .fx-log'); return el && el.textContent.includes('removed: 4'); });
+  await played('#' + nightly);
+  check('a scheduled job is played, with what its hand-written code is said to return', (await allRan('#' + nightly + ' .region-job', 'done')) && (await page.innerText('#' + nightly + ' .ran-chip')) === 'done');
+  const happened = await page.locator('.wf-event >> nth=0').getAttribute('id');
+  await page.evaluate((id) => focusId(id), happened);
+  await page.click('#' + happened + ' .play');
+  await ended('Done');
+  await played('#' + happened);
+  check('and so is a record changing', (await ran('#' + happened + ' .node-trigger')) === 'done' && (await ran('#' + happened + ' .region-job >> nth=0')) === 'done');
+  await page.click(pay + ' .ran-clear');
+  check('a dry run is cleared from the board', (await page.locator(pay + ' [data-ran]').count()) === 0 && (await page.locator(pay + ' .ran-chip').count()) === 0 && (await page.locator(shipped + ' [data-ran]').count()) > 5);
+  await page.keyboard.press('Escape');
   await page.fill('.rail-filter', 'settle');
   check('the list is narrowed by what is typed', (await page.locator('.ep-link:visible').count()) === 1 && (await page.locator('.wf:visible').count()) === 1);
   await page.fill('.rail-filter', '');

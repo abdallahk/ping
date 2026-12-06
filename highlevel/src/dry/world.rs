@@ -91,7 +91,7 @@ pub fn sample_of(name: &str, kind: &str, values: &[String], n: usize, now: i64) 
         "money" => number_json([120.0, 48.5, 1299.0, 75.0][n % 4]),
         "decimal" => number_json([4.5, 12.25, 0.8, 2.5][n % 4]),
         "integer" => json!([3, 12, 1, 2][n % 4]),
-        "boolean" => json!(n % 2 == 0),
+        "boolean" => json!(n.is_multiple_of(2)),
         "date" => json!(day_text(now - [2, 10, 40, 0][n % 4] * 86_400)),
         "datetime" => json!(date_text(now - [1, 9, 39, 0][n % 4] * 86_400)),
         "email" => json!(PEOPLE[n % PEOPLE.len()].1),

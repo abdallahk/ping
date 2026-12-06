@@ -813,7 +813,7 @@ fn the_console_serves_the_same_operations() {
     let token = token_in(&page);
     assert_eq!(get("/api/state", "").0, 403);
     assert_eq!(get("/api/state", "guess").0, 403);
-    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/wizard.js", "/console.css"] {
+    for script in ["/console.js", "/editors.js", "/logic.js", "/canvas.js", "/entry.js", "/play.js", "/wizard.js", "/console.css"] {
         assert_eq!(get(script, "").0, 200, "{script}");
     }
     let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);
@@ -845,6 +845,16 @@ fn the_console_serves_the_same_operations() {
     assert_eq!(post("/api/tool/add_field", r#"{"model": "Nope", "field": "x:text"}"#)["ok"], false);
     assert_eq!(post("/api/tool/nothing", "{}")["ok"], false);
     let rev = value(&get("/api/rev", &token).1)["rev"].as_str().unwrap().to_string();
+    // The play button: a dry run of an entry point, which changes nothing.
+    let played = post("/api/tool/try", r#"{"entry": "GET /api/v1/desks", "as": "guest"}"#);
+    assert_eq!(played["ok"], true, "{played}");
+    assert_eq!(played["data"]["outcome"]["status"], 200);
+    assert_eq!(played["data"]["outcome"]["body"]["data"].as_array().unwrap().len(), 3);
+    assert_eq!(played["data"]["trace"][0]["at"], "auth");
+    let unplayable = post("/api/tool/try", r#"{"entry": "GET /api/v1/desks/{id}", "records": {"Chair": []}}"#);
+    assert_eq!(unplayable["ok"], false);
+    assert!(unplayable["data"]["error"].as_str().unwrap().contains("not a model"), "{unplayable}");
+    assert_eq!(value(&get("/api/rev", &token).1)["rev"], rev.as_str());
     assert_eq!(post("/api/tool/apply", "{}")["ok"], true);
     assert!(dir.join("app/Models/Desk.php").exists());
     assert_ne!(value(&get("/api/rev", &token).1)["rev"], rev.as_str());
@@ -933,6 +943,11 @@ fn agents_use_the_operations_over_mcp() {
         call(18, "add_schedule", serde_json::json!({ "cadence": "daily at 02:00", "job": "Tidy", "timezone": "Europe/London" })),
         call(19, "schedule_list", serde_json::json!({})),
         call(20, "check", serde_json::json!({})),
+        call(21, "try", serde_json::json!({ "entry": "event OrderCreated 5", "records": { "Order": [{ "id": 5, "number": "B-1", "total": 12.5 }] }, "now": "2026-03-14 09:30" })),
+        call(22, "try", serde_json::json!({ "entry": "event OrderCreated 6" })),
+        call(23, "try", serde_json::json!({ "entry": "job Tidy" })),
+        call(24, "try", serde_json::json!({ "entry": "GET /api/v1/nothing" })),
+        call(25, "try", serde_json::json!({ "entry": "job Tidy", "records": "@/etc/hostname" })),
     ];
     {
         let mut stdin = server.stdin.take().unwrap();
@@ -985,6 +1000,89 @@ fn agents_use_the_operations_over_mcp() {
     assert_eq!(result(18)["isError"], false, "{}", result(18));
     assert_eq!(result(19)["structuredContent"]["schedules"][0]["timezone"], "Europe/London");
     assert_eq!(result(20)["structuredContent"]["ok"], true, "{}", result(20));
+
+    // A dry run: the endpoint answers, its hooks are played, and nothing is stored.
+    assert!(tools.iter().any(|t| t["name"] == "try" && t["annotations"]["readOnlyHint"] == true && t["inputSchema"]["properties"]["data"]["type"] == "object"));
+    let tried = &result(21)["structuredContent"];
+    assert_eq!(result(21)["isError"], false, "{}", result(21));
+    assert_eq!(tried["outcome"]["kind"], "done", "{tried}");
+    assert_eq!(tried["scenario"]["now"], "2026-03-14 09:30:00");
+    let at = |key: &str| tried["trace"].as_array().unwrap().iter().filter(|e| e["at"] == key).map(|e| e["state"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(at("trigger"), "done");
+    assert_eq!(at("Greet"), "entered,done", "{tried}");
+    assert_eq!(at("Greet:1"), "done");
+    assert_eq!(tried["effects"]["logs"][0]["message"], "B-1");
+    assert_eq!(result(22)["isError"], true);
+    assert!(result(22)["structuredContent"]["error"].as_str().unwrap().contains("no Order has the id 6"), "{}", result(22));
+    assert_eq!(result(23)["structuredContent"]["outcome"]["kind"], "done");
+    // What cannot be played is a refusal, and a tool reads no file.
+    assert_eq!(result(24)["isError"], true);
+    assert!(result(24)["structuredContent"]["error"].as_str().unwrap().contains("no endpoint answers"), "{}", result(24));
+    assert_eq!(result(25)["isError"], true, "{}", result(25));
+}
+
+#[test]
+fn an_entry_point_is_dry_run() {
+    let dir = project("try");
+    let before = fs::read_dir(&dir).unwrap().count();
+
+    // An endpoint, from the token to the answer, with what it sets off.
+    let paid = highlevel(&dir, &["try", "POST", "/api/v1/orders/1/pay", "--now", "2026-03-14 09:30"]);
+    assert_eq!(paid.code, 0, "{}", paid.err);
+    for said in ["POST /api/v1/orders/1/pay", "as Ada Lovelace (admin)", "Signed in", "Finds the order", "Answers 200", "OrderPaid", "SendReceipt", "A dry run"] {
+        assert!(paid.out.contains(said), "no `{said}` in:\n{}", paid.out);
+    }
+
+    // The same as JSON: the outcome, the trace by place, the effects, what stood in.
+    let run = highlevel(&dir, &["--json", "try", "POST /api/v1/orders/1/pay", "--as", "admin"]);
+    let v = json(&run);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["entry"]["address"], "/api/v1/orders/1/pay");
+    assert_eq!(v["outcome"]["status"], 200);
+    assert_eq!(v["outcome"]["body"]["data"]["status"], "paid");
+    let states = |v: &serde_json::Value, key: &str| v["trace"].as_array().unwrap().iter().filter(|e| e["at"] == key).map(|e| e["state"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(",");
+    assert_eq!(states(&v, "allow"), "done");
+    assert_eq!(states(&v, "PayOrder"), "entered,done");
+    assert_eq!(states(&v, "PayOrder:1"), "skipped");
+    assert_eq!(v["effects"]["writes"][0]["changes"]["status"], serde_json::json!(["draft", "paid"]));
+    assert_eq!(v["effects"]["told"][0]["state"], "sent");
+    assert_eq!(v["effects"]["jobs"][0]["job"], "SendReceipt");
+    assert_eq!(v["pretended"][0]["function"], "send_receipt");
+
+    // Who calls, which record and what is sent can all be said. A refusal is a result, not a failure.
+    let guest = json(&highlevel(&dir, &["--json", "try", "POST", "/api/v1/orders/1/pay", "--as", "guest"]));
+    assert_eq!(guest["outcome"]["status"], 401);
+    assert_eq!(states(&guest, "auth"), "refused");
+    let refused = highlevel(&dir, &["--json", "try", "POST", "/api/v1/orders/2/pay"]);
+    assert_eq!(refused.code, 0);
+    assert_eq!(json(&refused)["outcome"]["status"], 409);
+    assert_eq!(states(&json(&refused), "PayOrder"), "entered,undone");
+    fs::write(dir.join("scene.json"), r#"{"Order": [{"id": 7, "number": "Z-7", "status": "draft", "total": 10, "customer": 1, "owner": 2}], "OrderItem": []}"#).unwrap();
+    let scene = dir.join("scene.json");
+    let empty = json(&highlevel(&dir, &["--json", "try", "POST", "/api/v1/orders/7/pay", "--as", "2", "--records", &format!("@{}", scene.display())]));
+    assert_eq!(empty["outcome"]["status"], 422, "{empty}");
+    assert_eq!(empty["outcome"]["body"]["message"], "An order with nothing on it cannot be paid.");
+    let sent = json(&highlevel(&dir, &["--json", "try", "POST", "/api/v1/orders/1/add-item", "--data", r#"{"description": "Lamp", "unit_price": "a lot"}"#]));
+    assert_eq!(sent["outcome"]["status"], 422);
+    assert!(sent["outcome"]["body"]["errors"]["quantity"][0].as_str().unwrap().contains("required"), "{sent}");
+    assert!(sent["outcome"]["body"]["errors"]["unit_price"].is_array(), "{sent}");
+    assert_eq!(states(&sent, "input"), "refused");
+
+    // Jobs and events are entry points too.
+    let pruned = json(&highlevel(&dir, &["--json", "try", "job", "PruneDrafts", "--pretend", r#"{"prune_drafts": 4}"#]));
+    assert_eq!(pruned["outcome"]["kind"], "done");
+    assert_eq!(pruned["effects"]["logs"][0]["message"], "Draft orders removed: 4");
+    let made = json(&highlevel(&dir, &["--json", "try", "event", "OrderCreated", "2"]));
+    assert_eq!(states(&made, "SendReceipt"), "queued,entered,done");
+
+    // What cannot be played says why, and a dry run leaves nothing behind.
+    let lost = highlevel(&dir, &["try", "GET", "/api/v1/nothing"]);
+    assert_eq!(lost.code, 1);
+    assert!(lost.err.contains("no endpoint answers GET /api/v1/nothing"), "{}", lost.err);
+    assert_eq!(highlevel(&dir, &["try", "job", "Nope"]).code, 1);
+    assert_eq!(highlevel(&dir, &["try", "job", "PruneDrafts", "--data", "{"]).code, 1);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), before + 1);
+    assert!(!dir.join("app").exists());
 }
 
 #[test]

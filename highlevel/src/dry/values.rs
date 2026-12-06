@@ -128,7 +128,10 @@ pub fn loose_eq(a: &V, b: &V) -> bool {
             (Some(p), Some(q)) => p == q,
             _ => match (x, y) {
                 (Value::String(p), Value::String(q)) => p == q,
-                (Value::String(p), other) | (other, Value::String(p)) => *p == other.to_string(),
+                (Value::String(p), other) | (other, Value::String(p)) => {
+                    let text = other.to_string();
+                    *p == text
+                }
                 _ => x == y,
             },
         },

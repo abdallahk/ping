@@ -387,7 +387,8 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
                     options.push(flag.to_string());
                     options.push(match value {
                         Value::Object(_) => value.to_string(),
-                        Value::String(written) => written.clone(),
+                        // A file is read by the command line, never through a tool: `@path` is not taken here.
+                        Value::String(written) if !written.trim_start().starts_with('@') => written.clone(),
                         _ => return Err(format!("`{name}` is an object")),
                     });
                 }

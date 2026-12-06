@@ -43,7 +43,7 @@ const Flow = (rows) => h('div', { class: 'wf-flow' }, rows);
 function Node(kind, head, body, o) {
   o = o || {};
   const id = 'n' + (nodeSeq++);
-  const card = h('div', { id, class: 'node node-' + kind + (nodeOn(o.target) ? ' on' : '') + (o.target ? ' can' : ''), ...opener(o.target, id) },
+  const card = h('div', { id, class: 'node node-' + kind + (nodeOn(o.target) ? ' on' : '') + (o.target ? ' can' : ''), 'data-at': o.at, ...opener(o.target, id) },
     o.cond !== undefined && h('div', { class: 'node-cond' }, 'only if ', condText(o.cond)),
     h('div', { class: 'node-head' }, h('i', { class: 'glyph' }), h('span', { class: 'node-title' + (o.mono ? ' mono' : '') }, head),
       (o.exits || []).map((status) => h('span', { class: 'exit', title: EXITS[status] || 'Refused' }, status))),
@@ -55,7 +55,7 @@ function Node(kind, head, body, o) {
 function Region(kind, head, rows, o) {
   o = o || {};
   const id = 'n' + (nodeSeq++);
-  return h('div', { id, class: 'region region-' + kind + (nodeOn(o.target) ? ' on' : '') },
+  return h('div', { id, class: 'region region-' + kind + (nodeOn(o.target) ? ' on' : ''), 'data-at': o.at, 'data-branch': o.branch },
     h('div', { class: 'region-head' + (o.target ? ' can' : ''), ...opener(o.target, id) },
       o.cond !== undefined && h('span', { class: 'node-cond' }, 'only if ', condText(o.cond)), h('i', { class: 'glyph' }), head),
     Flow(rows));
@@ -64,24 +64,25 @@ function Region(kind, head, rows, o) {
 // ---------------------------------------------------------------- steps as rows
 
 /// A notification as the card a `notify` step leads to.
-function NoteBranch(name) {
+function NoteBranch(name, at) {
   const ref = named('notification', name);
-  if (!ref) return Flow([Node('missing', name || 'No notification', 'There is no such notification.')]);
+  if (!ref) return Flow([Node('missing', name || 'No notification', 'There is no such notification.', { at })]);
   const n = ref.entry;
   const via = (n.via || []).length ? n.via : ['mail'];
   return Flow([Node('note', n.name, [
     h('p', {}, 'To ' + an(n.to || 'User') + ', ' + via.map((v) => (v === 'mail' ? 'by mail' : 'kept in the app')).join(' and ') + (n.queued ? ', from the queue' : '') + '.'),
     via.includes('mail') && n.subject && h('p', { class: 'mail-line' }, templateText(n.subject)),
-  ], { target: { type: 'notification', notification: n.name } })]);
+  ], { at, target: { type: 'notification', notification: n.name } })]);
 }
 
 /// A job as a box with its steps: how it runs, then what it does.
 function JobRow(name, ctx, how) {
   const ref = named('job', name);
-  if (!ref) return Node('missing', name || 'No job', 'There is no such job.');
+  const at = (ctx.pre || '') + name;
+  if (!ref) return Node('missing', name || 'No job', 'There is no such job.', { at });
   const j = ref.entry;
   const target = { type: 'job', job: name };
-  if (ctx.seen.includes('job:' + name)) return Node('again', [name, ' again'], 'Drawn above: this starts it once more.', { target });
+  if (ctx.seen.includes('job:' + name)) return Node('again', [name, ' again'], 'Drawn above: this starts it once more.', { target, at });
   const mode = (how && how.run) || j.run || 'async';
   const tags = [
     mode === 'sync' ? 'in place' : 'on a queue worker' + (j.queue ? ' “' + j.queue + '”' : ''),
@@ -90,20 +91,22 @@ function JobRow(name, ctx, how) {
     j.retries ? 'tried ' + j.retries + ' times' : null,
     j.timeout ? 'at most ' + j.timeout + ' s' : null,
   ].filter(Boolean);
-  const inner = { seen: [...ctx.seen, 'job:' + name], http: false, held: false };
+  const inner = { seen: [...ctx.seen, 'job:' + name], http: false, held: false, pre: ctx.pre || '' };
   const meaning = glossary()[name];
   return Row(Region('job', [h('strong', {}, name), tags.map((t) => h('span', { class: 'how' }, t)), meaning && h('span', { class: 'region-note' }, meaning)],
-    StepRows(j.steps, { kind: 'job', ref }, inner), { target }), null, true);
+    StepRows(j.steps, { kind: 'job', ref }, inner), { target, at }), null, true);
 }
 
 /// What a write to a model sets off: its events, and the jobs that listen to them.
-function EventBranches(model, on, ctx) {
+/// `at` is the place of the write. A listener hands its job over at once: it does
+/// not wait for the writes to be kept.
+function EventBranches(model, on, ctx, at) {
   const out = [];
   for (const event of ofKind('event').filter((e) => e.entry.model === model && e.entry.on === on)) {
     for (const listener of ofKind('listener').filter((l) => l.entry.event === event.entry.name)) {
       out.push(Flow([
-        Node('event', [title(lower(model)), ' ' + on], 'Its observer tells whoever listens.', { target: { type: 'triggers', model } }),
-        JobRow(listener.entry.job, ctx, { run: listener.entry.run, held: ctx.held }),
+        Node('event', [title(lower(model)), ' ' + on], 'Its observer tells whoever listens.', { at: at + '>' + event.entry.name, target: { type: 'triggers', model } }),
+        JobRow(listener.entry.job, { ...ctx, pre: at + '>' + event.entry.name + '>' }, { run: listener.entry.run }),
       ]));
     }
   }
@@ -115,6 +118,8 @@ function StepRows(steps, owner, ctx, base) {
   const entry = owner.ref.entry;
   return (steps || []).map((step, i) => {
     const path = [...(base || []), i];
+    // The place of the step, as a dry run names it: `PayOrder:2`, `ShipPaidOrders:2.do.1`.
+    const at = (ctx.pre || '') + entry.name + ':' + path.map((p) => (typeof p === 'number' ? p + 1 : p)).join('.');
     const target = { type: owner.kind, [owner.kind]: entry.name, path, step: path[0] };
     const v = verbOf(step);
     const cond = has(step, 'when') && v !== 'if' ? step.when : undefined;
@@ -126,32 +131,32 @@ function StepRows(steps, owner, ctx, base) {
     const inner = (key) => StepRows(step[key], owner, ctx, [...path, key]);
 
     if (v === 'if') {
-      return Row(h('div', { class: 'fork' },
-        Region('if', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'if '), condText(step.if))], inner('then'), { target }),
-        (step.else || []).length ? Region('else', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'otherwise'))], inner('else'), { target }) : null), null, true);
+      return Row(h('div', { class: 'fork', 'data-at': at },
+        Region('if', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'if '), condText(step.if))], inner('then'), { target, branch: 'then' }),
+        (step.else || []).length ? Region('else', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'otherwise'))], inner('else'), { target, branch: 'else' }) : null), null, true);
     }
     if (v === 'each') {
-      return Row(Region('each', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'for each '), h('span', { class: 'ref' }, step.as || 'item'), ' in ', argText(step.each))], inner('do'), { target, cond }), null, true);
+      return Row(Region('each', [h('span', { class: 'mono' }, h('strong', { class: 'verb' }, 'for each '), h('span', { class: 'ref' }, step.as || 'item'), ' in ', argText(step.each))], inner('do'), { target, cond, at }), null, true);
     }
     if (v === 'dispatch') {
-      return Node('start', line, note, { target, cond, mono: true, spawns: [Flow([JobRow(step.dispatch, ctx, { run: step.run, delay: step.delay, held: ctx.held })])] });
+      return Node('start', line, note, { target, cond, at, mono: true, spawns: [Flow([JobRow(step.dispatch, { ...ctx, pre: at + '>' }, { run: step.run, delay: step.delay, held: ctx.held })])] });
     }
-    if (v === 'notify') return Node('tell', line, note, { target, cond, mono: true, spawns: [NoteBranch(step.with)] });
+    if (v === 'notify') return Node('tell', line, note, { target, cond, at, mono: true, spawns: [NoteBranch(step.with, at + '>' + step.with)] });
     if (EVENT_OF[v]) {
       const model = v === 'create' ? step.create : String(holds(step[v], scopeAt(entry, path)) || '').replace(/\[\]$/, '');
-      return Node('write', line, note, { target, cond, mono: true, spawns: EventBranches(model, EVENT_OF[v], ctx) });
+      return Node('write', line, note, { target, cond, at, mono: true, spawns: EventBranches(model, EVENT_OF[v], ctx, at) });
     }
     if (v === 'call' && named('action', step.call)) {
       const called = named('action', step.call);
-      if (ctx.seen.includes('action:' + step.call)) return Node('again', line, 'Drawn above.', { target, cond, mono: true });
-      const within = { ...ctx, seen: [...ctx.seen, 'action:' + step.call], held: ctx.held || called.entry.transaction !== false };
+      if (ctx.seen.includes('action:' + step.call)) return Node('again', line, 'Drawn above.', { target, cond, at, mono: true });
+      const within = { ...ctx, seen: [...ctx.seen, 'action:' + step.call], held: ctx.held || called.entry.transaction !== false, pre: at + '>' };
       return Row(Region('action', [h('span', { class: 'mono' }, line), h('span', { class: 'how' }, 'an action, done in place')],
-        StepRows(called.entry.steps, { kind: 'action', ref: called }, within), { target, cond }), null, true);
+        StepRows(called.entry.steps, { kind: 'action', ref: called }, within), { target, cond, at: at + ' ' + at + '>' + step.call }), null, true);
     }
-    if (v === 'return') return Node('answer', line, note, { target, cond, mono: true });
-    if (v === 'fail') return Node('fail', line, note, { target, cond, mono: true, exits: ctx.http ? [String(step.status || 422)] : [] });
-    if (v === 'stop') return Node('stop', line, note, { target, cond, mono: true });
-    return Node(v === 'call' ? 'step' : 'read', line, note, { target, cond, mono: true, exits: v === 'find' && ctx.http ? ['404'] : [] });
+    if (v === 'return') return Node('answer', line, note, { target, cond, at, mono: true });
+    if (v === 'fail') return Node('fail', line, note, { target, cond, at, mono: true, exits: ctx.http ? [String(step.status || 422)] : [] });
+    if (v === 'stop') return Node('stop', line, note, { target, cond, at, mono: true });
+    return Node(v === 'call' ? 'step' : 'read', line, note, { target, cond, at, mono: true, exits: v === 'find' && ctx.http ? ['404'] : [] });
   });
 }
 
@@ -180,30 +185,30 @@ function HttpRows(r) {
   const rules = auth ? [r.allowed] : ((policy && policy.entry.rules && policy.entry.rules[op]) || []);
   const ctrl = controllersOf(model).find((c) => c.entry.api === r.api);
   const open = rules.includes('public');
-  const ctx = { seen: [], http: true, held: false };
+  const ctx = { seen: [], http: true, held: false, pre: '' };
   const rows = [];
-  const answer = (status, what, body, target) => rows.push(Node('answer', [h('b', { class: 'status' }, status), ' ', what], body, { target }));
+  const answer = (status, what, body, target) => rows.push(Node('answer', [h('b', { class: 'status' }, status), ' ', what], body, { target, at: 'answer' }));
   const record = () => ['the ', lower(model)];
 
   rows.push(Node('trigger', [Method(r.method), h('span', { class: 'path' }, r.path)], summaryOf(r),
-    { target: auth ? { type: 'app' } : r.action ? { type: 'endpoints', model } : { type: 'table', model } }));
-  if ((r.middleware || []).includes('Throttle')) rows.push(Node('gate', 'Not too often', 'At most 6 tries a minute from one address.', { exits: ['429'] }));
-  if (r.auth === 'token' && !open) rows.push(Node('gate', 'Signed in', ['The request carries a token from ', code('auth/login'), '.'], { exits: ['401'] }));
-  else if (!auth && open) rows.push(Node('gate', 'Open to anyone', 'No token is needed. One that is sent still says who is calling.'));
+    { at: 'trigger', target: auth ? { type: 'app' } : r.action ? { type: 'endpoints', model } : { type: 'table', model } }));
+  if ((r.middleware || []).includes('Throttle')) rows.push(Node('gate', 'Not too often', 'At most 6 tries a minute from one address.', { at: 'throttle', exits: ['429'] }));
+  if (r.auth === 'token' && !open) rows.push(Node('gate', 'Signed in', ['The request carries a token from ', code('auth/login'), '.'], { at: 'auth', exits: ['401'] }));
+  else if (!auth && open) rows.push(Node('gate', 'Open to anyone', 'No token is needed. One that is sent still says who is calling.', { at: 'auth' }));
 
   if (auth) {
     if (op === 'login') {
-      rows.push(Node('input', 'Checks what is sent', Inputs([{ name: 'email', type: 'email', required: true }, { name: 'password', type: 'text', required: true }, { name: 'device_name', type: 'text' }]), { exits: ['422'] }));
-      rows.push(Node('gate', 'The email and the password match', null, { exits: ['422'] }));
-      rows.push(Node('write', 'Issues a token', 'A new one for this device. The user’s other devices stay signed in.'));
+      rows.push(Node('input', 'Checks what is sent', Inputs([{ name: 'email', type: 'email', required: true }, { name: 'password', type: 'text', required: true }, { name: 'device_name', type: 'text' }]), { at: 'input', exits: ['422'] }));
+      rows.push(Node('gate', 'The email and the password match', null, { at: 'match', exits: ['422'] }));
+      rows.push(Node('write', 'Issues a token', 'A new one for this device. The user’s other devices stay signed in.', { at: 'token' }));
       answer('200', 'a token and the user', Chips(r.fields || []));
     } else if (op === 'register') {
-      rows.push(Node('input', 'Checks what is sent', Inputs(['name', 'email', 'password', 'password_confirmation'].map((name) => ({ name, type: name === 'email' ? 'email' : 'text', required: true }))), { exits: ['422'] }));
-      rows.push(Node('write', 'Creates the user'));
-      rows.push(Node('write', 'Issues a token'));
+      rows.push(Node('input', 'Checks what is sent', Inputs(['name', 'email', 'password', 'password_confirmation'].map((name) => ({ name, type: name === 'email' ? 'email' : 'text', required: true }))), { at: 'input', exits: ['422'] }));
+      rows.push(Node('write', 'Creates the user', null, { at: 'work' }));
+      rows.push(Node('write', 'Issues a token', null, { at: 'token' }));
       answer('201', 'a token and the user', Chips(r.fields || []));
     } else if (op === 'logout') {
-      rows.push(Node('write', 'Ends this token', 'The user’s other devices stay signed in.'));
+      rows.push(Node('write', 'Ends this token', 'The user’s other devices stay signed in.', { at: 'token' }));
       answer('204', 'nothing');
     } else {
       answer('200', 'the user', Chips(r.fields || []));
@@ -211,9 +216,9 @@ function HttpRows(r) {
     return rows;
   }
 
-  if (/\{[^}]+\}/.test(r.path)) rows.push(Node('gate', ['Finds ', record()], ['By the ', code('{id}'), ' in the address.'], { exits: ['404'] }));
+  if (/\{[^}]+\}/.test(r.path)) rows.push(Node('gate', ['Finds ', record()], ['By the ', code('{id}'), ' in the address.'], { at: 'find', exits: ['404'] }));
   if (!open) {
-    rows.push(Node('gate', 'Allowed', rules.length ? Whos(rules) : 'No one: the policy has no rule for it.', { exits: ['403'], target: { type: 'access', model } }));
+    rows.push(Node('gate', 'Allowed', rules.length ? Whos(rules) : 'No one: the policy has no rule for it.', { at: 'allow', exits: ['403'], target: { type: 'access', model } }));
   }
 
   if (r.action) {
@@ -221,13 +226,13 @@ function HttpRows(r) {
     const inputs = r.inputs || [];
     if (inputs.length) {
       rows.push(Node('input', 'Checks what is sent', Inputs(inputs.map((p) => ({ name: p.name, type: p.type + (p.list ? '[]' : ''), required: !p.optional }))),
-        { exits: ['422'], target: { type: 'action', action: r.action } }));
+        { at: 'input', exits: ['422'], target: { type: 'action', action: r.action } }));
     }
     if (action) {
       const a = action.entry;
       const held = a.transaction !== false;
       rows.push(Row(Region('action', [h('strong', {}, a.name), h('span', { class: 'how' }, held ? 'its writes succeed or fail together' : 'no transaction')],
-        StepRows(a.steps, { kind: 'action', ref: action }, { seen: ['action:' + a.name], http: true, held }), { target: { type: 'action', action: a.name } }), null, true));
+        StepRows(a.steps, { kind: 'action', ref: action }, { seen: ['action:' + a.name], http: true, held, pre: '' }), { at: a.name, target: { type: 'action', action: a.name } }), null, true));
     } else {
       rows.push(Node('missing', r.action, 'There is no such action.'));
     }
@@ -242,8 +247,8 @@ function HttpRows(r) {
   const shape = { type: 'table', model };
   if (op === 'list') {
     const asks = [...(r.filters || []).map((f) => '?' + f + '='), ...((r.sorts || []).length ? ['?sort='] : []), ...(r.search ? ['?search='] : []), '?per_page='];
-    rows.push(Node('input', 'Reads the query', Chips(asks), { exits: (r.filters || []).length ? ['422'] : [], target: shape }));
-    rows.push(Node('read', ['Reads a page of ', plural(lower(model))], r.search ? 'A search is answered by the search engine, the rest by the database.' : null));
+    rows.push(Node('input', 'Reads the query', Chips(asks), { at: 'input', exits: (r.filters || []).length ? ['422'] : [], target: shape }));
+    rows.push(Node('read', ['Reads a page of ', plural(lower(model))], r.search ? 'A search is answered by the search engine, the rest by the database.' : null, { at: 'work' }));
     answer('200', ['a page of ', plural(lower(model))], Chips(fields), shape);
   } else if (op === 'show') {
     answer('200', record(), Chips(fields), shape);
@@ -253,39 +258,40 @@ function HttpRows(r) {
     const all = fieldsOf(model);
     rows.push(Node('input', 'Checks what is sent', Inputs(wanted.map((name) => {
       const f = all.find((x) => x.name === name) || { type: 'text' };
-      return { name, type: f.type === 'belongs_to' ? f.model + ' id' : f.type, required: op === 'create' && !f.optional && f.default === undefined };
-    })), { exits: ['422'], target: { type: 'form', model, op } }));
-    rows.push(Node('write', op === 'create' ? ['Stores the new ', lower(model)] : 'Saves what changed', op === 'update' ? 'Only what was sent changes.' : null, { spawns: EventBranches(model, EVENT_OF[op], ctx) }));
+      // A relation is sent as the id it points to, under the name of its column.
+      return { name: f.type === 'belongs_to' ? name + '_id' : name, type: f.type === 'belongs_to' ? f.model + ' id' : f.type, required: op === 'create' && !f.optional && f.default === undefined };
+    })), { at: 'input', exits: ['422'], target: { type: 'form', model, op } }));
+    rows.push(Node('write', op === 'create' ? ['Stores the new ', lower(model)] : 'Saves what changed', op === 'update' ? 'Only what was sent changes.' : null, { at: 'work', spawns: EventBranches(model, EVENT_OF[op], ctx, 'work') }));
     answer(op === 'create' ? '201' : '200', op === 'create' ? ['the new ', lower(model)] : [record(), ' as saved'], Chips(fields), shape);
   } else if (op === 'delete') {
-    rows.push(Node('write', ['Deletes ', record()], null, { spawns: EventBranches(model, 'deleted', ctx) }));
+    rows.push(Node('write', ['Deletes ', record()], null, { at: 'work', spawns: EventBranches(model, 'deleted', ctx, 'work') }));
     answer('204', 'nothing');
   }
   return rows;
 }
 
 function ScheduleRows(s) {
-  const ctx = { seen: [], http: false, held: false };
+  const ctx = { seen: [], http: false, held: false, pre: '' };
   return [
-    Node('trigger', [h('i', { class: 'ic clock' }), s.when], [s.timezone ? 'In ' + s.timezone + '. ' : '', 'The scheduler starts it; nobody asks.'], { target: { type: 'job', job: s.job } }),
+    Node('trigger', [h('i', { class: 'ic clock' }), s.when], [s.timezone ? 'In ' + s.timezone + '. ' : '', 'The scheduler starts it; nobody asks.'], { at: 'trigger', target: { type: 'job', job: s.job } }),
     JobRow(s.job, ctx, { run: s.run }),
   ];
 }
 
 function CommandRows(c) {
-  const ctx = { seen: [], http: false, held: false };
+  const ctx = { seen: [], http: false, held: false, pre: '' };
   return [
-    Node('trigger', [h('span', { class: 'path' }, 'php artisan ' + c.signature)], [code('--queue'), ' hands it to a queue worker instead.'], { target: { type: 'job', job: c.job } }),
+    Node('trigger', [h('span', { class: 'path' }, 'php artisan ' + c.signature)], [code('--queue'), ' hands it to a queue worker instead.'], { at: 'trigger', target: { type: 'job', job: c.job } }),
     JobRow(c.job, ctx, { run: 'sync' }),
   ];
 }
 
 function EventRows(event) {
   const e = event.entry;
-  const ctx = { seen: [], http: false, held: false };
+  const ctx = { seen: [], http: false, held: false, pre: '' };
   const listeners = ofKind('listener').filter((l) => l.entry.event === e.name);
   return [
-    Node('trigger', [h('i', { class: 'ic rec' }), An(e.model) + ' is ' + e.on], 'Through the API, by a step, or by any code that saves one.', { target: { type: 'triggers', model: e.model } }),
+    Node('trigger', [h('i', { class: 'ic rec' }), An(e.model) + ' is ' + e.on], 'Through the API, by a step, or by any code that saves one.', { at: 'trigger', target: { type: 'triggers', model: e.model } }),
     listeners.map((l) => JobRow(l.entry.job, ctx, { run: l.entry.run })),
     !listeners.length && Node('stop', 'Nothing listens to it yet'),
   ];
@@ -300,6 +306,7 @@ function entryGroups() {
   const http = (r) => ({
     id: 'ep-' + slug(r.method + '-' + r.path), kind: 'http', search: (r.method + ' ' + r.path + ' ' + summaryOf(r) + ' ' + (r.action || '')).toLowerCase(),
     title: summaryOf(r), label: [Method(r.method), h('span', { class: 'path' }, r.path.replace('/api/' + r.api, '') || '/')], note: r.api, rows: () => HttpRows(r),
+    play: { kind: 'http', method: r.method, path: r.path, model: r.model, record: /\{[^}]+\}/.test(r.path) },
   });
   const served = rs.filter((r) => r.controller !== 'AuthController');
   for (const name of [...new Set([...modelNames(), ...served.map((r) => r.model)])]) {
@@ -310,17 +317,17 @@ function entryGroups() {
   if (signing.length) groups.push({ key: 'auth', label: 'Signing in', about: 'through the API', items: signing });
   const schedules = ofKind('schedule').map((s, i) => ({
     id: 'ep-schedule-' + slug(s.entry.job + '-' + s.entry.when) + '-' + i, kind: 'schedule', search: (s.entry.when + ' ' + s.entry.job).toLowerCase(),
-    title: s.entry.job, label: [h('i', { class: 'ic clock' }), s.entry.when], note: 'schedule', rows: () => ScheduleRows(s.entry),
+    title: s.entry.job, label: [h('i', { class: 'ic clock' }), s.entry.when], note: 'schedule', rows: () => ScheduleRows(s.entry), play: { kind: 'job', job: s.entry.job },
   }));
   if (schedules.length) groups.push({ key: 'schedule', label: 'On a schedule', about: 'started by the clock', items: schedules });
   const commands = ofKind('command').map((c) => ({
     id: 'ep-command-' + slug(c.entry.signature), kind: 'command', search: (c.entry.signature + ' ' + c.entry.job).toLowerCase(),
-    title: c.entry.job, label: [h('i', { class: 'ic term' }), h('span', { class: 'path' }, c.entry.signature)], note: 'command', rows: () => CommandRows(c.entry),
+    title: c.entry.job, label: [h('i', { class: 'ic term' }), h('span', { class: 'path' }, c.entry.signature)], note: 'command', rows: () => CommandRows(c.entry), play: { kind: 'job', job: c.entry.job },
   }));
   if (commands.length) groups.push({ key: 'command', label: 'From the terminal', about: 'started by hand', items: commands });
   const events = ofKind('event').map((e) => ({
     id: 'ep-event-' + slug(e.entry.name), kind: 'event', search: (e.entry.model + ' ' + e.entry.on + ' ' + e.entry.name).toLowerCase(),
-    title: e.entry.model + ' ' + e.entry.on, label: [h('i', { class: 'ic rec' }), e.entry.model + ' ' + e.entry.on], note: 'record', rows: () => EventRows(e),
+    title: e.entry.model + ' ' + e.entry.on, label: [h('i', { class: 'ic rec' }), e.entry.model + ' ' + e.entry.on], note: 'record', rows: () => EventRows(e), play: { kind: 'event', event: e.entry.name, model: e.entry.model, record: true },
   }));
   if (events.length) groups.push({ key: 'event', label: 'When a record changes', about: 'started by the app itself', items: events });
   return groups;
@@ -351,12 +358,17 @@ function EntryRail() {
       h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings')));
 }
 
+const LEGEND_PLAY = 'Press play on any of them for a dry run: it is played in memory on sample records, and nothing is written, sent or started.';
 const LEGEND = [['gate', 'checks, and may refuse'], ['input', 'what is sent'], ['read', 'reads records'], ['write', 'writes records'], ['start', 'starts a job'], ['tell', 'tells someone'], ['answer', 'answers'], ['fail', 'refuses']];
 
 function Workflow(item) {
-  return h('article', { class: 'wf wf-' + item.kind, id: item.id, 'data-map': item.kind, 'data-search': item.search },
-    h('div', { class: 'cap' }, h('span', { class: 'cap-label' }, item.title), h('span', { class: 'cap-note' }, item.note)),
+  const run = runs()[item.id];
+  const article = h('article', { class: 'wf wf-' + item.kind + (playOn(item) ? ' on' : ''), id: item.id, 'data-map': item.kind, 'data-search': item.search },
+    h('div', { class: 'cap' }, PlayCap(item), h('span', { class: 'cap-label' }, item.title), h('span', { class: 'cap-note' }, item.note)),
     Flow(item.rows()));
+  // A dry run that was played stays on the cards until it is cleared or the entries change.
+  if (run && run.result) paintRun(article, run);
+  return article;
 }
 
 function EntryCanvas() {
@@ -364,7 +376,7 @@ function EntryCanvas() {
   const groups = entryGroups();
   return [
     Notices(),
-    h('h1', { class: 'section' }, 'Entry points', h('span', {}, 'Every way into the app, and what happens then: who gets in, what is checked, what runs, what it sets off and what comes back.')),
+    h('h1', { class: 'section' }, 'Entry points', h('span', {}, 'Every way into the app, and what happens then: who gets in, what is checked, what runs, what it sets off and what comes back. ' + LEGEND_PLAY)),
     h('div', { class: 'legend' }, LEGEND.map(([kind, words]) => h('span', { class: 'node-' + kind }, h('i', { class: 'glyph' }), words)),
       h('span', {}, h('i', { class: 'line solid' }), 'then'), h('span', {}, h('i', { class: 'line dashed' }), 'sets off')),
     groups.map((g) => h('section', { class: 'ep-group', id: 'group-' + g.key, 'data-group': g.key },

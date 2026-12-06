@@ -114,6 +114,45 @@ Lists how the entries differ from the app as last applied, entry by entry: `+ mo
 
 Lists every API endpoint, the operation behind it and who is allowed to call it.
 
+### `highlevel try <entry point>` — v0.3
+
+A dry run of one way into the app: what it would check, do, set off and answer, played in memory from the entries. Nothing is written, sent or queued, and neither PHP nor the generated app is needed, so it works before the first `apply`.
+
+```
+highlevel try POST /api/v1/orders/1/pay
+highlevel try GET "/api/v1/orders?status=paid&sort=-total" --as guest
+highlevel try job PruneDrafts --pretend '{"prune_drafts": 4}'
+highlevel try action Revenue --data '{"since": "2026-01-01"}'
+highlevel try event OrderCreated 2
+```
+
+| Entry point | Written as |
+| --- | --- |
+| An endpoint | the method and the path, with the id of a record where the path has `{id}` and a query if any |
+| A job, as a schedule or a command starts it | `job <Name>` |
+| An action, called directly | `action <Name>` |
+| A record changing | `event <Name> [id]`: the jobs that listen are played |
+
+It is played in the order the generated code works: the token (401), the record in the address (404), the policy (403), what is sent (422), then the work and the answer. An action or a job in a transaction is rolled back when a step fails, and what waited for the writes to be kept (a queued job, a notification) is then dropped. Queued jobs run after the entry point has finished. A refusal is a result: the command still exits with 0. It exits with 1 only when the scenario cannot be played, such as an endpoint that does not exist.
+
+| Option | Meaning |
+| --- | --- |
+| `--as <who>` | Who calls: `guest`, a user's id, or a role. Left out, the first user the policy lets in. |
+| `--data <json>` | What is sent: the body, the query, or the arguments of a job or action by name. Left out, values that fit are sent. Given, exactly this is sent. |
+| `--records <json>` | The records to start from, by model, in place of the sample ones: `{"Order": [{"id": 1, "status": "paid", "customer": 1}]}`. A relation is the id it points to. |
+| `--pretend <json>` | What a function that cannot run here returns, by name: `{"prune_drafts": 4}`. |
+| `--now <moment>` | The moment it is played at: `2026-03-14` or `"2026-03-14 09:30"`. |
+
+Each of the three JSON options also takes `@file`.
+
+**The records.** It starts from three sample records of every model, with values that look like what each field holds, and one user for every role the policies name plus one with none. `--records` replaces a model's records with yours.
+
+**What is stood in for.** Native functions are written by hand in PHP, which a dry run does not run, and `cache.get`, `http.get`, `http.post`, `storage.get` and `storage.exists` reach outside the app. Each returns a plain value of its type unless `--pretend` says otherwise, and the report lists them.
+
+**What it catches beyond refusals.** Where the generated code would throw, the answer is a 500 with the reason: a required field nothing sets, a value that must be unique and is not, a relation to a record that does not exist, a delete of a record others still point to.
+
+With `--json` the answer holds `entry` (with the `inputs` it takes), `scenario` (who called, what was sent, the moment, the records it started from), `outcome` (the status and body, or `done`, `returned`, `failed`), `trace` (one line per check and step, each with the place `at` which it happened and its `state`), `effects` (`writes`, `told`, `jobs`, `logs`, `other`), `pretended` and the `records` as they would be afterwards.
+
 ### `highlevel openapi [--api <version>]` — v0.1
 
 Prints the OpenAPI 3.1 document of an API version, as the entries define it now. `apply` writes the same document to `openapi/<version>.json`.
@@ -386,6 +425,10 @@ Functions, the app's settings and each entry's raw JSON have panels of their own
 
 An action or a job is a box around its steps, one card per step, with `if`, `else` and `for each` as boxes inside it. What a step sets off is drawn to its right on a dashed line: the job a `dispatch` starts, the notification a `notify` sends, the event a `create`, `update` or `delete` raises and the jobs listening to it, each followed as far as it goes. A `fail` shows the status it answers with. An action called by a step is drawn in place, so one picture holds everything a request can cause. The list on the left filters as you type. Clicking a card opens the panel where it is decided: a step in its action or job, a check in the Access frame, the inputs in the form.
 
+**Play.** Every entry point has a play button. It runs `highlevel try` on it and plays the result back over the workflow, card by card: each card that was reached says what happened there (who was signed in, which record was found, what a step read or wrote, what a condition came to), a step that was skipped or a branch that was not taken is marked so, the check or step that refused is marked in red, and what was never reached steps back. Boxes show whether their job ran in place or from the queue, and whether an action's writes were kept or undone. A loop shows its last round and how many there were.
+
+The panel beside it holds the rest: the answer with its status and body, what the run would do (records stored, changed and deleted, each notification as the mail it would send, jobs, log lines), every round step by step, and the scenario. Change the scenario and play again: who calls (each sample user, or nobody), which record, what is sent field by field, what stands in for code that cannot run, the moment, and the records it starts from. A dry run stays on the board until it is cleared or the entries change.
+
 The screens are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. They are what version 0.4 will generate as the app's own pages.
 
 **Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
@@ -443,6 +486,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | Tools | Command |
 | --- | --- |
 | `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
+| `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
 | `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
 | `format` | `format` |
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |
@@ -484,7 +528,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 | --- | --- |
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
-| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event. |
+| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event. `highlevel try`: a dry run of any entry point, in memory, as a command, a tool for agents and a play button on each workflow. |
 | v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. `highlevel fn test`. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

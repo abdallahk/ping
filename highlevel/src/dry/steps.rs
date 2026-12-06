@@ -836,6 +836,7 @@ impl<'a> Run<'a> {
     // --------------------------------------------------------- steps
 
     /// Run the steps of a job or an action as one call of it.
+    #[allow(clippy::too_many_arguments)]
     pub fn frame(&mut self, kind: &str, name: &str, steps: &[Step], params: &[ParamInfo], args: Vec<V>, transaction: bool, pre: &str) -> Res<V> {
         self.frame_as(kind, name, steps, params, args, transaction, pre, "")
     }
