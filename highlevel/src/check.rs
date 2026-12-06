@@ -47,7 +47,7 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
 }
 
 /// "did you mean" for a mistyped name.
-fn suggest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<String> {
+pub fn suggest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<String> {
     let mut best: Option<(usize, &str)> = None;
     for option in options {
         let dist = distance(&name.to_lowercase(), &option.to_lowercase());
@@ -828,6 +828,52 @@ impl<'a> Ck<'a> {
             let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
             if !ok {
                 self.err_help("ui", file, format!("icons.{model}"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `Receipt`, `Users`, `Package`");
+            }
+        }
+        self.brand(file);
+    }
+
+    /// The brand: one mark, drawn from something there is.
+    fn brand(&mut self, file: &str) {
+        let Some(ui) = &self.src.ui else { return };
+        let brand = ui.brand.clone();
+        let marks = [brand.letters.is_some(), brand.icon.is_some(), brand.image.is_some()].iter().filter(|m| **m).count();
+        if marks > 1 {
+            self.err_help("ui", file, "brand", "the brand has more than one mark", "keep one of `letters`, `icon` and `image`");
+        }
+        if let Some(name) = &brand.name {
+            if name.chars().count() > 60 || name.chars().any(char::is_control) {
+                self.err("ui", file, "brand.name", "the brand's name is longer than 60 characters, or holds a line break");
+            }
+        }
+        if let Some(letters) = &brand.letters {
+            let n = letters.chars().count();
+            if n == 0 || n > 2 || letters.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                self.err_help("ui", file, "brand.letters", format!("`{letters}` cannot be a mark"), "one or two letters, without spaces: `S`, `Hl`");
+            }
+        }
+        if let Some(icon) = &brand.icon {
+            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
+            if !ok {
+                self.err_help("ui", file, "brand.icon", format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `ShoppingBag`, `Sparkles`");
+            }
+        }
+        if brand.image_dark.is_some() && brand.image.is_none() {
+            self.err_help("ui", file, "brand.image_dark", "the brand has an image for dark mode and none for light", "name the light one in `image`");
+        }
+        for (key, name) in [("brand.image", &brand.image), ("brand.image_dark", &brand.image_dark)] {
+            let Some(name) = name else { continue };
+            if !crate::brand::image_name_ok(name) {
+                self.err_help("ui", file, key, format!("`{name}` is not an image of the brand"), "images are SVG files in highlevel/brand/, named by file: `mark.svg`; bring one in with `highlevel ui brand --image <file>`");
+                continue;
+            }
+            match self.src.assets.images.get(name) {
+                None => self.err_help("ui", file, key, format!("highlevel/brand/{name} is not there"), "bring the image in with `highlevel ui brand --image <file>`"),
+                Some(svg) => {
+                    if let Some(problem) = crate::brand::svg_problem(svg) {
+                        self.err("ui", file, key, format!("highlevel/brand/{name}: {problem}"));
+                    }
+                }
             }
         }
     }

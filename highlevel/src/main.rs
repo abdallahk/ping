@@ -1,6 +1,7 @@
 //! Highlevel: an app described in JSON in, ordinary Laravel code out.
 
 mod app;
+mod brand;
 mod cadence;
 mod check;
 mod agent;
@@ -368,6 +369,66 @@ enum UiCmd {
         /// No switch in the navigation: the mode is chosen in Settings
         #[arg(long)]
         no_toggle: bool,
+    },
+    /// The app's brand: the mark in the sidebar, the header and the sign-in pages, the name beside it, and the browser's icon
+    ///
+    /// The mark is one or two letters, a lucide icon, or an image (SVG, PNG,
+    /// JPEG, WebP or GIF), on a tile of the brand colour (`sidebar-primary`)
+    /// as the kit draws its own. The browser's icon is drawn from it. An image
+    /// is brought into highlevel/brand/ as SVG. Alone, it says what the brand is.
+    Brand {
+        /// The name beside the mark (default: the app's name, APP_NAME)
+        #[arg(long, conflicts_with_all = ["no_name", "app_name"])]
+        name: Option<String>,
+        /// The mark alone, as for a logo that holds the name
+        #[arg(long, conflicts_with = "app_name")]
+        no_name: bool,
+        /// The app's name beside the mark again
+        #[arg(long)]
+        app_name: bool,
+        /// One or two letters: S, Hl
+        #[arg(long, conflicts_with_all = ["icon", "image", "image_data", "kit_mark"])]
+        letters: Option<String>,
+        /// A lucide icon, by its lucide-react name: ShoppingBag
+        #[arg(long, conflicts_with_all = ["image", "image_data", "kit_mark"])]
+        icon: Option<String>,
+        /// An image file: SVG, PNG, JPEG, WebP or GIF, at most 1 MB
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["image_data", "kit_mark"])]
+        image: Option<String>,
+        /// The image as a data: URL, in place of a file
+        #[arg(long, value_name = "URL", conflicts_with = "kit_mark")]
+        image_data: Option<String>,
+        /// An image for dark mode, when the light one would not show on it
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["image_dark_data", "no_image_dark"])]
+        image_dark: Option<String>,
+        /// The dark image as a data: URL, in place of a file
+        #[arg(long, value_name = "URL", conflicts_with = "no_image_dark")]
+        image_dark_data: Option<String>,
+        /// The same image in both modes
+        #[arg(long)]
+        no_image_dark: bool,
+        /// The kit's own mark
+        #[arg(long)]
+        kit_mark: bool,
+        /// The mark on a tile of the brand colour
+        #[arg(long, conflicts_with = "no_tile")]
+        tile: bool,
+        /// The mark alone, without a tile
+        #[arg(long)]
+        no_tile: bool,
+        /// The browser's icon drawn from the mark
+        #[arg(long, conflicts_with = "no_favicon")]
+        favicon: bool,
+        /// The kit's own browser icon
+        #[arg(long)]
+        no_favicon: bool,
+        /// The brand back to the kit's; with other options, start from it
+        #[arg(long)]
+        reset: bool,
+        /// Read the images from standard input, as a JSON object of data:
+        /// URLs: {"image": "data:…", "image_dark": "data:…"}
+        #[arg(long, hide = true)]
+        from_stdin: bool,
     },
     /// The icon a model has in the sidebar: a lucide-react name, such as `Receipt`
     Icon {
@@ -978,6 +1039,72 @@ fn run(cli: &Cli) -> u8 {
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_nav(ctx, &args))
         }),
+        Cmd::Ui(UiCmd::Brand {
+            name,
+            no_name,
+            app_name,
+            letters,
+            icon,
+            image,
+            image_data,
+            image_dark,
+            image_dark_data,
+            no_image_dark,
+            kit_mark,
+            tile,
+            no_tile,
+            favicon,
+            no_favicon,
+            reset,
+            from_stdin,
+        }) => with(cli, |l| {
+            // From standard input, where a tool puts an image too long for a command line.
+            let piped: serde_json::Map<String, Value> = if *from_stdin {
+                let mut text = String::new();
+                if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                    return fail(cli, &format!("standard input: {e}"));
+                }
+                match serde_json::from_str(&text) {
+                    Ok(Value::Object(map)) => map,
+                    _ => return fail(cli, "Standard input holds a JSON object: {\"image\": \"data:…\", \"image_dark\": \"data:…\"}."),
+                }
+            } else {
+                serde_json::Map::new()
+            };
+            let read = |file: &Option<String>, data: &Option<String>, key: &str| -> Result<Option<Vec<u8>>, String> {
+                let data = data.clone().or_else(|| piped.get(key).and_then(Value::as_str).map(String::from));
+                match (file, data) {
+                    (Some(f), _) => std::fs::read(f).map(Some).map_err(|e| format!("{f}: {e}")),
+                    (_, Some(d)) => brand::from_data_url(&d).map(Some),
+                    _ => Ok(None),
+                }
+            };
+            let image = match read(image, image_data, "image") {
+                Ok(v) => v,
+                Err(e) => return fail(cli, &e),
+            };
+            let image_dark = match read(image_dark, image_dark_data, "image_dark") {
+                Ok(Some(v)) => Some(Some(v)),
+                Ok(None) if *no_image_dark => Some(None),
+                Ok(None) => None,
+                Err(e) => return fail(cli, &e),
+            };
+            let args = ops::BrandArgs {
+                name: if *no_name { Some(Some(String::new())) } else if *app_name { Some(None) } else { name.clone().map(Some) },
+                letters: letters.clone(),
+                icon: icon.clone(),
+                image,
+                image_dark,
+                kit_mark: *kit_mark,
+                tile: tristate(*tile, *no_tile),
+                favicon: tristate(*favicon, *no_favicon),
+                reset: *reset,
+            };
+            if args.is_empty() {
+                return ui_shell(cli, l);
+            }
+            edit_cmd(cli, l, "Set", |ctx| ops::set_brand(ctx, &args))
+        }),
         Cmd::Ui(UiCmd::Appearance { default, dark, no_dark, toggle, no_toggle }) => with(cli, |l| {
             let args = ops::AppearanceArgs { default: default.as_deref(), dark: tristate(*dark, *no_dark), toggle: tristate(*toggle, *no_toggle) };
             if args.default.is_none() && args.dark.is_none() && args.toggle.is_none() {
@@ -1158,6 +1285,7 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
                     "kit": ui.kit, "api": ui.api, "prefix": ui.prefix, "screens": screens,
                     "icons": ui.icons, "tokens": ui.tokens, "effective": ui::effective(&ui.tokens),
                     "modes": ui::MODES, "nav": ui.nav, "appearance": ui.appearance,
+                    "brand": ui.brand, "brand_icon": ui.brand_icon, "favicon": gen::brand::favicon_ready(ui),
                     "menu": gen::screens::menu(&l.app),
                 },
             })
@@ -1172,6 +1300,7 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
     }
     println!("\nNavigation: {}.", ops::nav_words(&ui.nav));
     println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
+    println!("Brand: {}.", ops::brand_words(&ui.brand));
     if ui.tokens.is_empty() {
         println!("\nDesign tokens: the kit's own. Set one with `highlevel ui token <name> <value>`.");
         return OK;
@@ -1204,11 +1333,21 @@ fn ui_shell(cli: &Cli, l: &Loaded) -> u8 {
         return fail(cli, "The app has no pages of its own. Turn them on with `highlevel add ui`.");
     };
     if cli.json {
-        println!("{}", json!({ "ok": true, "nav": ui.nav, "appearance": ui.appearance, "modes": ui.appearance.modes(), "start": ui.appearance.start() }));
+        println!(
+            "{}",
+            json!({
+                "ok": true, "nav": ui.nav, "appearance": ui.appearance, "modes": ui.appearance.modes(), "start": ui.appearance.start(),
+                "brand": ui.brand, "favicon": gen::brand::favicon_ready(ui),
+            })
+        );
         return OK;
     }
     println!("Navigation: {}.", ops::nav_words(&ui.nav));
     println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
+    println!("Brand: {}.", ops::brand_words(&ui.brand));
+    if ui.brand.draws_favicon() && !gen::brand::favicon_ready(ui) {
+        println!("The browser's icon waits on lucide-react: run `npm install`, then `highlevel apply`.");
+    }
     OK
 }
 
@@ -1246,7 +1385,8 @@ struct Loaded {
 fn with(cli: &Cli, f: impl FnOnce(&Loaded) -> u8) -> u8 {
     let loaded = Project::locate(cli.project.as_deref()).and_then(|project| {
         let files = project.sources()?;
-        let (source, mut diags) = source::load(&files);
+        let (mut source, mut diags) = source::load(&files);
+        source.assets = source::Assets::read(&project.root, &source);
         // The checks assume every file could be read, so they run only when it could.
         if diags.is_empty() {
             diags = check::check(&source);

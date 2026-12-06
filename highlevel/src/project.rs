@@ -16,8 +16,8 @@ pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
 /// Folders under `highlevel/` that hold something other than source entries.
-const NOT_SPEC: [&str; 7] =
-    ["skills", "templates", "native", "ui", "plugins", "state", ".cache"];
+const NOT_SPEC: [&str; 8] =
+    ["skills", "templates", "native", "ui", "plugins", "state", ".cache", "brand"];
 
 pub struct Project {
     pub root: PathBuf,

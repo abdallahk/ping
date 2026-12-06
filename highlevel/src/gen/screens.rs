@@ -259,6 +259,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         GenFile::new("resources/js/components/highlevel/appearance.tsx", APPEARANCE).of("ui", "nav"),
         routes(app, ui, &screens).of("ui", "routes"),
     ];
+    files.extend(super::brand::generate(ui));
     files.extend(pages::support(app));
     for s in &screens {
         let from = format!("{}/{}", s.c.api, s.c.name);

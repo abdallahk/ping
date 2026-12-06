@@ -48,6 +48,10 @@ enum Arg {
     Choice(&'static str, &'static str, &'static [&'static str]),
     /// One of a few words that continue the command: `remove field`.
     Sub(&'static str, &'static str, &'static [&'static str]),
+    /// A string too long for a command line (an image as a data: URL): it
+    /// goes on standard input, in a JSON object with the others, and the
+    /// command is given `--from-stdin`.
+    Piped(&'static str, &'static str),
 }
 
 struct Tool {
@@ -359,6 +363,27 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: false,
     },
+    Tool {
+        name: "ui_brand",
+        about: "The app's brand: the mark in the sidebar, the header and the sign-in pages, the name beside it, and the browser's icon, which is drawn from the mark. The mark is one or two letters, a lucide icon, or an image given as a data: URL (SVG, PNG, JPEG, WebP or GIF, at most 1 MB), on a tile of the brand colour (`sidebar-primary`) as the kit draws its own. A new mark replaces the one there was. Leave out what stays as it is; with nothing given it says what the brand is.",
+        command: &["ui", "brand"],
+        args: &[
+            Arg::Opt("name", "--name", "The name beside the mark. Leave it out to keep it; see `no_name` and `app_name`."),
+            Arg::Flag("no_name", "--no-name", "true: the mark alone, as for a logo that holds the name."),
+            Arg::Flag("app_name", "--app-name", "true: the app's own name (APP_NAME) beside the mark again."),
+            Arg::Opt("letters", "--letters", "One or two letters: `S`, `Hl`."),
+            Arg::Opt("icon", "--icon", "A lucide icon by its lucide-react name: `ShoppingBag`, `Sparkles`."),
+            Arg::Piped("image", "An image as a data: URL (`data:image/png;base64,…`, `data:image/svg+xml,…`)."),
+            Arg::Piped("image_dark", "An image for dark mode, as a data: URL, when the light one would not show on a dark sidebar."),
+            Arg::Flag("no_image_dark", "--no-image-dark", "true: the same image in both modes."),
+            Arg::Flag("kit_mark", "--kit-mark", "true: the kit's own mark again."),
+            Arg::Switch("tile", "--tile", "--no-tile", "true: the mark on a tile of the brand colour. false: the mark alone."),
+            Arg::Switch("favicon", "--favicon", "--no-favicon", "true: the browser's icon drawn from the mark. false: the kit's own."),
+            Arg::Flag("reset", "--reset", "true: the brand back to the kit's; with other arguments, start from it."),
+        ],
+        required: &[],
+        reads: false,
+    },
     Tool { name: "add_term", about: "Say what something means. The text becomes a docblock or comment in the code and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
@@ -512,7 +537,7 @@ fn schema(tool: &Tool) -> Value {
     let mut properties = Map::new();
     for arg in tool.args {
         let (name, schema) = match arg {
-            Arg::Pos(name, about) | Arg::Opt(name, _, about) => (name, json!({ "type": "string", "description": about })),
+            Arg::Pos(name, about) | Arg::Opt(name, _, about) | Arg::Piped(name, about) => (name, json!({ "type": "string", "description": about })),
             Arg::Json(name, _, about) | Arg::PosJson(name, about) => (name, json!({ "type": "object", "description": about })),
             Arg::PosList(name, about) | Arg::Joined(name, _, about) | Arg::Repeated(name, _, about) => {
                 (name, json!({ "type": "array", "items": { "type": "string" }, "description": about }))
@@ -550,7 +575,7 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
         .args
         .iter()
         .map(|a| match a {
-            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Switch(n, _, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Switch(n, _, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) | Arg::Piped(n, _) => *n,
         })
         .collect();
     if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
@@ -649,7 +674,17 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
                 Some(Value::Null) | None => {}
                 Some(_) => return Err(format!("`{name}` is true or false")),
             },
+            Arg::Piped(name, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    if !value.is_string() {
+                        return Err(format!("`{name}` is a string"));
+                    }
+                }
+            }
         }
+    }
+    if !piped(tool, input).is_empty() {
+        options.push("--from-stdin".into());
     }
     out.extend(options);
     // A value in place may start with a dash; nothing after `--` is read as an option.
@@ -658,6 +693,24 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
     }
     out.extend(placed);
     Ok(out)
+}
+
+/// What a tool's command reads on its standard input: its piped strings, as
+/// one JSON object, or nothing.
+fn piped(tool: &Tool, input: &Map<String, Value>) -> Vec<u8> {
+    let mut out = Map::new();
+    for arg in tool.args {
+        if let Arg::Piped(name, _) = arg {
+            if let Some(value) = input.get(*name).filter(|v| v.is_string()) {
+                out.insert(name.to_string(), value.clone());
+            }
+        }
+    }
+    if out.is_empty() {
+        Vec::new()
+    } else {
+        Value::Object(out).to_string().into_bytes()
+    }
 }
 
 /// Run one tool: this binary, the same command, with `--json`.
@@ -699,11 +752,11 @@ pub fn run_with_input(root: Option<&Path>, args: &[String], input: &[u8]) -> Res
 /// wrong argument is the `Err`.
 pub fn run(root: Option<&Path>, name: &str, input: &Map<String, Value>) -> Result<Ran, String> {
     let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
-    run_command(root, &argv(tool, input)?)
+    run_with_input(root, &argv(tool, input)?, &piped(tool, input))
 }
 
 fn call(root: Option<&Path>, tool: &Tool, input: &Map<String, Value>) -> Value {
-    let ran = match argv(tool, input).and_then(|args| run_command(root, &args)) {
+    let ran = match argv(tool, input).and_then(|args| run_with_input(root, &args, &piped(tool, input))) {
         Ok(ran) => ran,
         Err(message) => return json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
     };
@@ -864,6 +917,11 @@ mod tests {
         let args = argv(tool("ui_appearance"), &input(json!({ "dark": true, "toggle": false, "default": "dark" }))).unwrap();
         assert_eq!(args, ["ui", "appearance", "--default", "dark", "--dark", "--no-toggle"]);
         assert_eq!(argv(tool("ui_appearance"), &input(json!({}))).unwrap(), ["ui", "appearance"]);
+        // An image goes on standard input: a command line cannot hold a large one.
+        let call = input(json!({ "letters": "S", "tile": false, "image": "data:image/svg+xml,x" }));
+        assert_eq!(argv(tool("ui_brand"), &call).unwrap(), ["ui", "brand", "--letters", "S", "--no-tile", "--from-stdin"]);
+        assert_eq!(String::from_utf8(piped(tool("ui_brand"), &call)).unwrap(), r#"{"image":"data:image/svg+xml,x"}"#);
+        assert!(piped(tool("ui_brand"), &input(json!({ "letters": "S" }))).is_empty());
     }
 
     #[test]

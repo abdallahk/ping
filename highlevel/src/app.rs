@@ -269,6 +269,14 @@ pub struct UiInfo {
     pub nav: crate::ui::Nav,
     #[serde(default, skip_serializing_if = "crate::ui::Appearance::is_default")]
     pub appearance: crate::ui::Appearance,
+    #[serde(default, skip_serializing_if = "crate::ui::Brand::is_default")]
+    pub brand: crate::ui::Brand,
+    /// The images the brand names, as SVG, by file name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub brand_images: BTreeMap<String, String>,
+    /// The lines of the brand's lucide icon, when lucide-react is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_icon: Option<String>,
 }
 
 /// The validated input of one write endpoint.
@@ -1097,6 +1105,13 @@ fn build(source: &Source) -> AppManifest {
         icons: u.icons.clone(),
         nav: u.nav.clone(),
         appearance: u.appearance.clone(),
+        brand: u.brand.clone(),
+        brand_images: [&u.brand.image, &u.brand.image_dark]
+            .into_iter()
+            .flatten()
+            .filter_map(|name| source.assets.images.get(name).map(|svg| (name.clone(), svg.clone())))
+            .collect(),
+        brand_icon: u.brand.icon.as_ref().and(source.assets.icon.clone()),
     });
 
     let mut manifest = AppManifest {

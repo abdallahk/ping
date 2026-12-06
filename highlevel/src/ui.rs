@@ -167,6 +167,103 @@ impl Appearance {
     }
 }
 
+/// The app's brand where the kit draws its own: the mark in the sidebar, the
+/// header and the sign-in pages, the name beside it, and the browser's icon.
+/// The mark is letters, a lucide icon or an image; with none, the kit's own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Brand {
+    /// The name beside the mark. Left out, the app's name (`APP_NAME`); empty,
+    /// the mark alone, as for a logo that holds the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// One or two letters, drawn in the app's type: `S`, `Hl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letters: Option<String>,
+    /// A lucide icon, by its lucide-react name: `ShoppingBag`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// An image in `highlevel/brand/`, kept as SVG: `mark.svg`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The image for dark mode, when the light one would not show on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_dark: Option<String>,
+    /// The mark on a square of the brand colour (`sidebar-primary`), as the
+    /// kit draws its own; without it, the mark alone.
+    #[serde(default = "yes")]
+    pub tile: bool,
+    /// The browser's icon drawn from the mark.
+    #[serde(default = "yes")]
+    pub favicon: bool,
+}
+
+impl Default for Brand {
+    fn default() -> Self {
+        Brand { name: None, letters: None, icon: None, image: None, image_dark: None, tile: true, favicon: true }
+    }
+}
+
+/// What the mark is drawn from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    /// The kit's own logo.
+    Kit,
+    Letters(String),
+    Icon(String),
+    Image { light: String, dark: Option<String> },
+}
+
+impl Brand {
+    pub fn is_default(&self) -> bool {
+        *self == Brand::default()
+    }
+
+    pub fn mark(&self) -> Mark {
+        if let Some(l) = &self.letters {
+            return Mark::Letters(l.clone());
+        }
+        if let Some(i) = &self.icon {
+            return Mark::Icon(i.clone());
+        }
+        if let Some(i) = &self.image {
+            return Mark::Image { light: i.clone(), dark: self.image_dark.clone() };
+        }
+        Mark::Kit
+    }
+
+    /// Whether the kit's logo is replaced, wherever it is drawn.
+    pub fn replaces_logo(&self) -> bool {
+        self.mark() != Mark::Kit || self.name.is_some() || !self.tile
+    }
+
+    /// Whether the browser's icon is drawn from the mark.
+    pub fn draws_favicon(&self) -> bool {
+        self.favicon && self.mark() != Mark::Kit
+    }
+
+    pub fn written(&self) -> Map<String, Value> {
+        let mut out = Map::new();
+        let mut put = |k: &str, v: &Option<String>| {
+            if let Some(v) = v {
+                out.insert(k.into(), json!(v));
+            }
+        };
+        put("name", &self.name);
+        put("letters", &self.letters);
+        put("icon", &self.icon);
+        put("image", &self.image);
+        put("image_dark", &self.image_dark);
+        if !self.tile {
+            out.insert("tile".into(), json!(false));
+        }
+        if !self.favicon {
+            out.insert("favicon".into(), json!(false));
+        }
+        out
+    }
+}
+
 /// The kit's own tokens as it ships them (`resources/css/app.css`), in `:root`,
 /// and after them Highlevel's own: the colours charts draw series in.
 pub const LIGHT: &[(&str, &str)] = &[
@@ -338,6 +435,19 @@ pub fn defaults(mode: &str) -> &'static [(&'static str, &'static str)] {
 /// The value the kit gives a token in a mode, if it has one.
 pub fn default_of(mode: &str, name: &str) -> Option<&'static str> {
     defaults(mode).iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
+/// A token's value as the app has it in a mode: the app's, else the kit's;
+/// in dark mode, what light mode has when dark says nothing.
+pub fn token(tokens: &Tokens, mode: &str, name: &str) -> Option<String> {
+    let own = |m: &str| tokens.mode(m).and_then(|set| set.get(name)).cloned();
+    let kit = |m: &str| default_of(m, name).map(str::to_string);
+    match mode {
+        "dark" => own("dark").or_else(|| kit("dark")).or_else(|| own("light")).or_else(|| kit("light")),
+        "theme" => own("theme").or_else(|| kit("theme")),
+        _ => own("light").or_else(|| kit("light")),
+    }
+    .map(|v| css_value(&v))
 }
 
 /// Whether a name can be a token: what follows `--` in CSS.

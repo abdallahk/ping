@@ -64,6 +64,30 @@ pub struct Source {
     pub glossary: Vec<Entry<GlossaryDecl>>,
     /// Pages made of components: custom ones, and the views of models' resources written out.
     pub pages: Vec<Entry<PageDecl>>,
+    /// What the entries point to outside them: the brand's images, and the
+    /// lines of its lucide icon. Read from the project beside the entries.
+    pub assets: Assets,
+}
+
+/// Files the entries name that are not entries.
+#[derive(Debug, Default, Clone)]
+pub struct Assets {
+    /// `highlevel/brand/*.svg`, by file name.
+    pub images: BTreeMap<String, String>,
+    /// The brand's lucide icon, as SVG elements, when lucide-react is installed.
+    pub icon: Option<String>,
+}
+
+impl Assets {
+    /// What the project holds for these entries.
+    pub fn read(root: &std::path::Path, source: &Source) -> Assets {
+        let icon = source
+            .ui
+            .as_ref()
+            .and_then(|u| u.decl.brand.icon.clone())
+            .and_then(|name| crate::brand::lucide_icon(root, &name));
+        Assets { images: crate::brand::images(root), icon }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +136,9 @@ pub struct UiDecl {
     /// Light and dark mode, and the switch between them.
     #[serde(default)]
     pub appearance: crate::ui::Appearance,
+    /// The app's mark, its name and the browser's icon.
+    #[serde(default)]
+    pub brand: crate::ui::Brand,
 }
 
 /// A page made of blocks: a custom page with a name and a path, or one view

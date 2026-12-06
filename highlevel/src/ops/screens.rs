@@ -313,3 +313,152 @@ pub fn set_appearance(ctx: &Ctx, args: &AppearanceArgs) -> Result<Edit, Failure>
     })?;
     Ok(Edit { files: vec![file], summary: said, ..Edit::default() })
 }
+
+/// What changes in the brand; what is left out stays as it is.
+#[derive(Default)]
+pub struct BrandArgs {
+    /// The name beside the mark: a name, `""` for the mark alone, or `None`
+    /// inside for the app's own (`APP_NAME`).
+    pub name: Option<Option<String>>,
+    pub letters: Option<String>,
+    pub icon: Option<String>,
+    /// An image as its file holds it: SVG, PNG, JPEG, WebP or GIF.
+    pub image: Option<Vec<u8>>,
+    /// The image for dark mode, or `None` inside to drop it.
+    pub image_dark: Option<Option<Vec<u8>>>,
+    /// The kit's own mark again.
+    pub kit_mark: bool,
+    pub tile: Option<bool>,
+    pub favicon: Option<bool>,
+    /// Everything back to the kit's.
+    pub reset: bool,
+}
+
+impl BrandArgs {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.letters.is_none()
+            && self.icon.is_none()
+            && self.image.is_none()
+            && self.image_dark.is_none()
+            && !self.kit_mark
+            && self.tile.is_none()
+            && self.favicon.is_none()
+            && !self.reset
+    }
+}
+
+/// Where the brand's images are kept, by the mode they are for.
+pub const BRAND_IMAGE: &str = "mark.svg";
+pub const BRAND_IMAGE_DARK: &str = "mark-dark.svg";
+
+/// The brand in words: `the letters “S” on a tile, beside the app's name; the
+/// browser's icon drawn from it`.
+pub fn brand_words(brand: &ui::Brand) -> String {
+    let mark = brand.mark();
+    let mut out = match &mark {
+        ui::Mark::Kit => "the kit's mark".to_string(),
+        ui::Mark::Letters(l) => format!("the letters “{l}”"),
+        ui::Mark::Icon(i) => format!("the lucide icon {i}"),
+        ui::Mark::Image { light, dark: None } => format!("the image {light}"),
+        ui::Mark::Image { light, dark: Some(dark) } => format!("the image {light} ({dark} in dark mode)"),
+    };
+    out.push_str(if brand.tile { " on a tile" } else { " without a tile" });
+    out.push_str(&match brand.name.as_deref() {
+        None => ", beside the app's name".to_string(),
+        Some("") => ", without a name".to_string(),
+        Some(name) => format!(", beside “{name}”"),
+    });
+    if mark != ui::Mark::Kit {
+        out.push_str(if brand.favicon { "; the browser's icon drawn from it" } else { "; the kit's browser icon" });
+    }
+    out
+}
+
+/// The app's brand: the mark, the name beside it, the tile and the browser's
+/// icon. A mark replaces the one there was; an image is brought into
+/// `highlevel/brand/` as SVG.
+pub fn set_brand(ctx: &Ctx, args: &BrandArgs) -> Result<Edit, Failure> {
+    let path = entry_file(ctx)?;
+    let marks = [args.letters.is_some(), args.icon.is_some(), args.image.is_some(), args.kit_mark].iter().filter(|m| **m).count();
+    if marks > 1 {
+        return usage("One mark at a time: letters, an icon, an image, or the kit's own.");
+    }
+    let current = if args.reset { ui::Brand::default() } else { ctx.source.ui.as_ref().map(|u| u.brand.clone()).unwrap_or_default() };
+    let letters = args.letters.as_deref().map(str::trim);
+    if let Some(l) = letters {
+        if l.is_empty() || l.chars().count() > 2 || l.chars().any(char::is_whitespace) {
+            return usage(format!("`{l}` cannot be a mark: one or two letters, without spaces, such as `S` or `Hl`."));
+        }
+    }
+    if let Some(icon) = &args.icon {
+        // Checked against lucide-react itself when it is installed.
+        if let Some(names) = crate::brand::lucide_names(&ctx.project.root) {
+            if !names.iter().any(|n| n == icon) {
+                let hint = crate::check::suggest(icon, names.iter().map(String::as_str)).map(|s| format!(" ({s})")).unwrap_or_default();
+                return usage(format!("lucide-react has no icon `{icon}`{hint}. Icons are named as it exports them: `ShoppingBag`, `Sparkles`."));
+            }
+        }
+    }
+    if let Some(name) = args.name.as_ref().and_then(Option::as_deref) {
+        if name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return usage("The name is longer than 60 characters, or holds a line break.");
+        }
+    }
+    let has_image = args.image.is_some() || (current.image.is_some() && marks == 0);
+    if matches!(args.image_dark, Some(Some(_))) && !has_image {
+        return usage("A dark image goes with a light one: bring that in with --image as well.");
+    }
+    let mut other = Vec::new();
+    let mut bring = |bytes: &[u8], name: &str, which: &str| -> Result<String, Failure> {
+        let svg = crate::brand::import(bytes).map_err(|e| Failure::Usage(format!("The {which}image cannot be the brand's: {e}.")))?;
+        other.push((format!("{}/{name}", crate::brand::DIR), svg));
+        Ok(name.to_string())
+    };
+    let image = args.image.as_deref().map(|b| bring(b, BRAND_IMAGE, "")).transpose()?;
+    let image_dark = match &args.image_dark {
+        Some(Some(b)) => Some(Some(bring(b, BRAND_IMAGE_DARK, "dark ")?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+    let mut said = String::new();
+    let file = rewrite(ctx, &path, "ui", None, |entry| {
+        let mut brand: ui::Brand = if args.reset { ui::Brand::default() } else { settings_of(entry, "brand") };
+        let mark = |brand: &mut ui::Brand| {
+            brand.letters = None;
+            brand.icon = None;
+            brand.image = None;
+            brand.image_dark = None;
+        };
+        if let Some(l) = letters {
+            mark(&mut brand);
+            brand.letters = Some(l.to_string());
+        }
+        if let Some(i) = &args.icon {
+            mark(&mut brand);
+            brand.icon = Some(i.clone());
+        }
+        if let Some(i) = &image {
+            mark(&mut brand);
+            brand.image = Some(i.clone());
+        }
+        if args.kit_mark {
+            mark(&mut brand);
+        }
+        if let Some(d) = &image_dark {
+            brand.image_dark = d.clone();
+        }
+        if let Some(n) = &args.name {
+            brand.name = n.clone();
+        }
+        if let Some(t) = args.tile {
+            brand.tile = t;
+        }
+        if let Some(f) = args.favicon {
+            brand.favicon = f;
+        }
+        said = format!("the brand: {}", brand_words(&brand));
+        put_settings(entry, "brand", brand.written());
+    })?;
+    Ok(Edit { files: vec![file], other, summary: said, ..Edit::default() })
+}

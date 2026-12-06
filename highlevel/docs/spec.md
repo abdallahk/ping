@@ -688,6 +688,7 @@ Highlevel records a hash of every file it writes. A generated file edited by han
   "prefix": "admin",
   "nav": { "layout": "header" },
   "appearance": { "default": "light", "toggle": false },
+  "brand": { "name": "Northwind", "icon": "ShoppingBag" },
   "tokens": {
     "theme": { "font-sans": "Inter, sans-serif" },
     "light": { "primary": "oklch(0.546 0.245 262.881)", "radius": "0.5rem" },
@@ -707,6 +708,7 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `tokens` | none | design tokens laid over the kit's, by mode: `light`, `dark`, and `theme` for those that hold in both (fonts, and names of your own, which become Tailwind classes) |
 | `nav` | the kit's sidebar | how the pages are listed (below) |
 | `appearance` | light, dark and system | which modes the app has (below) |
+| `brand` | the kit's logo | the app's mark, its name beside it, and the browser's icon (below) |
 | `icons` | a default | the icon of a model in the navigation, by its lucide-react name |
 
 `nav` holds what differs from the kit's sidebar:
@@ -725,6 +727,23 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `dark` | `true` | whether the app has a dark mode. Without one every page is light, and Settings offers no other |
 | `default` | `system` | the mode a first visit opens in: `system`, `light` or `dark`. `dark` needs a dark mode |
 | `toggle` | `true` | a switch of the modes in the navigation, at the foot of the sidebar or among the header's buttons; without it, the modes are chosen in Settings |
+
+`brand` holds what differs from the kit's logo. The mark is drawn wherever the kit draws its logo: the sidebar, the header and its menu on a phone, and the sign-in pages, at the size each place gives it. It is one of:
+
+| Key | Meaning |
+| --- | --- |
+| `letters` | one or two letters, without spaces (`S`, `Nw`), in the app's type |
+| `icon` | a lucide icon, by its lucide-react name (`ShoppingBag`) |
+| `image` | an image in `highlevel/brand/`, kept as SVG (`mark.svg`). `highlevel ui brand --image` brings one in: an SVG as it is, a PNG, JPEG, WebP or GIF wrapped in one, at most 1 MB. An SVG may not run anything or load anything from elsewhere: no scripts, event handlers, foreign objects, or links other than to itself and to `data:image/` |
+| `image_dark` | the image in dark mode, when the light one would not show on a dark sidebar |
+
+With none of them, the kit's own mark. Beside it:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | the app's name (`APP_NAME`) | the name beside the mark; `""` for the mark alone, as for a logo that holds the name |
+| `tile` | `true` | the mark on a tile of the brand colour (`sidebar-primary`), rounded as the `radius` token says, as the kit draws its own; `false` for the mark alone |
+| `favicon` | `true` | the browser's icon drawn from the mark, in light and dark as the visitor's system is, in place of the kit's three icons. A lucide icon is drawn into it once lucide-react is installed (`npm install`) |
 
 Tokens are named as shadcn/ui names its CSS variables, without the `--`: `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive` (each with a `-foreground`), `border`, `input`, `ring`, `chart-1` to `chart-5`, `radius`, `sidebar`, `sidebar-primary`, `sidebar-accent`, `sidebar-border`, `sidebar-ring` (and their `-foreground`), `font-sans`, `font-serif`, `font-mono`. A value is any CSS value without `;`, `{`, `}`, `<`, `>`, `\` or a line break. Keep only what differs from the kit: `highlevel ui show` lists the kit's values. The `tokens` object is the `cssVars` of a shadcn `registry:theme` item, so a theme made for shadcn can be put here as it is (`highlevel ui import`).
 

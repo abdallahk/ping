@@ -344,6 +344,34 @@ impl Server {
         }
     }
 
+    /// lucide-react's icons, as the app has it installed: every name, or the
+    /// lines of those asked for (`?names=ShoppingBag,Sparkles`).
+    fn lucide(&self, query: &str) -> Response {
+        let asked: Vec<String> = query
+            .split('&')
+            .filter_map(|pair| pair.strip_prefix("names="))
+            .flat_map(|names| names.split(',').map(|n| n.trim().to_string()).collect::<Vec<_>>())
+            .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric()))
+            .take(200)
+            .collect();
+        if asked.is_empty() {
+            return Response::json(200, &json!({ "names": crate::brand::lucide_names(&self.root) }));
+        }
+        let names: Vec<&str> = asked.iter().map(String::as_str).collect();
+        Response::json(200, &json!({ "icons": crate::brand::lucide_icons(&self.root, &names) }))
+    }
+
+    /// An image of the brand's, as SVG text, to be drawn in the previews.
+    fn brand_image(&self, name: &str) -> Response {
+        if !crate::brand::image_name_ok(name) {
+            return Response::refused(404, "Not found.");
+        }
+        match crate::brand::images(&self.root).remove(name) {
+            Some(svg) => Response::json(200, &json!({ "svg": svg })),
+            None => Response::refused(404, "Not found."),
+        }
+    }
+
     fn answer(&self, request: &Request) -> Response {
         // A page on another site that points a name at this address is not the console.
         if !self.hosts.contains(&request.host) {
@@ -365,6 +393,8 @@ impl Server {
                 let rev = if self.has_project() { revision(&self.root) } else { String::new() };
                 Response::json(200, &json!({ "rev": rev, "project": self.has_project() }))
             }
+            ("GET", "/api/lucide") => self.lucide(&request.query),
+            ("GET", path) if path.starts_with("/api/brand/") => self.brand_image(&path["/api/brand/".len()..]),
             ("POST", "/api/write") => self.write(&request.body),
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
@@ -479,6 +509,30 @@ mod tests {
             migrate: false,
             agent: Agent::new(Path::new(".")),
         }
+    }
+
+    #[test]
+    fn the_brand_is_read_for_the_previews() {
+        let mut s = server();
+        let root = std::env::temp_dir().join(format!("highlevel-console-brand-{}", std::process::id()));
+        let icons = root.join("node_modules/lucide-react/dist/esm/icons");
+        std::fs::create_dir_all(&icons).unwrap();
+        std::fs::create_dir_all(root.join("highlevel/brand")).unwrap();
+        std::fs::write(icons.join("shopping-bag.js"), "const __iconNode = [[\"path\", { d: \"M6 2 3 6\", key: \"a\" }]];\n").unwrap();
+        std::fs::write(root.join("highlevel/brand/mark.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        s.root = root.clone();
+        let read = |path: &str, query: &str| {
+            let mut r = request("GET", path, "localhost:7878", "secret");
+            r.query = query.into();
+            let answer = s.answer(&r);
+            (answer.status, serde_json::from_slice::<Value>(&answer.body).unwrap_or(Value::Null))
+        };
+        assert_eq!(read("/api/lucide", "").1["names"], json!(["ShoppingBag"]));
+        assert_eq!(read("/api/lucide", "names=ShoppingBag,Nope").1["icons"], json!({ "ShoppingBag": "<path d=\"M6 2 3 6\"/>" }));
+        assert!(read("/api/brand/mark.svg", "").1["svg"].as_str().unwrap().starts_with("<svg"));
+        assert_eq!(read("/api/brand/..%2Fui.json", "").0, 404);
+        assert_eq!(read("/api/brand/other.svg", "").0, 404);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn request(method: &str, path: &str, host: &str, token: &str) -> Request {

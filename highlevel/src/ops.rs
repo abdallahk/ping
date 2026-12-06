@@ -13,7 +13,7 @@ mod screens;
 mod steps;
 
 pub use page_edit::{add_block, add_page, block, change_block, move_block, remove_block, remove_page, PageArgs, Place};
-pub use screens::{add_ui, appearance_words, import_theme, nav_words, remove_ui, set_appearance, set_icon, set_nav, set_token, AppearanceArgs, NavArgs, UiArgs};
+pub use screens::{add_ui, appearance_words, brand_words, import_theme, nav_words, remove_ui, set_appearance, set_brand, set_icon, set_nav, set_token, AppearanceArgs, BrandArgs, NavArgs, UiArgs};
 
 use crate::check;
 use crate::diag::Diagnostic;
@@ -97,7 +97,14 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     for (path, content) in &edit.files {
         files.insert(path.clone(), content.clone());
     }
-    let (source, mut diags) = source::load(&files);
+    let (mut source, mut diags) = source::load(&files);
+    // The brand's images as they would be: those on disk, and those the edit writes.
+    source.assets = source::Assets::read(&ctx.project.root, &source);
+    for (path, content) in &edit.other {
+        if let Some(name) = path.strip_prefix(crate::brand::DIR).and_then(|p| p.strip_prefix('/')) {
+            source.assets.images.insert(name.to_string(), content.clone());
+        }
+    }
     if diags.is_empty() {
         diags = check::check(&source);
     }

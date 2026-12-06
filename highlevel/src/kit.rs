@@ -9,7 +9,10 @@
 //! - its app layout is the sidebar's or the header's, as `nav.layout` says,
 //!   and its sidebar has the `variant` and `collapsible` `nav` gives it;
 //! - its start keeps a visitor in a mode the app has, and its Appearance
-//!   settings offer only those modes.
+//!   settings offer only those modes;
+//! - where it draws its logo (the sidebar, the header, the sign-in pages),
+//!   the brand's mark is drawn instead, and its page head links the
+//!   brand's icon in place of the kit's.
 //!
 //! A line is added once and taken out again when the pages go. The layout
 //! and the sidebar's look are set at every `apply`, so they follow the entry.
@@ -24,11 +27,28 @@ pub const LAYOUT: &str = "resources/js/layouts/app-layout.tsx";
 pub const START: &str = "resources/js/app.tsx";
 pub const TABS: &str = "resources/js/components/appearance-tabs.tsx";
 pub const SETTINGS: &str = "resources/js/layouts/settings/layout.tsx";
+pub const AUTH: [&str; 3] = [
+    "resources/js/layouts/auth/auth-card-layout.tsx",
+    "resources/js/layouts/auth/auth-simple-layout.tsx",
+    "resources/js/layouts/auth/auth-split-layout.tsx",
+];
+pub const BLADE: &str = "resources/views/app.blade.php";
 
 const NAV: &str = "@/components/highlevel/nav";
 const HEADER_NAV: &str = "@/components/highlevel/header-nav";
 const SWITCH: &str = "@/components/highlevel/appearance";
 const MODES: &str = "@/components/highlevel/modes";
+const KIT_LOGO: &str = "@/components/app-logo";
+const KIT_MARK: &str = "@/components/app-logo-icon";
+const LOGO: &str = "@/components/highlevel/brand";
+const MARK: &str = "@/components/highlevel/brand-mark";
+/// The kit's links to its own icons, in its page head.
+const KIT_ICONS: [&str; 3] = [
+    "<link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\">",
+    "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">",
+    "<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">",
+];
+const ICONS: &str = "@include('highlevel.icons')";
 
 /// The kit formats its code at 80 columns.
 const WIDTH: usize = 80;
@@ -64,7 +84,11 @@ fn change(files: &dyn Files, out: &mut Wired, path: &str, done: &str, f: impl Fn
     match f(&text) {
         Ok(Some(new)) if new != text => {
             files.write(path, &new)?;
-            out.done.push(format!("{done} ({path})."));
+            // Two changes to one file are said once.
+            let said = format!("{done} ({path}).");
+            if !out.done.contains(&said) {
+                out.done.push(said);
+            }
         }
         Ok(_) => {}
         Err(note) => out.notes.push(note),
@@ -97,7 +121,76 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     change(files, &mut out, START, "Kept visitors in the modes the app has", start)?;
     change(files, &mut out, TABS, "Offered only the app's modes in Settings", tabs)?;
     change(files, &mut out, SETTINGS, "Listed Appearance in Settings only when there is a mode to choose", settings)?;
+    brand(files, &mut out, ui.brand.replaces_logo(), ui.brand.replaces_logo() && ui.brand.mark() != crate::ui::Mark::Kit, crate::gen::brand::favicon_ready(ui))?;
+    if ui.brand.draws_favicon() && !crate::gen::brand::favicon_ready(ui) {
+        out.notes.push(format!(
+            "The browser's icon is drawn from lucide-react's {}, which is not in node_modules: run `npm install`, then `highlevel apply`.",
+            ui.brand.icon.as_deref().unwrap_or_default()
+        ));
+    }
     Ok(out)
+}
+
+/// The brand where the kit draws its logo, or the kit's logo again.
+fn brand(files: &dyn Files, out: &mut Wired, logo: bool, mark: bool, icons: bool) -> Result<(), String> {
+    let (said_on, said_off) = ("Drew the app's mark where the kit draws its logo", "Gave the kit back its own logo");
+    for path in [SIDEBAR, HEADER] {
+        let said = if logo { said_on } else { said_off };
+        change(files, out, path, said, |t| Ok(if logo { swap(t, "AppLogo", KIT_LOGO, LOGO) } else { swap(t, "AppLogo", LOGO, KIT_LOGO) }))?;
+    }
+    for path in [HEADER].iter().chain(AUTH.iter()) {
+        let said = if mark { said_on } else { said_off };
+        change(files, out, path, said, |t| Ok(if mark { swap(t, "AppLogoIcon", KIT_MARK, MARK) } else { swap(t, "AppLogoIcon", MARK, KIT_MARK) }))?;
+    }
+    if icons {
+        change(files, out, BLADE, "Linked the app's icon in the page head", icons_on)?;
+    } else {
+        change(files, out, BLADE, "Linked the kit's icons in the page head again", |t| Ok(icons_off(t)))?;
+    }
+    Ok(())
+}
+
+/// The default import of `name` from `from` made one from `to`. None when
+/// the file does not import it from `from`.
+fn swap(text: &str, name: &str, from: &str, to: &str) -> Option<String> {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let found = statements(&lines);
+    let (start, end, _) = found.iter().find(|(_, _, m)| m == from)?;
+    let statement: String = lines[*start..=*end].join(" ");
+    if statement.trim() != format!("import {name} from '{from}';") {
+        return None;
+    }
+    let text = without_import(text, from);
+    Some(with_statement(&text, &format!("import {name} from '{to}';"), to))
+}
+
+/// The kit's three icon links in the page head, as one include of the app's.
+fn icons_on(text: &str) -> Change {
+    if text.contains(ICONS) {
+        return Ok(None);
+    }
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| l.trim() == KIT_ICONS[0]);
+    let fits = at.is_some_and(|i| lines.len() > i + 2 && lines[i + 1].trim() == KIT_ICONS[1] && lines[i + 2].trim() == KIT_ICONS[2]);
+    let (Some(i), true) = (at, fits) else {
+        return Err(format!("Link the app's icon in the page head: put `{ICONS}` in place of the favicon links in {BLADE}."));
+    };
+    let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
+    let mut out = lines[..i].to_vec();
+    out.push(format!("{indent}{ICONS}"));
+    out.extend(lines[i + 3..].iter().cloned());
+    Ok(Some(joined(text, &out)))
+}
+
+/// The include of the app's icon, as the kit's three links again.
+fn icons_off(text: &str) -> Option<String> {
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    let i = lines.iter().position(|l| l.trim() == ICONS)?;
+    let indent: String = lines[i].chars().take_while(|c| c.is_whitespace()).collect();
+    let mut out = lines[..i].to_vec();
+    out.extend(KIT_ICONS.iter().map(|l| format!("{indent}{l}")));
+    out.extend(lines[i + 1..].iter().cloned());
+    Some(joined(text, &out))
 }
 
 /// Take the pages out of the kit's files again, once they are gone. The
@@ -124,6 +217,7 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     for (path, done, f) in steps {
         change(files, &mut out, path, done, |t| Ok(Some(f(t))))?;
     }
+    brand(files, &mut out, false, false, false)?;
     Ok(out)
 }
 
@@ -356,6 +450,12 @@ fn import_statement(names: &[&str], from: &str) -> String {
 /// The text with an import of `names` from `from`, among the app's own
 /// imports where the kit's sorting puts it.
 fn with_import(text: &str, names: &[&str], from: &str) -> String {
+    with_statement(text, &import_statement(names, from), from)
+}
+
+/// The text with an import statement from `from`, where the kit's sorting
+/// puts it among the app's own imports.
+fn with_statement(text: &str, statement: &str, from: &str) -> String {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let found = statements(&lines);
     if found.iter().any(|(_, _, m)| m == from) {
@@ -367,7 +467,7 @@ fn with_import(text: &str, names: &[&str], from: &str) -> String {
         .map(|(start, _, _)| *start)
         .or_else(|| found.last().map(|(_, end, _)| end + 1))
         .unwrap_or(0);
-    for (i, line) in import_statement(names, from).lines().enumerate() {
+    for (i, line) in statement.lines().enumerate() {
         lines.insert(at + i, line.to_string());
     }
     joined(text, &lines)

@@ -1581,3 +1581,77 @@ fn pages_are_composed_block_by_block_and_read_from_samples() {
     assert_eq!(highlevel(&dir, &["remove", "page", "Sales"]).code, 0);
     assert!(!dir.join("highlevel/pages/Sales.json").exists());
 }
+
+#[test]
+fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
+    let dir = project("brand");
+    write_bodies(&dir);
+    // Where the shadcn starter kit (php-react) draws its logo and links its icons.
+    let put = |path: &str, text: &str| {
+        let file = dir.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let sidebar = "import { Link } from '@inertiajs/react';\nimport AppLogo from '@/components/app-logo';\nimport { NavMain } from '@/components/nav-main';\n\nexport function AppSidebar() {\n    return <AppLogo />;\n}\n";
+    let header = "import AppLogo from '@/components/app-logo';\nimport AppLogoIcon from '@/components/app-logo-icon';\nimport { Breadcrumbs } from '@/components/breadcrumbs';\n\nexport function AppHeader() {\n    return <AppLogo />;\n}\n";
+    let auth = "import { Link } from '@inertiajs/react';\nimport AppLogoIcon from '@/components/app-logo-icon';\n\nexport default function AuthSimpleLayout() {\n    return <AppLogoIcon className=\"size-9\" />;\n}\n";
+    let blade = "<head>\n        <link rel=\"icon\" href=\"/favicon.ico\" sizes=\"any\">\n        <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\n        <link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">\n</head>\n";
+    put("resources/js/components/app-sidebar.tsx", sidebar);
+    put("resources/js/components/app-header.tsx", header);
+    put("resources/js/layouts/auth/auth-simple-layout.tsx", auth);
+    put("resources/views/app.blade.php", blade);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_default();
+
+    // Alone, it says what the brand is: the kit's, to begin with.
+    let said = highlevel(&dir, &["ui", "brand"]);
+    assert!(said.out.contains("Brand: the kit's mark on a tile, beside the app's name."), "{}", said.out);
+
+    // Letters, with a name of their own.
+    let set = highlevel(&dir, &["ui", "brand", "--letters", "Sh", "--name", "Shop & Co"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert!(set.out.contains("the letters “Sh” on a tile, beside “Shop & Co”; the browser's icon drawn from it"), "{}", set.out);
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    assert!(read("resources/js/components/app-sidebar.tsx").contains("import AppLogo from '@/components/highlevel/brand';"));
+    let header_now = read("resources/js/components/app-header.tsx");
+    assert!(header_now.contains("import AppLogoIcon from '@/components/highlevel/brand-mark';"), "{header_now}");
+    assert!(read("resources/js/layouts/auth/auth-simple-layout.tsx").contains("@/components/highlevel/brand-mark"));
+    assert_eq!(applied.out.matches("logo (resources/js/components/app-header.tsx)").count(), 1, "{}", applied.out);
+    let logo = read("resources/js/components/highlevel/brand.tsx");
+    assert!(logo.contains("{'Shop & Co'}") && !logo.contains("usePage"), "{logo}");
+    let mark = read("resources/js/components/highlevel/brand-mark.tsx");
+    assert!(mark.contains(">\n                Sh\n            </text>") && mark.contains("className=\"fill-sidebar-primary\""), "{mark}");
+    assert!(read("public/highlevel/favicon.svg").contains(">Sh</text>"));
+    let blade_now = read("resources/views/app.blade.php");
+    assert!(blade_now.contains("        @include('highlevel.icons')\n") && !blade_now.contains("favicon.ico"), "{blade_now}");
+    assert!(read("resources/views/highlevel/icons.blade.php").contains("/highlevel/favicon.svg?v="));
+
+    // An image, light and dark, from data: URLs; one that could run is refused.
+    let svg = |fill: &str| format!("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 40 10%22%3E%3Crect width=%2240%22 height=%2210%22 fill=%22{fill}%22/%3E%3C/svg%3E");
+    let bad = highlevel(&dir, &["ui", "brand", "--image-data", "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cscript%3Ealert(1)%3C/script%3E%3C/svg%3E"]);
+    assert_ne!(bad.code, 0);
+    assert!(bad.err.contains("holds a script"), "{}", bad.err);
+    assert_ne!(highlevel(&dir, &["ui", "brand", "--letters", "A B"]).code, 0);
+    let image = highlevel(&dir, &["ui", "brand", "--image-data", &svg("black"), "--image-dark-data", &svg("white"), "--no-tile", "--no-name"]);
+    assert_eq!(image.code, 0, "{}", image.err);
+    assert!(read("highlevel/brand/mark.svg").contains("fill=\"black\"") && read("highlevel/brand/mark-dark.svg").contains("fill=\"white\""));
+    let entry: serde_json::Value = serde_json::from_str(&read("highlevel/ui.json")).unwrap();
+    assert_eq!(entry["brand"], serde_json::json!({ "name": "", "image": "mark.svg", "image_dark": "mark-dark.svg", "tile": false }));
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let mark = read("resources/js/components/highlevel/brand-mark.tsx");
+    assert!(mark.contains("src=\"/highlevel/brand/mark.svg?v=") && mark.contains("className=\"hidden h-full w-auto max-w-none object-contain dark:block\""), "{mark}");
+    assert!(read("resources/js/components/highlevel/brand.tsx").contains("    return <AppLogoIcon className=\"size-8\" />;\n"));
+    assert!(read("public/highlevel/brand/mark-dark.svg").contains("white"));
+    let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
+    assert_eq!(shown["ui"]["brand"]["image"], "mark.svg");
+    assert_eq!(shown["ui"]["favicon"], true);
+
+    // Back to the kit: its logo, its icons, and nothing of the brand's left.
+    assert_eq!(highlevel(&dir, &["ui", "brand", "--reset"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(read("resources/js/components/app-sidebar.tsx"), sidebar);
+    assert_eq!(read("resources/js/components/app-header.tsx"), header);
+    assert_eq!(read("resources/js/layouts/auth/auth-simple-layout.tsx"), auth);
+    assert_eq!(read("resources/views/app.blade.php"), blade);
+    assert!(!dir.join("public/highlevel/favicon.svg").exists() && !dir.join("resources/js/components/highlevel/brand.tsx").exists());
+}

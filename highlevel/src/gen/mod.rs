@@ -1,6 +1,7 @@
 //! Code generation. One emitter per target language; each turns the app
 //! manifest into files. No emitter reads the source entries. v0.1 ships the Laravel PHP emitter.
 
+pub mod brand;
 pub mod openapi;
 pub mod pages;
 pub mod php;
