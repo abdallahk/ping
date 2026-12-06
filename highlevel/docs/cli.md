@@ -598,7 +598,7 @@ highlevel console            # http://127.0.0.1:7878/
 highlevel dev                # the same console, with the app running beside it
 ```
 
-The page is built into the binary; nothing is installed or downloaded. It reads the entries and changes them only through the operations on this page, each run exactly as its command would be, so every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
+The page is built into the binary; nothing is installed or downloaded. It follows the computer's light or dark. Its look is neutral greys, hairlines and spacing: colour is kept for state (valid, failing, waiting, running) and for the data, and its one accent marks what is selected or has focus. It reads the entries and changes them only through the operations on this page, each run exactly as its command would be, so every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
 
 **The wizard.** In a folder with no project, or a project with no entities, the console opens as a wizard of six steps: the app (name, time zone, database), what it runs on (queue, scheduler, mail, search, cache, storage), the API (sign-in, registration, version), the entities with their fields (from nothing, or from an example), who may use each, and a last step that lists what will be written and writes it. It can be opened again from the storyboard.
 

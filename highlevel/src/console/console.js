@@ -314,7 +314,7 @@ function TopBar() {
     h('div', { class: 'top-mid' },
       bad
         ? h('button', { class: 'pill bad', onclick: () => openPanel('review') }, bad === 1 ? '1 problem' : bad + ' problems')
-        : h('span', { class: 'pill ok' }, 'The entries are valid'),
+        : h('span', { class: 'pill ok' }, 'No problems'),
       live
         ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
         : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
