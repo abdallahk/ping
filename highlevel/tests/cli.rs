@@ -1389,3 +1389,88 @@ fn models_get_factories_and_endpoints_get_tests() {
     assert!(!dir.join("tests/Feature/Highlevel/Api/V1/OrderItemTest.php").exists());
     assert!(dir.join("database/factories/Domains/Sales/OrderItemFactory.php").exists());
 }
+
+#[test]
+fn pages_are_drawn_on_the_kit_with_their_tokens() {
+    let dir = project("pages");
+    write_bodies(&dir);
+    // The parts of the shadcn starter kit (php-react) that the pages are wired into.
+    fs::create_dir_all(dir.join("resources/css")).unwrap();
+    fs::create_dir_all(dir.join("resources/js/components")).unwrap();
+    fs::write(dir.join("resources/css/app.css"), "@import 'tailwindcss';\n@import 'tw-animate-css';\n\n:root {\n    --primary: oklch(0.205 0 0);\n}\n").unwrap();
+    let sidebar = "import { NavFooter } from '@/components/nav-footer';\nimport { NavMain } from '@/components/nav-main';\n\nexport function AppSidebar() {\n    return (\n        <SidebarContent>\n            <NavMain items={mainNavItems} />\n        </SidebarContent>\n    );\n}\n";
+    fs::write(dir.join("resources/js/components/app-sidebar.tsx"), sidebar).unwrap();
+
+    let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
+    let screens = shown["ui"]["screens"].as_array().unwrap();
+    assert_eq!(screens.len(), 4);
+    let order = screens.iter().find(|s| s["model"] == "Order").unwrap();
+    assert_eq!(order["path"], "/orders");
+    assert!(order["endpoints"].as_array().unwrap().iter().any(|e| e["name"] == "pay" && e["on"] == "record"));
+    assert_eq!(shown["ui"]["effective"]["light"]["primary"]["set"], true);
+    assert_eq!(shown["ui"]["effective"]["dark"]["card"]["set"], false);
+
+    // Tokens: set, given back, refused when they could break out of the stylesheet.
+    assert_eq!(highlevel(&dir, &["ui", "token", "background", "#0b1020", "--mode", "dark"]).code, 0);
+    assert_eq!(highlevel(&dir, &["ui", "token", "radius", "--reset"]).code, 0);
+    let refused = highlevel(&dir, &["ui", "token", "primary", "red; } body { color: red"]);
+    assert_ne!(refused.code, 0);
+    assert!(refused.err.contains("may not hold"), "{}", refused.err);
+    assert_ne!(highlevel(&dir, &["ui", "icon", "Nothing", "Receipt"]).code, 0);
+    let entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap();
+    assert_eq!(entry["tokens"]["dark"]["background"], "#0b1020");
+    assert!(entry["tokens"]["light"].get("radius").is_none());
+
+    // A theme made for shadcn comes in as it is; what says the same as the kit is left out.
+    let theme = r#"{"name":"slate","type":"registry:theme","cssVars":{"light":{"primary":"222.2 47.4% 11.2%","card":"oklch(1 0 0)"}}}"#;
+    let imported = highlevel(&dir, &["ui", "import", "--theme", theme, "--merge"]);
+    assert_eq!(imported.code, 0, "{}", imported.err);
+    assert!(imported.out.contains("1 token that differs"), "{}", imported.out);
+    let exported = json(&highlevel(&dir, &["ui", "export"]));
+    assert_eq!(exported["type"], "registry:theme");
+    assert_eq!(exported["cssVars"]["light"]["primary"], "hsl(222.2 47.4% 11.2%)");
+    assert_eq!(exported["cssVars"]["dark"]["background"], "#0b1020");
+    assert_eq!(exported["cssVars"]["light"]["card"], "oklch(1 0 0)");
+
+    // A path the kit serves is not taken.
+    let taken = highlevel(&dir, &["add", "ui", "--prefix", "settings"]);
+    assert_ne!(taken.code, 0);
+    assert!(fs::read_to_string(dir.join("highlevel/ui.json")).unwrap().find("prefix").is_none());
+
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    let css = fs::read_to_string(dir.join("resources/css/highlevel.css")).unwrap();
+    assert!(css.contains("html:root {") && css.contains("--primary: hsl(222.2 47.4% 11.2%);"), "{css}");
+    assert!(css.contains("html.dark {") && css.contains("--background: #0b1020;"), "{css}");
+    // A light token keeps the kit's dark value in dark mode.
+    assert!(css.contains("--primary: oklch(0.707 0.165 254.624);"), "{css}");
+    for file in [
+        "routes/highlevel/web.php",
+        "app/Domains/Sales/Http/Controllers/Web/OrderController.php",
+        "resources/js/pages/highlevel/orders/index.tsx",
+        "resources/js/pages/highlevel/orders/create.tsx",
+        "resources/js/pages/highlevel/orders/show.tsx",
+        "resources/js/components/highlevel/nav.tsx",
+    ] {
+        assert!(dir.join(file).exists(), "{file} is written");
+    }
+    let app_css = fs::read_to_string(dir.join("resources/css/app.css")).unwrap();
+    assert!(app_css.contains("@import 'tw-animate-css';\n@import './highlevel.css';\n"), "{app_css}");
+    let wired = fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap();
+    assert!(wired.contains("import { NavMain } from '@/components/nav-main';\nimport { HighlevelNav } from '@/components/highlevel/nav';\n"));
+    assert!(wired.contains("            <NavMain items={mainNavItems} />\n            <HighlevelNav />\n"));
+    // Wired once: applying again changes nothing.
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(fs::read_to_string(dir.join("resources/css/app.css")).unwrap(), app_css);
+    assert_eq!(fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap(), wired);
+    let status = json(&highlevel(&dir, &["--json", "status"]));
+    assert_eq!(status["pages"]["screens"], 4);
+    assert_eq!(status["pages"]["kit_found"], true);
+
+    // Turned off, the pages go at the next apply.
+    assert_eq!(highlevel(&dir, &["remove", "ui"]).code, 0);
+    assert!(!dir.join("highlevel/ui.json").exists());
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert!(!dir.join("resources/js/pages/highlevel/orders/index.tsx").exists());
+    assert!(!dir.join("routes/highlevel/web.php").exists());
+}

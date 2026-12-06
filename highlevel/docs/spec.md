@@ -1,4 +1,4 @@
-# Highlevel entries (v0.3)
+# Highlevel entries (v0.4)
 
 This file is copied into every project as `highlevel/skills/spec.md`. It is the reference for people and for coding agents.
 
@@ -29,6 +29,7 @@ The files can be laid out in any way, because each entry says what it is. `highl
 highlevel/
   app.json                                the app entry
   glossary.json                           what things mean
+  ui.json                                 the app's own pages and their design tokens
   schedules.json                          a list of schedule entries
   services/send_receipt.json              native function declarations
   models/Warehouse.json                   entries that belong to no domain:
@@ -63,6 +64,7 @@ highlevel/
 | `controller` | the API endpoints of a model | `Http/Controllers/Api/V1/XController.php`, routes |
 | `schedule` | runs a job on a cadence | an entry in the service provider |
 | `glossary` | what things mean | docblocks and comments |
+| `ui` | the app's own pages, and how they look | `Http/Controllers/Web/XController.php`, `routes/highlevel/web.php`, `resources/js/pages/highlevel/`, `resources/css/highlevel.css` |
 
 ## app
 
@@ -673,6 +675,35 @@ The tests are generated files. Your own tests go anywhere else under `tests/`.
 
 Highlevel records a hash of every file it writes. A generated file edited by hand has **escaped**: `highlevel status` flags it, and `highlevel apply` refuses to run until the change is moved out or `--force` is passed. Put custom code in files of your own, or in a native function.
 
+## ui
+
+```json
+{
+  "kind": "ui",
+  "kit": "react",
+  "api": "v1",
+  "prefix": "admin",
+  "tokens": {
+    "theme": { "font-sans": "Inter, sans-serif" },
+    "light": { "primary": "oklch(0.546 0.245 262.881)", "radius": "0.5rem" },
+    "dark": { "primary": "oklch(0.707 0.165 254.624)" }
+  },
+  "icons": { "Order": "Receipt" }
+}
+```
+
+One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react). The app is made from the kit. Each model with a controller in `api` gets a list, a form to create one and a record page with its endpoints as buttons, in the kit's sidebar, through that controller's requests, resource and policy.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `kit` | `react` | the kit the pages are written for. `vue` and `svelte` are planned |
+| `api` | the first API | the API whose controllers, requests and resources the pages use |
+| `prefix` | none | a path in front of every page, such as `admin`. Not a path the kit serves itself (`dashboard`, `settings`, `login`, `user`, `api`, …) |
+| `tokens` | none | design tokens laid over the kit's, by mode: `light`, `dark`, and `theme` for those that hold in both (fonts, and names of your own, which become Tailwind classes) |
+| `icons` | a default | the icon of a model in the sidebar, by its lucide-react name |
+
+Tokens are named as shadcn/ui names its CSS variables, without the `--`: `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive` (each with a `-foreground`), `border`, `input`, `ring`, `chart-1` to `chart-5`, `radius`, `sidebar`, `sidebar-primary`, `sidebar-accent`, `sidebar-border`, `sidebar-ring` (and their `-foreground`), `font-sans`, `font-serif`, `font-mono`. A value is any CSS value without `;`, `{`, `}`, `<`, `>`, `\` or a line break. Keep only what differs from the kit: `highlevel ui show` lists the kit's values. The `tokens` object is the `cssVars` of a shadcn `registry:theme` item, so a theme made for shadcn can be put here as it is (`highlevel ui import`).
+
 ## Not yet
 
-UI pages, and the Go and Rust emitters.
+The kit's Vue and Svelte versions, and the Go and Rust emitters.

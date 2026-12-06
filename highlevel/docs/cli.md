@@ -278,7 +278,10 @@ Generates code. In order:
 3. Stops if a native function has no real body in the target language, and lists them.
 4. Builds the app manifest and makes the plan from it. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
 5. Writes the files and the state: `app.json`, `schema.json`, `files.json` and the batch record.
-6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there. This is the only hand-owned file Highlevel touches.
+6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there.
+7. When the app has pages (v0.4), wires them into the starter kit once: `@import './highlevel.css';` in `resources/css/app.css`, and `<HighlevelNav />` under `<NavMain … />` in `resources/js/components/app-sidebar.tsx`. Where a file is not as the kit made it, it says what to add instead.
+
+These three lines are the only hand-owned code Highlevel touches.
 
 | Option | Meaning |
 | --- | --- |
@@ -333,6 +336,7 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
+| `add ui` | the app's own pages, or a change to their kit, API or path (v0.4) | `--kit react`, `--api v1`, `--prefix admin` (`/` for none) |
 | `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`; what is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
 
 `add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3. Planned: `add page`.
@@ -358,6 +362,7 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove schedule <Job> ["<cadence>"]` | the cadence is needed when the job has several schedules |
 | `remove term <term>` | |
 | `remove test <Action> "<name>"` | |
+| `remove ui` | the design tokens and icons with it; the pages go at the next `apply` |
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
@@ -445,6 +450,63 @@ The console served by `dev` knows where the app runs and shows it. A change made
 
 Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with code 1. It needs PHP and the Laravel app around the entries.
 
+## Pages
+
+### `highlevel ui …` — v0.4
+
+The app's own pages, drawn on top of the [shadcn Laravel starter kit](https://github.com/shadcn/laravel-starter-kits) (php-react: Laravel, Inertia, React, TypeScript, Tailwind and shadcn/ui). Make the app from the kit, then turn the pages on:
+
+```
+laravel new shop --react          # or: npx shadcn add shadcn/laravel-starter-kits/php-react
+cd shop && highlevel init
+highlevel add ui                  # highlevel/ui.json
+highlevel apply && npm run build
+```
+
+Each model with a controller in the API gets three pages in the kit's sidebar, signed in, beside the kit's own Dashboard and Settings:
+
+| Page | What it is |
+| --- | --- |
+| `/orders` | the list: the resource's fields as columns, search, the filters and sorts the API allows, pages, and the endpoints that work on the whole list as buttons |
+| `/orders/create` | the form of the create request, with the control each type calls for; a relation is a list of the records it can point to |
+| `/orders/{id}` | the record: its fields, the form of the update request, its endpoints as buttons (a dialog when they take input), and delete |
+
+They are made of the API's own parts: its form requests, its resource and its policies, through a web controller of their own (`app/Http/Controllers/Web/`, under its domain when it has one) and the routes in `routes/highlevel/web.php`. What the policy does not allow is not shown. An endpoint that refuses says why in the kit's toast. The pages are ordinary TypeScript in `resources/js/pages/highlevel/` and `resources/js/components/highlevel/`, formatted and linted as the kit's own are, and reach the controllers through Wayfinder.
+
+**Design tokens.** How the pages look is the kit's design tokens: the CSS variables shadcn/ui names `--primary`, `--background`, `--radius`, `--sidebar-primary`, `--chart-1` and so on, in a light and a dark set. The app keeps only the tokens it changes, in `highlevel/ui.json`, and `apply` lays them over the kit's in `resources/css/highlevel.css`. That file's selectors (`html:root`, `html.dark`) weigh a little more than the kit's, so whatever order the stylesheets load in, a token set by the app wins and every other keeps the kit's value. A light token changes light mode only, a dark one dark mode only; a `theme` token (`font-sans`, or a name of your own such as `font-heading`) holds in both and is given to Tailwind's `@theme`, so it makes classes.
+
+```json
+{
+  "kind": "ui",
+  "kit": "react",
+  "api": "v1",
+  "prefix": "admin",
+  "tokens": {
+    "theme": { "font-sans": "Inter, sans-serif" },
+    "light": { "primary": "oklch(0.546 0.245 262.881)", "radius": "0.5rem" },
+    "dark": { "primary": "oklch(0.707 0.165 254.624)" }
+  },
+  "icons": { "Order": "Receipt" }
+}
+```
+
+A token is any CSS value; one that could reach out of its declaration (`;`, `{`, `}`, `<`, `>`, `\`, a line break, unbalanced brackets or quotes) is refused. Bare HSL channels, as older shadcn themes give them (`222.2 47.4% 11.2%`), are written as `hsl(…)`.
+
+**Themes made for shadcn.** Highlevel's tokens are shadcn's registry format, so a theme from [tweakcn](https://tweakcn.com) or [ui.shadcn.com/themes](https://ui.shadcn.com/themes), or any `registry:theme` item, comes in as it is, and the app's tokens go out as one that `npx shadcn add` takes in another project.
+
+| Command | Does |
+| --- | --- |
+| `ui show` | the pages (model, path, which pages, which endpoints, the icon) and every token: the value, the kit's, and whether the app sets it |
+| `ui token <name> <value> [--mode light\|dark\|theme]` | sets a token over the kit's. A value the kit already has is left out |
+| `ui token <name> --reset [--mode …]` | gives a token back to the kit |
+| `ui import <file\|-> [--merge]`, `ui import --theme '<json>'` | brings in a theme: a registry item (`{"type": "registry:theme", "cssVars": {…}}`) or its `cssVars`. It takes the place of the tokens there are, or with `--merge` is laid over them |
+| `ui export` | prints the tokens as a registry item, whole (every token the pages use), with the `$schema` of shadcn's registry |
+| `ui icon <Model> <Icon>`, `ui icon <Model> --reset` | the model's icon in the sidebar, by its [lucide](https://lucide.dev) name |
+
+The prefix may not be a path the kit serves itself (`dashboard`, `settings`, `login`, `register`, `user`, `api` and the rest), nor, without a prefix, may a model's path.
+
+React first. The kit's Vue and Svelte versions are planned: `"kit": "vue"` is refused with "not generated yet".
+
 ## The console
 
 ### `highlevel console` — v0.2
@@ -506,7 +568,11 @@ Opening an action shows its steps and, under them, its tests. `+ Test` takes wha
 
 The panel beside it holds the rest: the answer with its status and body, what the run would do (records stored, changed and deleted, each notification as the mail it would send, jobs, log lines), every round step by step, and the scenario. Change the scenario and play again: who calls (each sample user, or nobody), which record, what is sent field by field, what stands in for code that cannot run, the moment, and the records it starts from. A dry run stays on the board until it is cleared or the entries change.
 
-The screens are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. They are what version 0.4 will generate as the app's own pages.
+**Design** (v0.4). The fourth view is the look of the app's own pages. On the right, a page of the app as the kit draws it (its sidebar with the app's pages, a list with its search and filters, a dialog, a chart), in light and in dark, drawn from nothing but the tokens. On the left, every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the type. Each has its value and the kit's beside it, a colour picker that writes `oklch()` as the kit does, and a button to give it back to the kit. Presets set the brand colour in both modes at once, with the text on it chosen by contrast. A token of your own can be added, for a class of your own.
+
+Changes are a draft: they are seen at once in both previews, and `Save` writes `highlevel/ui.json` with only what differs from the kit. `Import a shadcn theme` takes a registry item, its `cssVars`, or the CSS tweakcn and ui.shadcn.com/themes give (`:root { … } .dark { … }`), into the draft. `Export as a registry item` shows the item to copy. Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. Before the pages are on, the view says how to make the app from the kit and turns them on; the tokens can be tried on the kit's own look until then, and what was tried is kept.
+
+The storyboard's frames are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. The pages are generated from the same entries.
 
 **Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
 
@@ -574,6 +640,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `change_field` | `change field` |
 | `write` | `write`, with the `file` and its `content` as JSON text, or `delete` |
 | `schedule_run` | `schedule run` |
+| `add_ui`, `ui_show`, `ui_token`, `ui_import`, `ui_export`, `ui_icon` | `add ui` and `ui …`. `ui_import` takes the `theme` as an object, never a file; `ui_show` and `ui_export` only read |
 
 `new`, `init`, `dev`, `console` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
 
@@ -608,6 +675,6 @@ One language is finished before the next is started. PHP comes first, all the wa
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
 | **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event, composed in place: a new entry point from one form, a step added at any place of its workflow. `highlevel try`: a dry run of any entry point, in memory, as a command, a tool for agents and a play button on each workflow. Tests for actions, written with the action and played as dry runs: `highlevel fn test`, `fn call` for any function, `add test`, the same as tools for agents, and in the console the function library with a Tests section on every action. |
-| v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. The tests of actions written out as PHPUnit tests of the generated app. |
+| **v0.4** (in progress) | The app's own pages, on the shadcn Laravel starter kit (php-react): a list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies. Design tokens in shadcn's registry format, over the kit's: `ui token`, `ui import`, `ui export`, and the console's Design view. Still to come: the tests of actions written out as PHPUnit tests of the generated app, and tests of the pages. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |
