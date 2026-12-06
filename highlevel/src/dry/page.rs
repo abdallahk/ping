@@ -405,50 +405,67 @@ impl Reader<'_> {
         json!({ "keys": keys, "labels": names, "range": range, "series": [{ "name": "value", "values": out }] })
     }
 
-    fn table(&self, run: &Run, b: &Value, model: &str, mut ids: Vec<u64>, asked: &Map<String, Value>) -> Value {
+    /// A table as `Blocks::table` gives it: searched, filtered, in a view,
+    /// sorted (by its group first), a page of it, with how many each view,
+    /// each value of a filter and each group holds, and its columns summed up.
+    fn table(&self, run: &mut Run, b: &Value, model: &str, ids: Vec<u64>, asked: &Map<String, Value>) -> Value {
         let app = self.app;
         let term = asked.get("search").and_then(Value::as_str).unwrap_or_default().trim().to_string();
-        let search: Vec<String> = strings(b.get("search")).iter().map(|c| field_name(app, model, c)).collect();
-        if !term.is_empty() && !search.is_empty() {
-            let needle = term.to_lowercase();
-            ids.retain(|id| {
-                let row = run.world.get(model, *id);
-                search.iter().any(|f| row.and_then(|r| r.get(f)).map(text).is_some_and(|t| t.to_lowercase().contains(&needle)))
-            });
-        }
-        for filter in b["filters"].as_array().into_iter().flatten() {
-            let Some(given) = asked.get(s(filter, "name")).filter(|v| !matches!(v, Value::Null) && *v != &json!("") && *v != &json!([])) else { continue };
-            let field = field_name(app, model, s(filter, "column"));
-            let list: Vec<String> = match given {
-                Value::Array(items) => items.iter().map(text).collect(),
-                other => vec![text(other)],
+        let filters = asked.get("filter").and_then(Value::as_object).cloned().unwrap_or_default();
+
+        // Each view's records, from its own `where`.
+        let mut views: Vec<(String, Vec<u64>)> = Vec::new();
+        for v in b["views"].as_array().into_iter().flatten() {
+            let key = s(v, "key").to_string();
+            let found = match v.get("where") {
+                Some(w) => self.matching(run, model, w, &format!("view {key} of block {}", s(b, "id"))).unwrap_or_default(),
+                None => ids.clone(),
             };
-            let kind = s(filter, "kind");
-            ids.retain(|id| {
-                let raw = run.world.get(model, *id).and_then(|r| r.get(&field)).cloned().unwrap_or(Value::Null);
-                match kind {
-                    "enum" => {
-                        let allowed = strings(filter.get("values"));
-                        list.iter().any(|v| allowed.contains(v) && text(&raw) == *v)
-                    }
-                    "boolean" => {
-                        let want = matches!(list.first().map(String::as_str), Some("1" | "true" | "yes" | "on"));
-                        raw.as_bool() == Some(want)
-                    }
-                    "date" | "datetime" => {
-                        let day = raw.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY));
-                        let bound = |key: &str| given.get(key).and_then(Value::as_str).and_then(parse_date).map(|t| t.div_euclid(DAY));
-                        match (day, given) {
-                            (None, _) => false,
-                            (Some(d), Value::Object(_)) => bound("from").is_none_or(|f| d >= f) && bound("to").is_none_or(|t| d <= t),
-                            (Some(d), other) => other.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY)) == Some(d),
-                        }
-                    }
-                    "text" | "email" => list.first().is_some_and(|v| text(&raw).to_lowercase().contains(&v.to_lowercase())),
-                    _ => list.iter().any(|v| text(&raw) == *v),
-                }
-            });
+            views.push((key, found));
         }
+        let view = asked.get("view").and_then(Value::as_str).filter(|v| views.iter().any(|(k, _)| k == v)).unwrap_or("all").to_string();
+        let in_view = |id: &u64| view == "all" || views.iter().any(|(k, list)| *k == view && list.contains(id));
+
+        let run: &Run = run;
+        let matched: Vec<u64> = ids.iter().copied().filter(|id| self.searched(run, b, model, *id, &term) && self.filtered(run, b, model, *id, &filters, None)).collect();
+        let counts = (!views.is_empty()).then(|| {
+            let mut out = Map::new();
+            out.insert("all".into(), json!(matched.len()));
+            for (key, list) in &views {
+                out.insert(key.clone(), json!(matched.iter().filter(|id| list.contains(id)).count()));
+            }
+            Value::Object(out)
+        });
+        let mut rows: Vec<u64> = matched.iter().copied().filter(in_view).collect();
+
+        let mut facets = Map::new();
+        for filter in b["filters"].as_array().into_iter().flatten() {
+            let kind = s(filter, "kind");
+            if kind != "enum" && kind != "boolean" {
+                continue;
+            }
+            let name_of = s(filter, "name");
+            let field = field_name(app, model, s(filter, "column"));
+            let mut counted: BTreeMap<String, u64> = BTreeMap::new();
+            for id in ids.iter().filter(|id| self.searched(run, b, model, **id, &term) && self.filtered(run, b, model, **id, &filters, Some(name_of)) && in_view(id)) {
+                let raw = run.world.get(model, *id).and_then(|r| r.get(&field)).cloned().unwrap_or(Value::Null);
+                *counted.entry(name(&raw, kind == "boolean")).or_default() += 1;
+            }
+            facets.insert(name_of.to_string(), json!(counted));
+        }
+
+        let summed: Vec<(String, String, String)> = b["columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((s(c, "key").to_string(), c.get("summary")?.as_str()?.to_string(), field_name(app, model, c.get("field").and_then(Value::as_str).unwrap_or(s(c, "key"))))))
+            .collect();
+        let summarize = |list: &[u64]| -> Map<String, Value> {
+            summed.iter().map(|(key, how, field)| (key.clone(), summary(run, model, list, how, field))).collect()
+        };
+        let summaries = summarize(&rows);
+
+        // The sort asked, when the table sorts by it; its group first, its key last.
         let sorts: Map<String, Value> = b["columns"].as_array().into_iter().flatten().filter_map(|c| Some((c["key"].as_str()?.to_string(), c.get("sort")?.clone()))).collect();
         let default = s(b, "sort").to_string();
         let mut sort = asked.get("sort").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| default.clone());
@@ -458,26 +475,193 @@ impl Reader<'_> {
         let key = sort.trim_start_matches('-').to_string();
         let by = field_name(app, model, sorts.get(&key).and_then(Value::as_str).unwrap_or(&key));
         let desc = sort.starts_with('-');
-        ids.sort_by(|a, b| {
-            let get = |id: &u64| V::J(run.world.get(model, *id).and_then(|r| r.get(&by)).cloned().unwrap_or(Value::Null));
-            let found = super::values::compare(&get(a), &get(b)).unwrap_or(std::cmp::Ordering::Equal);
-            if desc {
-                found.reverse()
-            } else {
-                found
-            }
+        let groups_of: Vec<&Value> = b["groups"].as_array().into_iter().flatten().collect();
+        let group = match asked.get("group") {
+            Some(Value::String(g)) => groups_of.iter().find(|x| s(x, "name") == g).copied(),
+            Some(_) => None,
+            None => b.get("group").and_then(Value::as_str).and_then(|g| groups_of.iter().find(|x| s(x, "name") == g).copied()),
+        };
+        let grouped = group.map(|g| (field_name(app, model, s(g, "column")), s(g, "kind") == "boolean"));
+        let get = |id: &u64, field: &str| V::J(run.world.get(model, *id).and_then(|r| r.get(field)).cloned().unwrap_or(Value::Null));
+        rows.sort_by(|a, b| {
+            let first = grouped.as_ref().map(|(f, _)| super::values::compare(&get(a, f), &get(b, f)).unwrap_or(std::cmp::Ordering::Equal)).unwrap_or(std::cmp::Ordering::Equal);
+            let then = super::values::compare(&get(a, &by), &get(b, &by)).unwrap_or(std::cmp::Ordering::Equal).then(a.cmp(b));
+            first.then(if desc { then.reverse() } else { then })
         });
-        let per_page = b["per_page"].as_u64().unwrap_or(25).max(1) as usize;
-        let total = ids.len();
+
+        let sizes: Vec<u64> = b["page_sizes"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+        let standard = b["per_page"].as_u64().unwrap_or(25).max(1);
+        let per_page = asked.get("per_page").and_then(|p| p.as_u64().or_else(|| p.as_str()?.parse().ok())).filter(|n| sizes.contains(n)).unwrap_or(standard) as usize;
+        let total = rows.len();
         let last_page = total.div_ceil(per_page).max(1);
-        let page = asked.get("page").and_then(|p| p.as_u64().or_else(|| p.as_str()?.parse().ok())).unwrap_or(1).max(1) as usize;
-        let columns = keys(b.get("columns"));
-        let link = b.get("link").and_then(Value::as_str);
+        let page = (asked.get("page").and_then(|p| p.as_u64().or_else(|| p.as_str()?.parse().ok())).unwrap_or(1).max(1) as usize).min(last_page);
         let start = (page - 1) * per_page;
-        let shown: Vec<Value> = ids.iter().skip(start).take(per_page).map(|id| row_of(run, app, model, *id, &columns, link, self.user.as_ref())).collect();
+        let on_page: Vec<u64> = rows.iter().skip(start).take(per_page).copied().collect();
+
+        let groups = grouped.as_ref().map(|(field, yes_no)| {
+            let mut out = Map::new();
+            for id in &on_page {
+                let raw = run.world.get(model, *id).and_then(|r| r.get(field)).cloned().unwrap_or(Value::Null);
+                let key = name(&raw, *yes_no);
+                if out.contains_key(&key) {
+                    continue;
+                }
+                let members: Vec<u64> = rows.iter().copied().filter(|other| name(&run.world.get(model, *other).and_then(|r| r.get(field)).cloned().unwrap_or(Value::Null), *yes_no) == key).collect();
+                out.insert(key, json!({ "count": members.len(), "summaries": summarize(&members) }));
+            }
+            Value::Object(out)
+        });
+
+        // What the user may do to each row, by the table's names for it.
+        let mut abilities: Vec<(String, &str)> = Vec::new();
+        for a in b["actions"].as_array().into_iter().flatten() {
+            match s(a, "kind") {
+                "set" => {
+                    if !abilities.iter().any(|(k, _)| k == "update") {
+                        abilities.push(("update".into(), "update"));
+                    }
+                }
+                "delete" => abilities.push((s(a, "key").to_string(), "delete")),
+                _ => abilities.push((s(a, "key").to_string(), s(a, "key"))),
+            }
+        }
+        let columns = crate::gen::pages::table_paths(b);
+        let link = b.get("link").and_then(Value::as_str);
+        let shown: Vec<Value> = on_page
+            .iter()
+            .map(|id| {
+                let mut row = row_of(run, app, model, *id, &columns, link, self.user.as_ref());
+                if !abilities.is_empty() {
+                    let record = run.world.get(model, *id);
+                    let can: Map<String, Value> = abilities.iter().map(|(k, op)| (k.clone(), json!(may(app, model, op, self.user.as_ref(), record)))).collect();
+                    row["_can"] = Value::Object(can);
+                }
+                row
+            })
+            .collect();
         let (from, to) = if shown.is_empty() { (Value::Null, Value::Null) } else { (json!(start + 1), json!(start + shown.len())) };
-        json!({ "rows": shown, "total": total, "page": page, "last_page": last_page, "from": from, "to": to, "sort": sort, "search": term })
+        json!({
+            "rows": shown,
+            "total": total,
+            "page": page,
+            "last_page": last_page,
+            "per_page": per_page,
+            "from": from,
+            "to": to,
+            "sort": sort,
+            "search": term,
+            "view": view,
+            "views": counts,
+            "group": group.map(|g| s(g, "name")),
+            "groups": groups,
+            "facets": facets,
+            "summaries": summaries,
+        })
     }
+
+    /// The records of a model that meet a `where`.
+    fn matching(&self, run: &mut Run, model: &str, given: &Value, at: &str) -> Result<Vec<u64>, String> {
+        let (steps, _) = logic::parse(&[json!({ "query": model, "as": "rows", "where": given })]);
+        let conds = match steps.first().map(|s| &s.does) {
+            Some(Does::Query { conds, .. }) => conds.clone(),
+            _ => Vec::new(),
+        };
+        let mut vars = Vars::new();
+        if let Some((m, id)) = &self.record {
+            vars.insert("record".into(), V::Rec(m.clone(), *id));
+        }
+        if let Some(user) = &self.user {
+            vars.insert("user".into(), V::Rec(USER.into(), id_of(user)));
+        }
+        run.matching(model, &conds, &[], &vars, at).map_err(|f| f.message)
+    }
+
+    /// Whether a record has the term in a column the table searches; `customer.name` reaches into a relation.
+    fn searched(&self, run: &Run, b: &Value, model: &str, id: u64, term: &str) -> bool {
+        let columns = strings(b.get("search"));
+        if term.is_empty() || columns.is_empty() {
+            return true;
+        }
+        let needle = term.to_lowercase();
+        columns.iter().any(|path| text(&reach(run, self.app, model, id, path)).to_lowercase().contains(&needle))
+    }
+
+    /// Whether a record meets each filter asked of the table, but one left out.
+    fn filtered(&self, run: &Run, b: &Value, model: &str, id: u64, asked: &Map<String, Value>, except: Option<&str>) -> bool {
+        b["filters"].as_array().into_iter().flatten().all(|filter| {
+            let name_of = s(filter, "name");
+            let Some(given) = asked.get(name_of).filter(|v| !matches!(v, Value::Null) && *v != &json!("") && *v != &json!([]) && except != Some(name_of)) else { return true };
+            let field = field_name(self.app, model, s(filter, "column"));
+            let raw = run.world.get(model, id).and_then(|r| r.get(&field)).cloned().unwrap_or(Value::Null);
+            let list: Vec<String> = match given {
+                Value::Array(items) => items.iter().map(text).collect(),
+                other => vec![text(other)],
+            };
+            match s(filter, "kind") {
+                "enum" => {
+                    let allowed = strings(filter.get("values"));
+                    list.iter().any(|v| allowed.contains(v) && text(&raw) == *v)
+                }
+                "boolean" => {
+                    let want = matches!(list.first().map(String::as_str), Some("1" | "true" | "yes" | "on"));
+                    raw.as_bool().or_else(|| raw.as_i64().map(|n| n != 0)) == Some(want)
+                }
+                "date" | "datetime" => {
+                    let day = raw.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY));
+                    let bound = |key: &str| given.get(key).and_then(Value::as_str).and_then(parse_date).map(|t| t.div_euclid(DAY));
+                    match (day, given) {
+                        (None, _) => false,
+                        (Some(d), Value::Object(_)) => bound("from").is_none_or(|f| d >= f) && bound("to").is_none_or(|t| d <= t),
+                        (Some(d), other) => other.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY)) == Some(d),
+                    }
+                }
+                "integer" | "decimal" | "money" => {
+                    let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok());
+                    let had = number(&raw);
+                    match given {
+                        Value::Object(span) => {
+                            let low = span.get("min").and_then(number);
+                            let high = span.get("max").and_then(number);
+                            (low.is_none() && high.is_none()) || had.is_some_and(|n| low.is_none_or(|l| n >= l) && high.is_none_or(|h| n <= h))
+                        }
+                        other => number(other).is_none_or(|want| had == Some(want)),
+                    }
+                }
+                "text" | "email" => list.first().is_some_and(|v| text(&raw).to_lowercase().contains(&v.to_lowercase())),
+                _ => list.iter().any(|v| text(&raw) == *v),
+            }
+        })
+    }
+}
+
+/// A column summed up: `sum`, `avg`, `min`, `max`, or `count` of the records that have one.
+fn summary(run: &Run, model: &str, ids: &[u64], how: &str, field: &str) -> Value {
+    if how == "count" {
+        let count = ids.iter().filter(|id| run.world.get(model, **id).and_then(|r| r.get(field)).is_some_and(|v| !v.is_null())).count();
+        return json!(count);
+    }
+    measure_of(run, model, ids, &format!("{how}:{field}"))
+}
+
+/// A field of a record, or of a record it belongs to: `customer.name`.
+fn reach(run: &Run, app: &AppManifest, model: &str, id: u64, path: &str) -> Value {
+    let parts: Vec<&str> = path.split('.').collect();
+    let (mut of, mut at) = (model.to_string(), id);
+    for (i, part) in parts.iter().enumerate() {
+        let field = app.entity(&of).and_then(|e| e.field(part).or_else(|| e.fields.iter().find(|f| f.column.as_deref() == Some(*part))));
+        let name = field.map(|f| f.name.as_str()).unwrap_or(part);
+        if i + 1 == parts.len() {
+            return run.world.get(&of, at).and_then(|r| r.get(name)).cloned().unwrap_or(Value::Null);
+        }
+        match field.filter(|f| f.kind == "belongs_to").and_then(|f| Some((f.target.clone()?, run.world.get(&of, at)?.get(name)?.as_u64()?))) {
+            Some((target, other)) if run.world.get(&target, other).is_some() => {
+                of = target;
+                at = other;
+            }
+            _ => return Value::Null,
+        }
+    }
+    Value::Null
 }
 
 fn s<'v>(b: &'v Value, key: &str) -> &'v str {
@@ -686,10 +870,11 @@ fn row_of(run: &Run, app: &AppManifest, model: &str, id: u64, columns: &[String]
         let mut value = Value::Null;
         for (i, part) in parts.iter().enumerate() {
             let last = i + 1 == parts.len();
-            let field = app.entity(&of).and_then(|e| e.field(part));
+            // A relation's key column, `customer_id`, is its field.
+            let field = app.entity(&of).and_then(|e| e.field(part).or_else(|| e.fields.iter().find(|f| f.kind == "belongs_to" && f.column.as_deref() == Some(*part))));
             if last {
                 value = match field {
-                    Some(f) if f.kind == "belongs_to" => run.world.get(&of, at).and_then(|r| r.get(*part)).cloned().unwrap_or(Value::Null),
+                    Some(f) if f.kind == "belongs_to" => run.world.get(&of, at).and_then(|r| r.get(&f.name)).cloned().unwrap_or(Value::Null),
                     _ => plain(run, &of, at, part, field),
                 };
                 break;
@@ -902,6 +1087,21 @@ pub fn render(result: &Value) -> String {
                     line(&d["last_page"]),
                     d["sort"].as_str().unwrap_or_default()
                 ));
+                if let Some(views) = d["views"].as_object() {
+                    let shown: Vec<String> = views.iter().map(|(k, n)| if d["view"].as_str() == Some(k.as_str()) { format!("[{k} {}]", line(n)) } else { format!("{k} {}", line(n)) }).collect();
+                    out.push_str(&format!("    views: {}\n", shown.join(", ")));
+                }
+                if let Some(group) = d["group"].as_str() {
+                    let groups: Vec<String> = d["groups"].as_object().into_iter().flatten().map(|(k, g)| format!("{} {}", if k.is_empty() { "none" } else { k }, line(&g["count"]))).collect();
+                    out.push_str(&format!("    grouped by {group}: {} on this page\n", groups.join(", ")));
+                }
+                for (name, counts) in d["facets"].as_object().into_iter().flatten() {
+                    let counts: Vec<String> = counts.as_object().into_iter().flatten().map(|(k, n)| format!("{} {}", if k.is_empty() { "none" } else { k }, line(n))).collect();
+                    out.push_str(&format!("    {name}: {}\n", counts.join(", ")));
+                }
+                for (key, value) in d["summaries"].as_object().into_iter().flatten() {
+                    out.push_str(&format!("    {key} in all: {}\n", line(value)));
+                }
                 for row in d["rows"].as_array().into_iter().flatten().take(5) {
                     out.push_str(&format!("      {}\n", brief(row)));
                 }
@@ -1016,7 +1216,7 @@ mod tests {
     #[test]
     fn a_table_is_searched_filtered_sorted_and_paged() {
         let app = shop();
-        let query = json!({"records": {"status": ["paid", "shipped"], "sort": "total", "page": 2}});
+        let query = json!({"records": {"filter": {"status": ["paid", "shipped"]}, "sort": "total", "page": 2}});
         let out = read(&app, "Order.list", |s| s.query = Some(query));
         let table = &out["blocks"]["records"]["data"];
         assert_eq!(table["sort"], "total");
@@ -1031,6 +1231,39 @@ mod tests {
         // A sort the table does not offer falls back to its own.
         let out = read(&app, "Order.list", |s| s.query = Some(json!({"records": {"sort": "secret"}})));
         assert_eq!(out["blocks"]["records"]["data"]["sort"], "-created_at");
+    }
+
+    #[test]
+    fn a_table_counts_its_views_values_totals_and_groups() {
+        let app = shop();
+        let out = read(&app, "Order.list", |s| s.query = Some(json!({"records": {"view": "to_ship", "group": "status", "per_page": 10}})));
+        let t = &out["blocks"]["records"]["data"];
+        let views = &t["views"];
+        let all = views["all"].as_u64().unwrap();
+        assert_eq!(all, views["drafts"].as_u64().unwrap() + views["to_ship"].as_u64().unwrap() + views["shipped"].as_u64().unwrap(), "{views}");
+        assert_eq!(t["view"], "to_ship");
+        assert_eq!(t["total"], views["to_ship"]);
+        assert_eq!(t["per_page"], 10);
+        assert_eq!(t["group"], "status");
+        assert_eq!(t["groups"]["paid"]["count"], t["total"]);
+        // A view narrows the counts of a filter's values; the filter's own choice does not.
+        assert_eq!(t["facets"]["status"], json!({ "paid": t["total"] }));
+        let rows = t["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 10);
+        let sum: f64 = {
+            let out = read(&app, "Order.list", |s| s.query = Some(json!({"records": {"view": "to_ship", "per_page": 100}})));
+            out["blocks"]["records"]["data"]["rows"].as_array().unwrap().iter().filter_map(|r| r["total"].as_str()?.parse::<f64>().ok()).sum()
+        };
+        assert!((t["summaries"]["total"].as_f64().unwrap() - sum).abs() < 0.01, "{} {sum}", t["summaries"]["total"]);
+        // A row says what the user may do to it, and carries the line under its number.
+        assert_eq!(rows[0]["_can"]["update"], true);
+        assert!(rows[0]["customer"]["email"].is_string(), "{}", rows[0]);
+        // A size it does not offer is its own; past the last page is the last page.
+        let out = read(&app, "Order.list", |s| s.query = Some(json!({"records": {"per_page": 7, "page": 999, "search": "Turing"}})));
+        let t = &out["blocks"]["records"]["data"];
+        assert_eq!(t["per_page"], 25);
+        assert_eq!(t["page"], t["last_page"]);
+        assert!(t["rows"].as_array().unwrap().iter().all(|r| r["customer"]["name"].as_str().unwrap_or_default().contains("Turing")), "{t}");
     }
 
     #[test]

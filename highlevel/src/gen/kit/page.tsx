@@ -26,9 +26,9 @@ import {
     ListBlock,
     ProgressBlock,
     StatBlock,
-    TableBlock,
     TimelineBlock,
 } from './records';
+import { TableBlock } from './table';
 
 // ---------------------------------------------------------------- blocks
 
@@ -139,16 +139,53 @@ export type ChartBlockSpec = Base & {
     series_column?: string;
     series_values?: string[];
 };
+/** Something done to a table's rows: from a row's menu, or to many at once. */
+export type TableAction = {
+    key: string;
+    kind: 'delete' | 'endpoint' | 'set';
+    label: string;
+    fields: Field[];
+    /** In a row's menu. */
+    row: boolean;
+    /** Done to the rows chosen. */
+    bulk: boolean;
+    /** A field it sets, with the kind of field and its values. */
+    field?: string;
+    of?: string;
+    values?: string[];
+};
+/** A field a table's rows are grouped by. */
+export type TableGroup = {
+    name: string;
+    label: string;
+    column: string;
+    kind: string;
+    /** Where a row holds what the group is called: `customer.name`. */
+    key: string;
+    values?: string[];
+};
 export type TableBlockSpec = Base & {
     type: 'table';
     title?: string;
     model: string;
+    /** What the user's columns and density are kept under, in the browser. */
+    store: string;
     columns: Column[];
     search: string[];
     filters: Filter[];
+    views: { key: string; label: string }[];
     sort: string;
+    groups: TableGroup[];
+    group: string | null;
+    actions: TableAction[];
     per_page: number;
+    page_sizes: number[];
+    /** Seconds between readings of its rows, when it reads them again. */
+    poll: number | null;
+    empty?: string;
     link: string | null;
+    /** Its model has a form for a new record. */
+    create: boolean;
 };
 export type ListBlockSpec = Base & {
     type: 'list';

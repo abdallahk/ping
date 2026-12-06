@@ -54,38 +54,131 @@ function cookie(name: string): string | null {
     return found ? decodeURIComponent(found.slice(name.length + 1)) : null;
 }
 
-export type Query = Record<
-    string,
-    string | number | boolean | string[] | Record<string, string> | null
->;
+/** What a block asks of its endpoint; a table nests its own under its id. */
+export type QueryValue =
+    | string
+    | number
+    | boolean
+    | null
+    | undefined
+    | QueryValue[]
+    | { [key: string]: QueryValue };
 
-/** `?search=x&status[]=paid&created_at[from]=…`, as Laravel reads it. */
+export type Query = Record<string, QueryValue>;
+
+function put(out: URLSearchParams, key: string, value: QueryValue): void {
+    if (
+        value === null ||
+        value === undefined ||
+        value === '' ||
+        value === false
+    ) {
+        return;
+    }
+    if (Array.isArray(value)) {
+        value.forEach((v) => put(out, `${key}[]`, v));
+    } else if (typeof value === 'object') {
+        for (const [k, v] of Object.entries(value)) {
+            put(out, `${key}[${k}]`, v);
+        }
+    } else {
+        out.append(key, String(value));
+    }
+}
+
+/** `?search=x&status[]=paid&records[created_at][from]=…`, as Laravel reads it. */
 export function query(params: Query): string {
     const out = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
-        if (value === null || value === '' || value === false) {
-            continue;
-        }
-        if (Array.isArray(value)) {
-            value.forEach((v) => out.append(`${key}[]`, v));
-        } else if (typeof value === 'object') {
-            for (const [k, v] of Object.entries(value)) {
-                if (v) {
-                    out.append(`${key}[${k}]`, v);
-                }
-            }
-        } else {
-            out.append(key, String(value));
-        }
+        put(out, key, value);
     }
     const text = out.toString();
     return text ? `?${text}` : '';
 }
 
+/**
+ * What the page's address asks a block, under its id, as `query` writes it:
+ * `?records[status][]=paid` is `{ status: ['paid'] }`.
+ */
+export function asked(id: string): Record<string, QueryValue> {
+    if (typeof window === 'undefined') {
+        return {};
+    }
+    const out: Record<string, QueryValue> = {};
+    for (const [key, value] of new URLSearchParams(window.location.search)) {
+        if (!key.startsWith(`${id}[`)) {
+            continue;
+        }
+        const parts = (key.slice(id.length).match(/\[[^\]]*\]/g) ?? []).map(
+            (p) => p.slice(1, -1),
+        );
+        let at: Record<string, QueryValue> = out;
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (i === parts.length - 1) {
+                at[part] = value;
+                break;
+            }
+            // `name[]`: a list.
+            if (parts[i + 1] === '' && i === parts.length - 2) {
+                const list = Array.isArray(at[part]) ? at[part] : [];
+                list.push(value);
+                at[part] = list;
+                break;
+            }
+            const inner = at[part];
+            if (
+                typeof inner !== 'object' ||
+                inner === null ||
+                Array.isArray(inner)
+            ) {
+                at[part] = {};
+            }
+            at = at[part] as Record<string, QueryValue>;
+        }
+    }
+    return out;
+}
+
+/**
+ * Keep what a block is asked in the page's address, and what it showed in
+ * the page's history, so a reload, a link, or going back and forward shows
+ * the same rows.
+ */
+export function remember(
+    id: string,
+    params: Record<string, QueryValue>,
+    shown: unknown,
+): void {
+    if (typeof window === 'undefined') {
+        return;
+    }
+    const url = new URL(window.location.href);
+    for (const key of [...url.searchParams.keys()]) {
+        if (key.startsWith(`${id}[`)) {
+            url.searchParams.delete(key);
+        }
+    }
+    const own = new URLSearchParams(query({ [id]: params }).slice(1));
+    own.forEach((value, key) => url.searchParams.append(key, value));
+    router.replace({
+        url: `${url.pathname}${url.search}${url.hash}`,
+        props: (props: Record<string, unknown>) => ({
+            ...props,
+            data: {
+                ...((props.data as Record<string, unknown> | undefined) ?? {}),
+                [id]: shown,
+            },
+        }),
+        preserveState: true,
+        preserveScroll: true,
+    });
+}
+
 /** A JSON request to the app, signed with the session's XSRF token. */
 export async function send<T>(
     url: string,
-    method: 'GET' | 'PATCH' | 'POST' = 'GET',
+    method: 'GET' | 'PATCH' | 'POST' | 'DELETE' = 'GET',
     body?: unknown,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -110,12 +203,27 @@ export async function send<T>(
     const res = await fetch(url, init);
     if (!res.ok) {
         const said = await res.json().catch(() => null);
-        throw new Error(
+        throw new Refused(
             (said && typeof said.message === 'string' && said.message) ||
                 `The server answered ${res.status}.`,
+            res.status,
+            said && typeof said.errors === 'object' && said.errors
+                ? said.errors
+                : {},
         );
     }
     return (await res.json()) as T;
+}
+
+/** What the server said no with: its message, and what was wrong with each field. */
+export class Refused extends Error {
+    constructor(
+        message: string,
+        readonly status: number,
+        readonly errors: Record<string, string[]>,
+    ) {
+        super(message);
+    }
 }
 
 export type BlockData<T> = {
@@ -124,8 +232,8 @@ export type BlockData<T> = {
     /** Reading again, with the last answer still shown. */
     stale: boolean;
     error: string | null;
-    /** Read again with these params, or the last ones. */
-    reload: (params?: Query) => void;
+    /** Read again with these params, or the last ones; quietly, without fading what is shown. */
+    reload: (params?: Query, quiet?: boolean) => void;
 };
 
 /**
@@ -151,14 +259,14 @@ export function useBlockData<T>(
     const abort = useRef<AbortController | null>(null);
     const url = link(page.links, `${id}.data`);
 
-    const load = (asked: Query) => {
+    const load = (asked: Query, quiet = false) => {
         if (!url) {
             return;
         }
         abort.current?.abort();
         const controller = new AbortController();
         abort.current = controller;
-        setStale(true);
+        setStale(!quiet);
         setError(null);
         const all =
             follows && page.range ? { range: page.range, ...asked } : asked;
@@ -198,7 +306,7 @@ export function useBlockData<T>(
         data: own ? own.data : initial,
         stale: stale || (follows && page.reloading),
         error,
-        reload: (asked) => load(asked ?? params),
+        reload: (asked, quiet) => load(asked ?? params, quiet),
     };
 }
 

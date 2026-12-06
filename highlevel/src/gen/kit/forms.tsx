@@ -320,7 +320,7 @@ function FieldRow({
 }
 
 /** The fields of a form, two to a row on a wide screen. */
-function Fields({
+export function Fields({
     fields,
     values,
     errors,
@@ -343,7 +343,7 @@ function Fields({
     );
 }
 
-function Busy() {
+export function Busy() {
     return <LoaderCircleIcon aria-hidden="true" className="animate-spin" />;
 }
 

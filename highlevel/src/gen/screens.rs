@@ -493,11 +493,11 @@ fn controller(app: &AppManifest, s: &Screen) -> GenFile {
         ));
     }
 
-    uses.sort();
-    uses.dedup();
     if rule_class {
         uses.push("use Illuminate\\Validation\\Rule;".into());
     }
+    uses.sort();
+    uses.dedup();
     let about = term(app, model).map(|t| format!(" * {t}\n *\n")).unwrap_or_default();
     let content = format!(
         "{HEADER}namespace {ns}\\Http\\Controllers\\Web;\n\n{uses}\n\n/**\n{about} * The pages of {model}: its table, its forms and what can be done to one,\n * each made of blocks. They take the same requests, policies and actions as\n * the {api} API.\n */\nclass {name} extends Controller\n{{\n{methods}}}\n",

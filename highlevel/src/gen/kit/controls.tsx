@@ -287,11 +287,14 @@ export function Checklist({
     items,
     value,
     onValueChange,
+    counts,
 }: {
     label: string;
     items: Option[];
     value: string[];
     onValueChange: (value: string[]) => void;
+    /** How many records have each value, with the other filters on. */
+    counts?: Record<string, number>;
 }) {
     const chosen = items.filter((i) => value.includes(i.value));
     const what =
@@ -332,8 +335,13 @@ export function Checklist({
                                     <CheckIcon className="size-3.5" />
                                 </CheckboxPrimitive.CheckboxIndicator>
                             </CheckboxPrimitive.Checkbox>
-                            <span className="flex-1">{item.label}</span>
                             <Dot tone={item.tone} />
+                            <span className="flex-1">{item.label}</span>
+                            {counts && (
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                    {(counts[item.value] ?? 0).toLocaleString()}
+                                </span>
+                            )}
                         </label>
                     ))}
                 </CheckboxPrimitive.CheckboxGroup>
@@ -348,6 +356,169 @@ export function Checklist({
                         </button>
                     </div>
                 )}
+            </PopoverPrimitive.PopoverContent>
+        </PopoverPrimitive.Popover>
+    );
+}
+
+/** Yes, no, or either, for a yes/no field: with how many records each has. */
+export function Ternary({
+    label,
+    value,
+    onValueChange,
+    counts,
+}: {
+    label: string;
+    value: string;
+    onValueChange: (value: string) => void;
+    counts?: Record<string, number>;
+}) {
+    const [open, setOpen] = useState(false);
+    const items: [string, string, string | null][] = [
+        ['', 'Either', null],
+        ['1', 'Yes', 'yes'],
+        ['0', 'No', 'no'],
+    ];
+    const what = value === '1' ? 'Yes' : value === '0' ? 'No' : undefined;
+    return (
+        <PopoverPrimitive.Popover open={open} onOpenChange={setOpen}>
+            <PopoverPrimitive.PopoverTrigger className={trigger}>
+                <Said label={label} how="is" what={what} />
+                <ChevronDownIcon
+                    aria-hidden="true"
+                    className="size-3.5 text-muted-foreground"
+                />
+            </PopoverPrimitive.PopoverTrigger>
+            <PopoverPrimitive.PopoverContent
+                align="start"
+                className={cn(popup, 'w-48')}
+            >
+                <div role="radiogroup" aria-label={label} className="grid">
+                    {items.map(([v, name, key]) => (
+                        <button
+                            key={v}
+                            type="button"
+                            role="radio"
+                            aria-checked={value === v}
+                            onClick={() => {
+                                onValueChange(v);
+                                setOpen(false);
+                            }}
+                            className="flex items-center gap-2.5 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent"
+                        >
+                            <span className="flex size-4 items-center justify-center">
+                                {value === v && (
+                                    <CheckIcon className="size-3.5" />
+                                )}
+                            </span>
+                            <span className="flex-1">{name}</span>
+                            {counts && key && (
+                                <span className="text-xs text-muted-foreground tabular-nums">
+                                    {(counts[key] ?? 0).toLocaleString()}
+                                </span>
+                            )}
+                        </button>
+                    ))}
+                </div>
+            </PopoverPrimitive.PopoverContent>
+        </PopoverPrimitive.Popover>
+    );
+}
+
+export type Span = { min?: string; max?: string };
+
+/** Records whose number is at least one figure, at most another, or both. */
+export function NumberRange({
+    label,
+    value,
+    onValueChange,
+}: {
+    label: string;
+    value: Span;
+    onValueChange: (value: Span) => void;
+}) {
+    const [min, setMin] = useState(value.min ?? '');
+    const [max, setMax] = useState(value.max ?? '');
+    useEffect(() => {
+        setMin(value.min ?? '');
+        setMax(value.max ?? '');
+    }, [value.min, value.max]);
+    const said = (n?: string) => (n ? Number(n).toLocaleString() : '');
+    const what =
+        value.min && value.max
+            ? `${said(value.min)} – ${said(value.max)}`
+            : value.min
+              ? `at least ${said(value.min)}`
+              : value.max
+                ? `at most ${said(value.max)}`
+                : undefined;
+    const apply = () =>
+        onValueChange({
+            min: min.trim() || undefined,
+            max: max.trim() || undefined,
+        });
+    return (
+        <PopoverPrimitive.Popover onOpenChange={(open) => !open && apply()}>
+            <PopoverPrimitive.PopoverTrigger className={trigger}>
+                <Said label={label} how="is" what={what} />
+                <ChevronDownIcon
+                    aria-hidden="true"
+                    className="size-3.5 text-muted-foreground"
+                />
+            </PopoverPrimitive.PopoverTrigger>
+            <PopoverPrimitive.PopoverContent
+                align="start"
+                className={cn(popup, 'w-60 p-2')}
+            >
+                <form
+                    className="grid gap-3"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        apply();
+                    }}
+                >
+                    <div className="grid grid-cols-2 gap-2">
+                        <label className="grid gap-1.5 text-sm text-muted-foreground">
+                            At least
+                            <Input
+                                type="number"
+                                inputMode="decimal"
+                                value={min}
+                                onChange={(e) => setMin(e.currentTarget.value)}
+                                className="h-8 text-foreground tabular-nums"
+                            />
+                        </label>
+                        <label className="grid gap-1.5 text-sm text-muted-foreground">
+                            At most
+                            <Input
+                                type="number"
+                                inputMode="decimal"
+                                value={max}
+                                onChange={(e) => setMax(e.currentTarget.value)}
+                                className="h-8 text-foreground tabular-nums"
+                            />
+                        </label>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setMin('');
+                                setMax('');
+                                onValueChange({});
+                            }}
+                            className="rounded-sm px-2 py-1 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+                        >
+                            Clear
+                        </button>
+                        <button
+                            type="submit"
+                            className="rounded-sm px-2 py-1 text-sm hover:bg-accent"
+                        >
+                            Apply
+                        </button>
+                    </div>
+                </form>
             </PopoverPrimitive.PopoverContent>
         </PopoverPrimitive.Popover>
     );
@@ -827,8 +998,10 @@ export function RecordCombobox({
 }
 
 /**
- * A filter by a record of another model: a button like the other filters,
- * which opens a search of that model's records, read from the server.
+ * A filter by records of another model: a button like the other filters,
+ * which opens a search of that model's records, read from the server. A
+ * filter set from the page's address asks the server what its records are
+ * called.
  */
 export function RecordFilter({
     label,
@@ -838,11 +1011,11 @@ export function RecordFilter({
 }: {
     label: string;
     url: string;
-    value: string | null;
-    onValueChange: (value: string | null) => void;
+    value: string[];
+    onValueChange: (value: string[]) => void;
 }) {
     const [open, setOpen] = useState(false);
-    const [chosen, setChosen] = useState<Option | null>(null);
+    const [names, setNames] = useState<Record<string, string>>({});
     const found = useAsyncOptions(
         async (search, { signal, page }) => {
             const said = await look(
@@ -860,8 +1033,42 @@ export function RecordFilter({
         },
         { debounce: 200 },
     );
+    const unnamed = value.filter((v) => !(v in names));
+    useEffect(() => {
+        if (unnamed.length === 0) {
+            return;
+        }
+        const controller = new AbortController();
+        const params = new URLSearchParams();
+        unnamed.forEach((v) => params.append('id[]', v));
+        look(url, params, controller.signal)
+            .then((said) =>
+                setNames((now) => {
+                    const next = { ...now };
+                    said.options.forEach((o) => {
+                        next[String(o.value)] = o.label;
+                    });
+                    return next;
+                }),
+            )
+            .catch(() => {});
+        return () => controller.abort();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [unnamed.join(',')]);
     const what =
-        value !== null && chosen?.value === value ? chosen.label : undefined;
+        value.length === 0
+            ? undefined
+            : value.length <= 2
+              ? value.map((v) => names[v] ?? '…').join(', ')
+              : `${value.length} chosen`;
+    const toggle = (picked: string, name: string) => {
+        setNames((now) => ({ ...now, [picked]: name }));
+        onValueChange(
+            value.includes(picked)
+                ? value.filter((v) => v !== picked)
+                : [...value, picked],
+        );
+    };
     return (
         <PopoverPrimitive.Popover
             open={open}
@@ -890,9 +1097,7 @@ export function RecordFilter({
                     onLoadMore={found.loadMore}
                     onAction={(picked) => {
                         const one = found.items.find((i) => i.value === picked);
-                        setChosen(one ?? null);
-                        onValueChange(picked);
-                        setOpen(false);
+                        toggle(picked, one?.label ?? picked);
                     }}
                 >
                     <div className="flex h-9 items-center gap-2 border-b px-3">
@@ -933,7 +1138,7 @@ export function RecordFilter({
                                 <span className="flex-1 truncate">
                                     {o.label}
                                 </span>
-                                {o.value === value && (
+                                {value.includes(o.value) && (
                                     <CheckIcon
                                         aria-hidden="true"
                                         className="absolute right-2 size-4"
@@ -942,12 +1147,12 @@ export function RecordFilter({
                             </CommandPrimitive.CommandItem>
                         ))}
                     </CommandPrimitive.CommandList>
-                    {value !== null && (
+                    {value.length > 0 && (
                         <div className="border-t p-1">
                             <button
                                 type="button"
                                 onClick={() => {
-                                    onValueChange(null);
+                                    onValueChange([]);
                                     setOpen(false);
                                 }}
                                 className="w-full rounded-sm px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"

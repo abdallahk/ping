@@ -76,6 +76,34 @@ pub const TONES: [&str; 4] = ["info", "success", "warning", "danger"];
 pub const CHARTS: [&str; 4] = ["bar", "line", "area", "share"];
 pub const VIEWS: [&str; 3] = ["list", "create", "record"];
 const DATES: &[&str] = &["date", "datetime"];
+/// The kinds of field a table filters by.
+const FILTERED: &[&str] = &["enum", "boolean", "belongs_to", "date", "datetime", "text", "email", "integer", "decimal", "money"];
+/// The kinds of field that hold a number.
+pub const NUMERIC: &[&str] = &["integer", "decimal", "money"];
+/// The kinds of field a table groups its rows by.
+pub const GROUPED: &[&str] = &["enum", "boolean", "belongs_to"];
+/// How often a table can read its rows again.
+pub const POLLS: [&str; 4] = ["10s", "30s", "1m", "5m"];
+/// How a table's column can show its value, and the kinds of field each takes. None: any.
+pub const SHOWN_AS: [(&str, &[&str]); 13] = [
+    ("text", &[]),
+    ("badge", &["enum", "boolean", "text"]),
+    ("icon", &["boolean"]),
+    ("number", &["integer", "decimal", "money"]),
+    ("money", &["integer", "decimal", "money"]),
+    ("percent", &["integer", "decimal"]),
+    ("progress", &["integer", "decimal"]),
+    ("date", &["date", "datetime"]),
+    ("datetime", &["datetime"]),
+    ("since", &["date", "datetime"]),
+    ("email", &["email", "text"]),
+    ("url", &["text"]),
+    ("image", &["text"]),
+];
+/// What a column can sum up, over every record that matches.
+pub const SUMMARIES: [&str; 5] = ["sum", "avg", "min", "max", "count"];
+/// What a column object can say.
+pub const COLUMN_KEYS: [&str; 13] = ["field", "label", "as", "description", "limit", "wrap", "copyable", "hidden", "toggleable", "align", "summary", "sortable", "editable"];
 
 /// How a field can be asked for, and the kinds of field each can ask for.
 pub const WIDGETS: [(&str, &[&str]); 7] = [
@@ -242,18 +270,26 @@ pub const CATALOG: &[Component] = &[
         name: "table",
         group: "data",
         server: true,
-        about: "Records in rows: searched, filtered, sorted and paged by the endpoint it is given.",
+        about: "Records in rows: searched, filtered, sorted, grouped and paged on the server. Rows can be chosen and acted on, one at a time or many at once, and a yes/no or an enum can be changed in its cell.",
         views: &[],
         props: &[
             TITLE,
             MODEL,
-            p("columns", "fields", "The fields it shows; `customer.email` reaches into a relation. What the API shows when left out."),
+            p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out."),
             WHERE,
+            p("views", "views", "Tabs above the rows, each a `where` of its own, with how many records each holds: `[{\"label\": \"Paid\", \"where\": {\"status\": \"paid\"}}]`. A tab for all of them comes first."),
             SORT,
             p("sortable", "fields", "The columns a user may sort by. Every shown field of its own when left out."),
-            p("search", "boolean", "A search box, over the model's searchable fields.").or("true"),
-            p("filters", "fields", "Fields to filter by: enums, yes/no, relations, dates.").kinds(&["enum", "boolean", "belongs_to", "date", "datetime", "text", "email", "integer"]),
-            p("per_page", "number", "Rows on a page: 5 to 100.").or("25"),
+            p("search", "search", "A search box: over the model's searchable fields; `false` for none; or the fields, which may reach into a relation: `[\"number\", \"customer.name\"]`.").or("true"),
+            p("filters", "fields", "Fields to filter by: an enum or a yes/no, with how many records have each value; a relation; a date, from and to; a number, from and to; text.").kinds(FILTERED),
+            p("group", "field", "Rows in groups by an enum, a yes/no or a relation, each under a heading with how many and its column summaries.").kinds(GROUPED),
+            p("groupable", "fields", "Fields the user may group the rows by, from the table's menu.").kinds(GROUPED),
+            p("actions", "actions", "What a row's menu offers: `delete`, and the model's endpoints on a record, by name. One the user may not do to a row is not there. Each the model has when left out; `false` for none."),
+            p("bulk", "actions", "What can be done to the rows chosen, or to every row that matches. The same as `actions` when left out; `false` for none."),
+            p("per_page", "number", "Rows on a page at first: 5 to 100.").or("25"),
+            p("page_sizes", "numbers", "The rows on a page the user may choose from: 5 to 100 each.").or("[10, 25, 50, 100]"),
+            p("poll", "choice", "Read the rows again every so often, while the page is in view and no rows are chosen.").of(&POLLS),
+            p("empty", "text", "What it says when there are no records at all."),
             LINK,
         ],
     },
@@ -389,6 +425,11 @@ pub fn catalog_json() -> Value {
                     if !p.values.is_empty() { prop["values"] = json!(p.values); }
                     if !p.kinds.is_empty() { prop["kinds"] = json!(p.kinds); }
                     if !p.default.is_empty() { prop["default"] = json!(p.default); }
+                    if p.ty == "columns" {
+                        // How a column can be shown, by the kinds of field it suits.
+                        prop["shown_as"] = SHOWN_AS.iter().map(|(name, kinds)| (name.to_string(), json!(kinds))).collect::<serde_json::Map<String, Value>>().into();
+                        prop["summaries"] = json!(SUMMARIES);
+                    }
                     prop
                 }).collect::<Vec<_>>(),
             })
@@ -617,6 +658,8 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
 /// Where a page is, the blocks are, and what they are about.
 struct Ctx<'a> {
     app: &'a AppManifest,
+    /// The page's name, which a table's settings are kept under in the browser.
+    page: &'a str,
     view: &'a str,
     /// The model of a model's page.
     model: Option<&'a str>,
@@ -879,54 +922,13 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
         }
         "table" => {
             let model = model?;
-            let entity = app.entity(&model);
-            let cols = columns_of(ctx, &model, b.get("columns"), 6);
             if let Some(t) = b.get("title") {
                 put(&mut out, "title", t.clone());
             }
             put(&mut out, "model", json!(model));
-            // A column is sorted by its own field; one that reaches into a relation is not.
-            let sortable: Vec<String> = match strings(b.get("sortable")) {
-                Some(list) => list,
-                None => cols.iter().filter_map(|c| c["key"].as_str()).filter(|k| !k.contains('.')).map(str::to_string).collect(),
-            };
-            let cols: Vec<Value> = cols
-                .into_iter()
-                .map(|mut c| {
-                    let key = c["key"].as_str().unwrap_or_default().to_string();
-                    if sortable.contains(&key) {
-                        c["sort"] = json!(column_of(app, &model, &key));
-                    }
-                    c
-                })
-                .collect();
-            put(&mut out, "columns", Value::Array(cols));
-            let searchable: Vec<String> = entity.map(|e| e.searchable.clone()).unwrap_or_default();
-            let search = b.get("search").and_then(Value::as_bool).unwrap_or(true);
-            let search_columns: Vec<String> = if search { searchable.iter().map(|f| column_of(app, &model, f)).collect() } else { Vec::new() };
-            put(&mut out, "search", json!(search_columns));
-            let filters: Vec<Value> = strings(b.get("filters"))
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|name| {
-                    let kind = field_kind(app, &model, name)?;
-                    let mut f = json!({ "name": name, "column": column_of(app, &model, name), "label": words(name), "kind": kind });
-                    if let Some(field) = entity.and_then(|e| e.field(name)) {
-                        if !field.values.is_empty() {
-                            f["values"] = json!(field.values);
-                        }
-                        if let Some(t) = &field.target {
-                            f["options"] = json!(t);
-                        }
-                    }
-                    Some(f)
-                })
-                .collect();
-            put(&mut out, "filters", Value::Array(filters));
-            put(&mut out, "sort", b.get("sort").cloned().unwrap_or_else(|| json!("-created_at")));
-            put(&mut out, "per_page", json!(number(b, "per_page", 25, 5, 100)));
-            put(&mut out, "link", link_of(ctx, b, &model));
-            copy(&mut out, b, &["where"]);
+            let id = out["id"].as_str().unwrap_or_default().to_string();
+            put(&mut out, "store", json!(format!("{}.{id}", ctx.page)));
+            table(ctx, b, &model, &mut out);
         }
         "list" | "timeline" => {
             let model = model?;
@@ -1012,6 +1014,269 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
         _ => return None,
     }
     Some(Value::Object(out))
+}
+
+/// How a column shows a field of a kind when it does not say.
+pub fn shown_as(kind: &str) -> &'static str {
+    match kind {
+        "enum" => "badge",
+        "money" => "money",
+        "integer" | "decimal" => "number",
+        "date" => "date",
+        "datetime" => "datetime",
+        "email" => "email",
+        _ => "text",
+    }
+}
+
+/// A table's column objects: `"total"` is `{"field": "total"}`.
+pub fn column_objects(given: Option<&Value>) -> Option<Vec<Map<String, Value>>> {
+    let list = given?.as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|c| match c {
+                Value::String(f) => Some(Map::from_iter([("field".to_string(), json!(f))])),
+                Value::Object(o) => Some(o.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+/// What a table may do to its rows: `delete`, and its model's endpoints on a
+/// record, each with the form it asks for.
+fn row_actions(app: &AppManifest, model: &str) -> Vec<Value> {
+    let Some(c) = controller_of(app, model) else { return Vec::new() };
+    let mut out: Vec<Value> = c
+        .endpoints
+        .iter()
+        .filter(|e| e.on == "record")
+        .map(|e| json!({ "key": e.name, "kind": "endpoint", "label": words(&e.name), "fields": with_widgets(endpoint_fields(app, e), None) }))
+        .collect();
+    if has(c, "delete") {
+        out.push(json!({ "key": "delete", "kind": "delete", "label": "Delete", "fields": [] }));
+    }
+    out
+}
+
+/// The names of what a table's `actions` or `bulk` asks for: each there is
+/// when left out, none for `false`.
+fn picked(given: Option<&Value>, all: &[String]) -> Vec<String> {
+    match given {
+        Some(Value::Bool(false)) => Vec::new(),
+        Some(Value::Array(_)) => strings(given).unwrap_or_default().into_iter().filter(|k| all.contains(k)).collect(),
+        _ => all.to_vec(),
+    }
+}
+
+/// A label as a key: `To ship` is `to_ship`.
+pub fn key_of(label: &str) -> String {
+    let mut out = String::new();
+    for c in snake(label).chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_end_matches('_').to_string()
+}
+
+/// A table's props, every default filled in.
+fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, Value>) {
+    let app = ctx.app;
+    let entity = app.entity(model);
+    let editable_fields: Vec<String> = request_fields(app, model, "update").iter().map(|f| f.name.clone()).collect();
+    let specs = column_objects(b.get("columns")).unwrap_or_else(|| {
+        shown_of(app, model).into_iter().take(6).map(|f| Map::from_iter([("field".to_string(), json!(f))])).collect()
+    });
+    let sortable = strings(b.get("sortable"));
+    let mut columns = Vec::new();
+    for spec in &specs {
+        let Some(field) = spec.get("field").and_then(Value::as_str) else { continue };
+        let mut c = column(app, model, field);
+        let kind = c["kind"].as_str().unwrap_or("text").to_string();
+        let own = !field.contains('.') && entity.and_then(|e| e.field(field)).is_none_or(|f| f.kind != "belongs_to");
+        if let Some(label) = spec.get("label").and_then(Value::as_str) {
+            c["label"] = json!(label);
+        }
+        c["as"] = spec.get("as").cloned().unwrap_or_else(|| json!(shown_as(&kind)));
+        let sorts = spec.get("sortable").and_then(Value::as_bool).unwrap_or_else(|| match &sortable {
+            Some(list) => list.iter().any(|s| s == field),
+            None => true,
+        });
+        if sorts && own {
+            c["sort"] = json!(column_of(app, model, field));
+        }
+        if let Some(d) = spec.get("description").and_then(Value::as_str) {
+            c["description"] = column(app, model, d)["key"].clone();
+        }
+        if let Some(n) = spec.get("limit").and_then(Value::as_i64) {
+            c["limit"] = json!(n.clamp(1, 500));
+        }
+        for flag in ["wrap", "copyable", "hidden"] {
+            if spec.get(flag) == Some(&json!(true)) {
+                c[flag] = json!(true);
+            }
+        }
+        if spec.get("toggleable") == Some(&json!(false)) {
+            c["toggleable"] = json!(false);
+        }
+        let align = spec.get("align").and_then(Value::as_str).unwrap_or(if crate::pages::NUMERIC.contains(&kind.as_str()) { "right" } else { "left" });
+        c["align"] = json!(align);
+        if let Some(how) = spec.get("summary").and_then(Value::as_str) {
+            if own {
+                c["summary"] = json!(how);
+            }
+        }
+        let editable = spec.get("editable") == Some(&json!(true)) && own && matches!(kind.as_str(), "enum" | "boolean") && editable_fields.iter().any(|f| f == field);
+        if editable {
+            c["editable"] = json!(true);
+            c["field"] = json!(field);
+        }
+        columns.push(c);
+    }
+    put(out, "columns", Value::Array(columns.clone()));
+
+    // A search over the model's searchable fields, or the ones given; one
+    // that reaches into a relation is `customer.name`, the relation's column.
+    let search: Vec<String> = match b.get("search") {
+        Some(Value::Bool(false)) => Vec::new(),
+        Some(Value::Array(_)) => strings(b.get("search"))
+            .unwrap_or_default()
+            .iter()
+            .map(|path| match path.split_once('.') {
+                Some((relation, rest)) => {
+                    let target = entity.and_then(|e| e.field(relation)).and_then(|f| f.target.clone()).unwrap_or_default();
+                    format!("{relation}.{}", column_of(app, &target, rest))
+                }
+                None => column_of(app, model, path),
+            })
+            .collect(),
+        _ => entity.map(|e| e.searchable.iter().map(|f| column_of(app, model, f)).collect()).unwrap_or_default(),
+    };
+    put(out, "search", json!(search));
+
+    let filters: Vec<Value> = strings(b.get("filters"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| {
+            let kind = field_kind(app, model, name)?;
+            let mut f = json!({ "name": name, "column": column_of(app, model, name), "label": words(name), "kind": kind });
+            if let Some(field) = entity.and_then(|e| e.field(name)) {
+                if !field.values.is_empty() {
+                    f["values"] = json!(field.values);
+                }
+                if let Some(t) = &field.target {
+                    f["options"] = json!(t);
+                }
+            }
+            Some(f)
+        })
+        .collect();
+    put(out, "filters", Value::Array(filters));
+
+    // Tabs over the rows, each with a `where` of its own, kept by the server.
+    let mut views: Vec<Value> = Vec::new();
+    let mut keys: Vec<String> = vec!["all".into()];
+    for v in b.get("views").and_then(Value::as_array).into_iter().flatten() {
+        let Some(label) = v.get("label").and_then(Value::as_str) else { continue };
+        let base = match key_of(label) {
+            k if k.is_empty() => format!("view_{}", views.len() + 1),
+            k => k,
+        };
+        let mut key = base.clone();
+        let mut n = 2;
+        while keys.contains(&key) {
+            key = format!("{base}_{n}");
+            n += 1;
+        }
+        keys.push(key.clone());
+        views.push(json!({ "key": key, "label": label, "where": v.get("where").cloned().unwrap_or_else(|| json!({})) }));
+    }
+    put(out, "views", Value::Array(views));
+    put(out, "sort", b.get("sort").cloned().unwrap_or_else(|| json!("-created_at")));
+
+    // Groups: by an enum, a yes/no or a relation, shown by its label.
+    let mut group_names: Vec<String> = strings(b.get("groupable")).unwrap_or_default();
+    let group = b.get("group").and_then(Value::as_str).map(str::to_string);
+    if let Some(g) = &group {
+        if !group_names.contains(g) {
+            group_names.insert(0, g.clone());
+        }
+    }
+    let groups: Vec<Value> = group_names
+        .iter()
+        .filter_map(|name| {
+            let f = entity?.field(name)?;
+            if !GROUPED.contains(&f.kind.as_str()) {
+                return None;
+            }
+            let shown = column(app, model, name);
+            let mut g = json!({ "name": name, "label": words(name), "column": column_of(app, model, name), "kind": f.kind, "key": shown["key"] });
+            if !f.values.is_empty() {
+                g["values"] = json!(f.values);
+            }
+            Some(g)
+        })
+        .collect();
+    let group = group.filter(|g| groups.iter().any(|x| x["name"] == json!(g)));
+    put(out, "groups", Value::Array(groups));
+    put(out, "group", json!(group));
+
+    // What can be done to a row, and to many at once.
+    let available = row_actions(app, model);
+    let all: Vec<String> = available.iter().filter_map(|a| a["key"].as_str().map(str::to_string)).collect();
+    let row = picked(b.get("actions"), &all);
+    let bulk = picked(b.get("bulk").or_else(|| b.get("actions")), &all);
+    let mut actions: Vec<Value> = available
+        .into_iter()
+        .filter_map(|mut a| {
+            let key = a["key"].as_str().unwrap_or_default().to_string();
+            let (r, m) = (row.contains(&key), bulk.contains(&key));
+            if !r && !m {
+                return None;
+            }
+            a["row"] = json!(r);
+            a["bulk"] = json!(m);
+            Some(a)
+        })
+        .collect();
+    // A column changed in its cell can be set on many rows at once.
+    if b.get("bulk") != Some(&json!(false)) {
+        for c in columns.iter().filter(|c| c["editable"] == json!(true)) {
+            let field = c["field"].as_str().unwrap_or_default();
+            let mut a = json!({ "key": format!("set:{field}"), "kind": "set", "label": format!("Set {}", c["label"].as_str().unwrap_or(field).to_lowercase()), "field": field, "of": c["kind"], "row": false, "bulk": true, "fields": [] });
+            if let Some(values) = c.get("values") {
+                a["values"] = values.clone();
+            }
+            actions.push(a);
+        }
+    }
+    put(out, "actions", Value::Array(actions));
+
+    let per_page = number(b, "per_page", 25, 5, 100);
+    let mut sizes: Vec<i64> = match b.get("page_sizes").and_then(Value::as_array) {
+        Some(list) => list.iter().filter_map(Value::as_i64).map(|n| n.clamp(5, 100)).collect(),
+        None => vec![10, 25, 50, 100],
+    };
+    sizes.push(per_page);
+    sizes.sort_unstable();
+    sizes.dedup();
+    put(out, "per_page", json!(per_page));
+    put(out, "page_sizes", json!(sizes));
+    let poll = match b.get("poll").and_then(Value::as_str) {
+        Some("10s") => json!(10),
+        Some("30s") => json!(30),
+        Some("1m") => json!(60),
+        Some("5m") => json!(300),
+        _ => Value::Null,
+    };
+    put(out, "poll", poll);
+    copy(out, b, &["empty"]);
+    put(out, "link", link_of(ctx, b, model));
+    put(out, "create", json!(controller_of(app, model).is_some_and(|c| has(c, "create"))));
+    copy(out, b, &["where"]);
 }
 
 // ------------------------------------------------------ default pages
@@ -1128,8 +1393,8 @@ fn view_path(c: &ControllerInfo, view: &str) -> String {
     }
 }
 
-fn build_page(app: &AppManifest, title: String, view: &str, model: Option<&str>, written: &[Value]) -> Vec<Value> {
-    let mut ctx = Ctx { app, view, model, title, ids: Vec::new() };
+fn build_page(app: &AppManifest, name: &str, title: String, view: &str, model: Option<&str>, written: &[Value]) -> Vec<Value> {
+    let mut ctx = Ctx { app, page: name, view, model, title, ids: Vec::new() };
     written.iter().filter_map(|b| normalize(&mut ctx, b)).collect()
 }
 
@@ -1149,7 +1414,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             let blocks = if written { decl.map(|d| d.blocks.clone()).unwrap_or_default() } else { default_blocks(app, c, view) };
             let name = format!("{}.{view}", c.entity);
             pages.push(PageInfo {
-                blocks: build_page(app, title.clone(), view, Some(&c.entity), &blocks),
+                blocks: build_page(app, &name, title.clone(), view, Some(&c.entity), &blocks),
                 name,
                 title,
                 view: view.to_string(),
@@ -1177,7 +1442,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
         };
         let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| crate::names::snake(name).replace('_', "-"));
         pages.push(PageInfo {
-            blocks: build_page(app, title.clone(), "custom", None, &d.blocks),
+            blocks: build_page(app, name, title.clone(), "custom", None, &d.blocks),
             name: name.clone(),
             title,
             view: "custom".into(),

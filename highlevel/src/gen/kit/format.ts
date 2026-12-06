@@ -16,6 +16,24 @@ export type Column = {
     kind: string;
     values?: string[];
     sort?: string;
+    /** How a table shows it: text, badge, icon, number, money, percent, progress, date, datetime, since, email, url, image. */
+    as?: string;
+    /** A second line under it, from another field. */
+    description?: string;
+    /** The characters it shows at most; the rest on hover. */
+    limit?: number;
+    wrap?: boolean;
+    copyable?: boolean;
+    /** Hidden until the user shows it. */
+    hidden?: boolean;
+    /** Whether the user may hide or show it. */
+    toggleable?: boolean;
+    align?: 'left' | 'center' | 'right';
+    /** sum, avg, min, max or count, over every record that matches. */
+    summary?: string;
+    /** Changed in its cell: a yes/no or an enum, by its field. */
+    editable?: boolean;
+    field?: string;
 };
 
 export type Format = 'number' | 'money' | 'percent';

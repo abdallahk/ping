@@ -534,6 +534,8 @@ function effectiveOf(comp, shown, name) {
   }
   if (p.type === 'boolean') return !!v;
   if (p.type === 'buttons') return Array.isArray(v) ? v.map((x) => (typeof x === 'object' ? x.key || x.label : x)) : v;
+  if (p.type === 'actions') return Array.isArray(v) ? v.filter((x) => typeof x !== 'object' || x.kind !== 'set').map((x) => (typeof x === 'object' ? x.key : x)) : v;
+  if (p.type === 'columns') return Array.isArray(v) ? v.map((x) => (typeof x === 'object' && x ? x.field || x.key : x)) : v;
   return v;
 }
 
@@ -593,6 +595,37 @@ function PropControl(p, value, eff, ctx) {
       return select(value || '', [['', 'Choose an endpoint'], ...endpointsOf(ctx.pageModel, true).map((e) => [e, e])], (v) => ctx.set(p.name, v || undefined, true), { id });
     case 'tabs':
       return TabsEditor(value, ctx, p);
+    case 'columns':
+      return ColumnsEditor(value, eff, ctx, p, id);
+    case 'views':
+      return ViewsEditor(value, ctx, p);
+    case 'actions': {
+      // `false` turns them off; a list names them, in order.
+      const off = value === false;
+      const options = ['delete', ...recordEndpoints(ctx.model)];
+      return h('div', { class: 'pg-stack' },
+        h('div', { class: 'pg-inline' },
+          Switch(!off, (on) => ctx.set(p.name, on ? undefined : false, true), title(p.name), id + '-on', value === undefined),
+          h('span', { class: 'muted' }, off ? 'None' : value === undefined ? 'Every one the user may do, the default' : 'These')),
+        !off && FieldChips(Array.isArray(value) ? value : undefined, eff, options, (v) => ctx.set(p.name, v.length ? v : false, true), id));
+    }
+    case 'search': {
+      const off = value === false;
+      return h('div', { class: 'pg-stack' },
+        h('div', { class: 'pg-inline' },
+          Switch(!off, (on) => ctx.set(p.name, on ? undefined : false, true), title(p.name), id + '-on', value === undefined),
+          h('span', { class: 'muted' }, off ? 'No search' : value === undefined || value === true ? 'Its text columns, the default' : 'These columns')),
+        !off && FieldChips(Array.isArray(value) ? value : undefined, Array.isArray(eff) ? eff : undefined, searchable(ctx.model), (v) => ctx.set(p.name, v.length ? v : true, true), id));
+    }
+    case 'numbers': {
+      const now = Array.isArray(value) ? value.join(', ') : '';
+      return h('input', { type: 'text', id, value: now, placeholder: Array.isArray(eff) ? eff.join(', ') : '10, 25, 50, 100', 'data-focus': focus, spellcheck: 'false', autocomplete: 'off',
+        oninput: (e) => {
+          const t = e.target.value.trim();
+          const list = t.split(/[\s,]+/).filter(Boolean).map(Number);
+          ctx.set(p.name, t === '' ? undefined : list.every((n) => Number.isInteger(n)) ? list : t);
+        }, onkeydown: enterSaves(ctx) });
+    }
     case 'where':
     case 'widgets':
     case 'props':
@@ -685,6 +718,100 @@ function TabsEditor(value, ctx, p) {
     button('Add a tab', () => put([...copy(tabs), { label: 'Tab ' + (tabs.length + 1), blocks: [] }]), 'small quiet'));
 }
 
+/// The kind of a field, or of a relation's field: `customer.name`.
+function kindOf(model, path) {
+  const [first, rest] = String(path).split(/\.(.*)/s);
+  if (['id'].includes(first) && !rest) return 'integer';
+  if (['created_at', 'updated_at'].includes(first) && !rest) return 'datetime';
+  const f = storedFields(model).find((x) => x.name === first);
+  if (!f) return null;
+  if (rest) return f.type === 'belongs_to' && f.model ? kindOf(f.model, rest) : null;
+  return f.type;
+}
+
+/// The columns a table can search: text, email and enum, its own or one relation away.
+const searchable = (model) => fieldPaths(model).filter((f) => ['text', 'longtext', 'email', 'enum'].includes(kindOf(model, f)));
+
+/// The endpoints run on one record of a model, which a table can run on its rows.
+function recordEndpoints(model) {
+  const out = [];
+  for (const c of controllersOf(model)) for (const e of c.entry.endpoints || []) if ((e.on || 'record') === 'record' && !out.includes(e.name)) out.push(e.name);
+  return out;
+}
+
+/// A table's columns, a row each: the field, its label, how it is shown,
+/// what it sums up to, whether it starts hidden, whether it can be changed
+/// in place. A column that says only its field stays a name.
+function ColumnsEditor(value, eff, ctx, p, id) {
+  const own = Array.isArray(value);
+  const asObject = (x) => (typeof x === 'string' ? { field: x } : x && typeof x === 'object' ? { ...x, field: x.field || x.key } : { field: '' });
+  // The default is what the page draws: its columns by key.
+  const list = (own ? value : Array.isArray(eff) ? eff.map((c) => (typeof c === 'object' && c ? c.key || c.field : c)) : []).map(asObject);
+  const plain = (c) => {
+    const out = {};
+    for (const [k, v] of Object.entries(c)) if (v !== undefined && v !== '' && v !== false) out[k] = v;
+    return Object.keys(out).length === 1 && out.field ? out.field : out;
+  };
+  const put = (next) => ctx.set(p.name, next.map(plain), true);
+  const change = (i, key, v) => { const next = list.map((c) => ({ ...c })); next[i][key] = v; put(next); };
+  const move = (i, by) => { const next = [...list]; const [c] = next.splice(i, 1); next.splice(i + by, 0, c); put(next); };
+  const shownAs = p.shown_as || {};
+  const ways = (kind) => Object.entries(shownAs).filter(([, kinds]) => !kinds.length || kinds.includes(kind)).map(([name]) => name);
+  const numeric = (kind) => ['integer', 'decimal', 'money'].includes(kind);
+  const left = fieldPaths(ctx.model).filter((f) => !list.some((c) => c.field === f));
+  return h('div', { class: 'pg-cols' + (own ? '' : ' quiet') },
+    list.map((c, i) => {
+      const kind = kindOf(ctx.model, c.field);
+      const ownField = !String(c.field).includes('.');
+      const sums = ownField && kind ? (p.summaries || []).filter((how) => how === 'count' || numeric(kind)) : [];
+      const editable = ownField && (kind === 'enum' || kind === 'boolean');
+      return h('div', { class: 'pg-col', 'data-col': c.field },
+        h('div', { class: 'pg-inline' },
+          h('code', { class: 'pg-col-field', title: kind ? c.field + ', ' + kind : c.field + ', not a field of ' + ctx.model }, c.field),
+          h('input', { type: 'text', value: c.label || '', placeholder: title(String(c.field).split('.').pop()), 'aria-label': 'Label of ' + c.field, 'data-focus': ctx.key + ':col' + i + ':label',
+            oninput: (e) => { const next = list.map((x) => ({ ...x })); next[i].label = e.target.value || undefined; ctx.set(p.name, next.map(plain)); } }),
+          h('button', { type: 'button', class: 'x', disabled: i === 0, 'aria-label': 'Move ' + c.field + ' up', onclick: () => move(i, -1) }, '↑'),
+          h('button', { type: 'button', class: 'x', disabled: i === list.length - 1, 'aria-label': 'Move ' + c.field + ' down', onclick: () => move(i, 1) }, '↓'),
+          h('button', { type: 'button', class: 'x', 'aria-label': 'Take out ' + c.field, onclick: () => put(list.filter((_, j) => j !== i)) }, '×')),
+        h('div', { class: 'pg-inline pg-col-more' },
+          kind && select(c.as || '', [['', 'Shown as its kind'], ...ways(kind).map((w) => [w, title(w)])], (v) => change(i, 'as', v || undefined), { 'aria-label': 'How ' + c.field + ' is shown' }),
+          sums.length > 0 && select(c.summary || '', [['', 'No total'], ...sums.map((w) => [w, w === 'avg' ? 'Average' : title(w)])], (v) => change(i, 'summary', v || undefined), { 'aria-label': 'What ' + c.field + ' sums up to' }),
+          h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.hidden, onchange: (e) => change(i, 'hidden', e.target.checked || undefined) }), 'Hidden at first'),
+          editable && h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.editable, onchange: (e) => change(i, 'editable', e.target.checked || undefined) }), 'Change in place')));
+    }),
+    h('div', { class: 'pg-inline' },
+      left.length > 0 && select('', [['', list.length ? 'Add a column…' : 'Choose columns…'], ...left.map((o) => [o, o])], (v) => { if (v) put([...list, { field: v }]); }, { id, class: 'pg-chip-add' }),
+      !own && list.length > 0 && h('span', { class: 'muted pg-chip-note' }, 'the default')));
+}
+
+/// A table's views: tabs over its records, each a label and a `where`.
+function ViewsEditor(value, ctx, p) {
+  const views = Array.isArray(value) ? value : [];
+  const put = (next) => ctx.set(p.name, next.length ? next : undefined, true);
+  return h('div', { class: 'pg-views' },
+    views.map((v, i) => {
+      const key = ctx.key + ':view' + i;
+      const text = ctx.text[key] !== undefined ? ctx.text[key] : v.where ? JSON.stringify(v.where) : '';
+      return h('div', { class: 'pg-inline pg-view' },
+        h('input', { type: 'text', value: v.label || '', placeholder: 'Label', 'aria-label': 'View ' + (i + 1), 'data-focus': key + ':label',
+          oninput: (e) => { const next = copy(views); next[i].label = e.target.value; ctx.set(p.name, next); } }),
+        h('input', { type: 'text', class: 'mono', value: text, placeholder: '{"status": "paid"}', 'aria-label': 'Where of view ' + (i + 1), 'data-focus': key + ':where', spellcheck: 'false',
+          oninput: (e) => {
+            ctx.text[key] = e.target.value;
+            try {
+              const where = e.target.value.trim() ? JSON.parse(e.target.value) : undefined;
+              const next = copy(views);
+              next[i].where = where;
+              delete ctx.text[key];
+              ctx.set(p.name, next);
+            } catch { /* kept as typed until it reads */ }
+          } }),
+        h('button', { type: 'button', class: 'x', 'aria-label': 'Take out ' + (v.label || 'this view'), onclick: () => put(views.filter((_, j) => j !== i)) }, '×'));
+    }),
+    button('Add a view', () => put([...copy(views), { label: 'View ' + (views.length + 1), where: {} }]), 'small quiet'),
+    views.length > 0 && h('p', { class: 'muted pg-about' }, '“All” comes first, before these.'));
+}
+
 function JsonArea(p, value, eff, ctx, id, focus) {
   const text = ctx.text[p.name] !== undefined ? ctx.text[p.name] : value === undefined ? '' : JSON.stringify(value);
   return h('textarea', {
@@ -766,7 +893,7 @@ function readsLine(shown, d) {
     case 'stat': return pvNumber(d.value, shown.format) + span + (d.previous != null ? '; ' + pvNumber(d.previous, shown.format) + ' in ' + (EARLIER[d.range] || 'the range before') : '') + '.';
     case 'progress': return pvNumber(d.value, shown.format) + ' of ' + pvNumber(d.target, shown.format) + span + '.';
     case 'chart': return (d.keys || []).length + ' ' + (d.unit ? plural(d.unit) : 'groups') + ', ' + (d.series || []).length + ' series' + span + '.';
-    case 'table': return (d.rows || []).length + ' rows on page ' + (d.page || 1) + ' of ' + (d.last_page || 1) + ', ' + (d.total || 0) + ' in all.';
+    case 'table': return (d.rows || []).length + ' rows on page ' + (d.page || 1) + ' of ' + (d.last_page || 1) + ', ' + (d.total || 0) + ' in all' + (d.views ? '; views ' + Object.entries(d.views).map(([k, n]) => k + ' ' + n).join(', ') : '') + '.';
     case 'kanban': return (d.lanes || []).map((l) => l.value + ' ' + l.count).join(', ') + '.';
     default: return (d.rows || []).length + ' ' + ((d.rows || []).length === 1 ? 'record' : 'records') + '.';
   }
@@ -882,6 +1009,17 @@ function pvDate(v, kind) {
 function Cell(row, col) {
   const v = dig(row, col.key);
   if (v == null || v === '') return h('span', { class: 'pv-none' }, '—');
+  switch (col.as) {
+    case 'since': return h('span', { class: 'pv-date', title: pvDate(v, 'datetime') }, pvSince(v));
+    case 'money': return h('span', { class: 'pv-num' }, pvNumber(v, 'money'));
+    case 'number': return h('span', { class: 'pv-num' }, pvNumber(v));
+    case 'percent': return h('span', { class: 'pv-num' }, pvNumber(v) + '%');
+    case 'badge': return Badge(String(v), col.values);
+    case 'icon': return v ? '✓' : '–';
+    case 'date': return h('span', { class: 'pv-date' }, pvDate(v, 'date'));
+    default: break;
+  }
+  if (col.limit && typeof v === 'string' && v.length > col.limit) return v.slice(0, col.limit) + '…';
   switch (col.kind) {
     case 'money': return h('span', { class: 'pv-num' }, pvNumber(v, 'money'));
     case 'integer': case 'decimal': return h('span', { class: 'pv-num' }, pvNumber(v));
@@ -890,6 +1028,19 @@ function Cell(row, col) {
     case 'enum': return Badge(v, col.values);
     default: return String(v);
   }
+}
+
+/// How long ago a moment was, as the page shows it: `3 hours ago`.
+function pvSince(v) {
+  const at = Date.parse(v);
+  if (Number.isNaN(at)) return String(v);
+  const secs = Math.round((Date.now() - at) / 1000);
+  const units = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]];
+  for (const [unit, size] of units) {
+    const n = Math.floor(Math.abs(secs) / size);
+    if (n >= 1) return secs >= 0 ? n + ' ' + unit + (n === 1 ? '' : 's') + ' ago' : 'in ' + n + ' ' + unit + (n === 1 ? '' : 's');
+  }
+  return 'just now';
 }
 
 function Badge(v, values) {
@@ -1053,20 +1204,49 @@ const DRAW = {
   },
   chart: (b, d) => Card(h('span', {}, b.title), Chart(b, d)),
   table(b, d) {
-    const cols = b.columns || [];
+    const cols = (b.columns || []).filter((c) => !c.hidden);
     const rows = d.rows || [];
-    const tools = !!((b.search && b.search.length) || (b.filters && b.filters.length));
-    return Card(b.title && h('span', {}, b.title),
+    const right = (c) => (c.align === 'right' || (!c.align && ['money', 'integer', 'decimal'].includes(c.kind)) ? 'r' : c.align === 'center' ? 'c' : '');
+    const views = b.views || [];
+    const counts = d.views || {};
+    const tools = (b.search && b.search.length) || (b.filters && b.filters.length) || (b.groups && b.groups.length) || cols.length;
+    const group = d.group ? (b.groups || []).find((g) => g.name === d.group) : null;
+    const summed = cols.some((c) => c.summary);
+    const head = b.title ? h('span', {}, b.title) : null;
+    const lines = [];
+    let last;
+    for (const r of rows.slice(0, 8)) {
+      if (group) {
+        const key = String(dig(r, group.column) ?? '');
+        if (key !== last) {
+          last = key;
+          const g = (d.groups || {})[key] || {};
+          const named = group.key && group.key !== group.column ? dig(r, group.key) : key;
+          lines.push(h('div', { class: 'pv-tr pv-group' }, h('span', {}, h('b', { class: 'pv-ink' }, named === '' || named == null ? 'None' : title(String(named))), h('span', { class: 'pv-muted pv-num' }, ' ' + (g.count ?? '')))));
+        }
+      }
+      lines.push(h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: right(c) }, Cell(r, c), c.description && h('small', { class: 'pv-muted pv-sub' }, String(dig(r, c.description) ?? ''))))));
+    }
+    return Card(head,
+      views.length > 0 && h('div', { class: 'pv-views' },
+        [{ key: 'all', label: 'All' }, ...views].map((v) => h('span', { class: 'pv-view' + ((d.view || 'all') === v.key ? ' on' : '') }, v.label, counts[v.key] != null && h('span', { class: 'pv-num pv-muted' }, ' ' + counts[v.key])))),
       tools && h('div', { class: 'pv-tools' },
         b.search && b.search.length > 0 && h('span', { class: 'pv-input' }, 'Search…'),
-        (b.filters || []).map((f) => h('span', { class: 'pv-btn outline dashed' }, '+ ' + (f.label || title(f.key || f))))),
+        (b.filters || []).map((f) => h('span', { class: 'pv-btn outline dashed' }, '+ ' + (f.label || title(f.key || f.name || f)))),
+        h('span', { class: 'pv-grow' }),
+        h('span', { class: 'pv-btn outline' }, 'View')),
       h('div', { class: 'pv-table', style: '--cols:' + Math.max(1, cols.length) },
-        h('div', { class: 'pv-tr pv-th' }, cols.map((c) => h('span', { class: ['money', 'integer', 'decimal'].includes(c.kind) ? 'r' : '' }, c.label, c.sort && b.sort && b.sort.replace(/^-/, '') === c.sort ? (b.sort.startsWith('-') ? ' ↓' : ' ↑') : ''))),
-        rows.slice(0, 8).map((r) => h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: ['money', 'integer', 'decimal'].includes(c.kind) ? 'r' : '' }, Cell(r, c))))),
+        h('div', { class: 'pv-tr pv-th' }, cols.map((c) => h('span', { class: right(c) }, c.label, c.sort && d.sort && d.sort.replace(/^-/, '') === c.key ? (d.sort.startsWith('-') ? ' ↓' : ' ↑') : ''))),
+        lines,
         rows.length > 8 && h('div', { class: 'pv-tr pv-rest' }, h('span', { class: 'pv-muted' }, (rows.length - 8) + ' more on this page')),
-        !rows.length && h('div', { class: 'pv-empty' }, 'No records yet.')),
-      rows.length > 0 && h('div', { class: 'pv-foot' }, h('span', { class: 'pv-muted pv-num' }, (d.from || 1) + '–' + (d.to || rows.length) + ' of ' + (d.total || rows.length)),
-        h('span', { class: 'pv-grow' }), h('span', { class: 'pv-btn outline' }, 'Previous'), h('span', { class: 'pv-btn outline' }, 'Next')));
+        !rows.length && h('div', { class: 'pv-empty' }, b.empty || (d.search || d.view !== 'all' ? 'Nothing matches.' : 'No records yet.')),
+        summed && rows.length > 0 && h('div', { class: 'pv-tr pv-sum' }, cols.map((c) => h('span', { class: right(c) }, c.summary ? h('span', { class: 'pv-num' }, pvNumber((d.summaries || {})[c.key], c.kind === 'money' ? 'money' : 'number'), h('small', { class: 'pv-muted' }, ' ' + (c.summary === 'avg' ? 'average' : c.summary))) : '')))),
+      rows.length > 0 && h('div', { class: 'pv-foot' },
+        h('span', { class: 'pv-muted pv-num' }, (d.from || 1) + '–' + (d.to || rows.length) + ' of ' + (d.total || rows.length)),
+        b.poll && h('span', { class: 'pv-muted', title: 'It reads its records again every ' + b.poll + ' seconds' }, '· updates every ' + (b.poll >= 60 ? b.poll / 60 + ' min' : b.poll + 's')),
+        h('span', { class: 'pv-grow' }),
+        h('span', { class: 'pv-muted pv-num' }, (d.per_page || b.per_page || 25) + ' a page'),
+        h('span', { class: 'pv-btn outline' }, '‹'), h('span', { class: 'pv-num pv-muted' }, (d.page || 1) + ' of ' + (d.last_page || 1)), h('span', { class: 'pv-btn outline' }, '›')));
   },
   list(b, d) {
     const rows = d.rows || [];

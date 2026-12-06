@@ -23,12 +23,13 @@ use std::collections::BTreeSet;
 const WIDTH: usize = 110;
 
 /// The library of components every page is drawn with.
-pub const LIBRARY: [(&str, &str); 7] = [
+pub const LIBRARY: [(&str, &str); 8] = [
     ("resources/js/components/highlevel/format.ts", include_str!("kit/format.ts")),
     ("resources/js/components/highlevel/data.ts", include_str!("kit/data.ts")),
     ("resources/js/components/highlevel/controls.tsx", include_str!("kit/controls.tsx")),
     ("resources/js/components/highlevel/charts.tsx", include_str!("kit/charts.tsx")),
     ("resources/js/components/highlevel/records.tsx", include_str!("kit/records.tsx")),
+    ("resources/js/components/highlevel/table.tsx", include_str!("kit/table.tsx")),
     ("resources/js/components/highlevel/forms.tsx", include_str!("kit/forms.tsx")),
     ("resources/js/components/highlevel/page.tsx", include_str!("kit/page.tsx")),
 ];
@@ -67,7 +68,7 @@ impl Place {
     fn block(&self, id: &str) -> String {
         if self.stem.is_empty() {
             match id {
-                "show" | "data" | "move" | "blocks" | "allowed" => format!("{}Block", camel(id)),
+                "show" | "data" | "move" | "act" | "blocks" | "allowed" => format!("{}Block", camel(id)),
                 _ => camel(id),
             }
         } else {
@@ -128,7 +129,7 @@ pub fn place(app: &AppManifest, page: &PageInfo) -> Option<Place> {
 /// A value as a PHP literal, on one line when it fits.
 fn php(v: &Value, indent: usize, used: usize) -> String {
     let one = php_inline(v);
-    let big = matches!(v, Value::Array(a) if !a.is_empty()) || matches!(v, Value::Object(o) if !o.is_empty());
+    let big = matches!(v, Value::Array(a) if !a.is_empty()) || matches!(v, Value::Object(o) if !o.is_empty()) || matches!(v, Value::String(t) if t.starts_with(RAW));
     if used + one.len() + 2 <= WIDTH || !big {
         return one;
     }
@@ -149,12 +150,25 @@ fn php(v: &Value, indent: usize, used: usize) -> String {
                 .collect();
             format!("[\n{inner}{end}]")
         }
+        // A closure too long for its line goes on at the call it makes.
+        Value::String(text) if text.starts_with(RAW) => match one.find(")->") {
+            Some(at) => format!("{}\n{end}    {}", &one[..at + 1], &one[at + 1..]),
+            None => one,
+        },
         _ => one,
     }
 }
 
+/// Code, not a value, where a value is written: a closure in a table's spec.
+const RAW: char = '\u{1}';
+
+fn code(text: String) -> Value {
+    Value::String(format!("{RAW}{text}"))
+}
+
 fn php_inline(v: &Value) -> String {
     match v {
+        Value::String(s) if s.starts_with(RAW) => s[RAW.len_utf8()..].to_string(),
         Value::String(s) => q(s),
         Value::Array(items) => format!("[{}]", items.iter().map(php_inline).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => format!("[{}]", map.iter().map(|(k, v)| format!("{} => {}", q(k), php_inline(v))).collect::<Vec<_>>().join(", ")),
@@ -176,6 +190,17 @@ fn chained(start: &str, chain: &[String]) -> String {
     let last = chain.len() - 1;
     let calls: String = chain.iter().enumerate().map(|(i, c)| format!("            {c}{}\n", if i == last { ";" } else { "" })).collect();
     format!("        {start}\n{calls}")
+}
+
+/// `return Order::query()->…;`, one call to a line when it is long.
+fn returned(start: &str, chain: &[String]) -> String {
+    let line = format!("        return {start}{};\n", chain.concat());
+    if line.len() <= WIDTH + 1 || chain.is_empty() {
+        return line;
+    }
+    let last = chain.len() - 1;
+    let calls: String = chain.iter().enumerate().map(|(i, c)| format!("            {c}{}\n", if i == last { ";" } else { "" })).collect();
+    format!("        return {start}\n{calls}")
 }
 
 // -------------------------------------------------------------- reading
@@ -244,6 +269,12 @@ fn placeholders(text: &str) -> Vec<String> {
     out
 }
 
+/// A table whose rows can be acted on: from a menu, chosen, or in a cell.
+fn acts(b: &Value) -> bool {
+    let editable = b["columns"].as_array().is_some_and(|c| c.iter().any(|c| c["editable"] == json!(true)));
+    s(b, "type") == "table" && (editable || b["actions"].as_array().is_some_and(|a| !a.is_empty()))
+}
+
 /// The route of a record's page, when the block links to it.
 fn record_route(b: &Value) -> String {
     match b.get("link").and_then(Value::as_str) {
@@ -268,6 +299,8 @@ struct Gen<'a> {
     place: &'a Place,
     w: Writer<'a>,
     uses: BTreeSet<String>,
+    /// It names `Rule`, for the rules of what a table's rows are given.
+    rule_class: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -343,6 +376,9 @@ impl<'a> Gen<'a> {
 
     fn block_method(&mut self, b: &Value) -> String {
         let kind = s(b, "type");
+        if kind == "table" {
+            return self.table_methods(b);
+        }
         let id = s(b, "id");
         let model = s(b, "model").to_string();
         let class = self.model(&model);
@@ -406,45 +442,6 @@ impl<'a> Gen<'a> {
                     (format!("{what}: by {}.", words(s(b, "x")).to_lowercase()), call("byField", args, 8))
                 }
             }
-            "table" => {
-                let columns = keys(b.get("columns"));
-                let with = relations(self.app, &model, &columns);
-                let sorts: Map<String, Value> = b["columns"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|c| Some((c["key"].as_str()?.to_string(), json!(c.get("sort")?.as_str()?))))
-                    .collect();
-                let mut sort = s(b, "sort").to_string();
-                let desc = sort.starts_with('-');
-                let bare = column_of(self.app, &model, sort.trim_start_matches('-'));
-                sort = format!("{}{bare}", if desc { "-" } else { "" });
-                let filters: Vec<Value> = b["filters"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|f| {
-                        let mut out = json!({ "name": f["name"], "column": f["column"], "kind": f["kind"] });
-                        if let Some(v) = f.get("values") {
-                            out["values"] = v.clone();
-                        }
-                        out
-                    })
-                    .collect();
-                let spec = json!({
-                    "columns": columns,
-                    "with": with,
-                    "search": b["search"],
-                    "filters": filters,
-                    "sorts": sorts,
-                    "sort": sort,
-                    "per_page": b["per_page"],
-                    "route": "",
-                });
-                let mut text = php(&spec, 2, 46);
-                text = text.replace("'route' => ''", &format!("'route' => {}", record_route(b)));
-                (format!("{}: a page of {}, as the user searches, filters and sorts it.", what, words(&table_name(&model)).to_lowercase()), format!("return Blocks::table($query, $request, {text});"))
-            }
             "list" | "timeline" => {
                 let mut columns: Vec<String> = Vec::new();
                 for key in ["show", "description", "meta", "badge", "date"] {
@@ -482,6 +479,159 @@ impl<'a> Gen<'a> {
         format!(
             "    /** {about} */\n    private function {method}(Request $request{record_param}): ?array\n    {{\n        if (! Gate::allows('viewAny', {class}::class)) {{\n            return null;\n        }}\n\n{query}\n        {ret}\n    }}\n"
         )
+    }
+
+    /// A table's three methods: the page of rows it reads, the records it is
+    /// about, and how it shows them and what can be done to them.
+    fn table_methods(&mut self, b: &Value) -> String {
+        let app = self.app;
+        let id = s(b, "id");
+        let model = s(b, "model").to_string();
+        let class = self.model(&model);
+        let method = self.place.block(id);
+        let record_param = self.record_param();
+        let own_param = record_param.trim_start_matches(", ").to_string();
+        let record_arg = self.record_arg().trim_start_matches(", ").to_string();
+        let what = b.get("title").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| words(id));
+        let many = words(&table_name(&model)).to_lowercase();
+        self.uses.insert("Illuminate\\Database\\Eloquent\\Builder".into());
+
+        // The records: its `where`, and the page's record in it.
+        let chain = self.conditions(b.get("where"), &model);
+        let query = returned(&format!("{class}::query()"), &chain);
+
+        let columns = table_paths(b);
+        let with = relations(app, &model, &columns);
+        let sorts: Map<String, Value> = b["columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((c["key"].as_str()?.to_string(), json!(c.get("sort")?.as_str()?))))
+            .collect();
+        let sort = {
+            let given = s(b, "sort");
+            let desc = given.starts_with('-');
+            format!("{}{}", if desc { "-" } else { "" }, column_of(app, &model, given.trim_start_matches('-')))
+        };
+        let filters: Vec<Value> = b["filters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut out = json!({ "name": f["name"], "column": f["column"], "kind": f["kind"] });
+                if let Some(v) = f.get("values") {
+                    out["values"] = v.clone();
+                }
+                out
+            })
+            .collect();
+        let mut views = Map::new();
+        for v in b["views"].as_array().into_iter().flatten() {
+            let chain = self.conditions(v.get("where"), &model);
+            views.insert(s(v, "key").to_string(), code(format!("fn (Builder $query) => $query{}", chain.concat())));
+        }
+        let groups: Map<String, Value> = b["groups"].as_array().into_iter().flatten().map(|g| (s(g, "name").to_string(), json!([g["column"], g["kind"]]))).collect();
+        let summaries: Map<String, Value> = b["columns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((s(c, "key").to_string(), json!([c.get("summary")?.as_str()?, column_of(app, &model, s(c, "key"))]))))
+            .collect();
+
+        // What can be done to its rows, each guarded by the policy, row by row.
+        let mut abilities = Map::new();
+        let mut actions = Map::new();
+        let mut edits = Map::new();
+        let endpoints = controller_of(app, &model).map(|c| c.endpoints.clone()).unwrap_or_default();
+        for a in b["actions"].as_array().into_iter().flatten() {
+            let key = s(a, "key");
+            match s(a, "kind") {
+                "delete" => {
+                    abilities.insert(key.into(), json!("delete"));
+                    actions.insert(key.into(), json!({ "ability": "delete", "run": code(format!("fn ({class} $record) => $record->delete()")) }));
+                }
+                "endpoint" => {
+                    let Some(e) = endpoints.iter().find(|e| e.name == key) else { continue };
+                    let Some(action) = app.action(&e.action) else { continue };
+                    let ability = camel(&e.name);
+                    let short = self.w.class(&super::php::action_class_name(action));
+                    let inputs = super::php::endpoint_inputs(app, action, true);
+                    for u in &inputs.uses {
+                        if let Some(c) = u.strip_prefix("use ").and_then(|u| u.strip_suffix(';')) {
+                            self.uses.insert(c.to_string());
+                        }
+                    }
+                    let mut act = json!({ "ability": ability });
+                    if inputs.rules.is_empty() {
+                        act["run"] = code(format!("fn ({class} $record) => app({short}::class)->handle({})", inputs.passed.join(", ")));
+                    } else {
+                        let rules: Map<String, Value> = inputs
+                            .rules
+                            .lines()
+                            .filter_map(|l| {
+                                let (k, v) = l.trim().trim_end_matches(',').split_once(" => ")?;
+                                Some((k.trim_matches('\'').to_string(), code(v.to_string())))
+                            })
+                            .collect();
+                        act["rules"] = Value::Object(rules);
+                        act["run"] = code(format!("fn ({class} $record, array $input) => app({short}::class)->handle({})", inputs.passed.join(", ")));
+                        self.rule_class |= inputs.rule_class;
+                    }
+                    abilities.insert(key.into(), json!(ability));
+                    actions.insert(key.into(), act);
+                }
+                _ => {}
+            }
+        }
+        for c in b["columns"].as_array().into_iter().flatten().filter(|c| c["editable"] == json!(true)) {
+            let field = s(c, "field");
+            let rule = if s(c, "kind") == "boolean" {
+                code("['required', 'boolean']".into())
+            } else {
+                self.rule_class = true;
+                code(format!("['required', Rule::in({})]", php_inline(&c["values"])))
+            };
+            edits.insert(field.into(), json!([column_of(app, &model, field), rule]));
+            abilities.insert("update".into(), json!("update"));
+        }
+
+        let spec = json!({
+            "id": id,
+            "columns": columns,
+            "with": with,
+            "search": b["search"],
+            "filters": filters,
+            "views": views,
+            "sorts": sorts,
+            "sort": sort,
+            "per_page": b["per_page"],
+            "sizes": b["page_sizes"],
+            "groups": groups,
+            "group": b["group"],
+            "summaries": summaries,
+            "abilities": abilities,
+            "actions": actions,
+            "edits": edits,
+            "route": code(record_route(b)),
+        });
+        let text = php(&spec, 2, 15);
+        format!(
+            "    /** {what}: a page of {many}, as the user searches, filters, sorts and groups it. */\n    private function {method}(Request $request{record_param}): ?array\n    {{\n        if (! Gate::allows('viewAny', {class}::class)) {{\n            return null;\n        }}\n\n        return Blocks::table($this->{method}Query({record_arg}), $request, $this->{method}Table({record_arg}));\n    }}\n\n    /** The {many} the {id} table is about. */\n    private function {method}Query({own_param}): Builder\n    {{\n{query}    }}\n\n    /**\n     * How the {id} table shows its rows, and what can be done to them.\n     *\n     * @return array<string, mixed>\n     */\n    private function {method}Table({own_param}): array\n    {{\n        return {text};\n    }}\n"
+        )
+    }
+
+    /// A block's `where` as the calls chained after `Model::query()`.
+    fn conditions(&mut self, given: Option<&Value>, model: &str) -> Vec<String> {
+        let mut step = json!({ "query": model, "as": "rows" });
+        if let Some(w) = given {
+            step["where"] = w.clone();
+        }
+        let (steps, _) = logic::parse(&[step]);
+        let conds = match steps.first().map(|s| &s.does) {
+            Some(Does::Query { conds, .. }) => conds.clone(),
+            _ => Vec::new(),
+        };
+        self.w.query(model, &conds, &[])
     }
 
     /// The links of a header's buttons: an address, a form's target, or
@@ -563,13 +713,32 @@ pub fn option_models(page: &PageInfo) -> Vec<String> {
         for f in b["fields"].as_array().into_iter().flatten().chain(b["filters"].as_array().into_iter().flatten()) {
             add(s(f, "options"));
         }
-        for button in b["buttons"].as_array().into_iter().flatten() {
+        for button in b["buttons"].as_array().into_iter().flatten().chain(b["actions"].as_array().into_iter().flatten()) {
             for f in button["fields"].as_array().into_iter().flatten() {
                 add(s(f, "options"));
             }
         }
     }
     out
+}
+
+/// The fields a table's rows carry: each column's, the lines under them, the groups' labels.
+pub fn table_paths(b: &Value) -> Vec<String> {
+    let mut columns: Vec<String> = Vec::new();
+    let mut add = |k: &str| {
+        if !k.is_empty() && !columns.iter().any(|c| c == k) {
+            columns.push(k.to_string());
+        }
+    };
+    for c in b["columns"].as_array().into_iter().flatten() {
+        add(s(c, "key"));
+        add(s(c, "description"));
+    }
+    for g in b["groups"].as_array().into_iter().flatten() {
+        add(s(g, "key"));
+        add(s(g, "column"));
+    }
+    columns
 }
 
 /// The record a record's page hands its blocks: the fields they show of it.
@@ -591,7 +760,7 @@ pub fn record_columns(page: &PageInfo) -> Vec<String> {
 }
 
 pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
-    let mut g = Gen { app, page, place, w: Writer::new(app, place.short()), uses: BTreeSet::new() };
+    let mut g = Gen { app, page, place, w: Writer::new(app, place.short()), uses: BTreeSet::new(), rule_class: false };
     let mut out = Methods::default();
     let server: Vec<&Value> = page.server_blocks();
     let boards: Vec<&Value> = server.iter().copied().filter(|b| s(b, "type") == "kanban" && b["movable"] == json!(true)).collect();
@@ -620,6 +789,21 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
     for b in &boards {
         let id = s(b, "id");
         links.push(format!("            {} => route({}{}),\n", q(&format!("{id}.move")), q(&format!("{}.move", place.route)), g.params(&[("block", id)])));
+    }
+    let acting: Vec<&Value> = server.iter().copied().filter(|b| acts(b)).collect();
+    for b in &acting {
+        let id = s(b, "id");
+        links.push(format!("            {} => route({}{}),\n", q(&format!("{id}.act")), q(&format!("{}.act", place.route)), g.params(&[("block", id)])));
+    }
+    // A table with nothing in it offers to make the first record, when the user may.
+    for b in server.iter().filter(|b| s(b, "type") == "table" && b["create"] == json!(true)) {
+        let model = s(b, "model").to_string();
+        let class = g.model(&model);
+        links.push(format!(
+            "            {} => Gate::allows('create', {class}::class) ? route({}) : null,\n",
+            q(&format!("{}.create", s(b, "id"))),
+            q(&format!("highlevel.{}.create", table_name(&model)))
+        ));
     }
     for m in option_models(page) {
         links.push(format!("            {} => route('highlevel.options', {}),\n", q(&format!("options.{m}")), q(&snake(&m))));
@@ -683,6 +867,20 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
             name = place.method("move"),
         ));
     }
+    if !acting.is_empty() {
+        let each: String = acting
+            .iter()
+            .map(|b| {
+                let m = place.block(s(b, "id"));
+                let arg = record_arg.trim_start_matches(", ");
+                format!("            {} => Blocks::act($this->{m}Query({arg}), $request, $this->{m}Table({arg})),\n", q(s(b, "id")))
+            })
+            .collect();
+        out.methods.push(format!(
+            "    /** What is done to rows of a table: one, the ones chosen, or every one that matches, each as its policy allows. */\n    public function {name}(Request $request{record_param}, string $block): JsonResponse\n    {{\n{gate}\n        return response()->json(match ($block) {{\n{each}            default => abort(404),\n        }});\n    }}\n",
+            name = place.method("act"),
+        ));
+    }
     for b in &server {
         out.methods.push(g.block_method(b));
     }
@@ -693,6 +891,9 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
             "    /** Who may open the page: {}. */\n    private function allowed(Request $request): void\n    {{\n        $user = $request->user();\n        {check}\n    }}\n",
             crate::app::rule_text(&page.allow)
         ));
+    }
+    if g.rule_class {
+        g.uses.insert("Illuminate\\Validation\\Rule".into());
     }
     out.uses = g.uses;
     for line in g.w.uses().lines() {
@@ -737,6 +938,9 @@ pub fn routes(page: &PageInfo, place: &Place) -> Vec<(String, String, String, St
     if page.server_blocks().iter().any(|b| s(b, "type") == "kanban" && b["movable"] == json!(true)) {
         out.push(("patch".into(), format!("{}/move/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("move")), format!("{base}.move")));
     }
+    if page.server_blocks().iter().any(|b| acts(b)) {
+        out.push(("post".into(), format!("{}/act/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("act")), format!("{base}.act")));
+    }
     out
 }
 
@@ -748,6 +952,13 @@ fn client(b: &Value) -> Value {
     let mut out = b.clone();
     if let Some(map) = out.as_object_mut() {
         map.shift_remove("where");
+        if let Some(Value::Array(views)) = map.get_mut("views") {
+            for v in views.iter_mut() {
+                if let Some(view) = v.as_object_mut() {
+                    view.shift_remove("where");
+                }
+            }
+        }
         for key in ["blocks"] {
             if let Some(Value::Array(inner)) = map.get_mut(key) {
                 *inner = inner.iter().map(client).collect();

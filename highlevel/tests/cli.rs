@@ -263,6 +263,11 @@ fn destructive_changes_need_consent() {
         assert!(text.contains("\"note\", "), "{file}: {text}");
         fs::write(&path, text.replace("\"note\", ", "")).unwrap();
     }
+    let page = sales.join("pages/Order.list.json");
+    let text = fs::read_to_string(&page).unwrap();
+    let column = "        {\"field\": \"note\", \"limit\": 40, \"hidden\": true},\n";
+    assert!(text.contains(column) && text.contains("\"note\", "), "{text}");
+    fs::write(&page, text.replace(column, "").replace("\"note\", ", "")).unwrap();
 
     // Dropping the field loses data, and removing it from the API breaks clients.
     let refused = highlevel(&dir, &["apply"]);

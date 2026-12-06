@@ -6,7 +6,7 @@ use super::steps::Body;
 use super::{is_lower_name, is_upper_name, suggest, Ck};
 use crate::app::ParamInfo;
 use crate::diag::{Diagnostic, Span};
-use crate::pages::{component, Component, CATALOG, CHARTS, FORMATS, RANGES, TONES, VIEWS, WIDGETS};
+use crate::pages::{component, Component, CATALOG, CHARTS, COLUMN_KEYS, FORMATS, RANGES, SHOWN_AS, SUMMARIES, TONES, VIEWS, WIDGETS};
 use crate::source::{Entry, PageDecl};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -478,6 +478,109 @@ impl<'a> Ck<'a> {
                 let Some(m) = model else { return };
                 self.block_where(place, &here, &m, map, value);
             }
+            "columns" => {
+                let Some(m) = model else { return };
+                match value.as_array() {
+                    None => self.err_help("page", file, here, wrong("a list of columns"), "`[\"number\", {\"field\": \"total\", \"summary\": \"sum\"}]`"),
+                    Some(items) => {
+                        for (i, item) in items.iter().enumerate() {
+                            let at = format!("{here}.{i}");
+                            match item {
+                                Value::String(f) => self.field_ref(file, &at, &m, f, &[]),
+                                Value::Object(col) => self.column_object(place, &at, &m, col),
+                                other => self.err_help("page", file, at, format!("a column is a field's name or an object, not {}", what_is(other)), "`\"total\"`, or `{\"field\": \"total\", \"as\": \"money\"}`"),
+                            }
+                        }
+                    }
+                }
+            }
+            "views" => {
+                let Some(m) = model else { return };
+                match value.as_array() {
+                    None => self.err_help("page", file, here, wrong("a list of tabs"), "`[{\"label\": \"Paid\", \"where\": {\"status\": \"paid\"}}]`"),
+                    Some(items) => {
+                        let mut labels = HashSet::new();
+                        for (i, item) in items.iter().enumerate() {
+                            let at = format!("{here}.{i}");
+                            let Some(view) = item.as_object() else {
+                                self.err_help("page", file, at, "a view is an object", "`{\"label\": \"Paid\", \"where\": {\"status\": \"paid\"}}`");
+                                continue;
+                            };
+                            for key in view.keys().filter(|k| *k != "label" && *k != "where") {
+                                self.err("page", file, format!("{at}.{key}"), format!("a view has a label and a `where`, not `{key}`"));
+                            }
+                            match view.get("label").and_then(Value::as_str) {
+                                None => self.err("page", file, at.clone(), "a view needs a `label`"),
+                                Some(label) if label.eq_ignore_ascii_case("all") => self.err_help("page", file, format!("{at}.label"), "the table has a tab for all of its rows already", "name it for what it shows: `Paid`"),
+                                Some(label) if !labels.insert(label.to_lowercase()) => self.err("page", file, format!("{at}.label"), format!("two views are called `{label}`")),
+                                Some(_) => {}
+                            }
+                            match view.get("where") {
+                                None => self.err_help("page", file, at, "a view needs a `where`: the rows it shows", "`{\"status\": \"paid\"}`"),
+                                Some(w) => self.block_where(place, &format!("{at}.where"), &m, map, w),
+                            }
+                        }
+                    }
+                }
+            }
+            "search" => {
+                let Some(m) = model else { return };
+                match value {
+                    Value::Bool(_) => {}
+                    Value::Array(items) => {
+                        for (i, item) in items.iter().enumerate() {
+                            let at = format!("{here}.{i}");
+                            match item.as_str() {
+                                None => self.err("page", file, at, "a field's name is a text"),
+                                Some(f) if f.matches('.').count() > 1 => self.err_help("page", file, at, format!("`{f}` reaches through more than one relation"), "a search reaches one relation deep: `customer.name`"),
+                                Some(f) => self.field_ref(file, &at, &m, f, &["text", "longtext", "email", "enum"]),
+                            }
+                        }
+                    }
+                    other => self.err_help("page", file, here, format!("`search` takes true, false or a list of fields, not {}", what_is(other)), "`[\"number\", \"customer.name\"]`"),
+                }
+            }
+            "actions" => {
+                let Some(m) = model else { return };
+                match value {
+                    Value::Bool(false) => {}
+                    Value::Array(items) => {
+                        let c = self.page_controller(&m);
+                        let mut known: Vec<String> = c.map(|c| c.endpoints.iter().filter(|e| e.on == "record").map(|e| e.name.clone()).collect()).unwrap_or_default();
+                        let deletes = c.is_some_and(|c| c.operations.iter().any(|o| o == "delete"));
+                        if deletes {
+                            known.push("delete".into());
+                        }
+                        for (i, item) in items.iter().enumerate() {
+                            let at = format!("{here}.{i}");
+                            match item.as_str() {
+                                None => self.err("page", file, at, "an action is named by a text"),
+                                Some("delete") if !deletes => self.err("page", file, at, format!("{m}'s controller does not delete")),
+                                Some(name) if !known.iter().any(|k| k == name) => {
+                                    let collection = c.is_some_and(|c| c.endpoints.iter().any(|e| e.name == name));
+                                    if collection {
+                                        self.err_help("page", file, at, format!("`{name}` is run on all of {m}, not on a row"), "put it in a header's buttons");
+                                    } else {
+                                        self.unknown("page", file, at, &format!("action of {m}'s rows"), name, known.iter().map(String::as_str).collect());
+                                    }
+                                }
+                                Some(_) => {}
+                            }
+                        }
+                    }
+                    other => self.err_help("page", file, here, format!("`{}` takes a list of actions or false, not {}", prop.name, what_is(other)), "`[\"pay\", \"delete\"]`"),
+                }
+            }
+            "numbers" => match value.as_array() {
+                Some(items) if !items.is_empty() => {
+                    for (i, item) in items.iter().enumerate() {
+                        if !item.as_i64().is_some_and(|n| (5..=100).contains(&n)) {
+                            self.err("page", file, format!("{here}.{i}"), "a page size is a whole number from 5 to 100");
+                        }
+                    }
+                }
+                _ => self.err_help("page", file, here, wrong("a list of numbers"), "`[10, 25, 50]`"),
+            },
             "blocks" => match value.as_array() {
                 None => self.err("page", file, here, wrong("a list of blocks")),
                 Some(items) => {
@@ -542,6 +645,86 @@ impl<'a> Ck<'a> {
                 }
             },
             _ => {}
+        }
+    }
+
+    /// A table's column, written as an object: a field and how it is shown.
+    fn column_object(&mut self, place: &Place, here: &str, model: &str, col: &serde_json::Map<String, Value>) {
+        let file = place.file;
+        for key in col.keys().filter(|k| !COLUMN_KEYS.contains(&k.as_str())) {
+            let diag = Diagnostic::new("page", &Span::new(file, format!("{here}.{key}")), format!("a column has no `{key}`"));
+            self.d.push(match suggest(key, COLUMN_KEYS.iter().copied()) {
+                Some(hint) => diag.help(hint),
+                None => diag.help(format!("a column has {}", COLUMN_KEYS.join(", "))),
+            });
+        }
+        let Some(field) = col.get("field").and_then(Value::as_str) else {
+            self.err_help("page", file, here.to_string(), "a column needs a `field`", "`{\"field\": \"total\"}`");
+            return;
+        };
+        self.field_ref(file, &format!("{here}.field"), model, field, &[]);
+        let Some((kind, _)) = self.kind_of(model, field) else { return };
+        // A relation is shown by its record's label, which is text.
+        let shown = if kind == "belongs_to" { "text".to_string() } else { kind.clone() };
+        let own = !field.contains('.') && kind != "belongs_to";
+        for key in ["label"] {
+            if col.get(key).is_some_and(|v| !v.is_string()) {
+                self.err("page", file, format!("{here}.{key}"), format!("`{key}` is a text"));
+            }
+        }
+        for key in ["wrap", "copyable", "hidden", "toggleable", "sortable", "editable"] {
+            if col.get(key).is_some_and(|v| !v.is_boolean()) {
+                self.err("page", file, format!("{here}.{key}"), format!("`{key}` is true or false"));
+            }
+        }
+        if let Some(v) = col.get("as") {
+            match v.as_str() {
+                None => self.err("page", file, format!("{here}.as"), "`as` is a text"),
+                Some(how) => match SHOWN_AS.iter().find(|(n, _)| *n == how) {
+                    None => self.unknown("page", file, format!("{here}.as"), "way to show a value", how, SHOWN_AS.iter().map(|(n, _)| *n).collect()),
+                    Some((_, kinds)) if !kinds.is_empty() && !kinds.contains(&shown.as_str()) => {
+                        self.err_help("page", file, format!("{here}.as"), format!("`{field}` is {shown}, which a column cannot show as {how}"), format!("{how} shows {}", kinds.join(" or ")))
+                    }
+                    Some(_) => {}
+                },
+            }
+        }
+        if let Some(d) = col.get("description") {
+            match d.as_str() {
+                None => self.err("page", file, format!("{here}.description"), "`description` is a field's name"),
+                Some(d) => self.field_ref(file, &format!("{here}.description"), model, d, &[]),
+            }
+        }
+        if let Some(n) = col.get("limit") {
+            if !n.as_i64().is_some_and(|n| (1..=500).contains(&n)) {
+                self.err_help("page", file, format!("{here}.limit"), "`limit` is how many characters it shows: 1 to 500", "`\"limit\": 40`");
+            }
+        }
+        if let Some(a) = col.get("align") {
+            if !matches!(a.as_str(), Some("left" | "center" | "right")) {
+                self.err("page", file, format!("{here}.align"), "`align` is left, center or right");
+            }
+        }
+        if let Some(v) = col.get("summary") {
+            match v.as_str() {
+                Some(how) if !SUMMARIES.contains(&how) => self.unknown("page", file, format!("{here}.summary"), "summary", how, SUMMARIES.to_vec()),
+                Some(_) if !own => self.err_help("page", file, format!("{here}.summary"), format!("`{field}` is not the table's own field, so it is not summed up"), "sum up a field of the model itself"),
+                Some(how) if how != "count" && !NUMBERS.contains(&kind.as_str()) => {
+                    self.err_help("page", file, format!("{here}.summary"), format!("`{field}` is {kind}, and only a number is summed or averaged"), "`count` counts the records that have one")
+                }
+                Some(_) => {}
+                None => self.err("page", file, format!("{here}.summary"), format!("`summary` is one of {}", SUMMARIES.join(", "))),
+            }
+        }
+        if col.get("editable") == Some(&json!(true)) {
+            if !own || !matches!(kind.as_str(), "enum" | "boolean") {
+                self.err_help("page", file, format!("{here}.editable"), format!("`{field}` is {kind}; only a yes/no or an enum of the model's own is changed in its cell"), "change the rest on the record's page");
+            } else {
+                let takes = self.page_controller(model).and_then(|c| c.requests.get("update")).and_then(|r| self.src.requests.iter().find(|q| &q.name == r)).is_some_and(|r| r.fields.iter().any(|f| f == field));
+                if !takes {
+                    self.err_help("page", file, format!("{here}.editable"), format!("changing it sets `{field}`, and {model}'s update request does not take it"), format!("add `{field}` to the request, or leave `editable` out"));
+                }
+            }
         }
     }
 

@@ -216,7 +216,7 @@ run_driver() {
     cp -a "$TEMPLATE" "$app"
     cd "$app"
     cp -r "$ROOT/examples/shop/highlevel" .
-    cp "$ROOT/examples/shop/tests/HighlevelTest.php" tests/Feature/
+    cp "$ROOT/examples/shop/tests/HighlevelTest.php" "$ROOT/examples/shop/tests/HighlevelPagesTest.php" tests/Feature/
     # Both of the app's connections use the driver under test.
     edit_json highlevel/app.json "\$j['connections'] = ['default' => '$driver', 'analytics' => '$driver'];"
     sed -i '/^DB_/d; /^SCOUT_/d' .env
@@ -232,6 +232,9 @@ run_driver() {
     php artisan migrate --force --no-interaction | tail -n 4
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test --filter=HighlevelTest
+    echo "  the pages' tables, as the browser asks them"
+    php artisan db:wipe --database=analytics --force --quiet
+    php artisan test --filter=HighlevelPagesTest
     echo "  the tests Highlevel generates for the app"
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test tests/Feature/Highlevel
@@ -269,7 +272,7 @@ run_driver() {
     sed -i 's/\bOrder\b/Purchase/g' highlevel/native/prune_drafts.php highlevel/native/send_receipt.php
     sed -i 's/->number\b/->reference/g' highlevel/native/send_receipt.php
     "$HL" rename field PageView customer visitor >/dev/null
-    rm tests/Feature/HighlevelTest.php
+    rm tests/Feature/HighlevelTest.php tests/Feature/HighlevelPagesTest.php
     "$HL" apply --allow-breaking | grep -E '^  (rename|change|add|drop|create) ' || true
     php artisan migrate --force --no-interaction | tail -n 3
     php "$HERE/php/verify.php" renamed

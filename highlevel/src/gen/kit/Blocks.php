@@ -10,6 +10,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
@@ -257,70 +258,331 @@ final class Blocks
     }
 
     /**
-     * A page of rows: searched, filtered and sorted as the request asks,
-     * within what the block allows.
+     * A page of a table's rows, and what its toolbar shows: how many records
+     * each view holds, how many have each value of a filter, and the columns
+     * summed up over every record that matches. A table reads what it is
+     * asked under its id: `?records[search]=ada&records[filter][status][]=paid`.
      *
-     * @param  array{columns: list<string>, with: list<string>, search: list<string>, filters: list<array{name: string, column: string, kind: string, values?: list<string>}>, sorts: array<string, string>, sort: string, per_page: int, route: ?string}  $spec
-     * @return array{rows: list<array<string, mixed>>, total: int, page: int, last_page: int, from: ?int, to: ?int, sort: string, search: string}
+     * @param  array<string, mixed>  $spec  What the table shows, from its controller.
+     * @return array<string, mixed>
      */
     public static function table(Builder $query, Request $request, array $spec): array
     {
-        $term = trim((string) $request->query('search', ''));
-        if ($term !== '' && $spec['search'] !== []) {
-            $query->where(function (Builder $query) use ($term, $spec) {
-                foreach ($spec['search'] as $column) {
-                    $query->orWhereLike($column, "%{$term}%");
-                }
-            });
+        $asked = $request->query($spec['id']);
+        $asked = is_array($asked) ? $asked : [];
+        $term = self::term($asked);
+        $view = self::view($asked, $spec);
+        $filters = is_array($asked['filter'] ?? null) ? $asked['filter'] : [];
+
+        // Searched and filtered: what every view, and every count, starts from.
+        $matched = clone $query;
+        self::search($matched, $term, $spec['search']);
+        self::filter($matched, $filters, $spec['filters']);
+        $views = null;
+        if ($spec['views'] !== []) {
+            $views = ['all' => (clone $matched)->count()];
+            foreach ($spec['views'] as $key => $narrow) {
+                $views[$key] = $narrow(clone $matched)->count();
+            }
         }
+        $rows = clone $matched;
+        if ($view !== 'all') {
+            $spec['views'][$view]($rows);
+        }
+
+        // How many records have each value of a filter, with the other filters on.
+        $facets = [];
         foreach ($spec['filters'] as $filter) {
-            $asked = $request->query($filter['name']);
-            if ($asked === null || $asked === '' || $asked === []) {
+            if (! in_array($filter['kind'], ['enum', 'boolean'], true)) {
                 continue;
             }
-            match ($filter['kind']) {
-                'enum' => $query->whereIn($filter['column'], array_values(array_intersect((array) $asked, $filter['values'] ?? []))),
-                'boolean' => $query->where($filter['column'], filter_var($asked, FILTER_VALIDATE_BOOL)),
-                'date', 'datetime' => self::betweenDates($query, $filter['column'], $asked),
-                'text', 'email' => $query->whereLike($filter['column'], '%'.((string) (is_array($asked) ? reset($asked) : $asked)).'%'),
-                default => $query->whereIn($filter['column'], (array) $asked),
-            };
+            $counted = clone $query;
+            self::search($counted, $term, $spec['search']);
+            self::filter($counted, $filters, $spec['filters'], except: $filter['name']);
+            if ($view !== 'all') {
+                $spec['views'][$view]($counted);
+            }
+            $facets[$filter['name']] = self::counts($counted, $filter['column'], $filter['kind'] === 'boolean');
         }
-        $sort = (string) $request->query('sort', $spec['sort']);
-        $key = ltrim($sort, '-');
-        if (! isset($spec['sorts'][$key])) {
+
+        $summaries = [];
+        foreach ($spec['summaries'] as $key => [$how, $column]) {
+            $summaries[$key] = self::summary(clone $rows, $how, $column);
+        }
+
+        $sort = is_string($asked['sort'] ?? null) ? $asked['sort'] : $spec['sort'];
+        if (! isset($spec['sorts'][ltrim($sort, '-')])) {
             $sort = $spec['sort'];
-            $key = ltrim($sort, '-');
         }
-        $query->reorder()->orderBy($spec['sorts'][$key] ?? $key, str_starts_with($sort, '-') ? 'desc' : 'asc');
-        $page = $query->with($spec['with'])->paginate($spec['per_page'])->withQueryString();
+        $key = ltrim($sort, '-');
+        $direction = str_starts_with($sort, '-') ? 'desc' : 'asc';
+        $group = $asked['group'] ?? $spec['group'];
+        $group = is_string($group) && isset($spec['groups'][$group]) ? $group : null;
+
+        $rows->reorder();
+        if ($group !== null) {
+            $rows->orderBy($spec['groups'][$group][0]);
+        }
+        // The key last, so that rows that sort alike keep one order from page to page.
+        $rows->orderBy($spec['sorts'][$key] ?? $key, $direction)->orderBy($rows->getModel()->getQualifiedKeyName(), $direction);
+
+        $size = (int) ($asked['per_page'] ?? $spec['per_page']);
+        $size = in_array($size, $spec['sizes'], true) ? $size : $spec['per_page'];
+        $number = max(1, (int) ($asked['page'] ?? 1));
+        $page = (clone $rows)->with($spec['with'])->paginate($size, ['*'], 'page', $number);
+        if ($page->isEmpty() && $number > $page->lastPage()) {
+            $page = (clone $rows)->with($spec['with'])->paginate($size, ['*'], 'page', $page->lastPage());
+        }
+
+        $groups = null;
+        if ($group !== null) {
+            [$column, $kind] = $spec['groups'][$group];
+            $groups = self::groups(clone $rows, $column, $kind === 'boolean', $page->items(), $spec['summaries']);
+        }
 
         return [
-            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route']), $page->items()),
+            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route'], $spec['abilities']), $page->items()),
             'total' => $page->total(),
             'page' => $page->currentPage(),
             'last_page' => $page->lastPage(),
+            'per_page' => $size,
             'from' => $page->firstItem(),
             'to' => $page->lastItem(),
             'sort' => $sort,
             'search' => $term,
+            'view' => $view,
+            'views' => $views,
+            'group' => $group,
+            'groups' => $groups,
+            'facets' => $facets,
+            'summaries' => $summaries,
         ];
     }
 
-    /** `?created_at[from]=2026-01-01&created_at[to]=2026-01-31`, or one day. */
-    private static function betweenDates(Builder $query, string $column, mixed $asked): void
+    /**
+     * Something done to rows of a table: the ones given by key, or every one
+     * that matches what the table is asked. Each is done only where the
+     * user may do it to that record, and a refusal of one stops none of the
+     * rest: the answer says how many were done, skipped and refused, and why.
+     *
+     * @param  array<string, mixed>  $spec
+     * @return array{done: int, skipped: int, failed: int, reasons: list<string>}
+     */
+    public static function act(Builder $query, Request $request, array $spec): array
+    {
+        $asked = $request->validate([
+            'action' => ['required', 'string'],
+            'ids' => ['array', 'max:1000'],
+            'ids.*' => ['required'],
+            'all' => ['boolean'],
+            'query' => ['array'],
+        ]);
+        $action = $asked['action'];
+        $field = str_starts_with($action, 'set:') ? substr($action, 4) : null;
+        if ($field !== null && isset($spec['edits'][$field])) {
+            [$column, $rules] = $spec['edits'][$field];
+            $value = $request->validate(['value' => $rules])['value'];
+            $ability = 'update';
+            $run = fn (Model $record) => $record->update([$column => $value]);
+        } elseif (isset($spec['actions'][$action])) {
+            $act = $spec['actions'][$action];
+            $input = [];
+            if (isset($act['rules'])) {
+                $rules = [];
+                foreach ($act['rules'] as $name => $rule) {
+                    $rules["input.{$name}"] = $rule;
+                }
+                $input = $request->validate($rules)['input'] ?? [];
+            }
+            $ability = $act['ability'];
+            $run = fn (Model $record) => $act['run']($record, $input);
+        } else {
+            abort(404);
+        }
+
+        if ($asked['all'] ?? false) {
+            $given = (array) ($asked['query'] ?? []);
+            self::search($query, self::term($given), $spec['search']);
+            self::filter($query, is_array($given['filter'] ?? null) ? $given['filter'] : [], $spec['filters']);
+            $view = self::view($given, $spec);
+            if ($view !== 'all') {
+                $spec['views'][$view]($query);
+            }
+        } else {
+            $query->whereKey($asked['ids'] ?? []);
+        }
+
+        $done = 0;
+        $skipped = 0;
+        $reasons = [];
+        foreach ($query->reorder()->lazyById(100) as $record) {
+            if (! Gate::allows($ability, $record)) {
+                $skipped++;
+
+                continue;
+            }
+            try {
+                $run($record);
+                $done++;
+            } catch (\Highlevel\Failed $refused) {
+                $reasons[] = $refused->getMessage();
+            } catch (QueryException $refused) {
+                report($refused);
+                $reasons[] = __('The database would not allow it.');
+            }
+        }
+
+        return [
+            'done' => $done,
+            'skipped' => $skipped,
+            'failed' => count($reasons),
+            'reasons' => array_values(array_slice(array_unique($reasons), 0, 3)),
+        ];
+    }
+
+    /** @param array<string, mixed> $asked */
+    private static function term(array $asked): string
+    {
+        return is_string($asked['search'] ?? null) ? trim($asked['search']) : '';
+    }
+
+    /**
+     * The view asked for, when the table has it.
+     *
+     * @param  array<string, mixed>  $asked
+     * @param  array<string, mixed>  $spec
+     */
+    private static function view(array $asked, array $spec): string
+    {
+        $view = $asked['view'] ?? 'all';
+
+        return is_string($view) && isset($spec['views'][$view]) ? $view : 'all';
+    }
+
+    /**
+     * Records that have the term in any of the columns; `customer.name` is a
+     * column of a relation.
+     *
+     * @param  list<string>  $columns
+     */
+    private static function search(Builder $query, string $term, array $columns): void
+    {
+        if ($term === '' || $columns === []) {
+            return;
+        }
+        $query->where(function (Builder $query) use ($term, $columns) {
+            foreach ($columns as $column) {
+                if (str_contains($column, '.')) {
+                    [$relation, $field] = explode('.', $column, 2);
+                    $query->orWhereHas($relation, fn (Builder $related) => $related->whereLike($field, "%{$term}%"));
+                } else {
+                    $query->orWhereLike($column, "%{$term}%");
+                }
+            }
+        });
+    }
+
+    /**
+     * Records that meet each filter the request sets, but one left out.
+     *
+     * @param  array<string, mixed>  $asked
+     * @param  list<array{name: string, column: string, kind: string, values?: list<string>}>  $filters
+     */
+    private static function filter(Builder $query, array $asked, array $filters, ?string $except = null): void
+    {
+        foreach ($filters as $filter) {
+            $value = $asked[$filter['name']] ?? null;
+            if ($filter['name'] === $except || $value === null || $value === '' || $value === []) {
+                continue;
+            }
+            $column = $filter['column'];
+            match ($filter['kind']) {
+                'enum' => $query->whereIn($column, array_values(array_intersect((array) $value, $filter['values'] ?? []))),
+                'boolean' => $query->where($column, filter_var(is_array($value) ? reset($value) : $value, FILTER_VALIDATE_BOOL)),
+                'date', 'datetime' => self::betweenDates($query, $column, $value),
+                'integer', 'decimal', 'money' => self::betweenNumbers($query, $column, $value),
+                'text', 'email' => $query->whereLike($column, '%'.((string) (is_array($value) ? reset($value) : $value)).'%'),
+                default => $query->whereIn($column, (array) $value),
+            };
+        }
+    }
+
+    /** `?total[min]=10&total[max]=99`, or one number. */
+    private static function betweenNumbers(Builder $query, string $column, mixed $asked): void
     {
         if (! is_array($asked)) {
-            $query->whereDate($column, (string) $asked);
+            if (is_numeric($asked)) {
+                $query->where($column, $asked + 0);
+            }
 
             return;
         }
-        if (! empty($asked['from'])) {
-            $query->whereDate($column, '>=', (string) $asked['from']);
+        if (is_numeric($asked['min'] ?? null)) {
+            $query->where($column, '>=', $asked['min'] + 0);
         }
-        if (! empty($asked['to'])) {
-            $query->whereDate($column, '<=', (string) $asked['to']);
+        if (is_numeric($asked['max'] ?? null)) {
+            $query->where($column, '<=', $asked['max'] + 0);
         }
+    }
+
+    /**
+     * How many records have each value of a column.
+     *
+     * @return array<string, int>
+     */
+    private static function counts(Builder $query, string $column, bool $yesNo): array
+    {
+        return $query->reorder()->toBase()->select($column)->selectRaw('count(*) as aggregate')->groupBy($column)->get()
+            ->mapWithKeys(fn ($row) => [self::name($row->{$column}, $yesNo) => (int) $row->aggregate])->all();
+    }
+
+    /** A column summed up: `sum`, `avg`, `min`, `max`, or `count` of the records that have one. */
+    private static function summary(Builder $query, string $how, string $column): float|int|null
+    {
+        $query->reorder();
+
+        return $how === 'count' ? $query->whereNotNull($column)->count() : self::measure($query, "{$how}:{$column}");
+    }
+
+    /**
+     * The groups the rows of a page are in: how many records each holds,
+     * and its columns summed up, over every record that matches.
+     *
+     * @param  list<Model>  $records
+     * @param  array<string, array{0: string, 1: string}>  $summaries
+     * @return array<string, array{count: int, summaries: array<string, float|int|null>}>
+     */
+    private static function groups(Builder $query, string $column, bool $yesNo, array $records, array $summaries): array
+    {
+        $values = array_values(array_unique(array_map(fn (Model $record) => $record->getAttributes()[$column] ?? null, $records), SORT_REGULAR));
+        if ($values === []) {
+            return [];
+        }
+        $known = array_values(array_filter($values, fn ($v) => $v !== null));
+        $base = $query->reorder()->toBase()->where(function ($inside) use ($column, $known, $values) {
+            $inside->whereIn($column, $known);
+            if (in_array(null, $values, true)) {
+                $inside->orWhereNull($column);
+            }
+        });
+        $grammar = $base->getGrammar();
+        $base->select($column)->selectRaw('count(*) as aggregate');
+        $aliases = [];
+        foreach ($summaries as $key => [$how, $summed]) {
+            $alias = 's'.count($aliases);
+            $aliases[$key] = $alias;
+            $expression = $how === 'count' ? "count({$grammar->wrap($summed)})" : "{$how}({$grammar->wrap($summed)})";
+            $base->selectRaw("{$expression} as {$alias}");
+        }
+        $out = [];
+        foreach ($base->groupBy($column)->get() as $row) {
+            $out[self::name($row->{$column}, $yesNo)] = [
+                'count' => (int) $row->aggregate,
+                'summaries' => array_map(fn (string $alias) => $row->{$alias} === null ? null : $row->{$alias} + 0, $aliases),
+            ];
+        }
+
+        return $out;
     }
 
     /**
@@ -365,18 +627,23 @@ final class Blocks
 
     /**
      * A record as a block shows it: its key, the fields it shows (reaching
-     * into relations), and the address of its page when the user may open it.
+     * into relations), the address of its page when the user may open it,
+     * and what else the user may do to it.
      *
      * @param  list<string>  $columns
+     * @param  array<string, string>  $abilities  What the table can do, and the policy's name for each.
      * @return array<string, mixed>
      */
-    public static function row(Model $record, array $columns, ?string $route): array
+    public static function row(Model $record, array $columns, ?string $route, array $abilities = []): array
     {
         $row = ['id' => $record->getKey()];
         foreach ($columns as $path) {
             data_set($row, $path, self::plain(data_get($record, $path)));
         }
         $row['_url'] = $route !== null && Gate::allows('view', $record) ? route($route, $record) : null;
+        if ($abilities !== []) {
+            $row['_can'] = array_map(fn (string $ability) => Gate::allows($ability, $record), $abilities);
+        }
 
         return $row;
     }

@@ -127,6 +127,40 @@ pub fn rename_field(source: &Source, page: &mut Entry, model: &str, old: &str, n
                 }
             }
         }
+        // A table's columns: a name, or an object whose field and line under it name fields.
+        for prop in props_of(b, "columns") {
+            for item in b.get_mut(prop).and_then(Value::as_array_mut).into_iter().flatten() {
+                match item {
+                    Value::String(path) => {
+                        if let Some(now) = renamed(of, path) {
+                            *item = Value::from(now);
+                        }
+                    }
+                    Value::Object(column) => {
+                        for key in ["field", "description"] {
+                            if let Some(now) = column.get(key).and_then(Value::as_str).and_then(|p| renamed(of, p)) {
+                                column.insert(key.into(), Value::from(now));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for prop in props_of(b, "search") {
+            for item in b.get_mut(prop).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(now) = item.as_str().and_then(|p| renamed(of, p)) {
+                    *item = Value::from(now);
+                }
+            }
+        }
+        for prop in props_of(b, "views") {
+            for view in b.get_mut(prop).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::Object(map)) = view.get_mut("where") {
+                    *map = std::mem::take(map).into_iter().map(|(k, v)| (renamed(of, &k).unwrap_or(k), v)).collect();
+                }
+            }
+        }
         for prop in props_of(b, "sort") {
             let rename_one = |v: &mut Value| {
                 if let Some(s) = v.as_str() {
@@ -211,6 +245,14 @@ pub fn remove_controller(page: &mut Entry, model: &str) {
                 None => true,
             });
         }
+        // Without a controller, nothing can be done to a table's rows.
+        if of == Some(model) {
+            for prop in props_of(b, "actions") {
+                if b.get(prop).is_some_and(Value::is_array) {
+                    b.shift_remove(prop);
+                }
+            }
+        }
         true
     });
 }
@@ -254,6 +296,32 @@ pub fn remove_field(source: &Source, page: &mut Entry, model: &str, field: &str)
                 map.retain(|k, _| !gone(of, k));
             }
         }
+        // A table loses the column; a column that only described it with a line loses the line.
+        for prop in props_of(b, "columns") {
+            if let Some(Value::Array(items)) = b.get_mut(prop) {
+                items.retain(|i| match i {
+                    Value::String(p) => !gone(of, p),
+                    Value::Object(c) => !c.get("field").and_then(Value::as_str).is_some_and(|p| gone(of, p)),
+                    _ => true,
+                });
+                for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                    if item.get("description").and_then(Value::as_str).is_some_and(|p| gone(of, p)) {
+                        item.shift_remove("description");
+                    }
+                }
+            }
+        }
+        for prop in props_of(b, "search") {
+            if let Some(Value::Array(items)) = b.get_mut(prop) {
+                items.retain(|i| !i.as_str().is_some_and(|p| gone(of, p)));
+            }
+        }
+        // A view that asked for it means something else without it, so it goes.
+        for prop in props_of(b, "views") {
+            if let Some(Value::Array(views)) = b.get_mut(prop) {
+                views.retain(|v| !v.get("where").and_then(Value::as_object).is_some_and(|w| w.keys().any(|k| gone(of, k))));
+            }
+        }
         true
     });
 }
@@ -262,12 +330,20 @@ pub fn remove_field(source: &Source, page: &mut Entry, model: &str, field: &str)
 pub fn remove_endpoint(page: &mut Entry, model: &str, name: &str) {
     let own = text(page, "resource") == model;
     let runs = |s: &str| s == format!("{model}.{name}") || (own && s == name);
-    blocks(page, &mut |b, _| {
+    blocks(page, &mut |b, of| {
         if text(b, "type") == "action" && runs(text(b, "endpoint")) {
             return false;
         }
         if let Some(Value::Array(items)) = b.get_mut("buttons") {
             items.retain(|i| !i.as_str().is_some_and(runs));
+        }
+        // A table's rows run their own model's endpoints, by name.
+        if of == Some(model) {
+            for prop in props_of(b, "actions") {
+                if let Some(Value::Array(items)) = b.get_mut(prop) {
+                    items.retain(|i| i.as_str() != Some(name));
+                }
+            }
         }
         true
     });

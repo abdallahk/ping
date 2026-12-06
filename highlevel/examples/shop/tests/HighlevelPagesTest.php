@@ -1,0 +1,258 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Domains\Sales\Models\Customer;
+use App\Domains\Sales\Models\Order;
+use App\Domains\Sales\Models\OrderItem;
+use App\Models\User;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Testing\TestResponse;
+use Tests\TestCase;
+
+/**
+ * The orders page's table, as the browser asks it: searched, filtered,
+ * in a view, sorted, grouped and paged on the server, and its rows acted on.
+ */
+class HighlevelPagesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected $connectionsToTransact = [null, 'analytics'];
+
+    private function user(?string $role = null): User
+    {
+        $user = User::factory()->create();
+        $user->role = $role;
+        $user->save();
+
+        return $user;
+    }
+
+    /** @var array<string, Order> */
+    private array $orders = [];
+
+    private Customer $ada;
+
+    private Customer $alan;
+
+    /** Five orders of two customers, made a minute apart: A-1 first. */
+    private function orders(User $owner, ?User $other = null): void
+    {
+        $this->ada = Customer::create(['name' => 'Ada Lovelace', 'email' => 'ada@example.com']);
+        $this->alan = Customer::create(['name' => 'Alan Turing', 'email' => 'alan@example.org']);
+        $rows = [
+            ['A-1', 'draft', 10, $this->ada, 'gift wrap', $owner],
+            ['A-2', 'paid', 20, $this->ada, null, $owner],
+            ['A-3', 'paid', 30, $this->alan, 'gift card', $other ?? $owner],
+            ['A-4', 'shipped', 40, $this->alan, null, $other ?? $owner],
+            ['A-5', 'draft', 50, $this->alan, null, $other ?? $owner],
+        ];
+        foreach ($rows as $i => [$number, $status, $total, $customer, $note, $by]) {
+            $order = new Order;
+            $order->forceFill([
+                'number' => $number,
+                'status' => $status,
+                'total' => $total,
+                'note' => $note,
+                'customer_id' => $customer->id,
+                'owner_id' => $by->id,
+                'created_at' => now()->subMinutes(10 - $i),
+            ])->save();
+            $this->orders[$number] = $order;
+        }
+    }
+
+    /** @param array<string, mixed> $asked */
+    private function table(array $asked = []): TestResponse
+    {
+        $url = route('highlevel.orders.index.data', ['block' => 'records']);
+
+        return $this->getJson($asked === [] ? $url : $url.'?'.http_build_query(['records' => $asked]));
+    }
+
+    /** @param array<string, mixed> $body */
+    private function act(array $body): TestResponse
+    {
+        return $this->postJson(route('highlevel.orders.index.act', ['block' => 'records']), $body);
+    }
+
+    private function numbers(TestResponse $response): array
+    {
+        return array_column($response->json('rows'), 'number');
+    }
+
+    public function test_a_table_counts_its_views_values_and_totals(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        $all = $this->table()->assertOk()
+            ->assertJsonPath('total', 5)
+            ->assertJsonPath('page', 1)
+            ->assertJsonPath('per_page', 25)
+            ->assertJsonPath('from', 1)
+            ->assertJsonPath('to', 5)
+            ->assertJsonPath('sort', '-created_at')
+            ->assertJsonPath('view', 'all')
+            ->assertJsonPath('views', ['all' => 5, 'drafts' => 2, 'to_ship' => 2, 'shipped' => 1])
+            ->assertJsonPath('facets.status', ['draft' => 2, 'paid' => 2, 'shipped' => 1])
+            ->assertJsonPath('group', null);
+        $this->assertSame(['A-5', 'A-4', 'A-3', 'A-2', 'A-1'], $this->numbers($all));
+        $this->assertEquals(150, $all->json('summaries.total'));
+
+        // A row carries its columns, the line under one, its page and what the user may do to it.
+        $first = $all->json('rows.0');
+        $this->assertSame('alan@example.org', $first['customer']['email']);
+        $this->assertSame('Alan Turing', $first['customer']['name']);
+        $this->assertSame(route('highlevel.orders.show', $this->orders['A-5']), $first['_url']);
+        $this->assertSame(['pay' => true, 'add_item' => true, 'delete' => true, 'update' => true], $first['_can']);
+    }
+
+    public function test_a_table_is_searched_filtered_and_narrowed_to_a_view(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        // Search reaches its own columns and the customer's name.
+        $this->assertSame(['A-3', 'A-1'], $this->numbers($this->table(['search' => 'gift'])));
+        $this->assertSame(['A-5', 'A-4', 'A-3'], $this->numbers($this->table(['search' => 'turing'])));
+        $this->table(['search' => 'nobody'])->assertJsonPath('total', 0)->assertJsonPath('from', null);
+
+        // Filters: values of an enum, records of a relation, a range of a number.
+        $paid = $this->table(['filter' => ['status' => ['paid']]]);
+        $this->assertSame(['A-3', 'A-2'], $this->numbers($paid));
+        // A filter's own counts leave it out, so its other values can still be chosen.
+        $paid->assertJsonPath('facets.status', ['draft' => 2, 'paid' => 2, 'shipped' => 1]);
+        $this->assertSame(['A-2', 'A-1'], $this->numbers($this->table(['filter' => ['customer' => [$this->ada->id]]])));
+        $over = $this->table(['filter' => ['total' => ['min' => 25, 'max' => 45]]]);
+        $this->assertSame(['A-4', 'A-3'], $this->numbers($over));
+        $this->assertEquals(70, $over->json('summaries.total'));
+        // ...and the other filters do narrow the counts.
+        $over->assertJsonPath('facets.status', ['paid' => 1, 'shipped' => 1]);
+
+        // A view narrows the rows, not the counts of the views.
+        $toShip = $this->table(['view' => 'to_ship']);
+        $this->assertSame(['A-3', 'A-2'], $this->numbers($toShip));
+        $toShip->assertJsonPath('view', 'to_ship')->assertJsonPath('views.all', 5)->assertJsonPath('views.drafts', 2);
+        // The views count what is searched and filtered.
+        $this->table(['search' => 'gift'])->assertJsonPath('views', ['all' => 2, 'drafts' => 1, 'to_ship' => 1, 'shipped' => 0]);
+        // A view it does not have is all of them.
+        $this->table(['view' => 'lost'])->assertJsonPath('view', 'all')->assertJsonPath('total', 5);
+    }
+
+    public function test_a_table_is_sorted_grouped_and_paged(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        $this->assertSame(['A-1', 'A-2', 'A-3', 'A-4', 'A-5'], $this->numbers($this->table(['sort' => 'total'])));
+        $this->assertSame(['A-5', 'A-4', 'A-3', 'A-2', 'A-1'], $this->numbers($this->table(['sort' => '-total'])));
+        // A column it does not sort by keeps its own order.
+        $this->table(['sort' => 'note'])->assertJsonPath('sort', '-created_at');
+
+        // Grouped: by the group first, and each group counted and summed over every record in it.
+        $grouped = $this->table(['group' => 'status', 'sort' => 'total']);
+        $this->assertSame(['A-1', 'A-5', 'A-2', 'A-3', 'A-4'], $this->numbers($grouped));
+        $grouped->assertJsonPath('group', 'status');
+        $this->assertSame(2, $grouped->json('groups.draft.count'));
+        $this->assertEquals(60, $grouped->json('groups.draft.summaries.total'));
+        $this->assertSame(1, $grouped->json('groups.shipped.count'));
+        // `none` turns off a group the table starts with; one it does not have is none.
+        $this->table(['group' => 'none'])->assertJsonPath('group', null)->assertJsonPath('groups', null);
+        $this->table(['group' => 'note'])->assertJsonPath('group', null);
+
+        // Pages: one of the sizes the table offers, or its own; past the end is the last page.
+        $paged = $this->table(['per_page' => 10, 'page' => 1]);
+        $paged->assertJsonPath('per_page', 10)->assertJsonPath('last_page', 1);
+        $this->table(['per_page' => 7])->assertJsonPath('per_page', 25);
+        $this->table(['page' => 9])->assertJsonPath('page', 1)->assertJsonPath('total', 5);
+    }
+
+    public function test_a_row_is_changed_in_place_as_its_policy_allows(): void
+    {
+        $owner = $this->user();
+        $other = $this->user();
+        $this->orders($owner, $other);
+        $this->actingAs($owner);
+
+        // The owner may change their own order; the other's is skipped, not refused.
+        $this->act(['action' => 'set:status', 'ids' => [$this->orders['A-1']->id, $this->orders['A-5']->id], 'value' => 'shipped'])
+            ->assertOk()
+            ->assertJson(['done' => 1, 'skipped' => 1, 'failed' => 0]);
+        $this->assertSame('shipped', $this->orders['A-1']->fresh()->status);
+        $this->assertSame('draft', $this->orders['A-5']->fresh()->status);
+
+        // Each row says what this user may do to it.
+        $rows = collect($this->table()->json('rows'))->keyBy('number');
+        $this->assertTrue($rows['A-2']['_can']['update']);
+        $this->assertFalse($rows['A-4']['_can']['update']);
+        $this->assertFalse($rows['A-2']['_can']['delete']);
+
+        // A value the field does not take is the caller's mistake, and nothing changes.
+        $this->act(['action' => 'set:status', 'ids' => [$this->orders['A-2']->id], 'value' => 'lost'])
+            ->assertStatus(422)->assertJsonValidationErrors(['value']);
+        // So is a field that cannot be changed in place, or an action the table does not have.
+        $this->act(['action' => 'set:total', 'ids' => [$this->orders['A-2']->id], 'value' => 1])->assertNotFound();
+        $this->act(['action' => 'ship_paid', 'ids' => [$this->orders['A-2']->id]])->assertNotFound();
+        $this->act(['ids' => [$this->orders['A-2']->id]])->assertStatus(422)->assertJsonValidationErrors(['action']);
+    }
+
+    public function test_an_action_runs_on_each_row_and_says_what_it_could_not_do(): void
+    {
+        Queue::fake();
+        Notification::fake();
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+        OrderItem::create(['order_id' => $this->orders['A-1']->id, 'description' => 'Pen', 'quantity' => 1, 'unit_price' => 10]);
+
+        // One is paid; one is not a draft; one has nothing on it. The rows run in
+        // the order of their keys, and each refusal is said once.
+        $this->act(['action' => 'pay', 'ids' => [$this->orders['A-5']->id, $this->orders['A-1']->id, $this->orders['A-2']->id]])
+            ->assertOk()
+            ->assertJson(['done' => 1, 'skipped' => 0, 'failed' => 2])
+            ->assertJsonPath('reasons', ['Order A-2 is not a draft.', 'An order with nothing on it cannot be paid.']);
+        $this->assertSame('paid', $this->orders['A-1']->fresh()->status);
+
+        // An action that asks for input takes it, by its rules.
+        $this->act(['action' => 'add_item', 'ids' => [$this->orders['A-5']->id], 'input' => ['description' => 'Ink']])
+            ->assertStatus(422)->assertJsonValidationErrors(['input.quantity', 'input.unit_price']);
+        $this->act(['action' => 'add_item', 'ids' => [$this->orders['A-5']->id], 'input' => ['description' => 'Ink', 'quantity' => 2, 'unit_price' => 3]])
+            ->assertOk()->assertJson(['done' => 1]);
+        $this->assertSame(1, OrderItem::where('order_id', $this->orders['A-5']->id)->count());
+    }
+
+    public function test_every_row_that_matches_is_acted_on_not_only_the_page(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        // Every draft the table's search finds: A-1 is one, A-5 is not.
+        $this->act(['action' => 'delete', 'all' => true, 'query' => ['search' => 'gift', 'view' => 'drafts']])
+            ->assertOk()->assertJson(['done' => 1]);
+        $this->assertNull(Order::find($this->orders['A-1']->id));
+        $this->assertNotNull(Order::find($this->orders['A-5']->id));
+
+        // With a filter: every paid order.
+        $this->act(['action' => 'set:status', 'all' => true, 'query' => ['filter' => ['status' => ['paid']]], 'value' => 'shipped'])
+            ->assertOk()->assertJson(['done' => 2]);
+        $this->assertSame(3, Order::where('status', 'shipped')->count());
+    }
+
+    public function test_a_guest_reads_and_acts_on_nothing(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+
+        $this->table()->assertUnauthorized();
+        $this->act(['action' => 'delete', 'ids' => [$this->orders['A-1']->id]])->assertUnauthorized();
+        $this->assertSame(5, Order::count());
+    }
+}
