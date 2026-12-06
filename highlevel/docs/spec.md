@@ -835,7 +835,7 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `stat` | **`label`**, `model`, `measure` (`count`, or `sum:`, `avg:`, `min:`, `max:` a number field), `where`, `range` (default `all`), `date` (default `created_at`), `format` (`number`, `money`, `percent`), `compare` (the change from the range before; needs a range), `trend` (a sparkline), `up` (`good` or `bad`: what a rise is) |
 | `progress` | **`label`**, **`target`**, `model`, `measure`, `where`, `range`, `date`, `format` |
 | `chart` | **`title`**, **`x`** (a date field, by day, week or month as the range calls for; or an enum, a yes/no or a relation), `model`, `kind` (`bar`, `line`, `area`, `share`), `measure`, `series` (a field that splits it), `where`, `range`, `format` |
-| `table` | `title`, `model`, `columns`, `where`, `sort` (default `-created_at`), `sortable`, `search` (default true), `filters`, `per_page` (default 25), `link` (each row to its record's page) |
+| `table` | `title`, `model`, `columns`, `where`, `views`, `sort` (default `-created_at`), `sortable`, `search` (default true), `filters`, `group`, `groupable`, `actions`, `bulk`, `per_page` (default 25), `page_sizes` (default 10, 25, 50, 100), `poll` (`10s`, `30s`, `1m`, `5m`), `empty`, `link` (each row to its record's page). See below |
 | `list` | `title`, `model`, `show`, `description`, `meta`, `badge` (fields), `where`, `sort`, `limit` (default 5), `link` |
 | `timeline` | `title`, `model`, `date`, `show`, `description`, `where`, `limit` (default 10), `link` |
 | `kanban` | **`group`** (an enum: a column for each value), `title`, `model`, `card` (fields), `where`, `sort`, `limit` (default 20), `movable` (default true: a card moves when the user may update it), `link` |
@@ -844,6 +844,36 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `action` | **`endpoint`**, `title`, `description`, `widgets`, `submit` |
 
 `model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
+
+### Tables
+
+A table is searched, filtered, sorted, grouped and paged on the server, and keeps what it is asked in the address (`?records[search]=ada&records[filter][status][]=paid&records[page]=2`), so a link or a reload shows the same rows.
+
+```json
+{"type": "table", "id": "records",
+ "columns": [
+   {"field": "number", "description": "customer.email", "copyable": true},
+   {"field": "status", "editable": true},
+   "customer",
+   {"field": "total", "summary": "sum"},
+   {"field": "note", "limit": 40, "hidden": true},
+   {"field": "created_at", "label": "Placed", "as": "since"}
+ ],
+ "views": [{"label": "Drafts", "where": {"status": "draft"}}, {"label": "To ship", "where": {"status": "paid"}}],
+ "search": ["number", "note", "customer.name"],
+ "filters": ["status", "customer", "total", "created_at"],
+ "sortable": ["number", "total", "created_at"],
+ "groupable": ["status", "customer"],
+ "poll": "30s"}
+```
+
+- **Columns** are a field, or an object: `field`, `label`, `as` (`text`, `badge`, `icon`, `number`, `money`, `percent`, `progress`, `date`, `datetime`, `since`, `email`, `url`, `image`, as the field's kind allows), `description` (a field shown under it), `limit` (characters, the rest on hover), `wrap`, `copyable`, `align`, `hidden` (off until the user turns it on), `toggleable` (default true), `summary` (`sum`, `avg`, `min`, `max` of a number, or `count`, over every record that matches and each group) and `editable` (an enum or a yes/no the user changes in the cell, when the update request takes it and the policy lets them).
+- **Views** are tabs over the records, after "All", each with how many it holds as the table is searched and filtered.
+- **Search** is true (the text, email and enum columns), false, or the columns to search, one relation away.
+- **Filters**: an enum's values (each counted with the other filters on), yes or no, a range of dates or of numbers, one or more records of a relation, or text it contains.
+- **Groups**: `groupable` lets the user group the rows by an enum, a yes/no or a relation; `group` starts grouped. Each group says how many it holds and its columns' totals.
+- **Actions** are what a row's menu runs, and **bulk** what runs on the rows chosen or on every row that matches: `delete`, or the model's endpoints that run on a record. Both default to every one the controller has; `false` turns them off. An endpoint that takes input asks for it first. Each row is done only where the policy allows; the user is told how many were done, skipped and refused, and why.
+- **Pages** offer `page_sizes`; the user's choice of columns and of row height is kept in their browser. With `poll`, the table reads itself again while it is on screen and nothing is chosen.
 
 A block that reads records is drawn only for users the model's policy lets list it, and reads only what its `where` allows. The data of every block comes from the page's controller; `highlevel page data <Page>` shows what it would be, from sample records.
 

@@ -446,7 +446,10 @@ function Edit({
                     className="size-3 text-muted-foreground"
                 />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-40">
+            <DropdownMenuContent
+                align="start"
+                className="max-h-(--available-height) min-w-40 overflow-y-auto"
+            >
                 <DropdownMenuRadioGroup
                     value={text(value)}
                     onValueChange={(next) => onChange(next)}
@@ -670,7 +673,10 @@ function Settings({
                 <SlidersHorizontalIcon />
                 View
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuContent
+                align="end"
+                className="max-h-(--available-height) w-56 overflow-y-auto"
+            >
                 {toggleable.length > 0 && (
                     <>
                         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
@@ -1215,7 +1221,10 @@ function RowMenu({
             >
                 <EllipsisIcon />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="min-w-44">
+            <DropdownMenuContent
+                align="end"
+                className="max-h-(--available-height) min-w-44 overflow-y-auto"
+            >
                 {row._url && (
                     <DropdownMenuItem
                         onClick={() => router.visit(row._url as string)}
@@ -1302,7 +1311,10 @@ function Chosen({
                             {a.label}
                             <ChevronDownIcon className="text-muted-foreground" />
                         </DropdownMenuTrigger>
-                        <DropdownMenuContent align="start" className="min-w-40">
+                        <DropdownMenuContent
+                            align="start"
+                            className="max-h-(--available-height) min-w-40 overflow-y-auto"
+                        >
                             {(a.of === 'boolean'
                                 ? [
                                       [true, 'Yes'],
