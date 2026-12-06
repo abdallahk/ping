@@ -7,10 +7,12 @@
 //! `artisan make:model -mcr`: `add resource` writes a request, a resource
 //! and a controller, each of which can then be edited on its own.
 
+mod page_edit;
 mod pages;
 mod screens;
 mod steps;
 
+pub use page_edit::{add_block, add_page, block, change_block, move_block, remove_block, remove_page, PageArgs, Place};
 pub use screens::{add_ui, import_theme, remove_ui, set_icon, set_token, UiArgs};
 
 use crate::check;

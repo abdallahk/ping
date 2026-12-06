@@ -341,6 +341,38 @@ enum PageCmd {
     List,
     /// One page and its blocks, with every default filled in: `page show Overview`, `page show Order.list`
     Show { name: String },
+    /// What each block of a page would read, from sample records: `page data Overview --range 90d`
+    ///
+    /// The blocks are read as the generated controller reads them: the page's
+    /// check, each block's policy, its `where`, its range, and what it
+    /// computes, in the shapes the page receives. The records are a few dozen
+    /// of every model, made over the past months, or the ones given. Nothing
+    /// is touched, and no PHP is run.
+    Data {
+        /// The page: `Overview`, `Order.list`, `Order.record`
+        name: String,
+        /// Only this block, by its id
+        #[arg(long)]
+        block: Option<String>,
+        /// The record of a record's page (default: the first)
+        #[arg(long)]
+        record: Option<u64>,
+        /// The range the page is set to: 7d, 30d, 90d, 12m or all (default: the page's own)
+        #[arg(long)]
+        range: Option<String>,
+        /// Who opens it: `guest`, a user's id, or a role (default: the first user the page lets in)
+        #[arg(long = "as", value_name = "WHO")]
+        who: Option<String>,
+        /// What blocks are asked, by id: {"orders": {"search": "ada", "sort": "-total", "page": 2, "status": ["paid"]}}
+        #[arg(long, value_name = "JSON")]
+        query: Option<String>,
+        /// The records to start from, as JSON by model, or `@file`: {"Order": [{"id": 1, "status": "paid"}]}
+        #[arg(long, value_name = "JSON")]
+        records: Option<String>,
+        /// The moment it is read at: 2026-03-14 or "2026-03-14 09:30" (default: now)
+        #[arg(long, value_name = "WHEN")]
+        now: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -394,6 +426,15 @@ enum Remove {
     Term { term: String },
     /// Remove a test from an action: `remove test PayOrder "a draft is paid"`
     Test { action: String, name: String },
+    /// Remove a custom page, or give a model's page its default blocks again: `remove page Order.list`
+    Page { name: String },
+    /// Take a block out of a page, with the blocks inside it: `remove block Overview sales`
+    Block {
+        /// The page: `Overview`, `Order.record`
+        page: String,
+        /// The block's id, as `page show` gives it
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -416,6 +457,28 @@ enum Rename {
 enum Change {
     /// Give a field a new definition: `change field Order note:text=none`
     Field { model: String, field: String },
+    /// Set a block's props, or move it: `change block Overview sales kind=line range=90d`, `change block Overview sales --before orders`
+    ///
+    /// A value is read as JSON when it is JSON, and as text otherwise;
+    /// `prop=null` takes a prop out. A model's page with no entry of its own
+    /// is written out from its default blocks first.
+    Block {
+        /// The page: `Overview`, `Order.list`, `Order.record`
+        page: String,
+        /// The block's id, as `page show` gives it
+        id: String,
+        /// Props as prop=value
+        props: Vec<String>,
+        /// Move it into a grid, a section or a tabs block, by id
+        #[arg(long, conflicts_with = "props")]
+        into: Option<String>,
+        /// The tab it goes into, with --into a tabs block
+        #[arg(long, requires = "into")]
+        tab: Option<String>,
+        /// Move it before another block, by id
+        #[arg(long, conflicts_with_all = ["props", "into"])]
+        before: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -625,6 +688,54 @@ enum Add {
         #[arg(long)]
         timezone: Option<String>,
     },
+    /// Add a custom page, with a header to start from: `add page Overview --icon LayoutDashboard --range 30d`
+    Page {
+        /// The page's name, in StudlyCase
+        name: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// Where it is, under the pages' prefix (default: from its name)
+        #[arg(long)]
+        path: Option<String>,
+        /// Its icon in the sidebar: a lucide-react name
+        #[arg(long)]
+        icon: Option<String>,
+        /// The range a date control above the blocks starts at: 7d, 30d, 90d, 12m or all
+        #[arg(long)]
+        range: Option<String>,
+        /// Who may open it, as a policy writes it: authenticated, role:admin (default: signed-in users)
+        #[arg(long)]
+        allow: Vec<String>,
+        /// Keep it out of the sidebar
+        #[arg(long)]
+        no_nav: bool,
+        /// File the page under a domain
+        #[arg(long)]
+        domain: Option<String>,
+    },
+    /// Add a block to a page: `add block Overview stat model=Order measure=sum:total --into stats`
+    ///
+    /// The block is its type and props as prop=value (a value is read as JSON
+    /// when it is JSON), or its JSON whole. It gets an id from its title,
+    /// label or type when it has none. `components` lists the types and
+    /// `components <type>` their props. A model's page with no entry of its
+    /// own is written out from its default blocks first.
+    Block {
+        /// The page: `Overview`, `Order.list`, `Order.record`
+        page: String,
+        /// The block: `stat model=Order measure=count`, or `'{"type": "stat", "model": "Order"}'`
+        #[arg(required = true)]
+        block: Vec<String>,
+        /// Into a grid, a section or a tabs block, by id
+        #[arg(long)]
+        into: Option<String>,
+        /// The tab it goes into, with --into a tabs block
+        #[arg(long, requires = "into")]
+        tab: Option<String>,
+        /// Before another block, by id
+        #[arg(long, conflicts_with = "into")]
+        before: Option<String>,
+    },
     /// Explain something in the glossary: `add term Order.total "What the customer pays"`
     Term {
         /// An entry's name, `Model.field`, or `Job.1` for a job's first step
@@ -743,6 +854,8 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Schedule { job, cadence } => ops::remove_schedule(ctx, job, cadence.as_deref()),
                 Remove::Term { term } => ops::remove_term(ctx, term),
                 Remove::Test { action, name } => ops::remove_test(ctx, action, name),
+                Remove::Page { name } => ops::remove_page(ctx, name),
+                Remove::Block { page, id } => ops::remove_block(ctx, page, id),
             })
         }),
         Cmd::Rename(rename) => with(cli, |l| {
@@ -758,6 +871,14 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Change(Change::Field { model, field }) => {
             with(cli, |l| edit_cmd(cli, l, "Changed", |ctx| ops::change_field(ctx, model, field)))
         }
+        Cmd::Change(Change::Block { page, id, props, into, tab, before }) => with(cli, |l| {
+            if into.is_some() || before.is_some() {
+                let place = ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref() };
+                edit_cmd(cli, l, "Moved", |ctx| ops::move_block(ctx, page, id, &place))
+            } else {
+                edit_cmd(cli, l, "Changed", |ctx| ops::change_block(ctx, page, id, props))
+            }
+        }),
         Cmd::Write { file, content, delete } => with(cli, |l| write_cmd(cli, l, file.as_deref(), content.as_deref(), *delete)),
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
@@ -776,6 +897,21 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Ui(UiCmd::Show) => with(cli, |l| ui_show(cli, l)),
         Cmd::Page(PageCmd::List) => with(cli, |l| page_list(cli, l)),
         Cmd::Page(PageCmd::Show { name }) => with(cli, |l| page_show(cli, l, name)),
+        Cmd::Page(PageCmd::Data { name, block, record, range, who, query, records, now }) => with(cli, |l| {
+            let scenario = (|| {
+                Ok::<_, String>(dry::page::PageScenario {
+                    page: name.clone(),
+                    record: *record,
+                    range: range.clone(),
+                    who: who.clone(),
+                    records: json_flag(records.as_deref(), "--records")?,
+                    now: now.clone(),
+                    query: json_flag(query.as_deref(), "--query")?,
+                    block: block.clone(),
+                })
+            })();
+            page_data(cli, l, scenario)
+        }),
         Cmd::Components { name } => components(cli, name.as_deref()),
         Cmd::Ui(UiCmd::Export) => with(cli, |l| ui_export(cli, l)),
         Cmd::Ui(UiCmd::Token { name, value, mode, reset: _ }) => {
@@ -834,13 +970,31 @@ fn page_list(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
+/// `highlevel page data`: what a page's blocks would read, from sample records.
+fn page_data(cli: &Cli, l: &Loaded, scenario: Result<dry::page::PageScenario, String>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    match scenario.and_then(|scenario| dry::page::page_data(&l.app, &scenario)) {
+        Ok(result) => {
+            if cli.json {
+                println!("{result}");
+            } else {
+                print!("{}", dry::page::render(&result));
+            }
+            OK
+        }
+        Err(message) => fail(cli, &message),
+    }
+}
+
 fn page_show(cli: &Cli, l: &Loaded, name: &str) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let Some(page) = l.app.pages.iter().find(|p| p.name == name) else {
-        let names: Vec<&str> = l.app.pages.iter().map(|p| p.name.as_str()).collect();
-        return fail(cli, &format!("there is no page `{name}`; pages: {}", names.join(", ")));
+    let page = match dry::page::find(&l.app, name) {
+        Ok(page) => page,
+        Err(message) => return fail(cli, &message),
     };
     if cli.json {
         println!("{}", json!({ "ok": true, "page": page, "url": pages::url(&l.app, page) }));
@@ -2037,6 +2191,23 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             &ops::ScheduleArgs { cadence, job, sync: *sync, timezone: timezone.as_deref() },
         ),
         Add::Term { term, text } => ops::add_term(ctx, term, text),
+        Add::Page { name, title, path, icon, range, allow, no_nav, domain } => ops::add_page(
+            ctx,
+            &ops::PageArgs {
+                name,
+                title: title.as_deref(),
+                path: path.as_deref(),
+                icon: icon.as_deref(),
+                range: range.as_deref(),
+                allow,
+                nav: no_nav.then_some(false),
+                domain: domain.as_deref(),
+            },
+        ),
+        Add::Block { page, block, into, tab, before } => match ops::block(block) {
+            Ok(b) => ops::add_block(ctx, page, b, &ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref() }),
+            Err(message) => Err(ops::Failure::Usage(message)),
+        },
         Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts } => ops::add_test(
             ctx,
             &ops::TestArgs {

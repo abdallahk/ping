@@ -624,7 +624,7 @@ impl<'a> Run<'a> {
     }
 
     /// The ids of a model's records that meet every condition, in the order asked for.
-    fn matching(&mut self, model: &str, conds: &[Cond], sorts: &[Sort], vars: &Vars, at: &str) -> Res<Vec<u64>> {
+    pub fn matching(&mut self, model: &str, conds: &[Cond], sorts: &[Sort], vars: &Vars, at: &str) -> Res<Vec<u64>> {
         let mut tests: Vec<(&str, &str, Vec<V>)> = Vec::new();
         for cond in conds {
             let mut args = Vec::new();

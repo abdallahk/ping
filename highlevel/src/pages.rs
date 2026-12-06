@@ -1128,7 +1128,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
         } else {
             d.allow.iter().filter_map(|w| crate::check::parse_who(w).ok()).collect()
         };
-        let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| url_segment(name));
+        let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| crate::names::snake(name).replace('_', "-"));
         pages.push(PageInfo {
             blocks: build_page(app, title.clone(), "custom", None, &d.blocks),
             name: name.clone(),

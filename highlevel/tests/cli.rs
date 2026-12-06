@@ -1474,3 +1474,70 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert!(!dir.join("resources/js/pages/highlevel/orders/index.tsx").exists());
     assert!(!dir.join("routes/highlevel/web.php").exists());
 }
+
+#[test]
+fn pages_are_composed_block_by_block_and_read_from_samples() {
+    let dir = project("composed");
+    write_bodies(&dir);
+    let listed = json(&highlevel(&dir, &["--json", "page", "list"]));
+    let names: Vec<&str> = listed["pages"].as_array().unwrap().iter().filter_map(|p| p["name"].as_str()).collect();
+    assert!(names.contains(&"Overview") && names.contains(&"Order.list") && names.contains(&"Order.record"), "{names:?}");
+
+    // A custom page, then its blocks: into a grid, before another, from JSON.
+    for args in [
+        vec!["add", "page", "Sales", "--icon", "ChartLine", "--range", "90d"],
+        vec!["add", "block", "Sales", "grid", "id=stats", "columns=3"],
+        vec!["add", "block", "Sales", "stat", "model=Order", "measure=sum:total", "label=Revenue", "range=page", "compare=true", "--into", "stats"],
+        vec!["add", "block", "Sales", r#"{"type": "chart", "model": "Order", "title": "Orders by day", "x": "created_at", "series": "status", "range": "page"}"#],
+        vec!["add", "block", "Sales", "callout", "title=In dollars", "--before", "stats"],
+        vec!["change", "block", "Sales", "orders_by_day", "kind=line"],
+        vec!["change", "block", "Sales", "in_dollars", "--into", "stats"],
+    ] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 0, "{args:?}: {}{}", run.out, run.err);
+    }
+    let page = json(&highlevel(&dir, &["--json", "page", "show", "Sales"]));
+    assert_eq!(page["url"], "/sales");
+    let blocks = page["page"]["blocks"].as_array().unwrap();
+    let ids: Vec<&str> = blocks.iter().filter_map(|b| b["id"].as_str()).collect();
+    assert_eq!(ids, ["header", "stats", "orders_by_day"]);
+    let inside: Vec<&str> = blocks[1]["blocks"].as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
+    assert_eq!(inside, ["revenue", "in_dollars"]);
+    assert_eq!(blocks[2]["kind"], "line");
+
+    // What is wrong is refused, and nothing is written.
+    let before = fs::read_to_string(dir.join("highlevel/pages/Sales.json")).unwrap();
+    for args in [
+        vec!["add", "block", "Sales", "stat", "model=Nope", "label=X"],
+        vec!["add", "block", "Sales", "nothing"],
+        vec!["add", "block", "Sales", "stat", "model=Order", "label=X", "--into", "missing"],
+        vec!["change", "block", "Sales", "stats", "--into", "revenue"],
+        vec!["add", "page", "Sales"],
+    ] {
+        assert_ne!(highlevel(&dir, &args).code, 0, "{args:?}");
+    }
+    assert_eq!(fs::read_to_string(dir.join("highlevel/pages/Sales.json")).unwrap(), before);
+
+    // What the blocks would read, as the page receives it.
+    let data = json(&highlevel(&dir, &["--json", "page", "data", "Sales", "--now", "2026-03-14 09:30"]));
+    assert_eq!(data["opens"], true);
+    assert_eq!(data["range"], "90d");
+    assert_eq!(data["blocks"]["revenue"]["data"]["range"], "90d");
+    assert!(data["blocks"]["revenue"]["data"]["value"].is_number());
+    assert_eq!(data["blocks"]["orders_by_day"]["data"]["unit"], "week");
+    let guest = json(&highlevel(&dir, &["--json", "page", "data", "Sales", "--as", "guest"]));
+    assert_eq!(guest["opens"], false);
+
+    // A model's page is written out from its defaults when a block changes, and goes back to them.
+    let changed = highlevel(&dir, &["change", "block", "Order.record", "items", "title=Lines"]);
+    assert_eq!(changed.code, 0, "{}", changed.err);
+    assert!(dir.join("highlevel/domains/sales/pages/Order.record.json").exists());
+    assert_eq!(json(&highlevel(&dir, &["--json", "page", "show", "Order.record"]))["page"]["written"], true);
+    assert_eq!(highlevel(&dir, &["remove", "page", "Order.record"]).code, 0);
+    assert!(!dir.join("highlevel/domains/sales/pages/Order.record.json").exists());
+    assert_eq!(highlevel(&dir, &["remove", "block", "Sales", "stats"]).code, 0);
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+    assert_eq!(json(&highlevel(&dir, &["--json", "format"]))["formatted"], serde_json::json!([]));
+    assert_eq!(highlevel(&dir, &["remove", "page", "Sales"]).code, 0);
+    assert!(!dir.join("highlevel/pages/Sales.json").exists());
+}

@@ -1,0 +1,1072 @@
+//! `highlevel page data`: what each block of a page would read.
+//!
+//! A page's blocks are played as the generated controller plays them: the
+//! page's own check, then for each block that reads records the policy, its
+//! `where`, its range and what it computes, in the shapes `Blocks.php` gives.
+//! They read a pretend database held in memory: a few dozen records of every
+//! model, spread over the past months so that charts have a shape, or the
+//! records given. Nothing is touched and no PHP is run.
+
+use super::steps::{Run, Vars};
+use super::values::{civil, date_text, days_from_civil, number_json, parse_date, V};
+use super::world::{self, id_of, sample_of, Row, World, USER};
+use super::{caller_of, lets_in, object, person, sent_value, who_text};
+use crate::app::{Allow, AppManifest, FieldInfo};
+use crate::logic::{self, Does};
+use crate::pages::{self, PageInfo};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+/// The ranges a page can be set to, as `Blocks::RANGES`.
+pub const RANGES: [&str; 5] = ["7d", "30d", "90d", "12m", "all"];
+
+/// Records of every model in the pretend database of a page.
+const SAMPLES: usize = 120;
+
+const DAY: i64 = 86_400;
+
+/// What to read, and how.
+#[derive(Debug, Default)]
+pub struct PageScenario {
+    /// `Overview`, `Order.list`, `Order.record`.
+    pub page: String,
+    /// The record of a record's page (default: the first).
+    pub record: Option<u64>,
+    /// The range the page is set to (default: the page's own).
+    pub range: Option<String>,
+    /// Who opens it: `guest`, a user's id, or a role.
+    pub who: Option<String>,
+    /// The records to start from, model by model.
+    pub records: Option<Value>,
+    /// The moment it is read at.
+    pub now: Option<String>,
+    /// What a block is asked, by its id: `{"orders": {"search": "ada", "sort": "-total", "page": 2, "status": ["paid"]}}`.
+    pub query: Option<Value>,
+    /// Only this block.
+    pub block: Option<String>,
+}
+
+/// The page a name names: `Overview`, `Order.list`, or `order.list` in any case.
+pub fn find<'a>(app: &'a AppManifest, name: &str) -> Result<&'a PageInfo, String> {
+    app.pages.iter().find(|p| p.name == name).or_else(|| app.pages.iter().find(|p| p.name.eq_ignore_ascii_case(name))).ok_or_else(|| {
+        let names: Vec<&str> = app.pages.iter().map(|p| p.name.as_str()).collect();
+        if names.is_empty() {
+            "the app has no pages. Turn them on with `highlevel add ui`".to_string()
+        } else {
+            format!("there is no page `{name}`; pages: {}", names.join(", "))
+        }
+    })
+}
+
+/// Read a page's blocks against sample records.
+pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, String> {
+    let page = find(app, &scenario.page)?;
+    let now = match &scenario.now {
+        Some(text) => parse_date(text).ok_or_else(|| format!("`{text}` is not a moment. Write it as 2026-03-14 or 2026-03-14 09:30"))?,
+        None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
+    };
+    let range = match scenario.range.as_deref() {
+        Some(r) if RANGES.contains(&r) => Some(r.to_string()),
+        Some(r) => return Err(format!("`{r}` is not a range; ranges: {}", RANGES.join(", "))),
+        None => page.range.clone(),
+    };
+    let asked = object(&scenario.query, "--query")?;
+    if let Some(block) = &scenario.block {
+        if page.block(block).is_none() {
+            let ids: Vec<&str> = page.all_blocks().iter().filter_map(|b| b["id"].as_str()).collect();
+            return Err(format!("the page {} has no block `{block}`; blocks: {}", page.name, ids.join(", ")));
+        }
+    }
+
+    let mut world = sample(app, now);
+    world::give(app, &mut world, &object(&scenario.records, "--records")?, now)?;
+
+    // The record of a record's page.
+    let record = match page.record() {
+        Some(model) => {
+            let id = scenario.record.or_else(|| world.rows(model).first().map(id_of));
+            let found = id.filter(|id| world.get(model, *id).is_some());
+            match found {
+                Some(id) => Some((model.to_string(), id)),
+                None => return Err(format!("no {model} has the id {}", id.unwrap_or(0))),
+            }
+        }
+        None => None,
+    };
+    let record_row = record.as_ref().and_then(|(m, id)| world.get(m, *id).cloned());
+
+    // Who may open the page.
+    let (rule, rule_text): (Option<Vec<Allow>>, String) = match (page.view.as_str(), page.model.as_deref()) {
+        ("custom", _) => (Some(page.allow.clone()), crate::app::rule_text(&page.allow)),
+        (view, Some(model)) => {
+            let op = match view {
+                "list" => "list",
+                "create" => "create",
+                _ => "show",
+            };
+            let rule = policy(app, model, op).cloned();
+            let text = rule.as_ref().map(|r| crate::app::rule_text(r)).unwrap_or_else(|| "nobody: the policy has no rule".into());
+            (rule, text)
+        }
+        _ => (None, String::new()),
+    };
+    let caller = caller_of(&world, scenario.who.as_deref(), rule.as_deref(), record_row.as_ref(), false)?;
+    let mut run = Run::new(app, world, now, caller, Map::new());
+    let user = caller.and_then(|id| run.world.get(USER, id).cloned());
+    let opens = rule.as_ref().is_some_and(|r| r.iter().any(|allow| lets_in(allow, user.as_ref(), record_row.as_ref())));
+    let why = if opens {
+        None
+    } else {
+        let who = user.as_ref().map(person).unwrap_or_else(|| "nobody signed in".to_string());
+        Some(match &rule {
+            Some(r) if !r.is_empty() => format!("{who} is not {}", r.iter().map(who_text).collect::<Vec<_>>().join(" or ")),
+            _ => "the policy has no rule for it, so nobody may".to_string(),
+        })
+    };
+
+    let mut blocks = Map::new();
+    if opens {
+        let reader = Reader { app, page, now, range: range.clone(), user: user.clone(), record: record.clone() };
+        for b in page.server_blocks() {
+            let id = b["id"].as_str().unwrap_or_default().to_string();
+            if scenario.block.as_ref().is_some_and(|only| *only != id) {
+                continue;
+            }
+            let query = asked.get(&id).and_then(Value::as_object).cloned().unwrap_or_default();
+            blocks.insert(id, reader.block(&mut run, b, &query));
+        }
+    }
+
+    let shown = match (&record, page.record()) {
+        (Some((model, id)), Some(_)) => {
+            let columns = crate::gen::pages::record_columns(page);
+            Some(row_of(&run, app, model, *id, &columns, None, user.as_ref()))
+        }
+        _ => None,
+    };
+    let title = match &shown {
+        Some(row) => fill(&page.title, row),
+        None => page.title.clone(),
+    };
+    let address = match &record {
+        Some((_, id)) => pages::url(app, page).replace("{record}", &id.to_string()),
+        None => pages::url(app, page),
+    };
+    let users: Vec<Value> = run.world.rows(USER).iter().map(|u| json!({ "id": id_of(u), "name": person(u) })).collect();
+    let counts: Map<String, Value> = run.world.tables.iter().map(|(m, rows)| (m.clone(), json!(rows.len()))).collect();
+    Ok(json!({
+        "ok": true,
+        "page": page.name,
+        "title": title,
+        "url": address,
+        "view": page.view,
+        "as": user.as_ref().map(|u| json!({ "id": id_of(u), "name": person(u) })),
+        "opens": opens,
+        "why": why,
+        "for": rule_text,
+        "range": range,
+        "record": shown,
+        "blocks": blocks,
+        "scenario": {
+            "now": date_text(now),
+            "users": users,
+            "records": counts,
+            "given": scenario.records.is_some(),
+        },
+    }))
+}
+
+/// `Order {number}`, with the record's fields put in.
+fn fill(template: &str, row: &Value) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let mut at = row;
+        for part in after[..close].split('.') {
+            at = at.get(part).unwrap_or(&Value::Null);
+        }
+        out.push_str(&match at {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        });
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn policy<'a>(app: &'a AppManifest, model: &str, op: &str) -> Option<&'a Vec<Allow>> {
+    app.policies.iter().find(|p| p.entity == model).and_then(|p| p.rules.get(op))
+}
+
+/// Whether the user may do `op` to a model, or to one record of it.
+fn may(app: &AppManifest, model: &str, op: &str, user: Option<&Row>, row: Option<&Row>) -> bool {
+    policy(app, model, op).is_some_and(|rule| rule.iter().any(|allow| lets_in(allow, user, row)))
+}
+
+struct Reader<'p> {
+    app: &'p AppManifest,
+    page: &'p PageInfo,
+    now: i64,
+    /// The range the page is set to.
+    range: Option<String>,
+    user: Option<Row>,
+    record: Option<(String, u64)>,
+}
+
+impl Reader<'_> {
+    fn block(&self, run: &mut Run, b: &Value, asked: &Map<String, Value>) -> Value {
+        let kind = s(b, "type");
+        let model = s(b, "model").to_string();
+        let mut out = json!({ "type": kind, "model": model });
+        if let Some(title) = b.get("title").or_else(|| b.get("label")) {
+            out["title"] = title.clone();
+        }
+        if !may(self.app, &model, "list", self.user.as_ref(), None) {
+            let who = self.user.as_ref().map(person).unwrap_or_else(|| "nobody signed in".to_string());
+            let why = match policy(self.app, &model, "list") {
+                Some(rule) if !rule.is_empty() => format!("{who} may not list {}: it is for {}", model, rule.iter().map(who_text).collect::<Vec<_>>().join(" or ")),
+                _ => format!("the policy of {model} has no rule for listing, so nobody may"),
+            };
+            out["data"] = Value::Null;
+            out["hidden"] = json!(why);
+            return out;
+        }
+        let ids = match self.base(run, b, &model, matches!(kind, "list" | "timeline" | "kanban")) {
+            Ok(ids) => ids,
+            Err(message) => {
+                out["data"] = Value::Null;
+                out["error"] = json!(message);
+                return out;
+            }
+        };
+        let range = self.range_of(b);
+        let data = match kind {
+            "stat" => self.stat(run, b, &model, &ids, &range),
+            "progress" => {
+                let measure = s(b, "measure");
+                let (from, to) = window(&range, 0, self.now);
+                let inside = within(run, &model, &ids, s(b, "date"), from, to);
+                json!({ "value": measure_of(run, &model, &inside, measure), "target": b.get("target").cloned().unwrap_or(json!(100)), "range": range })
+            }
+            "chart" if s(b, "by") == "date" => {
+                let series = b.get("series").and_then(Value::as_str);
+                let values = strings(b.get("series_values"));
+                over_time(run, &model, &ids, s(b, "measure"), s(b, "x"), &range, series, &values, self.now)
+            }
+            "chart" => self.by_field(run, b, &model, &ids, &range),
+            "table" => self.table(run, b, &model, ids, asked),
+            "list" | "timeline" => {
+                let mut columns: Vec<String> = Vec::new();
+                for key in ["show", "description", "meta", "badge", "date"] {
+                    if let Some(k) = b.get(key).and_then(|c| c.get("key")).and_then(Value::as_str) {
+                        columns.push(k.to_string());
+                    }
+                }
+                let limit = b["limit"].as_u64().unwrap_or(5) as usize;
+                let link = b.get("link").and_then(Value::as_str);
+                let rows: Vec<Value> = ids.iter().take(limit).map(|id| row_of(run, self.app, &model, *id, &columns, link, self.user.as_ref())).collect();
+                json!({ "rows": rows })
+            }
+            "kanban" => {
+                let group = s(b, "group");
+                let columns: Vec<String> = keys(b.get("card"));
+                let limit = b["limit"].as_u64().unwrap_or(20) as usize;
+                let link = b.get("link").and_then(Value::as_str);
+                let movable = b["movable"] == json!(true);
+                let lanes: Vec<Value> = strings(b.get("values"))
+                    .iter()
+                    .map(|value| {
+                        let inside: Vec<u64> = ids.iter().copied().filter(|id| run.world.get(&model, *id).and_then(|r| r.get(group)).and_then(Value::as_str) == Some(value.as_str())).collect();
+                        let rows: Vec<Value> = inside
+                            .iter()
+                            .take(limit)
+                            .map(|id| {
+                                let mut row = row_of(run, self.app, &model, *id, &columns, link, self.user.as_ref());
+                                let record = run.world.get(&model, *id);
+                                row["_move"] = json!(movable && may(self.app, &model, "update", self.user.as_ref(), record));
+                                row
+                            })
+                            .collect();
+                        json!({ "value": value, "count": inside.len(), "rows": rows })
+                    })
+                    .collect();
+                json!({ "lanes": lanes })
+            }
+            _ => Value::Null,
+        };
+        out["data"] = data;
+        out
+    }
+
+    /// The records a block starts from: its model's, that meet its `where`,
+    /// in its order.
+    fn base(&self, run: &mut Run, b: &Value, model: &str, sorted: bool) -> Result<Vec<u64>, String> {
+        let mut step = json!({ "query": model, "as": "rows" });
+        if let Some(w) = b.get("where") {
+            step["where"] = w.clone();
+        }
+        if sorted {
+            if let Some(sort) = b.get("sort") {
+                step["sort"] = sort.clone();
+            }
+        }
+        let (steps, _) = logic::parse(&[step]);
+        let (conds, sorts) = match steps.first().map(|s| &s.does) {
+            Some(Does::Query { conds, sorts, .. }) => (conds.clone(), sorts.clone()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let sorts: Vec<logic::Sort> = sorts.into_iter().map(|s| logic::Sort { field: field_name(self.app, model, &s.field), desc: s.desc }).collect();
+        let mut vars = Vars::new();
+        if let Some((m, id)) = &self.record {
+            vars.insert("record".into(), V::Rec(m.clone(), *id));
+        }
+        if let Some(user) = &self.user {
+            vars.insert("user".into(), V::Rec(USER.into(), id_of(user)));
+        }
+        let at = format!("block {}", s(b, "id"));
+        run.matching(model, &conds, &sorts, &vars, &at).map_err(|f| f.message)
+    }
+
+    /// The range a block covers: its own, or the page's when it follows it.
+    fn range_of(&self, b: &Value) -> String {
+        match s(b, "range") {
+            "page" => self.range.clone().or_else(|| self.page.range.clone()).unwrap_or_else(|| "30d".into()),
+            "" => "all".into(),
+            r => r.to_string(),
+        }
+    }
+
+    fn stat(&self, run: &Run, b: &Value, model: &str, ids: &[u64], range: &str) -> Value {
+        let measure = s(b, "measure");
+        let date = s(b, "date");
+        let (from, to) = window(range, 0, self.now);
+        let inside = within(run, model, ids, date, from, to);
+        let mut out = json!({ "value": measure_of(run, model, &inside, measure), "range": range });
+        if b["compare"] == json!(true) && from.is_some() {
+            let (before, start) = window(range, 1, self.now);
+            let earlier = within(run, model, ids, date, before, start);
+            out["previous"] = measure_of(run, model, &earlier, measure);
+        }
+        if b["trend"] == json!(true) && from.is_some() {
+            let trend = over_time(run, model, ids, measure, date, range, None, &[], self.now);
+            out["trend"] = trend["series"][0]["values"].clone();
+        }
+        out
+    }
+
+    fn by_field(&self, run: &Run, b: &Value, model: &str, ids: &[u64], range: &str) -> Value {
+        let measure = s(b, "measure");
+        let how = measure.split_once(':').map(|(h, _)| h);
+        let x = s(b, "x");
+        let kind = s(b, "x_kind");
+        let (from, to) = window(range, 0, self.now);
+        let inside = within(run, model, ids, "created_at", from, to);
+        let mut groups: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+        for id in &inside {
+            let raw = run.world.get(model, *id).and_then(|r| r.get(x)).cloned().unwrap_or(Value::Null);
+            groups.entry(name(&raw, kind == "boolean")).or_default().push(*id);
+        }
+        let found: BTreeMap<String, Value> = groups.iter().map(|(k, list)| (k.clone(), measure_of(run, model, list, measure))).collect();
+        let values = strings(b.get("x_values"));
+        let (keys, names): (Vec<String>, Vec<String>) = if kind == "boolean" {
+            (vec!["yes".into(), "no".into()], vec!["Yes".into(), "No".into()])
+        } else if !values.is_empty() {
+            (values.clone(), values)
+        } else {
+            // A relation: the twelve with the most, by their label.
+            let mut ranked: Vec<(&String, f64)> = found.iter().filter(|(k, _)| !k.is_empty()).map(|(k, v)| (k, v.as_f64().unwrap_or(f64::MIN))).collect();
+            ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            let keys: Vec<String> = ranked.into_iter().take(12).map(|(k, _)| k.clone()).collect();
+            let target = b.get("x_target").and_then(Value::as_str).unwrap_or_default();
+            let label = field_name(self.app, target, b.get("x_label").and_then(Value::as_str).unwrap_or("id"));
+            let names = keys
+                .iter()
+                .map(|k| {
+                    let named = k.parse::<u64>().ok().and_then(|id| run.world.get(target, id)).and_then(|r| r.get(&label)).cloned();
+                    match named {
+                        Some(Value::String(s)) => s,
+                        Some(Value::Null) | None => format!("#{k}"),
+                        Some(other) => other.to_string(),
+                    }
+                })
+                .collect();
+            (keys, names)
+        };
+        let out: Vec<Value> = keys.iter().map(|k| found.get(k).cloned().unwrap_or_else(|| if matches!(how, None | Some("sum")) { json!(0) } else { Value::Null })).collect();
+        json!({ "keys": keys, "labels": names, "range": range, "series": [{ "name": "value", "values": out }] })
+    }
+
+    fn table(&self, run: &Run, b: &Value, model: &str, mut ids: Vec<u64>, asked: &Map<String, Value>) -> Value {
+        let app = self.app;
+        let term = asked.get("search").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let search: Vec<String> = strings(b.get("search")).iter().map(|c| field_name(app, model, c)).collect();
+        if !term.is_empty() && !search.is_empty() {
+            let needle = term.to_lowercase();
+            ids.retain(|id| {
+                let row = run.world.get(model, *id);
+                search.iter().any(|f| row.and_then(|r| r.get(f)).map(text).is_some_and(|t| t.to_lowercase().contains(&needle)))
+            });
+        }
+        for filter in b["filters"].as_array().into_iter().flatten() {
+            let Some(given) = asked.get(s(filter, "name")).filter(|v| !matches!(v, Value::Null) && *v != &json!("") && *v != &json!([])) else { continue };
+            let field = field_name(app, model, s(filter, "column"));
+            let list: Vec<String> = match given {
+                Value::Array(items) => items.iter().map(text).collect(),
+                other => vec![text(other)],
+            };
+            let kind = s(filter, "kind");
+            ids.retain(|id| {
+                let raw = run.world.get(model, *id).and_then(|r| r.get(&field)).cloned().unwrap_or(Value::Null);
+                match kind {
+                    "enum" => {
+                        let allowed = strings(filter.get("values"));
+                        list.iter().any(|v| allowed.contains(v) && text(&raw) == *v)
+                    }
+                    "boolean" => {
+                        let want = matches!(list.first().map(String::as_str), Some("1" | "true" | "yes" | "on"));
+                        raw.as_bool() == Some(want)
+                    }
+                    "date" | "datetime" => {
+                        let day = raw.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY));
+                        let bound = |key: &str| given.get(key).and_then(Value::as_str).and_then(parse_date).map(|t| t.div_euclid(DAY));
+                        match (day, given) {
+                            (None, _) => false,
+                            (Some(d), Value::Object(_)) => bound("from").is_none_or(|f| d >= f) && bound("to").is_none_or(|t| d <= t),
+                            (Some(d), other) => other.as_str().and_then(parse_date).map(|t| t.div_euclid(DAY)) == Some(d),
+                        }
+                    }
+                    "text" | "email" => list.first().is_some_and(|v| text(&raw).to_lowercase().contains(&v.to_lowercase())),
+                    _ => list.iter().any(|v| text(&raw) == *v),
+                }
+            });
+        }
+        let sorts: Map<String, Value> = b["columns"].as_array().into_iter().flatten().filter_map(|c| Some((c["key"].as_str()?.to_string(), c.get("sort")?.clone()))).collect();
+        let default = s(b, "sort").to_string();
+        let mut sort = asked.get("sort").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| default.clone());
+        if !sorts.contains_key(sort.trim_start_matches('-')) {
+            sort = default;
+        }
+        let key = sort.trim_start_matches('-').to_string();
+        let by = field_name(app, model, sorts.get(&key).and_then(Value::as_str).unwrap_or(&key));
+        let desc = sort.starts_with('-');
+        ids.sort_by(|a, b| {
+            let get = |id: &u64| V::J(run.world.get(model, *id).and_then(|r| r.get(&by)).cloned().unwrap_or(Value::Null));
+            let found = super::values::compare(&get(a), &get(b)).unwrap_or(std::cmp::Ordering::Equal);
+            if desc {
+                found.reverse()
+            } else {
+                found
+            }
+        });
+        let per_page = b["per_page"].as_u64().unwrap_or(25).max(1) as usize;
+        let total = ids.len();
+        let last_page = total.div_ceil(per_page).max(1);
+        let page = asked.get("page").and_then(|p| p.as_u64().or_else(|| p.as_str()?.parse().ok())).unwrap_or(1).max(1) as usize;
+        let columns = keys(b.get("columns"));
+        let link = b.get("link").and_then(Value::as_str);
+        let start = (page - 1) * per_page;
+        let shown: Vec<Value> = ids.iter().skip(start).take(per_page).map(|id| row_of(run, app, model, *id, &columns, link, self.user.as_ref())).collect();
+        let (from, to) = if shown.is_empty() { (Value::Null, Value::Null) } else { (json!(start + 1), json!(start + shown.len())) };
+        json!({ "rows": shown, "total": total, "page": page, "last_page": last_page, "from": from, "to": to, "sort": sort, "search": term })
+    }
+}
+
+fn s<'v>(b: &'v Value, key: &str) -> &'v str {
+    b.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).into_iter().flatten().map(text).collect()
+}
+
+fn keys(list: Option<&Value>) -> Vec<String> {
+    list.and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("key").and_then(Value::as_str).map(str::to_string)).collect()
+}
+
+fn text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// A field as the records hold it, from its name or its column: `customer_id` is `customer`.
+fn field_name(app: &AppManifest, model: &str, name: &str) -> String {
+    app.entity(model)
+        .and_then(|e| e.fields.iter().find(|f| f.name == name || f.column.as_deref() == Some(name)))
+        .map(|f| f.name.clone())
+        .unwrap_or_else(|| name.to_string())
+}
+
+/// A value as a key of a chart: yes or no, an enum's value, a record's id.
+fn name(value: &Value, yes_no: bool) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Bool(b) => (if *b { "yes" } else { "no" }).into(),
+        other if yes_no => (if text(other) == "1" || text(other) == "true" { "yes" } else { "no" }).into(),
+        other => text(other),
+    }
+}
+
+/// Where a range starts and ends, or the one `back` ranges before it. The
+/// moment it is read at is inside it: a record given with no date was made then.
+fn window(range: &str, back: u32, now: i64) -> (Option<i64>, i64) {
+    let end = now + 1;
+    let start = match range {
+        "7d" => now - 7 * DAY,
+        "30d" => now - 30 * DAY,
+        "90d" => now - 90 * DAY,
+        "12m" => {
+            let (y, m, _) = civil(now.div_euclid(DAY));
+            days_from_civil(y - 1, m, 1) * DAY
+        }
+        _ => return (None, end),
+    };
+    let (mut start, mut end) = (start, end);
+    for _ in 0..back {
+        let span = end - start;
+        (start, end) = (start - span, start);
+    }
+    (Some(start), end)
+}
+
+/// The ids whose date falls in the window.
+fn within(run: &Run, model: &str, ids: &[u64], date: &str, from: Option<i64>, to: i64) -> Vec<u64> {
+    let Some(from) = from else { return ids.to_vec() };
+    let date = field_name(run.app, model, date);
+    ids.iter()
+        .copied()
+        .filter(|id| run.world.get(model, *id).and_then(|r| r.get(&date)).and_then(Value::as_str).and_then(parse_date).is_some_and(|at| at >= from && at < to))
+        .collect()
+}
+
+fn numbers(run: &Run, model: &str, ids: &[u64], field: &str) -> Vec<f64> {
+    let field = field_name(run.app, model, field);
+    ids.iter()
+        .filter_map(|id| {
+            let v = run.world.get(model, *id)?.get(&field)?;
+            v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())
+        })
+        .collect()
+}
+
+fn combine(how: Option<&str>, list: &[f64], count: usize) -> Value {
+    match how {
+        Some("sum") => number_json(list.iter().sum()),
+        Some("avg") if list.is_empty() => Value::Null,
+        Some("avg") => number_json(list.iter().sum::<f64>() / list.len() as f64),
+        Some("min") => list.iter().copied().reduce(f64::min).map(number_json).unwrap_or(Value::Null),
+        Some("max") => list.iter().copied().reduce(f64::max).map(number_json).unwrap_or(Value::Null),
+        _ => json!(count),
+    }
+}
+
+/// `count`, or `sum:total`, `avg:total`, `min:total`, `max:total`, of some records.
+fn measure_of(run: &Run, model: &str, ids: &[u64], measure: &str) -> Value {
+    match measure.split_once(':') {
+        Some((how, field)) => combine(Some(how), &numbers(run, model, ids, field), ids.len()),
+        None => json!(ids.len()),
+    }
+}
+
+/// How long a bucket of a range is.
+fn unit(range: &str) -> &'static str {
+    match range {
+        "7d" | "30d" => "day",
+        "90d" => "week",
+        _ => "month",
+    }
+}
+
+/// The start of the bucket a moment falls in, and its key.
+fn bucket(at: i64, unit: &str) -> (i64, String) {
+    let days = at.div_euclid(DAY);
+    match unit {
+        "day" => {
+            let (y, m, d) = civil(days);
+            (days * DAY, format!("{y:04}-{m:02}-{d:02}"))
+        }
+        "week" => {
+            // Weeks start on Monday; 1970-01-01 was a Thursday.
+            let monday = days - (days + 3).rem_euclid(7);
+            let (y, m, d) = civil(monday);
+            (monday * DAY, format!("{y:04}-{m:02}-{d:02}"))
+        }
+        _ => {
+            let (y, m, _) = civil(days);
+            (days_from_civil(y, m, 1) * DAY, format!("{y:04}-{m:02}"))
+        }
+    }
+}
+
+fn next_bucket(start: i64, unit: &str) -> i64 {
+    match unit {
+        "day" => start + DAY,
+        "week" => start + 7 * DAY,
+        _ => {
+            let (y, m, _) = civil(start.div_euclid(DAY));
+            let (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+            days_from_civil(y, m, 1) * DAY
+        }
+    }
+}
+
+/// A measure for every day, week or month of a range, as `Blocks::overTime`.
+#[allow(clippy::too_many_arguments)]
+fn over_time(run: &Run, model: &str, ids: &[u64], measure: &str, date: &str, range: &str, series: Option<&str>, values: &[String], now: i64) -> Value {
+    let range = if range == "all" { "12m" } else { range };
+    let (from, to) = window(range, 0, now);
+    let from = from.unwrap_or(to);
+    let unit = unit(range);
+    let mut keys: Vec<String> = Vec::new();
+    let (mut at, _) = bucket(from, unit);
+    while at < to {
+        keys.push(bucket(at, unit).1);
+        at = next_bucket(at, unit);
+    }
+    let (how, column) = match measure.split_once(':') {
+        Some((h, c)) => (Some(h), Some(field_name(run.app, model, c))),
+        None => (None, None),
+    };
+    let names: Vec<String> = match series {
+        None => vec!["value".into()],
+        Some(_) => values.to_vec(),
+    };
+    let mut found: BTreeMap<&str, BTreeMap<&str, Vec<f64>>> = names.iter().map(|n| (n.as_str(), keys.iter().map(|k| (k.as_str(), Vec::new())).collect())).collect();
+    let series = series.map(|f| field_name(run.app, model, f));
+    let yes_no = values == ["yes", "no"];
+    for id in within(run, model, ids, date, Some(from), to) {
+        let Some(row) = run.world.get(model, id) else { continue };
+        let value = match &column {
+            Some(c) => match row.get(c).and_then(|v| v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())) {
+                Some(v) => v,
+                None => continue,
+            },
+            None => 1.0,
+        };
+        let Some(at) = row.get(&field_name(run.app, model, date)).and_then(Value::as_str).and_then(parse_date) else { continue };
+        let key = bucket(at, unit).1;
+        let named = match &series {
+            Some(f) => name(row.get(f).unwrap_or(&Value::Null), yes_no),
+            None => "value".into(),
+        };
+        if let Some(list) = found.get_mut(named.as_str()).and_then(|by| by.get_mut(key.as_str())) {
+            list.push(value);
+        }
+    }
+    let series: Vec<Value> = names
+        .iter()
+        .map(|n| {
+            let values: Vec<Value> = keys.iter().map(|k| found[n.as_str()][k.as_str()].as_slice()).map(|list| combine(how, list, list.len())).collect();
+            json!({ "name": n, "values": values })
+        })
+        .collect();
+    json!({ "keys": keys, "unit": unit, "range": range, "series": series })
+}
+
+/// A record as a block shows it, as `Blocks::row`: its key, the fields it
+/// shows (reaching into relations), and the address of its page when the
+/// user may open it.
+fn row_of(run: &Run, app: &AppManifest, model: &str, id: u64, columns: &[String], link: Option<&str>, user: Option<&Row>) -> Value {
+    let mut out = Map::new();
+    out.insert("id".into(), json!(id));
+    for path in columns {
+        let parts: Vec<&str> = path.split('.').collect();
+        let (mut of, mut at) = (model.to_string(), id);
+        let mut value = Value::Null;
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let field = app.entity(&of).and_then(|e| e.field(part));
+            if last {
+                value = match field {
+                    Some(f) if f.kind == "belongs_to" => run.world.get(&of, at).and_then(|r| r.get(*part)).cloned().unwrap_or(Value::Null),
+                    _ => plain(run, &of, at, part, field),
+                };
+                break;
+            }
+            match field.filter(|f| f.kind == "belongs_to").and_then(|f| Some((f.target.clone()?, run.world.get(&of, at)?.get(*part)?.as_u64()?))) {
+                Some((target, other)) if run.world.get(&target, other).is_some() => {
+                    of = target;
+                    at = other;
+                }
+                _ => break,
+            }
+        }
+        set(&mut out, &parts, value);
+    }
+    let url = link.and_then(|target| {
+        let row = run.world.get(target, id)?;
+        if !may(app, target, "show", user, Some(row)) {
+            return None;
+        }
+        let page = app.pages.iter().find(|p| p.view == "record" && p.model.as_deref() == Some(target))?;
+        Some(pages::url(app, page).replace("{record}", &id.to_string()))
+    });
+    out.insert("_url".into(), url.map(Value::from).unwrap_or(Value::Null));
+    Value::Object(out)
+}
+
+/// A field's value as the page receives it: a moment written out in full.
+fn plain(run: &Run, model: &str, id: u64, name: &str, field: Option<&FieldInfo>) -> Value {
+    if field.is_some_and(|f| f.kind == "date") {
+        return run.world.get(model, id).and_then(|r| r.get(name)).and_then(Value::as_str).and_then(parse_date).map(|at| json!(super::values::iso_text(at))).unwrap_or(Value::Null);
+    }
+    sent_value(run, model, id, name)
+}
+
+/// `data_set($row, 'customer.name', $value)`.
+fn set(out: &mut Map<String, Value>, parts: &[&str], value: Value) {
+    match parts {
+        [] => {}
+        [last] => {
+            out.insert((*last).to_string(), value);
+        }
+        [first, rest @ ..] => {
+            let inner = out.entry((*first).to_string()).or_insert_with(|| json!({}));
+            if !inner.is_object() {
+                *inner = json!({});
+            }
+            if let Value::Object(map) = inner {
+                set(map, rest, value);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- samples
+
+/// A number from 0 to 1 that is the same for the same record and field.
+fn noise(model: &str, n: usize, salt: &str) -> f64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in model.bytes().chain(salt.bytes()).chain((n as u64).to_le_bytes()) {
+        h ^= u64::from(byte);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A value for record `n` that varies as real records do. `old` is how old
+/// the record is, from 0 (made now) to 1 (a year ago); `made` is when.
+#[allow(clippy::too_many_arguments)]
+fn varied(app: &AppManifest, model: &str, field: &FieldInfo, n: usize, old: f64, made: i64, now: i64, users: usize) -> Value {
+    let r = noise(model, n, &field.name);
+    match field.kind.as_str() {
+        "belongs_to" => {
+            let target = field.target.as_deref().unwrap_or_default();
+            if target == USER || app.entity(target).is_none() {
+                let many = if target == USER { users } else { 3 };
+                return json!((r * many as f64) as usize % many.max(1) + 1);
+            }
+            // A record belongs to one made before it, most often not long before.
+            let parents = count_of(app, target);
+            let mine = count_of(app, model);
+            let before = ((n + 1) as f64 / mine as f64 * parents as f64).ceil().max(1.0);
+            json!((before * r.sqrt()).ceil().clamp(1.0, parents as f64) as usize)
+        }
+        "enum" if !field.values.is_empty() => {
+            // The first values are the early states: older records have moved on.
+            let lean = (r * 0.75 + old.sqrt() * 0.45).min(0.999);
+            json!(field.values[(lean * field.values.len() as f64) as usize])
+        }
+        "money" => number_json(((8.0 + r * r * 480.0) * 100.0).round() / 100.0),
+        "decimal" => number_json((r * 2000.0).round() / 100.0),
+        "integer" => json!(1 + (r * r * 12.0) as i64),
+        "boolean" => json!(r > 0.35),
+        // A record's moments are near when it was made.
+        "date" => json!(super::values::day_text(made)),
+        "datetime" => json!(date_text((made + (r * DAY as f64) as i64).min(now))),
+        _ => sample_of(&field.name, &field.kind, &field.values, n, now),
+    }
+}
+
+/// How many records of a model there are: twice as many of one that
+/// belongs to another, so that each of those has a few.
+fn count_of(app: &AppManifest, model: &str) -> usize {
+    let child = app.entity(model).is_some_and(|e| e.fields.iter().any(|f| f.kind == "belongs_to" && f.target.as_deref().is_some_and(|t| t != model && app.entity(t).is_some())));
+    if child {
+        SAMPLES * 2
+    } else {
+        SAMPLES
+    }
+}
+
+/// The pretend database of a page: the users, and a hundred or so records
+/// of every model, made over the past year, more of them lately, with ids
+/// in the order they were made.
+pub fn sample(app: &AppManifest, now: i64) -> World {
+    let mut world = world::sample(app, now);
+    let users = world.rows(USER).len();
+    for entity in &app.entities {
+        let mut ages: Vec<f64> = (0..count_of(app, &entity.name)).map(|n| noise(&entity.name, n, "created_at").powf(1.8)).collect();
+        ages.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+        let rows: Vec<Row> = ages
+            .iter()
+            .enumerate()
+            .map(|(n, old)| {
+                let made = now - (old * 365.0 * DAY as f64) as i64;
+                let mut row = Row::new();
+                row.insert("id".into(), json!(n + 1));
+                for field in entity.fields.iter().filter(|f| f.column.is_some()) {
+                    row.insert(field.name.clone(), varied(app, &entity.name, field, n, *old, made, now, users));
+                }
+                let touched = (made + (noise(&entity.name, n, "updated_at") * 6.0 * DAY as f64) as i64).min(now);
+                row.insert("created_at".into(), json!(date_text(made)));
+                row.insert("updated_at".into(), json!(date_text(touched)));
+                row
+            })
+            .collect();
+        world.tables.insert(entity.name.clone(), rows);
+    }
+    world
+}
+
+// ---------------------------------------------------------------- in words
+
+/// The report of `page data` as text, for the terminal.
+pub fn render(result: &Value) -> String {
+    let mut out = String::new();
+    let who = result["as"]["name"].as_str().unwrap_or("nobody signed in");
+    out.push_str(&format!("{} at {}, as {who}", result["title"].as_str().unwrap_or_default(), result["url"].as_str().unwrap_or_default()));
+    if let Some(range) = result["range"].as_str() {
+        out.push_str(&format!(", over {range}"));
+    }
+    out.push('\n');
+    if result["opens"] != json!(true) {
+        out.push_str(&format!("  The page does not open: {}.\n", result["why"].as_str().unwrap_or_default()));
+        return out;
+    }
+    let blocks = result["blocks"].as_object().cloned().unwrap_or_default();
+    if blocks.is_empty() {
+        out.push_str("  No block on it reads records.\n");
+    }
+    for (id, b) in &blocks {
+        let title = b["title"].as_str().map(|t| format!(" {t}")).unwrap_or_default();
+        out.push_str(&format!("\n  {} {id}{title} ({})\n", b["type"].as_str().unwrap_or_default(), b["model"].as_str().unwrap_or_default()));
+        if let Some(why) = b["hidden"].as_str() {
+            out.push_str(&format!("    hidden: {why}\n"));
+            continue;
+        }
+        if let Some(why) = b["error"].as_str() {
+            out.push_str(&format!("    cannot be read: {why}\n"));
+            continue;
+        }
+        let d = &b["data"];
+        let line = |v: &Value| match v {
+            Value::Null => "—".to_string(),
+            Value::Number(n) if n.is_f64() => {
+                let text = format!("{:.2}", n.as_f64().unwrap_or(0.0));
+                text.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+            other => other.to_string(),
+        };
+        match b["type"].as_str().unwrap_or_default() {
+            "stat" => {
+                let mut said = format!("    {} over {}", line(&d["value"]), d["range"].as_str().unwrap_or_default());
+                if d.get("previous").is_some() {
+                    said.push_str(&format!(", {} the range before", line(&d["previous"])));
+                }
+                if let Some(trend) = d["trend"].as_array() {
+                    said.push_str(&format!(", trend {}", trend.iter().map(line).collect::<Vec<_>>().join(" ")));
+                }
+                out.push_str(&format!("{said}\n"));
+            }
+            "progress" => out.push_str(&format!("    {} of {} over {}\n", line(&d["value"]), line(&d["target"]), d["range"].as_str().unwrap_or_default())),
+            "chart" => {
+                let keys: Vec<String> = d["labels"].as_array().or_else(|| d["keys"].as_array()).into_iter().flatten().map(text).collect();
+                for series in d["series"].as_array().into_iter().flatten() {
+                    let values: Vec<String> = series["values"].as_array().into_iter().flatten().map(line).collect();
+                    let pairs: Vec<String> = keys.iter().zip(&values).filter(|(_, v)| *v != "0" && *v != "—").map(|(k, v)| format!("{k} {v}")).collect();
+                    let shown = if pairs.is_empty() { "nothing".to_string() } else { pairs.join(", ") };
+                    out.push_str(&format!("    {}: {shown}\n", series["name"].as_str().unwrap_or_default()));
+                }
+            }
+            "table" => {
+                out.push_str(&format!(
+                    "    {} of {}, page {} of {}, sorted by {}\n",
+                    d["rows"].as_array().map_or(0, Vec::len),
+                    line(&d["total"]),
+                    line(&d["page"]),
+                    line(&d["last_page"]),
+                    d["sort"].as_str().unwrap_or_default()
+                ));
+                for row in d["rows"].as_array().into_iter().flatten().take(5) {
+                    out.push_str(&format!("      {}\n", brief(row)));
+                }
+            }
+            "list" | "timeline" => {
+                for row in d["rows"].as_array().into_iter().flatten() {
+                    out.push_str(&format!("      {}\n", brief(row)));
+                }
+            }
+            "kanban" => {
+                for lane in d["lanes"].as_array().into_iter().flatten() {
+                    out.push_str(&format!("    {}: {} cards\n", lane["value"].as_str().unwrap_or_default(), line(&lane["count"])));
+                }
+            }
+            _ => out.push_str(&format!("    {d}\n")),
+        }
+    }
+    out
+}
+
+/// A row in a line: its fields but the address.
+fn brief(row: &Value) -> String {
+    let mut parts = Vec::new();
+    for (k, v) in row.as_object().into_iter().flatten() {
+        if k.starts_with('_') {
+            continue;
+        }
+        let shown = match v {
+            Value::Object(inner) => inner.values().map(text).collect::<Vec<_>>().join(" "),
+            other => text(other),
+        };
+        parts.push(format!("{k}: {shown}"));
+    }
+    parts.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::Project;
+    use std::path::Path;
+
+    fn shop() -> AppManifest {
+        let project = Project::locate(Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        crate::app::from_source(&source).unwrap()
+    }
+
+    const NOW: &str = "2026-03-14 09:30";
+
+    fn read(app: &AppManifest, page: &str, more: impl FnOnce(&mut PageScenario)) -> Value {
+        let mut scenario = PageScenario { page: page.into(), now: Some(NOW.into()), ..PageScenario::default() };
+        more(&mut scenario);
+        page_data(app, &scenario).unwrap()
+    }
+
+    #[test]
+    fn ranges_and_buckets_are_as_blocks_php_has_them() {
+        let now = parse_date(NOW).unwrap();
+        let (from, to) = window("30d", 0, now);
+        assert_eq!(to - from.unwrap(), 30 * DAY + 1);
+        let (before, start) = window("30d", 1, now);
+        assert_eq!(start, from.unwrap());
+        assert_eq!(start - before.unwrap(), 30 * DAY + 1);
+        // Twelve months back, from the first of the month.
+        assert_eq!(date_text(window("12m", 0, now).0.unwrap()), "2025-03-01 00:00:00");
+        assert_eq!(window("all", 0, now).0, None);
+        // 2026-03-14 is a Saturday: its week starts on Monday the 9th.
+        assert_eq!(bucket(now, "week").1, "2026-03-09");
+        assert_eq!(bucket(now, "month").1, "2026-03");
+        assert_eq!(date_text(next_bucket(bucket(now, "month").0, "month")), "2026-04-01 00:00:00");
+    }
+
+    #[test]
+    fn blocks_read_what_they_say_from_the_records_given() {
+        let app = shop();
+        let records = json!({"Order": [
+            {"id": 1, "number": "A-1", "status": "paid", "total": 100, "customer": 1, "created_at": "2026-03-10"},
+            {"id": 2, "number": "A-2", "status": "shipped", "total": 50.5, "customer": 2, "created_at": "2026-03-01"},
+            {"id": 3, "number": "A-3", "status": "draft", "total": 7, "customer": 1, "created_at": "2026-03-13"},
+            {"id": 4, "number": "A-4", "status": "paid", "total": 20, "customer": 2, "created_at": "2026-01-20"}
+        ]});
+        let out = read(&app, "Overview", |s| s.records = Some(records.clone()));
+        assert_eq!(out["opens"], true);
+        assert_eq!(out["range"], "30d");
+        let blocks = &out["blocks"];
+        // Revenue counts paid and shipped orders over the last 30 days, and the 30 before.
+        assert_eq!(blocks["revenue"]["data"]["value"], json!(150.5));
+        assert_eq!(blocks["revenue"]["data"]["previous"], json!(20));
+        assert_eq!(blocks["orders"]["data"]["value"], json!(3));
+        let trend = blocks["orders"]["data"]["trend"].as_array().unwrap();
+        assert_eq!(trend.len(), 31);
+        assert_eq!(trend.iter().filter_map(Value::as_u64).sum::<u64>(), 3);
+        // By status: an enum's values in their order, all of them.
+        assert_eq!(blocks["by_status"]["data"]["keys"], json!(["draft", "paid", "shipped"]));
+        assert_eq!(blocks["by_status"]["data"]["series"][0]["values"], json!([1, 2, 1]));
+        // The list is the latest first, reaching into the customer.
+        let rows = blocks["latest"]["data"]["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["number"], "A-3");
+        assert!(rows[0]["customer"]["name"].is_string());
+        assert_eq!(rows[0]["_url"], "/orders/3");
+        // The range the page is set to moves what follows it.
+        let wider = read(&app, "Overview", |s| {
+            s.records = Some(records.clone());
+            s.range = Some("90d".into());
+        });
+        assert_eq!(wider["blocks"]["orders"]["data"]["value"], json!(4));
+        assert_eq!(wider["blocks"]["orders"]["data"]["range"], "90d");
+    }
+
+    #[test]
+    fn a_table_is_searched_filtered_sorted_and_paged() {
+        let app = shop();
+        let query = json!({"records": {"status": ["paid", "shipped"], "sort": "total", "page": 2}});
+        let out = read(&app, "Order.list", |s| s.query = Some(query));
+        let table = &out["blocks"]["records"]["data"];
+        assert_eq!(table["sort"], "total");
+        assert_eq!(table["page"], 2);
+        let total = table["total"].as_u64().unwrap();
+        assert!(total > 25, "{total}");
+        assert_eq!(table["from"], 26);
+        let rows = table["rows"].as_array().unwrap();
+        assert!(rows.iter().all(|r| r["status"] == "paid" || r["status"] == "shipped"));
+        let totals: Vec<f64> = rows.iter().map(|r| r["total"].as_str().and_then(|t| t.parse().ok()).or_else(|| r["total"].as_f64()).unwrap()).collect();
+        assert!(totals.windows(2).all(|w| w[0] <= w[1]), "{totals:?}");
+        // A sort the table does not offer falls back to its own.
+        let out = read(&app, "Order.list", |s| s.query = Some(json!({"records": {"sort": "secret"}})));
+        assert_eq!(out["blocks"]["records"]["data"]["sort"], "-created_at");
+    }
+
+    #[test]
+    fn a_page_and_its_blocks_follow_the_policies() {
+        let app = shop();
+        let out = read(&app, "Order.list", |s| s.who = Some("guest".into()));
+        assert_eq!(out["opens"], false);
+        assert!(out["why"].as_str().unwrap().contains("signed-in"), "{}", out["why"]);
+        assert!(out["blocks"].as_object().unwrap().is_empty());
+        // A record's page shows its record, and the blocks inside it read what belongs to it.
+        let out = read(&app, "Order.record", |s| s.record = Some(5));
+        assert_eq!(out["record"]["id"], 5);
+        assert_eq!(out["url"], "/orders/5");
+        let items = out["blocks"]["items"]["data"]["rows"].as_array().unwrap();
+        assert_eq!(out["blocks"]["items"]["data"]["total"].as_u64().unwrap() as usize, items.len());
+        let err = page_data(&app, &PageScenario { page: "Order.record".into(), record: Some(9999), ..PageScenario::default() }).unwrap_err();
+        assert!(err.contains("no Order has the id 9999"), "{err}");
+        let err = page_data(&app, &PageScenario { page: "Nope".into(), ..PageScenario::default() }).unwrap_err();
+        assert!(err.contains("there is no page `Nope`"), "{err}");
+    }
+
+    #[test]
+    fn the_sample_records_are_many_recent_and_in_order() {
+        let app = shop();
+        let now = parse_date(NOW).unwrap();
+        let world = sample(&app, now);
+        let orders = world.rows("Order");
+        assert_eq!(orders.len(), count_of(&app, "Order"));
+        let made: Vec<i64> = orders.iter().map(|r| parse_date(r["created_at"].as_str().unwrap()).unwrap()).collect();
+        assert!(made.windows(2).all(|w| w[0] <= w[1]), "ids follow when records were made");
+        let recent = made.iter().filter(|at| **at > now - 30 * DAY).count();
+        assert!(recent > orders.len() / 8, "{recent} of {} in the last 30 days", orders.len());
+        // Every relation points to a record there is.
+        for row in orders {
+            let customer = row["customer"].as_u64().unwrap();
+            assert!(world.get("Customer", customer).is_some(), "customer {customer}");
+        }
+        assert_eq!(sample(&app, now), world, "the same moment gives the same records");
+    }
+}

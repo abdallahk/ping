@@ -19,7 +19,8 @@ After any change: `check` reports every problem with the file and place, `plan` 
 `apply` refuses changes that lose data or break API clients unless the matching allow flag is set; ask the user before setting one. \
 `status`, `diff`, `routes`, `registry`, `functions`, `openapi`, `ui_show` and `ui_export` only read. \
 The app's own pages sit on the shadcn Laravel starter kit: `add_ui` turns them on, and `ui_token`, `ui_import` and `ui_icon` tweak their design tokens and icons. \
-`try` plays an endpoint, a job, an action or an event against sample records and changes nothing: use it to see that the logic does what was meant.";
+`try` plays an endpoint, a job, an action or an event against sample records and changes nothing: use it to see that the logic does what was meant. \
+Pages are made of components (`components` lists them): every model the pages' API serves has a list, a create and a record page with default blocks, and custom pages hold whatever blocks they are given. `page_show` gives a page's blocks and their ids, `add_page`, `add_block`, `change_block` and `remove` change them, and `page_data` shows what each block would read from sample records.";
 
 /// One argument of a tool, and where it goes on the command line.
 enum Arg {
@@ -37,6 +38,8 @@ enum Arg {
     Steps(&'static str, &'static str, &'static str),
     /// `--flag {…}`, where the value is a JSON object.
     Json(&'static str, &'static str, &'static str),
+    /// A JSON object in place.
+    PosJson(&'static str, &'static str),
     /// `--flag` when true.
     Flag(&'static str, &'static str, &'static str),
     /// One of a few words, in place.
@@ -357,8 +360,8 @@ const TOOLS: &[Tool] = &[
         about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is reported.",
         command: &["remove"],
         args: &[
-            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui"]),
-            Arg::PosList("names", "What identifies it: ui → [] (the pages; the tokens go with them); model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]."),
+            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui", "page", "block"]),
+            Arg::PosList("names", "What identifies it: ui → [] (the pages; the tokens go with them); model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]; page → [Name] (a model's page, `Order.list`, gets its default blocks back); block → [Page, block id]."),
             Arg::Opt("api", "--api", "With resource or endpoint: the API version it is taken out of (default v1)."),
         ],
         required: &["what", "names"],
@@ -387,6 +390,93 @@ const TOOLS: &[Tool] = &[
         required: &["file"],
         reads: false,
     },
+    Tool {
+        name: "page_list",
+        about: "Every page: each view of each model's resource (`Order.list`, `Order.create`, `Order.record`) and the custom ones, with its address, how many blocks it has and how many read records, and whether its blocks are written or the defaults.",
+        command: &["page", "list"],
+        args: &[],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "page_show",
+        about: "One page and its blocks, with every default filled in: each block's type, id and props as the page draws it. Use the ids with add_block, change_block and remove.",
+        command: &["page", "show"],
+        args: &[Arg::Pos("name", "The page: `Overview`, `Order.list`, `Order.record`.")],
+        required: &["name"],
+        reads: true,
+    },
+    Tool {
+        name: "page_data",
+        about: "What each block of a page would read, without touching anything: no database, no PHP. The blocks are read as the generated controller reads them (the page's check, each block's policy, its `where`, its range, what it computes) against a pretend database of about a hundred records of every model made over the past year, or the records given. Gives each block's data in the shape the page receives (`blocks.<id>.data`), or why it is hidden. Use it to see that a block shows what was meant.",
+        command: &["page", "data"],
+        args: &[
+            Arg::Pos("name", "The page: `Overview`, `Order.list`, `Order.record`."),
+            Arg::Opt("block", "--block", "Only this block, by id."),
+            Arg::Opt("record", "--record", "The record of a record's page, by id. Left out, the first."),
+            Arg::Opt("range", "--range", "The range the page is set to: 7d, 30d, 90d, 12m or all. Left out, the page's own."),
+            Arg::Opt("as", "--as", "Who opens it: `guest`, a user's id, or a role. Left out, the first user the page lets in."),
+            Arg::Json("query", "--query", "What blocks are asked, by id: {\"orders\": {\"search\": \"ada\", \"sort\": \"-total\", \"page\": 2, \"status\": [\"paid\"]}}."),
+            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}."),
+            Arg::Opt("now", "--now", "The moment it is read at: 2026-03-14 or `2026-03-14 09:30`. Left out, now."),
+        ],
+        required: &["name"],
+        reads: true,
+    },
+    Tool {
+        name: "components",
+        about: "The components pages are made of: layout (header, grid, section, tabs, text, callout, divider), data (stat, progress, chart, table, list, timeline, kanban, details) and input (form, action). Without a name, each with what it is for; with one, every prop with its type, whether it is required, its default and its choices.",
+        command: &["components"],
+        args: &[Arg::Pos("name", "One component, such as `chart`.")],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "add_page",
+        about: "Add a custom page, with a header to start from; then add blocks to it with add_block. A model's pages (list, create, record) are there already: change their blocks with add_block, change_block and remove.",
+        command: &["add", "page"],
+        args: &[
+            Arg::Pos("name", "The page's name, in StudlyCase: `Overview`."),
+            Arg::Opt("title", "--title", "Its title. Left out, its name in words."),
+            Arg::Opt("path", "--path", "Where it is, under the pages' prefix. Left out, from its name: `sales-report`."),
+            Arg::Opt("icon", "--icon", "Its icon in the sidebar: a lucide-react name, `LayoutDashboard`."),
+            Arg::Opt("range", "--range", "The range a date control above its blocks starts at: 7d, 30d, 90d, 12m or all. Blocks with `\"range\": \"page\"` follow it."),
+            Arg::Repeated("allow", "--allow", "Who may open it, as a policy writes it: `authenticated`, `role:admin`. Left out, signed-in users."),
+            Arg::Flag("no_nav", "--no-nav", "Keep it out of the sidebar."),
+            Arg::Opt("domain", "--domain", "File it under a domain."),
+        ],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
+        name: "add_block",
+        about: "Add a block to a page: at the end, before another block, or into a grid, a section or a tab. The block is its props as JSON, with `type`: {\"type\": \"stat\", \"model\": \"Order\", \"measure\": \"sum:total\", \"label\": \"Revenue\", \"range\": \"page\", \"compare\": true}. It gets an id from its title, label or type when it has none. See `components` for the types and their props. A model's page with no entry of its own is written out from its default blocks first.",
+        command: &["add", "block"],
+        args: &[
+            Arg::Pos("page", "The page: `Overview`, `Order.list`, `Order.record`."),
+            Arg::PosJson("block", "The block, with its `type` and props."),
+            Arg::Opt("into", "--into", "Into a grid, a section or a tabs block, by id."),
+            Arg::Opt("tab", "--tab", "With `into` a tabs block: the label of the tab."),
+            Arg::Opt("before", "--before", "Before another block, by id."),
+        ],
+        required: &["page", "block"],
+        reads: false,
+    },
+    Tool {
+        name: "change_block",
+        about: "Set props of a block, or move it. Props are prop=value, read as JSON when they are JSON: `kind=line`, `range=90d`, `columns=[\"number\",\"total\"]`; `prop=null` takes one out. To move it, give `into` or `before` and no props.",
+        command: &["change", "block"],
+        args: &[
+            Arg::Pos("page", "The page: `Overview`, `Order.list`, `Order.record`."),
+            Arg::Pos("id", "The block's id, as page_show gives it."),
+            Arg::PosList("props", "Props as prop=value."),
+            Arg::Opt("into", "--into", "Move it into a grid, a section or a tabs block, by id."),
+            Arg::Opt("tab", "--tab", "With `into` a tabs block: the label of the tab."),
+            Arg::Opt("before", "--before", "Move it before another block, by id."),
+        ],
+        required: &["page", "id"],
+        reads: false,
+    },
     Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
 ];
 
@@ -395,7 +485,7 @@ fn schema(tool: &Tool) -> Value {
     for arg in tool.args {
         let (name, schema) = match arg {
             Arg::Pos(name, about) | Arg::Opt(name, _, about) => (name, json!({ "type": "string", "description": about })),
-            Arg::Json(name, _, about) => (name, json!({ "type": "object", "description": about })),
+            Arg::Json(name, _, about) | Arg::PosJson(name, about) => (name, json!({ "type": "object", "description": about })),
             Arg::PosList(name, about) | Arg::Joined(name, _, about) | Arg::Repeated(name, _, about) => {
                 (name, json!({ "type": "array", "items": { "type": "string" }, "description": about }))
             }
@@ -432,7 +522,7 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
         .args
         .iter()
         .map(|a| match a {
-            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
+            Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) => *n,
         })
         .collect();
     if let Some(unknown) = input.keys().find(|k| !known.contains(&k.as_str())) {
@@ -464,6 +554,14 @@ fn argv(tool: &Tool, input: &Map<String, Value>) -> Result<Vec<String>, String> 
             Arg::PosList(name, _) => {
                 if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
                     placed.extend(texts(name, value)?);
+                }
+            }
+            Arg::PosJson(name, _) => {
+                if let Some(value) = input.get(*name).filter(|v| !v.is_null()) {
+                    match value {
+                        Value::Object(_) => placed.push(value.to_string()),
+                        _ => return Err(format!("`{name}` is an object")),
+                    }
                 }
             }
             Arg::Opt(name, flag, _) => {
@@ -716,6 +814,15 @@ mod tests {
         assert_eq!(argv(tool("apply"), &input(json!({ "allow_breaking": false }))).unwrap(), ["apply"]);
         let args = argv(tool("add_term"), &input(json!({ "term": "Order.total", "text": "- what the customer pays" }))).unwrap();
         assert_eq!(args, ["add", "term", "--", "Order.total", "- what the customer pays"]);
+        let args = argv(tool("add_block"), &input(json!({ "page": "Overview", "block": {"type": "stat", "model": "Order"}, "into": "stats" }))).unwrap();
+        assert_eq!(args, ["add", "block", "--into", "stats", "Overview", "{\"type\":\"stat\",\"model\":\"Order\"}"]);
+        assert_eq!(argv(tool("add_block"), &input(json!({ "page": "Overview", "block": "stat" }))).unwrap_err(), "`block` is an object");
+        let args = argv(tool("change_block"), &input(json!({ "page": "Overview", "id": "sales", "props": ["kind=line", "range=90d"] }))).unwrap();
+        assert_eq!(args, ["change", "block", "Overview", "sales", "kind=line", "range=90d"]);
+        let args = argv(tool("page_data"), &input(json!({ "name": "Order.list", "range": "90d", "query": {"records": {"search": "ada"}} }))).unwrap();
+        assert_eq!(args, ["page", "data", "--range", "90d", "--query", "{\"records\":{\"search\":\"ada\"}}", "Order.list"]);
+        let args = argv(tool("remove"), &input(json!({ "what": "block", "names": ["Overview", "sales"] }))).unwrap();
+        assert_eq!(args, ["remove", "block", "Overview", "sales"]);
     }
 
     #[test]

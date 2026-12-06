@@ -189,7 +189,7 @@ fn keys(list: Option<&Value>) -> Vec<String> {
 }
 
 /// The relations a list of paths reaches into: `customer.name` -> `customer`.
-fn relations(app: &AppManifest, model: &str, paths: &[String]) -> Vec<String> {
+pub fn relations(app: &AppManifest, model: &str, paths: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for path in paths {
         let parts: Vec<&str> = path.split('.').collect();
@@ -573,7 +573,7 @@ pub fn option_models(page: &PageInfo) -> Vec<String> {
 }
 
 /// The record a record's page hands its blocks: the fields they show of it.
-fn record_columns(page: &PageInfo) -> Vec<String> {
+pub fn record_columns(page: &PageInfo) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for b in page.all_blocks() {
         if s(b, "type") == "details" {
