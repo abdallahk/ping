@@ -4,7 +4,7 @@
   "targets": ["php"],
   "timezone": "UTC",
   "connections": {"analytics": "sqlite", "default": "sqlite"},
-  "primitives": {"mail": "log", "queue": "database", "scheduler": "cron"},
+  "primitives": {"mail": "log", "queue": "database", "scheduler": "cron", "search": "meilisearch"},
   "apis": [
     {"version": "v1", "auth": "token", "register": true}
   ]

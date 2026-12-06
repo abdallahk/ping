@@ -5,8 +5,12 @@
 #   tests/e2e/run.sh                  every driver: sqlite pgsql mysql mariadb
 #   tests/e2e/run.sh pgsql mysql      only these
 #
-# Needs php, composer, cargo and docker (for every driver but sqlite). The
-# databases run in Docker; PHP and the highlevel binary run on this machine.
+# For each driver: migrations, the feature test of the API (search included,
+# on Scout's database and collection engines), search on Meilisearch, renames
+# and column changes that must keep the data, and a full rollback.
+#
+# Needs php, composer, cargo and docker. The databases and Meilisearch run in
+# Docker; PHP and the highlevel binary run on this machine.
 # E2E_WORK is where the Laravel apps are built (default: target/e2e), and
 # E2E_KEEP=1 leaves the databases running afterwards.
 set -euo pipefail
@@ -45,8 +49,14 @@ if [ ! -f "$TEMPLATE/artisan" ]; then
     ' "$TEMPLATE/app/Models/User.php"
     grep -q HasApiTokens "$TEMPLATE/app/Models/User.php"
 fi
+if [ ! -d "$TEMPLATE/vendor/meilisearch/meilisearch-php" ]; then
+    say "Adding Laravel Scout and the Meilisearch client"
+    (cd "$TEMPLATE" && composer require --quiet --no-interaction --prefer-dist laravel/scout meilisearch/meilisearch-php)
+    find "$TEMPLATE/vendor" -name .git -prune -exec rm -rf {} +
+fi
 
-services=()
+MEILI_URL="http://127.0.0.1:${E2E_MEILISEARCH_PORT:-7709}"
+services=(meilisearch)
 for driver in "${DRIVERS[@]}"; do
     [ "$driver" = sqlite ] || services+=("$driver")
 done
@@ -100,6 +110,12 @@ DB_ANALYTICS_PASSWORD=secret
 ENV
 }
 
+# Empty databases with every migration run.
+fresh() {
+    php artisan db:wipe --database=analytics --force --quiet
+    php artisan migrate:fresh --force --no-interaction --quiet
+}
+
 # Change one JSON file with a line of PHP that edits $j.
 edit_json() {
     php -r '$j = json_decode(file_get_contents($argv[1]), true); eval($argv[2]); file_put_contents($argv[1], json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");' "$1" "$2"
@@ -116,8 +132,10 @@ run_driver() {
     cp "$ROOT/examples/shop/tests/HighlevelTest.php" tests/Feature/
     # Both of the app's connections use the driver under test.
     edit_json highlevel/app.json "\$j['connections'] = ['default' => '$driver', 'analytics' => '$driver'];"
-    sed -i '/^DB_/d' .env
+    sed -i '/^DB_/d; /^SCOUT_/d' .env
     prepare_database "$driver"
+    # Searches are answered by the database unless a step says otherwise.
+    printf 'SCOUT_DRIVER=database\n' >> .env
     # The feature test runs on these databases, not the in-memory ones.
     sed -i '/name="DB_CONNECTION"\|name="DB_DATABASE"\|name="DB_URL"/d' phpunit.xml
     "$HL" check
@@ -127,9 +145,20 @@ run_driver() {
     php artisan migrate --force --no-interaction | tail -n 4
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test --filter=HighlevelTest
-    # The test wiped the default database; start again from empty ones.
+    echo "  the same searches on Scout's collection engine"
     php artisan db:wipe --database=analytics --force --quiet
-    php artisan migrate:fresh --force --no-interaction --quiet
+    SCOUT_DRIVER=collection php artisan test --filter=test_lists_are_searched
+
+    say "$driver: search on Meilisearch"
+    fresh
+    (
+        export SCOUT_DRIVER=meilisearch SCOUT_PREFIX="${driver}_" MEILISEARCH_HOST="$MEILI_URL" MEILISEARCH_KEY=highlevel-e2e-key
+        php artisan scout:delete-all-indexes --quiet
+        php artisan scout:sync-index-settings | sed 's/^/  /'
+        php "$HERE/php/search.php"
+    )
+    # Start again from empty databases.
+    fresh
 
     say "$driver: renames keep the data"
     php "$HERE/php/seed.php"

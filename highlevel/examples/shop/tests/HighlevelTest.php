@@ -76,6 +76,48 @@ class HighlevelTest extends TestCase
         $this->postJson('/api/v1/auth/login', ['email' => 'ada@example.com', 'password' => 'guess'])->assertStatus(429);
     }
 
+    public function test_lists_are_searched(): void
+    {
+        Sanctum::actingAs($staff = $this->user('admin'));
+        $ada = Customer::create(['name' => 'Ada Lovelace', 'email' => 'ada@example.com']);
+        $alan = Customer::create(['name' => 'Alan Turing', 'email' => 'alan@example.org']);
+        foreach ([['A-1', 'paid', 30, 'gift wrap', $ada], ['A-2', 'draft', 10, 'Gift receipt', $ada], ['B-1', 'paid', 20, null, $alan], ['B-2', 'paid', 5, 'wrap as a gift', $alan]] as [$number, $status, $total, $note, $customer]) {
+            Order::create(['number' => $number, 'status' => $status, 'total' => $total, 'note' => $note, 'customer_id' => $customer->id, 'owner_id' => $staff->id]);
+        }
+
+        // A search looks in the fields the model names, whatever the case.
+        $this->getJson('/api/v1/customers?search=lovelace')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'Ada Lovelace');
+        $this->getJson('/api/v1/customers?search=example.org')->assertJsonPath('data.*.name', ['Alan Turing']);
+        $this->getJson('/api/v1/customers?search=nobody')->assertStatus(200)->assertJsonCount(0, 'data');
+        // `status` is not one of them.
+        $this->getJson('/api/v1/orders?search=paid')->assertStatus(200)->assertJsonCount(0, 'data');
+
+        // It takes the list's filters, sorts and pages, and loads the same relations.
+        $this->getJson('/api/v1/orders?search=gift')->assertJsonCount(3, 'data')->assertJsonPath('meta.total', 3);
+        $this->getJson('/api/v1/orders?search=gift&status=paid&sort=-total')
+            ->assertJsonPath('data.*.number', ['A-1', 'B-2'])
+            ->assertJsonPath('data.0.customer.name', 'Ada Lovelace');
+        $this->getJson("/api/v1/orders?search=gift&customer={$alan->id}")->assertJsonPath('data.*.number', ['B-2']);
+        $this->getJson('/api/v1/orders?search=gift&sort=total&per_page=2&page=2')
+            ->assertJsonPath('data.*.number', ['A-1'])
+            ->assertJsonPath('meta.last_page', 2);
+
+        // Without a search the list is as it was.
+        $this->getJson('/api/v1/orders?status=paid&sort=total')->assertJsonPath('data.*.number', ['B-2', 'B-1', 'A-1']);
+    }
+
+    public function test_a_filter_of_the_wrong_kind_is_the_callers_mistake(): void
+    {
+        Sanctum::actingAs($this->user('admin'));
+
+        $this->getJson('/api/v1/orders?status=lost')->assertStatus(422)->assertJsonValidationErrors(['status']);
+        $this->getJson('/api/v1/orders?customer=abc')->assertStatus(422)->assertJsonValidationErrors(['customer']);
+        $this->getJson('/api/v1/orders?status=&customer=')->assertStatus(200);
+    }
+
     public function test_guests_are_turned_away(): void
     {
         $this->getJson('/api/v1/customers')->assertStatus(401);

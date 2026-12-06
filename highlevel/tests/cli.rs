@@ -227,7 +227,7 @@ fn destructive_changes_need_consent() {
     let text = fs::read_to_string(&model).unwrap();
     let line = "    {\"name\": \"note\", \"type\": \"longtext\", \"optional\": true},\n";
     assert!(text.contains(line), "{text}");
-    fs::write(&model, text.replace(line, "")).unwrap();
+    fs::write(&model, text.replace(line, "").replace("\"searchable\": [\"number\", \"note\"]", "\"searchable\": [\"number\"]")).unwrap();
     for file in ["resources/v1/OrderResource.json", "requests/v1/StoreOrderRequest.json", "requests/v1/UpdateOrderRequest.json"] {
         let path = sales.join(file);
         let text = fs::read_to_string(&path).unwrap();
@@ -444,7 +444,9 @@ fn entries_are_removed_renamed_and_changed() {
     let diff = highlevel(&dir, &["diff"]).out;
     assert!(diff.contains("- models/OrderItem"), "{diff}");
     assert!(diff.contains("- jobs/PruneDrafts"), "{diff}");
-    assert!(diff.contains("~ models/Purchase  (fields)"), "{diff}");
+    assert!(diff.contains("~ models/Purchase  (fields, searchable)"), "{diff}");
+    // A search follows a field to its new name.
+    assert!(fs::read_to_string(dir.join("highlevel/domains/sales/models/Purchase.json")).unwrap().contains("\"searchable\": [\"reference\"]"));
     assert_eq!(highlevel(&dir, &["check"]).code, 0);
 }
 
@@ -559,4 +561,55 @@ fn a_token_api_can_be_signed_in_to() {
     assert_eq!(gone.code, 0, "{}", gone.err);
     assert!(!dir.join("highlevel/domains/sales/controllers/v1/OrderController.json").exists());
     assert_eq!(json(&highlevel(&dir, &["--json", "routes"]))["routes"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn a_model_can_be_searched() {
+    let dir = project("search");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Customer.php")).unwrap();
+    assert!(model.contains("use Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
+    let controller = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/CustomerController.php")).unwrap();
+    assert!(controller.contains("Customer::search((string) $request->query('search'))"), "{controller}");
+    // Meilisearch is told what each index is searched, filtered and sorted by.
+    let config = fs::read_to_string(dir.join("config/highlevel.php")).unwrap();
+    assert!(config.contains("'filterableAttributes' => ['status', 'customer_id']"), "{config}");
+    let list = |dir: &Path| {
+        let routes = json(&highlevel(dir, &["--json", "routes"]));
+        routes["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/order-items" && r["method"] == "GET").unwrap().clone()
+    };
+    assert!(list(&dir).get("search").is_none());
+
+    // A search looks in text, and only in fields the model has.
+    let number = highlevel(&dir, &["add", "search", "OrderItem", "quantity"]);
+    assert_eq!(number.code, 1);
+    assert!(number.err.contains("a search looks in text"), "{}", number.err);
+    assert_eq!(highlevel(&dir, &["add", "search", "OrderItem", "description"]).code, 0);
+    assert_eq!(list(&dir)["search"], true);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+
+    // Taking search away again is something a client may rely on.
+    assert_eq!(highlevel(&dir, &["remove", "search", "OrderItem"]).code, 0);
+    let refused = highlevel(&dir, &["apply"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("GET /api/v1/order-items: remove `search`"), "{}", refused.err);
+
+    // Without a declared engine there is nothing to search with.
+    let app = dir.join("highlevel/app.json");
+    let declared = fs::read_to_string(&app).unwrap();
+    fs::write(&app, declared.replace(", \"search\": \"meilisearch\"", "")).unwrap();
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 1);
+    assert!(check.err.contains("the app does not declare `search`"), "{}", check.err);
+    fs::write(&app, &declared).unwrap();
+
+    // The first search added to an app declares the database engine, which needs nothing else.
+    assert_eq!(highlevel(&dir, &["remove", "search", "Customer"]).code, 0);
+    assert_eq!(highlevel(&dir, &["remove", "search", "Order", "note"]).code, 0);
+    assert_eq!(highlevel(&dir, &["remove", "search", "Order"]).code, 0);
+    fs::write(&app, declared.replace(", \"search\": \"meilisearch\"", "")).unwrap();
+    assert_eq!(highlevel(&dir, &["add", "search", "Customer", "name"]).code, 0);
+    assert!(fs::read_to_string(&app).unwrap().contains("\"search\": \"database\""));
+    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    assert!(!fs::read_to_string(dir.join("config/highlevel.php")).unwrap().contains("'search'"));
 }

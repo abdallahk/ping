@@ -167,6 +167,8 @@ enum Remove {
     Native { name: String },
     /// Remove a job, with its command, listeners and schedules
     Job { name: String },
+    /// Stop a model from being searched, or a search from looking in the fields named
+    Search { model: String, fields: Vec<String> },
     /// Stop a job from starting when a record is created, updated or deleted
     Hook { model: String, on: String, job: String },
     /// Take a job off the schedule: `remove schedule PruneDrafts "daily at 02:00"`
@@ -287,6 +289,15 @@ enum Add {
         #[arg(long)]
         domain: Option<String>,
     },
+    /// Make a model searchable: `add search Customer name email`
+    Search {
+        model: String,
+        /// The text fields a search looks in
+        fields: Vec<String>,
+        /// The search engine: database, collection or meilisearch
+        #[arg(long)]
+        engine: Option<String>,
+    },
     /// Start a job when a record is created, updated or deleted: `add hook Order created SendReceipt`
     Hook {
         model: String,
@@ -361,6 +372,7 @@ fn run(cli: &Cli) -> u8 {
                 Remove::Api { version } => ops::remove_api(ctx, version),
                 Remove::Native { name } => ops::remove_native(ctx, name),
                 Remove::Job { name } => ops::remove_job(ctx, name),
+                Remove::Search { model, fields } => ops::remove_search(ctx, model, fields),
                 Remove::Hook { model, on, job } => ops::remove_hook(ctx, model, on, job),
                 Remove::Schedule { job, cadence } => ops::remove_schedule(ctx, job, cadence.as_deref()),
                 Remove::Term { term } => ops::remove_term(ctx, term),
@@ -855,6 +867,22 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         .files
         .iter()
         .any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
+    if l.app.entities.iter().any(|e| !e.searchable.is_empty()) {
+        let engine = l.app.search_engine().unwrap_or("database");
+        if !has_package(&l.project, "laravel/scout") {
+            next.push("Models are searchable: run `composer require laravel/scout`.".into());
+        }
+        if engine == "meilisearch" && !has_package(&l.project, "meilisearch/meilisearch-php") {
+            next.push("Search uses Meilisearch: run `composer require meilisearch/meilisearch-php`.".into());
+        }
+        if !l.project.read(".env").is_some_and(|env| env.contains(&format!("SCOUT_DRIVER={engine}"))) {
+            let more = if engine == "meilisearch" { ", with MEILISEARCH_HOST and MEILISEARCH_KEY" } else { "" };
+            next.push(format!("Set SCOUT_DRIVER={engine} in .env{more}."));
+        }
+        if engine == "meilisearch" && config_changed {
+            next.push("Send the index settings to Meilisearch: `php artisan scout:sync-index-settings`. Records that exist already are indexed with `php artisan scout:import`.".into());
+        }
+    }
     if config_changed {
         for (name, driver) in l.app.named_connections() {
             let hint = if driver == "sqlite" {
@@ -1238,6 +1266,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
                 steps,
             },
         ),
+        Add::Search { model, fields, engine } => ops::add_search(ctx, model, fields, engine.as_deref()),
         Add::Hook { model, on, job, sync } => ops::add_hook(ctx, model, on, job, *sync),
         Add::Schedule { cadence, job, sync, timezone } => ops::add_schedule(
             ctx,

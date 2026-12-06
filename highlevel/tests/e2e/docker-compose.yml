@@ -27,6 +27,20 @@ services:
       timeout: 3s
       retries: 90
 
+  # The search engine. The key is for this throwaway instance only.
+  meilisearch:
+    image: getmeili/meilisearch:v1.12
+    environment:
+      MEILI_MASTER_KEY: highlevel-e2e-key
+      MEILI_ENV: development
+      MEILI_NO_ANALYTICS: "true"
+    ports: ["${E2E_MEILISEARCH_PORT:-7709}:7700"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:7700/health"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
   mariadb:
     image: public.ecr.aws/docker/library/mariadb:11
     environment:

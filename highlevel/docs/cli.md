@@ -197,6 +197,7 @@ Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
 | `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
 | `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
+| `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
@@ -216,6 +217,7 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove policy <Model> [operations…]` | only the rules named, or the whole policy when none is |
 | `remove resource <Model>` | the controller, the resource and the requests (`--api v1`) |
 | `remove api <version>` | every controller, resource and request in it |
+| `remove search <Model> [fields…]` | only the fields named, or the whole search when none is |
 | `remove native <name>` | its stubs. A body written by hand is kept, and the command says where |
 | `remove job <Name>` | its command, the listeners that start it, its schedules, and events nothing else listens to |
 | `remove hook <Model> <created\|updated\|deleted> <Job>` | the event, when nothing else listens to it |
@@ -282,7 +284,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL and MariaDB. To do: search (Laravel Scout), an OpenAPI document per API version, factories and generated API tests, `dev`, `schedule run`, `mcp`. |
+| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. To do: an OpenAPI document per API version, factories and generated API tests, `dev`, `schedule run`, `mcp`. |
 | v0.2 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
 | v0.3 | UI generation for PHP: pages, forms and tables from the same entries. |
 | v0.4 | The console: the visual builder over the same entries. |

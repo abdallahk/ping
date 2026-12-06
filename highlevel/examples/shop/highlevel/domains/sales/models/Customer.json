@@ -6,5 +6,6 @@
     {"name": "name", "type": "text", "max": 120},
     {"name": "email", "type": "email", "unique": true},
     {"name": "orders", "type": "has_many", "model": "Order"}
-  ]
+  ],
+  "searchable": ["name", "email"]
 }

@@ -79,7 +79,7 @@ highlevel/
 
 - `targets` lists the languages the app can be generated in: `php`, `go`, `rust`. Version 0.1 generates `php`.
 - `connections` are the databases, by name, each with its driver: `sqlite`, `mysql`, `mariadb`, `pgsql`, `sqlsrv`. `default` is Laravel's own default connection, set in `.env`. Any other name is a second connection that is open at the same time. Its settings are generated into `config/highlevel.php` and read from `DB_<NAME>_*` variables in `.env`. No secret is written to a file.
-- `primitives` are the infrastructure the app uses, each with a provider name: `queue`, `scheduler`, `cache`, `storage`, `mail`, `auth`, `realtime`, `http`. A job that runs async needs `queue`. A schedule needs `scheduler`. A standard function such as `mail.send` needs its primitive.
+- `primitives` are the infrastructure the app uses, each with a provider name: `queue`, `scheduler`, `cache`, `storage`, `mail`, `auth`, `realtime`, `http`, `search`. A job that runs async needs `queue`. A schedule needs `scheduler`. A standard function such as `mail.send` needs its primitive. A searchable model needs `search`, whose provider is the engine: `database`, `collection` or `meilisearch`.
 - `apis` lists the API versions. `"auth": "token"` requires a bearer token (Laravel Sanctum) and gives the API endpoints to sign in and out; `"auth": "none"` does neither. `"register": true` lets anyone create an account. See [Signing in](#signing-in).
 
 ## Domains
@@ -148,6 +148,26 @@ At the next `apply`, a table or column that still has the old name is renamed, w
 A field whose type, optionality, default or uniqueness changes is changed in place. A narrower type needs `--allow-destructive`. A field that becomes required needs a default, which rows with no value are given. A field that clients may filter or sort by gets an index.
 
 `"connection": "analytics"` on the model puts it on a named database connection. A relation between models on different connections keeps the id and an index, with no foreign key, because a database cannot enforce a key across connections.
+
+### Search
+
+`"searchable"` lists the text fields a search looks in: `text`, `longtext`, `email` or `enum` fields.
+
+```json
+{"kind": "model", "name": "Order", "fields": […], "searchable": ["number", "note"]}
+```
+
+The model gets Laravel Scout's `Searchable` trait, and every list of it in the API takes `?search=`. A search takes the list's filters, sorts and pages: `GET /api/v1/orders?search=gift&status=paid&sort=-total`. Without a sort, the best match comes first.
+
+The engine is the app's `search` primitive, and `SCOUT_DRIVER` in `.env` picks it at run time.
+
+| Engine | How it searches |
+| --- | --- |
+| `database` | `LIKE` on the model's own table. Needs nothing else. |
+| `collection` | In PHP, over the records. For tests and small tables. |
+| `meilisearch` | A Meilisearch index per model: typo-tolerant, ranked. Each record's copy in the index also holds the fields its lists are filtered and sorted by. `config/highlevel.php` says what each index is searched, filtered and sorted by; `php artisan scout:sync-index-settings` sends that to Meilisearch, and `php artisan scout:import` indexes records that exist already. |
+
+An index is named after the model's table, so a renamed model starts a new index: run `scout:import` for it after the migration.
 
 ## policy
 
@@ -392,7 +412,8 @@ Three entries expose a model through an API. `highlevel add resource Order` writ
 - A request lists the fields a client may send for `create` or `update`. Each is checked by the model field's own rules.
 - A resource lists the fields a response holds. Nothing is exposed unless it is listed. `customer.name` reaches one relation deep.
 - A controller names the operations it exposes, the resource that shapes its responses, and the request behind each write operation. An API has one controller per model.
-- `filters` are fields a client may filter by: `?status=paid`, `?customer=3`. `sorts` are fields a client may sort by: `?sort=total`, `?sort=-total` for descending.
+- `filters` are fields a client may filter by: `?status=paid`, `?customer=3`. A value of the wrong kind, such as `?customer=abc` or a status the enum does not have, is answered with 422. `sorts` are fields a client may sort by: `?sort=total`, `?sort=-total` for descending.
+- A list of a searchable model takes `?search=`. See [Search](#search).
 - Every exposed operation needs a rule in the model's policy. `check` refuses otherwise.
 - An operation whose policy rule is `public` is reachable without a token, even when the API's `auth` is `token`. A token that is sent still identifies the caller.
 

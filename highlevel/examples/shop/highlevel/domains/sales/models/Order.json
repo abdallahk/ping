@@ -10,5 +10,6 @@
     {"name": "customer", "type": "belongs_to", "model": "Customer"},
     {"name": "owner", "type": "belongs_to", "model": "User"},
     {"name": "items", "type": "has_many", "model": "OrderItem"}
-  ]
+  ],
+  "searchable": ["number", "note"]
 }

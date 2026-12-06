@@ -108,6 +108,9 @@ pub struct EntityInfo {
     pub connection: String,
     pub table: String,
     pub fields: Vec<FieldInfo>,
+    /// The text fields a search looks in (Laravel Scout).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub searchable: Vec<String>,
 }
 
 impl EntityInfo {
@@ -317,6 +320,9 @@ pub struct Route {
     pub filters: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub sorts: Vec<String>,
+    /// The list takes `?search=`.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub search: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -472,6 +478,32 @@ impl AppManifest {
     /// The observer that watches an entity, when anything listens to it.
     pub fn observer_of(&self, entity: &str) -> Option<&ObserverInfo> {
         self.observers.iter().find(|o| o.entity == entity)
+    }
+
+    /// The search engine the app declares, when it has one.
+    pub fn search_engine(&self) -> Option<&str> {
+        self.primitives.get("search").map(String::as_str)
+    }
+
+    /// The fields a model's lists are filtered and sorted by, across API
+    /// versions, that a search does not look in. An engine that keeps its
+    /// own copy of the records needs them in that copy.
+    pub fn search_extras(&self, entity: &str) -> (Vec<String>, Vec<String>) {
+        let mut filters: Vec<String> = Vec::new();
+        let mut sorts: Vec<String> = Vec::new();
+        for c in self.controllers.iter().filter(|c| c.entity == entity) {
+            for f in &c.filters {
+                if !filters.contains(f) {
+                    filters.push(f.clone());
+                }
+            }
+            for s in &c.sorts {
+                if !sorts.contains(s) {
+                    sorts.push(s.clone());
+                }
+            }
+        }
+        (filters, sorts)
     }
 
     /// True when any policy rule refers to a role, which needs a `role` column on users.
@@ -631,6 +663,7 @@ fn build(source: &Source) -> AppManifest {
             domain: m.domain.clone(),
             connection: m.connection.clone().unwrap_or_else(|| "default".into()),
             table: table_name(&m.name),
+            searchable: m.searchable.clone(),
             fields: m
                 .fields
                 .iter()
@@ -818,7 +851,8 @@ fn build(source: &Source) -> AppManifest {
         })
         .collect();
     let uses_roles = policies.iter().any(|p| p.rules.values().flatten().any(|a| matches!(a, Allow::Role { .. })));
-    let routes = routes(&apis, &controllers, &resources, &policies, uses_roles);
+    let searchable: Vec<&str> = entities.iter().filter(|e| !e.searchable.is_empty()).map(|e| e.name.as_str()).collect();
+    let routes = routes(&apis, &controllers, &resources, &policies, uses_roles, &searchable);
     let mut middleware = Vec::new();
     for (name, does) in [
         (FORCE_JSON, "answers in JSON, errors included"),
@@ -917,6 +951,7 @@ fn auth_routes(api: &ApiInfo, uses_roles: bool) -> Vec<Route> {
                 },
                 filters: Vec::new(),
                 sorts: Vec::new(),
+                search: false,
             }
         })
         .collect()
@@ -929,6 +964,7 @@ fn routes(
     resources: &[ResourceInfo],
     policies: &[PolicyInfo],
     uses_roles: bool,
+    searchable: &[&str],
 ) -> Vec<Route> {
     let mut out = Vec::new();
     for api in apis {
@@ -977,6 +1013,7 @@ fn routes(
                     fields: if op == "delete" { Vec::new() } else { fields.clone() },
                     filters: if list { c.filters.clone() } else { Vec::new() },
                     sorts: if list { c.sorts.clone() } else { Vec::new() },
+                    search: list && searchable.contains(&c.entity.as_str()),
                 });
             }
         }
@@ -1013,6 +1050,10 @@ pub fn api_changes(old: &[Route], new: &[Route]) -> Vec<ApiChange> {
             for item in is.iter().filter(|i| !was.contains(i)) {
                 out.push(ApiChange { text: format!("{name}: add {what} `{item}`"), breaking: false });
             }
+        }
+        if before.search != after.search {
+            let text = format!("{name}: {} `search`", if after.search { "add" } else { "remove" });
+            out.push(ApiChange { text, breaking: before.search });
         }
         if before.allowed != after.allowed {
             out.push(ApiChange {
@@ -1142,6 +1183,7 @@ mod tests {
             controller: "OrderController".into(),
             middleware: Vec::new(),
             auth: auth.into(),
+            search: false,
             allowed: allowed.into(),
             fields: fields.iter().map(|f| f.to_string()).collect(),
             filters: Vec::new(),

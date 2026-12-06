@@ -788,6 +788,12 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
                         !(this && f["name"] == field) && !(other && f["type"] == "has_many" && f["model"] == model)
                     });
                 }
+                if this {
+                    drop_from_list(e, "searchable", &|f| f == field);
+                    if e.get("searchable").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                        e.shift_remove("searchable");
+                    }
+                }
             }
             "request" if own => drop_from_list(e, "fields", &|f| f == field),
             "controller" if own => {
@@ -849,6 +855,63 @@ pub fn remove_resource(ctx: &Ctx, model: &str, api: &str) -> Result<Edit, Failur
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
     Ok(docs.finish(ctx, summary))
+}
+
+/// Make a model searchable by these fields, or by more of them.
+pub fn add_search(ctx: &Ctx, model: &str, fields: &[String], engine: Option<&str>) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(model) else {
+        return usage(format!("There is no model `{model}`."));
+    };
+    let Some(app) = &ctx.source.app else {
+        return usage("The project has no app entry.");
+    };
+    if fields.is_empty() {
+        return usage(format!("Name the fields a search looks in: `highlevel add search {model} name email`."));
+    }
+    let mut files = Vec::new();
+    // The database engine needs nothing beside the app's own database.
+    if engine.is_some() || !app.primitives.contains_key("search") {
+        let engine = engine.unwrap_or("database");
+        files.push(rewrite(ctx, &app.file, "app", None, |entry| {
+            let primitives = entry.entry("primitives").or_insert_with(|| json!({}));
+            if let Value::Object(primitives) = primitives {
+                primitives.insert("search".to_string(), Value::from(engine));
+                primitives.sort_keys();
+            }
+        })?);
+    }
+    files.push(rewrite(ctx, &m.file, "model", Some(model), |entry| {
+        let list = entry.entry("searchable").or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(list) = list {
+            for field in fields {
+                if !list.iter().any(|f| f.as_str() == Some(field)) {
+                    list.push(Value::from(field.as_str()));
+                }
+            }
+        }
+    })?);
+    Ok(Edit { files, summary: format!("search on {model}: {}", fields.join(", ")), ..Edit::default() })
+}
+
+/// Stop a model from being searched, or stop a search from looking in some fields.
+pub fn remove_search(ctx: &Ctx, model: &str, fields: &[String]) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(model) else {
+        return usage(format!("There is no model `{model}`."));
+    };
+    if m.searchable.is_empty() {
+        return usage(format!("`{model}` is not searchable."));
+    }
+    if let Some(missing) = fields.iter().find(|f| !m.searchable.contains(f)) {
+        return usage(format!("A search of `{model}` does not look in `{missing}`."));
+    }
+    let file = rewrite(ctx, &m.file, "model", Some(model), |entry| {
+        drop_from_list(entry, "searchable", &|f| fields.is_empty() || fields.iter().any(|g| g == f));
+        if entry.get("searchable").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+            entry.shift_remove("searchable");
+        }
+    })?;
+    let summary = if fields.is_empty() { format!("search on {model}") } else { format!("search on {model}: {}", fields.join(", ")) };
+    Ok(Edit { files: vec![file], summary, ..Edit::default() })
 }
 
 /// Add an API version, or change how an existing one is signed in to.
@@ -1219,6 +1282,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
                         }
                     }
                 }
+                rename_in_list(e, "searchable", &exact);
             }
             "request" if own => rename_in_list(e, "fields", &exact),
             "controller" if own => {

@@ -155,7 +155,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     files.push(native_class(app).of("services", "*"));
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
-    if !app.named_connections().is_empty() {
+    if !app.named_connections().is_empty() || indexed(app).next().is_some() {
         files.push(config(app));
     }
     files.push(provider(app));
@@ -195,15 +195,39 @@ fn connection_config(name: &str, driver: &str) -> String {
     format!("        {} => [\n            'driver' => {},\n{body}        ],\n", q(name), q(driver))
 }
 
+/// The models whose search engine needs to be told how each index is used.
+fn indexed(app: &AppManifest) -> impl Iterator<Item = &EntityInfo> {
+    let meilisearch = app.search_engine() == Some("meilisearch");
+    app.entities.iter().filter(move |e| meilisearch && !e.searchable.is_empty())
+}
+
 fn config(app: &AppManifest) -> GenFile {
-    let connections: String =
-        app.named_connections().iter().map(|(name, driver)| connection_config(name, driver)).collect();
-    GenFile::new(
-        "config/highlevel.php",
-        format!(
-            "{HEADER}return [\n\n    // Database connections declared in highlevel/app.json, beside the app's default one.\n    // Set each DB_<NAME>_* variable in .env.\n    'connections' => [\n{connections}    ],\n\n];\n"
-        ),
-    )
+    let mut sections = Vec::new();
+    if !app.named_connections().is_empty() {
+        let connections: String =
+            app.named_connections().iter().map(|(name, driver)| connection_config(name, driver)).collect();
+        sections.push(format!(
+            "    // Database connections declared in highlevel/app.json, beside the app's default one.\n    // Set each DB_<NAME>_* variable in .env.\n    'connections' => [\n{connections}    ],\n"
+        ));
+    }
+    if indexed(app).next().is_some() {
+        let mut indexes = String::new();
+        for e in indexed(app) {
+            let (filters, sorts) = search_columns(app, e);
+            let quoted = |names: &[String]| list(&names.iter().map(|n| q(n)).collect::<Vec<_>>());
+            indexes.push_str(&format!(
+                "        \\{}::class => [\n            'searchableAttributes' => {},\n            'filterableAttributes' => {},\n            'sortableAttributes' => {},\n            // A sort the caller asks for comes before how well a record matches.\n            'rankingRules' => ['sort', 'words', 'typo', 'proximity', 'attribute', 'exactness'],\n        ],\n",
+                model_class(app, &e.name),
+                quoted(&e.searchable),
+                quoted(&filters),
+                quoted(&sorts),
+            ));
+        }
+        sections.push(format!(
+            "    // What Meilisearch searches, filters and sorts each model's index by.\n    // Send a change to it with `php artisan scout:sync-index-settings`.\n    'search' => [\n{indexes}    ],\n"
+        ));
+    }
+    GenFile::new("config/highlevel.php", format!("{HEADER}return [\n\n{}\n];\n", sections.join("\n")))
 }
 
 // -------------------------------------------------------------- models
@@ -224,6 +248,56 @@ fn cast(scalar: &str) -> Option<&'static str> {
 fn dispatch(job: &JobInfo, run: &str, args: &str) -> String {
     let method = if run == "sync" { "dispatchSync" } else { "dispatch" };
     format!("\\{}::{method}({args})", job_class_name(job))
+}
+
+/// One field in a search engine's copy of a record, as (key, value).
+/// Numbers are numbers and dates sort as text, so the engine can order by them.
+fn search_value(e: &EntityInfo, name: &str) -> (String, String) {
+    let Some(f) = e.field(name) else {
+        // `id`, `created_at` and `updated_at`, which every model has.
+        let value = if name == "id" { "$this->id".to_string() } else { format!("$this->{name}?->toJSON()") };
+        return (name.to_string(), value);
+    };
+    let column = f.column.clone().unwrap_or_else(|| name.to_string());
+    let value = match f.kind.as_str() {
+        "decimal" | "money" if f.optional => format!("$this->{column} === null ? null : (float) $this->{column}"),
+        "decimal" | "money" => format!("(float) $this->{column}"),
+        "date" => format!("$this->{column}?->toDateString()"),
+        "datetime" => format!("$this->{column}?->toJSON()"),
+        _ => format!("$this->{column}"),
+    };
+    (column, value)
+}
+
+/// The columns an engine's copy of a model is filtered by and sorted by.
+fn search_columns(app: &AppManifest, e: &EntityInfo) -> (Vec<String>, Vec<String>) {
+    let (filters, sorts) = app.search_extras(&e.name);
+    let column = |name: &String| search_value(e, name).0;
+    (filters.iter().map(column).collect(), sorts.iter().map(column).collect())
+}
+
+fn searchable_array(app: &AppManifest, e: &EntityInfo) -> String {
+    let row = |name: &String| {
+        let (key, value) = search_value(e, name);
+        format!("            {} => {value},\n", q(&key))
+    };
+    let searched: String = e.searchable.iter().map(row).collect();
+    let (filters, sorts) = app.search_extras(&e.name);
+    let mut extra: Vec<&String> = Vec::new();
+    for name in filters.iter().chain(&sorts) {
+        if !e.searchable.contains(name) && !extra.contains(&name) {
+            extra.push(name);
+        }
+    }
+    if extra.is_empty() {
+        return format!(
+            "\n    /** What a search looks in. */\n    public function toSearchableArray(): array\n    {{\n        return [\n{searched}        ];\n    }}\n"
+        );
+    }
+    let extra: String = extra.into_iter().map(row).collect();
+    format!(
+        "\n    /**\n     * What a search looks in. The database and collection engines search the\n     * table itself. Any other engine keeps a copy of each record, and filters\n     * and sorts by that copy too.\n     */\n    public function toSearchableArray(): array\n    {{\n        $searched = [\n{searched}        ];\n        if (in_array(config('scout.driver'), ['database', 'collection'], true)) {{\n            return $searched;\n        }}\n\n        return $searched + [\n{extra}        ];\n    }}\n"
+    )
 }
 
 fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
@@ -295,9 +369,18 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
             casts.concat()
         ));
     }
+    if !e.searchable.is_empty() {
+        body.push_str(&searchable_array(app, e));
+    }
     body.push_str(&relations);
+    if !e.searchable.is_empty() {
+        body = format!("    use Searchable;\n\n{body}");
+    }
 
     let mut uses = vec!["use Illuminate\\Database\\Eloquent\\Model;".to_string()];
+    if !e.searchable.is_empty() {
+        uses.push("use Laravel\\Scout\\Searchable;".into());
+    }
     // The observer announces the model's events; the attribute attaches it.
     let mut attribute = String::new();
     if let Some(o) = app.observer_of(&e.name) {
@@ -632,31 +715,74 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     };
 
     let mut methods = Vec::new();
+    let searchable = entity.is_some_and(|e| !e.searchable.is_empty());
+    let mut rule_class = false;
     if has("list") {
         let mut filters = String::new();
+        let mut checks = String::new();
+        if searchable {
+            checks.push_str("            'search' => ['nullable', 'string', 'max:255'],\n");
+        }
         for name in &res.filters {
-            let column = entity
-                .and_then(|e| e.field(name))
-                .and_then(|f| f.column.clone())
-                .unwrap_or_else(|| name.clone());
+            let field = entity.and_then(|e| e.field(name));
+            let column = field.and_then(|f| f.column.clone()).unwrap_or_else(|| name.clone());
+            let kind = field.map(|f| f.kind.as_str()).unwrap_or_default();
+            // What is sent is checked first, so a value of the wrong kind
+            // is the caller's mistake (422) and never reaches the database.
+            let (check, value) = match kind {
+                "enum" => {
+                    rule_class = true;
+                    let values: Vec<String> = field.map(|f| f.values.iter().map(|v| q(v)).collect()).unwrap_or_default();
+                    (format!("Rule::in({})", list(&values)), format!("$request->query({})", q(name)))
+                }
+                "integer" | "belongs_to" => (q("integer"), format!("(int) $request->query({})", q(name))),
+                "decimal" | "money" => (q("numeric"), format!("$request->query({})", q(name))),
+                "boolean" => (q("in:0,1,true,false"), format!("$request->boolean({})", q(name))),
+                "date" | "datetime" => (q("date"), format!("$request->query({})", q(name))),
+                _ => (q("string"), format!("$request->query({})", q(name))),
+            };
+            checks.push_str(&format!("            {} => ['nullable', {check}],\n", q(name)));
             filters.push_str(&format!(
-                "        if ($request->filled({n})) {{\n            $query->where({c}, $request->query({n}));\n        }}\n",
+                "        if ($request->filled({n})) {{\n            $query->where({c}, {value});\n        }}\n",
                 n = q(name),
                 c = q(&column)
             ));
         }
+        let validate = if checks.is_empty() {
+            String::new()
+        } else {
+            format!("\n        $request->validate([\n{checks}        ]);\n")
+        };
+        // With a search, records come best match first unless a sort is asked for.
+        let by_id = if searchable {
+            "        if (! $search) {\n            $query->orderBy('id');\n        }\n"
+        } else {
+            "        $query->orderBy('id');\n"
+        };
         let sort = if res.sorts.is_empty() {
-            "        $query->orderBy('id');\n".to_string()
+            by_id.to_string()
         } else {
             let allowed: Vec<String> = res.sorts.iter().map(|s| q(s)).collect();
             format!(
-                "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        if (in_array($column, {}, true)) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n        $query->orderBy('id');\n",
+                "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        if (in_array($column, {}, true)) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n{by_id}",
                 list(&allowed)
             )
         };
+        let start = if searchable {
+            let eager = if relations.is_empty() {
+                String::new()
+            } else {
+                format!("->query(fn ($records) => $records{with})")
+            };
+            format!(
+                "        // A search is answered by the search engine (Laravel Scout). It takes the same filters and sorts.\n        $search = $request->filled('search');\n        $query = $search\n            ? {model}::search((string) $request->query('search')){eager}\n            : {model}::query(){with};\n"
+            )
+        } else {
+            format!("        $query = {model}::query(){with};\n")
+        };
         methods.push(fill(
-            "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n\n        $query = {{model}}::query(){{with}};\n{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection($query->paginate($perPage));\n    }\n",
-            &[("model", model), ("shape", shape), ("with", &with), ("filters", &filters), ("sort", &sort)],
+            "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n{{validate}}\n{{start}}{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection($query->paginate($perPage));\n    }\n",
+            &[("model", model), ("shape", shape), ("validate", &validate), ("start", &start), ("filters", &filters), ("sort", &sort)],
         ));
     }
     if has("show") {
@@ -695,6 +821,9 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     }
     if has("list") || has("show") || has("delete") {
         uses.push("use Illuminate\\Support\\Facades\\Gate;".into());
+    }
+    if rule_class {
+        uses.push("use Illuminate\\Validation\\Rule;".into());
     }
     let content = format!(
         "{HEADER}namespace {ns}\\Http\\Controllers\\Api\\{v};\n\n{}\n\nclass {name} extends Controller\n{{\n{}}}\n",
@@ -1033,6 +1162,9 @@ const FORCE_JSON: &str = "<?php\n\n// Generated by Highlevel. Do not edit this f
 
 fn provider(app: &AppManifest) -> GenFile {
     let mut boot = String::from("        require_once app_path('Highlevel/runtime.php');\n");
+    if indexed(app).next().is_some() {
+        boot.push_str("\n        // Settings in config/scout.php win over the ones worked out from the entries.\n        config(['scout.meilisearch.index-settings' => config('scout.meilisearch.index-settings', []) + config('highlevel.search', [])]);\n\n");
+    }
     for api in &app.apis {
         boot.push_str(&format!(
             "        $this->loadRoutesFrom(base_path('routes/highlevel/api_{}.php'));\n",

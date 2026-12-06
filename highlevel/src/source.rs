@@ -88,6 +88,9 @@ pub struct ModelDecl {
     pub connection: Option<String>,
     #[serde(default)]
     pub fields: Vec<FieldDecl>,
+    /// The text fields a search looks in.
+    #[serde(default)]
+    pub searchable: Vec<String>,
 }
 
 impl ModelDecl {

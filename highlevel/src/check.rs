@@ -13,8 +13,12 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 pub const LANGUAGES: [&str; 3] = ["php", "go", "rust"];
-pub const PRIMITIVES: [&str; 8] =
-    ["queue", "scheduler", "cache", "storage", "mail", "auth", "realtime", "http"];
+pub const PRIMITIVES: [&str; 9] =
+    ["queue", "scheduler", "cache", "storage", "mail", "auth", "realtime", "http", "search"];
+/// Search engines of Laravel Scout that the emitters know how to set up.
+const SEARCH_ENGINES: [&str; 3] = ["database", "collection", "meilisearch"];
+/// Field types a search can look in.
+const SEARCHABLE: [&str; 4] = ["text", "longtext", "email", "enum"];
 const RESERVED_FIELDS: [&str; 3] = ["id", "created_at", "updated_at"];
 /// Database drivers Laravel ships with.
 const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
@@ -224,6 +228,11 @@ impl<'a> Ck<'a> {
                 self.unknown("app", file, format!("primitives.{name}"), "primitive", name, PRIMITIVES.to_vec());
             }
         }
+        if let Some(engine) = app.primitives.get("search") {
+            if !SEARCH_ENGINES.contains(&engine.as_str()) {
+                self.unknown("app", file, "primitives.search".to_string(), "search engine", engine, SEARCH_ENGINES.to_vec());
+            }
+        }
         for (name, driver) in &app.connections {
             if !is_lower_name(name) {
                 self.err("name", file, format!("connections.{name}"), "connection names are lowercase with underscores");
@@ -317,6 +326,43 @@ impl<'a> Ck<'a> {
                 }
             }
             self.fields(m);
+            self.searchable(m);
+        }
+    }
+
+    fn searchable(&mut self, m: &'a Entry<ModelDecl>) {
+        if m.searchable.is_empty() {
+            return;
+        }
+        let file = m.file.as_str();
+        let at = format!("{}: searchable", m.name);
+        if !self.src.primitive("search") {
+            self.err_help(
+                "app",
+                file,
+                at.clone(),
+                format!("`{}` is searchable, but the app does not declare `search`", m.name),
+                "add `\"search\": \"database\"` to `primitives` in the app entry; engines: database, collection, meilisearch",
+            );
+        }
+        let mut seen = HashSet::new();
+        for name in &m.searchable {
+            let options: Vec<&str> =
+                m.fields.iter().filter(|f| SEARCHABLE.contains(&f.kind.as_str())).map(|f| f.name.as_str()).collect();
+            match m.field(name) {
+                None => self.unknown("type", file, at.clone(), "field", name, options),
+                Some(f) if !SEARCHABLE.contains(&f.kind.as_str()) => self.err_help(
+                    "type",
+                    file,
+                    at.clone(),
+                    format!("`{name}` is {}; a search looks in text", f.kind),
+                    format!("searchable fields are text, longtext, email or enum{}", if options.is_empty() { String::new() } else { format!(": {}", options.join(", ")) }),
+                ),
+                Some(_) => {}
+            }
+            if !seen.insert(name.as_str()) {
+                self.err("name", file, at.clone(), format!("`{name}` is listed twice"));
+            }
         }
     }
 

@@ -77,13 +77,14 @@ php artisan migrate
 - **State as data**: `highlevel/state/` holds the whole app as JSON: the app manifest, the schema, every batch of schema changes, and the hash of every generated file. The state is checked before each plan and can be rebuilt from the batch records.
 - **Registries**: the app manifest, `app.json`, is a set of registries named in Laravel's words (models, policies, events, listeners, jobs, commands, services, middleware, requests, resources, controllers, routes, schedules and more). The entries are its short, written form; the manifest adds every default and everything that follows from them (tables, observers, routes, middleware). The code generators read nothing but the manifest, one class per registry entry. `highlevel registry` lists them.
 - **Signing in**: a token API gets `auth/login`, `auth/logout` and `auth/me`, and `auth/register` when the API opens it. Tokens are Laravel Sanctum's.
+- **Search**: a model's `searchable` fields give it Laravel Scout's `Searchable` trait and its lists `?search=`, with the same filters, sorts and pages. Engines: database, collection, Meilisearch.
 - **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
 - **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them. A renamed model or field keeps its data, a changed field is altered in place, and fields that clients filter or sort by are indexed.
 - **Editing**: `add`, `remove`, `rename` and `change` edit the entries and keep every reference in step; `diff` shows what changed since the last apply.
 - **Escaped files**: a generated file edited by hand is flagged, and `apply` stops until it is resolved or forced.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 
-Not yet: search, OpenAPI, generated tests, `dev` and the agent interface over MCP (the rest of v0.1); loops and branches in jobs; UI generation; the console; deploy. Go and Rust come after PHP is complete, UI and console included. See the roadmap in `docs/cli.md`.
+Not yet: OpenAPI, generated tests, `dev` and the agent interface over MCP (the rest of v0.1); loops and branches in jobs; UI generation; the console; deploy. Go and Rust come after PHP is complete, UI and console included. See the roadmap in `docs/cli.md`.
 
 ## Documents
 
@@ -98,7 +99,7 @@ cargo test
 
 Unit tests cover the source reader, the checker, the standard functions, the app manifest and the operations. `tests/cli.rs` drives the binary through a whole project: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, and a destructive change.
 
-`tests/e2e/run.sh` tests the generated code itself against real databases. It builds a Laravel app, generates the example into it, and for each of SQLite, PostgreSQL, MySQL and MariaDB runs the migrations, the feature test of the API, a round of renames and column changes that must keep the data, and a full rollback. The databases run in Docker (`tests/e2e/docker-compose.yml`); PHP, Composer and the binary run on the host.
+`tests/e2e/run.sh` tests the generated code itself against real databases. It builds a Laravel app, generates the example into it, and for each of SQLite, PostgreSQL, MySQL and MariaDB runs the migrations, the feature test of the API (sign-in and search included), the same searches answered by a real Meilisearch, a round of renames and column changes that must keep the data, and a full rollback. The databases and Meilisearch run in Docker (`tests/e2e/docker-compose.yml`); PHP, Composer and the binary run on the host.
 
 ```
 tests/e2e/run.sh              # every database
