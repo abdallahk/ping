@@ -467,7 +467,7 @@ function LogicLane(ref, kind) {
     ? [o.run === 'sync' ? 'runs in place' : 'runs on the queue' + (o.queue ? ' “' + o.queue + '”' : ''), o.timeout && 'stops after ' + o.timeout + ' s', o.retries && 'tried ' + o.retries + ' times'].filter(Boolean).join(' · ')
     : [o.returns ? 'gives back ' + typeShown(o.returns) : 'gives nothing back', o.transaction === false ? 'no transaction' : 'its writes succeed or fail together'].join(' · ');
   const meaning = glossary()[o.name];
-  return h('section', { class: 'lane flow ' + kind + '-lane', id: (kind === 'job' ? 'flow-' : 'action-') + o.name },
+  return h('section', { class: 'lane flow ' + kind + '-lane', id: (kind === 'job' ? 'flow-' : 'action-') + o.name, 'data-map': kind },
     h('header', { class: 'lane-head' }, h('h2', {}, o.name), o.domain && tag(o.domain, 'domain'), h('span', { class: 'how' }, how), meaning && h('p', { class: 'meaning' }, meaning)),
     h('div', { class: 'frames' },
       kind === 'job' ? Frame('▸', 'Starts', target(), StartScreen(ref)) : Frame('▸', 'Called', target(), CalledScreen(ref)),
@@ -498,7 +498,7 @@ function NotificationLane(ref) {
   const target = { type: 'notification', notification: n.name };
   const senders = sendersOf(n.name);
   const meaning = glossary()[n.name];
-  return h('section', { class: 'lane flow note-lane', id: 'note-' + n.name },
+  return h('section', { class: 'lane flow note-lane', id: 'note-' + n.name, 'data-map': 'note' },
     h('header', { class: 'lane-head' }, h('h2', {}, n.name), n.domain && tag(n.domain, 'domain'),
       h('span', { class: 'how' }, 'to ' + an(n.to || 'User') + ' · by ' + via.join(' and ') + (n.queued ? ' · from the queue' : '')), meaning && h('p', { class: 'meaning' }, meaning)),
     h('div', { class: 'frames' },
@@ -554,7 +554,12 @@ function ordered(entry, order) {
 
 function stepsSection(d, ref, lead) {
   const o = ref.entry;
-  if (d.step !== undefined && d.step !== null && !d.path) {
+  if (d.path && !d.draft) {
+    // Opened at a step inside a block, from a workflow.
+    const [list, at] = blockAt(copy(o.steps || []), d.path);
+    d.draft = list[at] ? draftOf(list[at]) : blankStep('call');
+    d.step = d.path[0];
+  } else if (d.step !== undefined && d.step !== null && !d.path) {
     d.path = [d.step];
     d.draft = (o.steps || [])[d.step] ? draftOf(o.steps[d.step]) : blankStep('call');
   }

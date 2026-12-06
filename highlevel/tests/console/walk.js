@@ -273,6 +273,77 @@ async function main() {
   await settled();
   check('an entity is created with its policy and its place in the API', has(shop, 'models/Coupon.json') && has(shop, 'policies/CouponPolicy.json') && has(shop, 'controllers/v1/CouponController.json'));
 
+  // The art board: zoomed with its tools and keys, panned by dragging, with a map of the whole.
+  console.log('The art board and the entry points');
+  await page.click('.drawer .close').catch(() => {});
+  const zoom = () => page.evaluate(() => Number(document.querySelector('.canvas').style.zoom || 1));
+  const at = () => page.evaluate(() => { const b = document.querySelector('.board'); return [b.scrollLeft, b.scrollTop]; });
+  await page.keyboard.press('0');
+  check('the board is at its actual size', (await zoom()) === 1 && (await page.innerText('.stage-tools .pct')) === '100%');
+  await page.click('.stage-tools button >> nth=0');
+  check('the tools zoom out', (await zoom()) === 0.8 && (await page.innerText('.stage-tools .pct')) === '80%');
+  await page.keyboard.press('f');
+  const fitted = await page.evaluate(() => { const b = document.querySelector('.board'); return [b.scrollWidth - b.clientWidth, Number(document.querySelector('.canvas').style.zoom)]; });
+  check('fit brings the whole width into view', fitted[0] <= 4 && fitted[1] < 0.8);
+  await page.keyboard.press('0');
+  check('the map shows every lane', !(await page.isHidden('.minimap')) && (await page.locator('.minimap .mm').count()) === (await page.locator('.lane[data-map]').count()));
+  await page.click('.rail a:has-text("PayOrder")');
+  await page.waitForFunction(() => document.querySelector('.board').scrollTop > 400);
+  const still = async () => { let was; do { was = await at(); await page.waitForTimeout(120); } while (String(was) !== String(await at())); };
+  await still();
+  const before = await at();
+  const box = await page.locator('.board').boundingBox();
+  await page.mouse.move(box.x + 700, box.y + 500);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 540, box.y + 380, { steps: 6 });
+  await page.mouse.up();
+  const after = await at();
+  check('dragging pans the board', after[0] - before[0] === 160 && after[1] - before[1] === 120);
+  check('and a drag is not a click', !(await page.isVisible('.drawer')));
+  await page.mouse.click(box.x + box.width - 60, box.y + box.height - 120);
+  check('the map moves the view', (await at())[0] !== after[0] || (await at())[1] !== after[1]);
+  await shot('artboard');
+
+  // Entry points: every way in, and what happens then.
+  await page.click('.seg button:has-text("Entry points")');
+  await page.waitForSelector('.wf');
+  const ways = await page.locator('.wf').count();
+  check('every entry point is listed and drawn', ways > 30 && ways === (await page.locator('.ep-link').count()) && String(ways) === (await page.innerText('.seg .n')).trim());
+  const kinds = await page.evaluate(() => ['http', 'schedule', 'command', 'event'].map((k) => document.querySelectorAll('.wf-' + k).length));
+  check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '31,3,1,2' && ways === 37);
+  const pay = '#ep-post-api-v1-orders-id-pay';
+  await page.click('.ep-link:has-text("/orders/{id}/pay")');
+  await page.waitForFunction((id) => { const r = document.querySelector(id).getBoundingClientRect(); return r.left > 200 && r.left < 400; }, pay);
+  check('an endpoint is drawn from who gets in to what comes back',
+    (await page.locator(pay + ' .node-gate .exit').allInnerTexts()).join(' ') === '401 404 403'
+    && (await page.innerText(pay + ' .region-action > .region-head')).includes('PayOrder')
+    && (await page.innerText(pay + ' .node-answer >> nth=-1')).startsWith('200'));
+  check('with what its steps refuse', (await page.locator(pay + ' .node-fail .exit').allInnerTexts()).join(' ') === '409 422');
+  check('and what it sets off: a notification and a job, drawn beside it',
+    (await page.locator(pay + ' .wf-spawns .node-note').count()) === 1 && (await page.innerText(pay + ' .wf-spawns .region-job > .region-head')).includes('SendReceipt'));
+  await shot('entry-pay');
+  await page.click(pay + ' .node-write');
+  await page.waitForSelector('.drawer .step-form');
+  check('a step opens in its action', (await page.innerText('.drawer-head')).includes('PayOrder') && (await page.locator(pay + ' .node-write.on').count()) === 1);
+  await page.click(pay + ' .node-gate:has-text("Allowed")');
+  await page.waitForSelector('.drawer h3:has-text("Order")').catch(() => {});
+  check('and a check opens where it is decided', (await page.innerText('.drawer-head')).toLowerCase().includes('access'));
+  await page.click('.drawer .close');
+  check('a schedule runs its job', (await page.innerText('.wf-schedule >> nth=0')).includes('PruneDrafts') && (await page.locator('.wf-schedule >> nth=0').locator('.node-step').count()) >= 4);
+  check('a record changing starts what listens', (await page.innerText('.wf-event >> nth=0')).includes('SendReceipt'));
+  await page.fill('.rail-filter', 'settle');
+  check('the list is narrowed by what is typed', (await page.locator('.ep-link:visible').count()) === 1 && (await page.locator('.wf:visible').count()) === 1);
+  await page.fill('.rail-filter', '');
+  check('and comes back', (await page.locator('.wf:visible').count()) === ways);
+  await page.fill('.rail-filter', 'no such thing');
+  check('or says that nothing matches', await page.isVisible('.ep-none'));
+  await page.fill('.rail-filter', '');
+  await page.keyboard.press('Escape');
+  await shot('entry');
+  await page.click('.seg button:has-text("Storyboard")');
+  await page.waitForSelector('#lane-Order');
+  check('the storyboard is where it was left', (await at())[1] > 400);
+
   // Functions, settings, the raw entry.
   await page.click('.rail-foot >> text=Functions');
   check('the native functions are listed as written', (await page.locator('.drawer .tag.ok').count()) === 2);

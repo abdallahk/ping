@@ -284,14 +284,14 @@ const diagnostics = () => (S.state.check && S.state.check.diagnostics) || [];
 
 // ---------------------------------------------------------------- the frame
 
-function openPanel(type, more) {
+function openPanel(type, more, clicked) {
   S.drawer = { type, ...(more || {}) };
   redrawDrawer();
   render();
   if (type === 'agent') { agentStatus(); agentPoll(true); }
-  // Keep what is being changed in view beside the drawer.
-  const lane = more && document.getElementById(more.model ? 'lane-' + more.model : more.action ? 'action-' + more.action : more.notification ? 'note-' + more.notification : 'flow-' + more.job);
-  if (lane) lane.scrollIntoView({ block: 'nearest' });
+  // Keep what is being changed in view beside the drawer: the card that was clicked, or the frame it is about.
+  const shown = (clicked && document.getElementById(clicked)) || root.querySelector('.frame.on');
+  if (shown) focusOn(shown, 'nearest');
 }
 
 function closeDrawer() {
@@ -307,6 +307,8 @@ function TopBar() {
   const live = !!st.app;
   return h('header', { class: 'top' },
     h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel'), h('span', { class: 'app-name' }, appEntry().name || st.folder)),
+    h('div', { class: 'seg' }, VIEWS.map(([view, label]) => h('button', { class: view === S.view ? 'on' : '', onclick: () => switchView(view) },
+      label, view === 'entry' && h('span', { class: 'n' }, entryCount())))),
     h('div', { class: 'top-mid' },
       bad
         ? h('button', { class: 'pill bad', onclick: () => openPanel('review') }, bad === 1 ? '1 problem' : bad + ' problems')
@@ -324,7 +326,7 @@ function TopBar() {
 function Rail() {
   const byDomain = {};
   for (const m of models()) (byDomain[m.entry.domain || ''] = byDomain[m.entry.domain || ''] || []).push(m.entry.name);
-  const link = (label, target, sub) => h('a', { class: 'rail-link', href: '#' + target, onclick: (e) => { e.preventDefault(); const el = document.getElementById(target); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); } }, label, sub && h('span', { class: 'sub' }, sub));
+  const link = (label, target, sub) => h('a', { class: 'rail-link', href: '#' + target, onclick: (e) => { e.preventDefault(); focusId(target); } }, label, sub && h('span', { class: 'sub' }, sub));
   const natives = functions().filter((f) => f.kind === 'native').length;
   return h('nav', { class: 'rail' },
     h('div', { class: 'rail-head' }, 'Entities', h('button', { class: 'add', title: 'Add an entity', onclick: () => openPanel('new-entity') }, '+')),
@@ -466,7 +468,7 @@ function EntityLane(m) {
   const ctrl = ctrls[0];
   const meaning = glossary()[name];
   const api = ctrl ? ctrl.entry.api : null;
-  return h('section', { class: 'lane', id: 'lane-' + name },
+  return h('section', { class: 'lane entity-lane', id: 'lane-' + name, 'data-map': 'entity' },
     h('header', { class: 'lane-head' },
       h('h2', {}, name), m.entry.domain && tag(m.entry.domain, 'domain'), api && tag('api ' + ctrls.map((c) => c.entry.api).join(', '), 'api'),
       meaning && h('p', { class: 'meaning' }, meaning)),
@@ -512,10 +514,11 @@ function Notices() {
   return out;
 }
 
-function Board() {
+/// The storyboards: what is drawn on the art board.
+function BoardCanvas() {
   const ms = models();
   const js = jobs();
-  return h('main', { class: 'board' },
+  return [
     Notices(),
     h('h1', { class: 'section' }, 'Entities', h('span', {}, 'Each one as the screens it implies: its table, its forms, who may use them and what they set off.')),
     ms.map(EntityLane),
@@ -528,7 +531,8 @@ function Board() {
     h('button', { class: 'new-lane', onclick: () => openPanel('new-action') }, '+ Action'),
     h('h1', { class: 'section' }, 'Notifications', h('span', {}, 'What the app tells people: who it is for, how it reaches them and what it says.')),
     notifications().map(NotificationLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-notification') }, '+ Notification'));
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-notification') }, '+ Notification'),
+  ];
 }
 
 // ---------------------------------------------------------------- drawing
@@ -546,14 +550,20 @@ function render() {
     root.replaceChildren(Wizard());
     return;
   }
-  const board = root.querySelector('.board');
-  const at = board ? [board.scrollLeft, board.scrollTop] : null;
+  keepScroll();
+  const rail = root.querySelector('.rail');
+  const railAt = rail ? rail.scrollTop : 0;
+  const filtering = document.activeElement && document.activeElement.classList.contains('rail-filter');
   let drawer = root.querySelector('.drawer');
   root.className = S.drawer ? 'with-drawer' : '';
-  const next = [TopBar(), h('div', { class: 'work' }, Rail(), Board(), drawer || h('aside', { class: 'drawer', hidden: true }))];
+  const next = [TopBar(), h('div', { class: 'work' }, S.view === 'entry' ? EntryRail() : Rail(), Stage(), drawer || h('aside', { class: 'drawer', hidden: true }))];
   root.replaceChildren(...next);
-  const fresh = root.querySelector('.board');
-  if (at) { fresh.scrollLeft = at[0]; fresh.scrollTop = at[1]; }
+  root.querySelector('.rail').scrollTop = railAt;
+  if (S.view === 'entry') {
+    filterEntries();
+    if (filtering) root.querySelector('.rail-filter').focus();
+  }
+  settleStage();
 }
 
 function redrawDrawer() {

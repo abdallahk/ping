@@ -372,6 +372,20 @@ Steps are added, changed, reordered and removed in the flow's panel. Each kind o
 
 Functions, the app's settings and each entry's raw JSON have panels of their own.
 
+**The art board.** The storyboards are laid out on one surface. Drag it to move around, hold Ctrl or Cmd and scroll to zoom around the pointer, or use the tools in the corner: `+` and `-` zoom, `0` is actual size, `F` fits everything. A map of the whole board sits in the other corner with the part in view marked on it; click or drag in it to go there. The list on the left brings a lane into view. Each view keeps its own zoom and place.
+
+**Entry points.** The second view, next to Storyboard, lists every way into the app and draws what happens then:
+
+| Entry point | Drawn as |
+| --- | --- |
+| An endpoint of the API | the method and path, then each thing in the request's way with the status it refuses with: the throttle (429), signed in (401), finding the record (404), the policy's rule (403), what is sent or asked for (422); then the work, and the answer with its status and fields |
+| Signing in | `register`, `login`, `logout` and `me`, the same way |
+| A schedule | when it fires and in which time zone, then the job |
+| A command | its `php artisan` line, then the job |
+| A record changing | the event, then each job that listens |
+
+An action or a job is a box around its steps, one card per step, with `if`, `else` and `for each` as boxes inside it. What a step sets off is drawn to its right on a dashed line: the job a `dispatch` starts, the notification a `notify` sends, the event a `create`, `update` or `delete` raises and the jobs listening to it, each followed as far as it goes. A `fail` shows the status it answers with. An action called by a step is drawn in place, so one picture holds everything a request can cause. The list on the left filters as you type. Clicking a card opens the panel where it is decided: a step in its action or job, a check in the Access frame, the inputs in the form.
+
 The screens are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. They are what version 0.4 will generate as the app's own pages.
 
 **Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
@@ -470,7 +484,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 | --- | --- |
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
-| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame. |
+| **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event. |
 | v0.4 | UI generation for PHP: the storyboard's tables and forms as the app's own pages. `highlevel fn test`. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

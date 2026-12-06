@@ -2,7 +2,7 @@
 
 Compose an app in the browser. Get ordinary Laravel code.
 
-Highlevel is a single binary. It keeps an app as a small set of JSON entries in the project's `highlevel/` folder, and generates the Laravel code around them. The way to work on those entries is the **console**: a wizard that starts the app, then a storyboard of every entity (its table, its forms, who may use them, what they set off) and a flow for every job. The command line and coding agents use the same operations.
+Highlevel is a single binary. It keeps an app as a small set of JSON entries in the project's `highlevel/` folder, and generates the Laravel code around them. The way to work on those entries is the **console**: a wizard that starts the app, then a storyboard of every entity (its table, its forms, who may use them, what they set off), a flow for every job, and the workflow behind every entry point. The command line and coding agents use the same operations.
 
 Think of Expo: a small description is the source, the native project is generated from it, and one command runs everything while you work.
 
@@ -24,6 +24,8 @@ This is the v0.3 prototype: the back end of a Laravel PHP app, generated from th
 - **Wizard**: six steps from an empty folder to an app with entities, access rules and an API: the app, what it runs on, the API, the entities, who may use each, create.
 - **Storyboards**: each entity is a lane of frames drawn as the screens they imply. Entity (fields, relations, search), Table (columns, filters, sorting, sample rows), New form and Edit form (inputs with the control each type calls for), Access (who may do what), Triggers (jobs a change starts), Actions (what a record offers beyond the usual five). Click a frame to change it.
 - **Flows**: each job and each action is what starts or calls it, then its steps in order, in words, with the steps of an `if` or a `for each` inside it. Every kind of step has a form. Each notification is drawn as the mail it sends.
+- **Art board**: the storyboards are one surface you drag to move around, zoom with Ctrl or Cmd and the wheel, and fit to the window, with a map of the whole in the corner.
+- **Entry points**: every way into the app (each endpoint, sign-in, each schedule, command and record event) listed, each with its workflow drawn: who gets in and the status each check refuses with, the steps that run, the jobs, notifications and events they set off, and what comes back. Click a card to change what it stands for.
 - **Review and apply**: the database, API and file changes, with a tick box for each consent. Under `highlevel dev` changes are applied as you make them.
 - **Agent**: a panel to work with a coding agent that uses the same operations, so the storyboard changes as it works. Claude first, through the Claude Code installed on your computer, with a Claude subscription or an API key. Highlevel holds no key and no sign-in. OpenAI is next.
 - **The same operations**: every change in the console is a command of the CLI, with the same checks. A change the app would not be valid with is refused, says why, and writes nothing.
@@ -162,7 +164,7 @@ cargo test
 
 Unit tests cover the source reader, the checker, the reading and checking of every kind of step, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the MCP tool table, the console's guard on its API and the reading of an agent's output. `tests/cli.rs` drives the binary through whole projects: check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, a destructive change, every edit command, checked writes, a `dev` session with its console and a job run against a stand-in for PHP, a conversation with the MCP server, and the console's HTTP API from an empty folder to an applied app, with an agent run, resumed and stopped against a stand-in for Claude Code.
 
-`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, then every editor on the example app (a step added inside a loop, an endpoint, a new action and a notification among them), each change checked in the entry files, refusals, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
+`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, then every editor on the example app (a step added inside a loop, an endpoint, a new action and a notification among them), each change checked in the entry files, refusals, the art board (zoom, fit, the map, dragging), the entry points and their workflows, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
 
 ```
 cargo build && node tests/console/walk.js
