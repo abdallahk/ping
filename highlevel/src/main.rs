@@ -345,9 +345,10 @@ enum PageCmd {
     ///
     /// The blocks are read as the generated controller reads them: the page's
     /// check, each block's policy, its `where`, its range, and what it
-    /// computes, in the shapes the page receives. The records are a few dozen
-    /// of every model, made over the past months, or the ones given. Nothing
-    /// is touched, and no PHP is run.
+    /// computes, in the shapes the page receives. The records are about a
+    /// hundred of every model (twice that of one that belongs to another),
+    /// made over the past year and most of them lately, or the ones given.
+    /// Nothing is touched, and no PHP is run.
     Data {
         /// The page: `Overview`, `Order.list`, `Order.record`
         name: String,

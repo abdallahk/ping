@@ -312,6 +312,8 @@ highlevel add action PayOrder --param order:Order --returns Order --domain Sales
 highlevel add endpoint Order pay PayOrder --allow owner:owner,role:admin
 highlevel add schedule "daily at 02:00" PruneDrafts
 highlevel add term Order.total "What the customer pays, tax included."
+highlevel add page Overview --icon LayoutDashboard --range 30d
+highlevel add block Overview stat model=Order measure=sum:total format=money label=Revenue range=page compare=true
 ```
 
 `--domain Sales` files the entry under that domain: the JSON goes to `highlevel/domains/sales/`, and the code is generated under `app/Domains/Sales/`.
@@ -337,9 +339,11 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
 | `add ui` | the app's own pages, or a change to their kit, API or path (v0.4) | `--kit react`, `--api v1`, `--prefix admin` (`/` for none) |
+| `add page <Name>` | a page of its own, with a header to start from (v0.4) | `--title`, `--path`, `--icon Name` (lucide), `--range 7d\|30d\|90d\|12m\|all`, `--allow <who>` (repeat), `--no-nav`, `--domain Name` |
+| `add block <Page> <block…>` | a block on a page: its type and `prop=value` pairs (`chart model=Order x=created_at`), or its JSON. It is given an id from its title, label or type. A model's page (`Order.list`) is written out from its default blocks first (v0.4) | `--into <id>` (a grid, a section, or a tabs block with `--tab <label>`), `--before <id>` |
 | `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`; what is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
 
-`add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3. Planned: `add page`.
+`add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3, `add page` and `add block` in v0.4.
 
 ### `highlevel remove …` — v0.1
 
@@ -363,6 +367,8 @@ Takes something out, together with what exists only for it. Anything else that s
 | `remove term <term>` | |
 | `remove test <Action> "<name>"` | |
 | `remove ui` | the design tokens and icons with it; the pages go at the next `apply` |
+| `remove page <Name>` | a page of its own, with its blocks. For a model's page (`Order.list`), its entry: the page draws its default blocks again |
+| `remove block <Page> <id>` | the blocks inside it |
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
@@ -394,6 +400,14 @@ Gives a field a new definition, written as for `add field`: `highlevel change fi
 | Optional to required | a default, which rows with no value are given first |
 | Unique, a default, or an index for a filter or sort | nothing |
 | A relation pointed at another model | not possible in place: add a new field |
+
+### `highlevel change block <Page> <id> [prop=value…]` — v0.4
+
+Sets props of a block on a page: `highlevel change block Overview sales kind=line range=90d`. A value is read as JSON when it is JSON (`compare=true`, `columns='["number","total"]'`) and as text otherwise. `prop=null` takes a prop out, and the block does what its component does without it. A block keeps its type: remove it and add another. The ids are those `page show` gives.
+
+Given no props, it moves the block: `--before <id>`, `--into <id>` (with `--tab <label>` for a tabs block), or `--last` for the end of the page, or of `--into`. A block cannot go into itself.
+
+A model's page with no entry of its own is written out from its default blocks first, then changed.
 
 ### `highlevel write [<file>]` — v0.2
 
@@ -463,15 +477,68 @@ highlevel add ui                  # highlevel/ui.json
 highlevel apply && npm run build
 ```
 
-Each model with a controller in the API gets three pages in the kit's sidebar, signed in, beside the kit's own Dashboard and Settings:
+Each model with a controller in the API gets three pages in the kit's sidebar, signed in, beside the kit's own Dashboard and Settings. Each is made of blocks (below), and these are the blocks it has until it is given others:
 
 | Page | What it is |
 | --- | --- |
-| `/orders` | the list: the resource's fields as columns, search, the filters and sorts the API allows, pages, and the endpoints that work on the whole list as buttons |
-| `/orders/create` | the form of the create request, with the control each type calls for; a relation is a list of the records it can point to |
-| `/orders/{id}` | the record: its fields, the form of the update request, its endpoints as buttons (a dialog when they take input), and delete |
+| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages |
+| `/orders/create` (`Order.create`) | a header and the form of the create request, with the control each type calls for; a relation is a picker that searches the records it can point to |
+| `/orders/{id}` (`Order.record`) | a header with the record's endpoints as buttons (a dialog when they take input) and delete; the form of the update request beside the record's details; a table for each list of records that belong to it |
 
 They are made of the API's own parts: its form requests, its resource and its policies, through a web controller of their own (`app/Http/Controllers/Web/`, under its domain when it has one) and the routes in `routes/highlevel/web.php`. What the policy does not allow is not shown. An endpoint that refuses says why in the kit's toast. The pages are ordinary TypeScript in `resources/js/pages/highlevel/` and `resources/js/components/highlevel/`, formatted and linted as the kit's own are, and reach the controllers through Wayfinder.
+
+### Pages made of components — v0.4
+
+A page is a list of blocks. A block is a component and its props: `{"type": "stat", "model": "Order", "measure": "sum:total", "label": "Revenue"}`. `highlevel components` lists the components; `highlevel components chart` gives each prop of one with its type, whether it is required, its default and its choices.
+
+| | Components |
+| --- | --- |
+| Layout | `header` (the title, a line under it, buttons), `text`, `callout` (a note, with an icon for its tone), `grid` (1 to 4 columns; a block's `span` takes more than one), `section` (blocks under a heading), `tabs`, `divider` |
+| Data | `stat` (a count, or a sum, average, least or most of a field; `compare` gives the change from the range before, `trend` a sparkline), `progress` (against a `target`), `chart` (`bar`, `line`, `area`, or `share`: one bar split into its parts; by date, by day, week or month, or by a field; `series` splits it), `table` (columns, search, filters, sorts, pages), `list`, `timeline`, `kanban` (a column for each value of an enum; a card moves between columns when the user may update it) |
+| Records and input | `details` (the fields of a record's page), `form` (creates one, or changes the record of the page, through the model's request), `action` (an endpoint, with its input as a form) |
+
+A data block reads the records of its `model` (on a model's own page, that model) that meet its `where`, written as a step's (`{"status": {"in": ["paid", "shipped"]}}`; `$record` is the record of a record's page). Its `range` (`7d`, `30d`, `90d`, `12m`, `all`) is over its `date` field; `page` follows the control above a page that has a `range`. Fields are named as the model has them, or through a relation: `customer.name`.
+
+**Server components.** Every block that reads records is a method of its page's web controller: the records it is about, as an Eloquent query, given to `App\Highlevel\Blocks`, under the model's policy. A block the user may not list is not drawn. The page paints at once with its blocks' links and forms, and what they read comes after, as a deferred prop. Their APIs follow from the blocks: a table searched, sorted or paged, and a page whose range changes, ask `GET <page>/data/{block}`; a card moved on a board goes through `PATCH <page>/move/{block}`, checked against the policy's `update`; a relation's picker asks `GET _options/{model}`. None of it is written by hand.
+
+A page of its own is a `page` entry with a name:
+
+```json
+{
+  "kind": "page",
+  "name": "Overview",
+  "icon": "LayoutDashboard",
+  "range": "30d",
+  "blocks": [
+    {"type": "header", "description": "How the shop is doing."},
+    {"type": "grid", "columns": 4, "blocks": [
+      {"type": "stat", "id": "revenue", "label": "Revenue", "model": "Order", "measure": "sum:total", "format": "money", "range": "page", "compare": true, "trend": true}
+    ]},
+    {"type": "chart", "title": "Orders by day", "model": "Order", "x": "created_at", "series": "status", "range": "page"}
+  ]
+}
+```
+
+It is at `/overview` unless `path` says otherwise, opens for signed-in users unless `allow` says who, as a policy writes it, and is in the sidebar unless `nav` is `false`. A model's page is changed by an entry that names it, `{"kind": "page", "resource": "Order", "view": "list", "blocks": […]}`, beside the model (`highlevel/domains/sales/pages/Order.list.json`); without one, it has its default blocks. A block without an `id` is known by its type, and the next of the same type by `_2`, `_3`: `grid`, `grid_2`.
+
+| Command | Does |
+| --- | --- |
+| `components [name]` | the components, by group; with a name, its props |
+| `page list` | every page: each model's three and the custom ones, with its address, its blocks, how many of them read records, and whether they are written or the defaults |
+| `page show <Page>` | a page and its blocks, with every default filled in and every id |
+| `page data <Page>` | what each block would read (below) |
+| `add page`, `add block`, `change block`, `remove page`, `remove block` | change a page, block by block; see `add`, `change` and `remove` |
+
+**`page data`: a dry run of a page.** The blocks are read as the generated controller reads them: the page's `allow`, each block's policy, its `where`, its range, and what it computes, in the shapes the page receives. Nothing is touched and no PHP is run. The records are made up: about a hundred of every model (twice that of one that belongs to another), made over the past year and most of them lately, each made after what it belongs to. Or the ones given:
+
+```
+highlevel page data Overview --range 90d
+highlevel page data Order.record --record 3 --as staff
+highlevel page data Order.list --query '{"records": {"search": "ada", "status": ["paid"], "sort": "-total", "page": 2}}'
+highlevel page data Overview --block revenue --now 2026-03-14 --records '{"Order": [{"id": 1, "total": 120, "status": "paid"}]}'
+```
+
+`--as` opens it as `guest`, a user's id or a role such as `staff` (left out, the first user it lets in); `--record` is the record of a record's page (the first); `--query` is what blocks are asked, by id. A block the user may not see says why it is hidden.
 
 **Design tokens.** How the pages look is the kit's design tokens: the CSS variables shadcn/ui names `--primary`, `--background`, `--radius`, `--sidebar-primary`, `--chart-1` and so on, in a light and a dark set. The app keeps only the tokens it changes, in `highlevel/ui.json`, and `apply` lays them over the kit's in `resources/css/highlevel.css`. That file's selectors (`html:root`, `html.dark`) weigh a little more than the kit's, so whatever order the stylesheets load in, a token set by the app wins and every other keeps the kit's value. A light token changes light mode only, a dark one dark mode only; a `theme` token (`font-sans`, or a name of your own such as `font-heading`) holds in both and is given to Tailwind's `@theme`, so it makes classes.
 
@@ -572,6 +639,10 @@ The panel beside it holds the rest: the answer with its status and body, what th
 
 Changes are a draft: they are seen at once in both previews, and `Save` writes `highlevel/ui.json` with only what differs from the kit. `Import a shadcn theme` takes a registry item, its `cssVars`, or the CSS tweakcn and ui.shadcn.com/themes give (`:root { … } .dark { … }`), into the draft. `Export as a registry item` shows the item to copy. Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. Before the pages are on, the view says how to make the app from the kit and turns them on; the tokens can be tried on the kit's own look until then, and what was tried is kept.
 
+**Pages** (v0.4). The fifth view is the app's pages, block by block. The rail lists the pages of their own and each model's list, create and record pages. In the middle, the outline: the page's blocks as a tree, a block dragged before, after or into another, or moved with Alt+↑ and Alt+↓. Under it, the chosen block's props, each as its type calls for: a switch, a choice of its values, a field of the model or a path through a relation, fields in order as chips, a measure, a sort, tab labels, JSON for `where`. A prop left alone shows what the block does without it, and one that was set can be given back to the default. `Save` is one `change block`.
+
+On the right, the page as the app draws it, in its tokens, light or dark, with the data `page data` reads from sample records. Its range control, the record of a record's page and who opens it change what is read; a block hidden from that user, or refused, says why in place. A block clicked in the page is chosen in the outline. Blocks are added from a palette of the components, where they were asked for; a page of its own is added and removed here, and a model's page can be given its default blocks back.
+
 The storyboard's frames are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. The pages are generated from the same entries.
 
 **Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
@@ -641,6 +712,8 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `write` | `write`, with the `file` and its `content` as JSON text, or `delete` |
 | `schedule_run` | `schedule run` |
 | `add_ui`, `ui_show`, `ui_token`, `ui_import`, `ui_export`, `ui_icon` | `add ui` and `ui …`. `ui_import` takes the `theme` as an object, never a file; `ui_show` and `ui_export` only read |
+| `components`, `page_list`, `page_show`, `page_data` | `components` and `page …`. They only read. `page_data` takes `query` and `records` as objects |
+| `add_page`, `add_block`, `change_block` | `add page`, `add block` with the `block` as an object, and `change block` with its `props` as a list of `prop=value`, or `into`, `tab`, `before` or `last` to move it. `remove` takes `page` and `block` too |
 
 `new`, `init`, `dev`, `console` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
 
@@ -675,6 +748,6 @@ One language is finished before the next is started. PHP comes first, all the wa
 | **v0.1** (done) | The back end and the CLI for PHP: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; `dev`, `schedule run` and the agent interface, `mcp`; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. |
 | **v0.2** (done) | The console: the wizard, a storyboard for every entity (entity, table, forms, access, triggers) and a flow for every job, review and apply, the raw entries; the agent panel, with Claude through Claude Code; `write`; `dev` serving the console beside the app. |
 | **v0.3** (done) | The logic API. A step does one thing: call, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch` a job, `notify`, `return`, `stop`, `fail`; values can be nested calls and texts with values put in. Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action, in the policy, the OpenAPI document and the generated tests. `add`, `remove` and `rename` for all three, renames that reach into steps, and the same as tools for agents. In the console: a lane for every action and notification, a form for every kind of step, blocks inside blocks, and each entity's Actions frame; the board as an art board (pan, zoom, fit, a map), and the Entry points view, with the workflow of every endpoint, schedule, command and record event, composed in place: a new entry point from one form, a step added at any place of its workflow. `highlevel try`: a dry run of any entry point, in memory, as a command, a tool for agents and a play button on each workflow. Tests for actions, written with the action and played as dry runs: `highlevel fn test`, `fn call` for any function, `add test`, the same as tools for agents, and in the console the function library with a Tests section on every action. |
-| **v0.4** (in progress) | The app's own pages, on the shadcn Laravel starter kit (php-react): a list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies. Design tokens in shadcn's registry format, over the kit's: `ui token`, `ui import`, `ui export`, and the console's Design view. Still to come: the tests of actions written out as PHPUnit tests of the generated app, and tests of the pages. |
+| **v0.4** (in progress) | The app's own pages, on the shadcn Laravel starter kit (php-react): a list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies. Pages made of components (layout, data and input blocks), the models' pages and pages of their own; blocks that read records are server components whose endpoints follow from them; `page data`, a dry run of a page on sample records; `add page`, `add block`, `change block`, and the console's Pages view. Design tokens in shadcn's registry format, over the kit's: `ui token`, `ui import`, `ui export`, and the console's Design view. Still to come: the tests of actions written out as PHPUnit tests of the generated app, and tests of the pages. |
 | v0.5 | The agent panel with OpenAI; `highlevel deploy` and `highlevel upgrade`. |
 | v0.6 | Go, then Rust, with a conformance suite that runs the same tests against each language. |

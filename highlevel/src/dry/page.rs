@@ -3,9 +3,10 @@
 //! A page's blocks are played as the generated controller plays them: the
 //! page's own check, then for each block that reads records the policy, its
 //! `where`, its range and what it computes, in the shapes `Blocks.php` gives.
-//! They read a pretend database held in memory: a few dozen records of every
-//! model, spread over the past months so that charts have a shape, or the
-//! records given. Nothing is touched and no PHP is run.
+//! They read a pretend database held in memory: about a hundred records of
+//! every model, spread over the past year and most of them lately so that
+//! charts have a shape, or the records given. Nothing is touched and no PHP
+//! is run.
 
 use super::steps::{Run, Vars};
 use super::values::{civil, date_text, days_from_civil, number_json, parse_date, V};

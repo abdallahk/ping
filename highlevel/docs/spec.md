@@ -30,6 +30,7 @@ highlevel/
   app.json                                the app entry
   glossary.json                           what things mean
   ui.json                                 the app's own pages and their design tokens
+  pages/Overview.json                     pages of their own, made of blocks
   schedules.json                          a list of schedule entries
   services/send_receipt.json              native function declarations
   models/Warehouse.json                   entries that belong to no domain:
@@ -40,6 +41,7 @@ highlevel/
   controllers/v1/
   domains/sales/models/Order.json         the same folders, per domain
   domains/sales/jobs/SendReceipt.json
+  domains/sales/pages/Order.list.json     a model's page, when its blocks are changed
   native/                                 native function bodies: <name>.php, <name>.go, <name>.rs
   skills/                                 this file
   state/                                  written by the tool; never edited by hand
@@ -65,6 +67,7 @@ highlevel/
 | `schedule` | runs a job on a cadence | an entry in the service provider |
 | `glossary` | what things mean | docblocks and comments |
 | `ui` | the app's own pages, and how they look | `Http/Controllers/Web/XController.php`, `routes/highlevel/web.php`, `resources/js/pages/highlevel/`, `resources/css/highlevel.css` |
+| `page` | a page made of blocks: one of its own, or a model's list, create or record page | `Http/Controllers/Web/Pages/XController.php` (a model's: its web controller), routes, `resources/js/pages/highlevel/pages/x.tsx` |
 
 ## app
 
@@ -703,6 +706,77 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `icons` | a default | the icon of a model in the sidebar, by its lucide-react name |
 
 Tokens are named as shadcn/ui names its CSS variables, without the `--`: `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive` (each with a `-foreground`), `border`, `input`, `ring`, `chart-1` to `chart-5`, `radius`, `sidebar`, `sidebar-primary`, `sidebar-accent`, `sidebar-border`, `sidebar-ring` (and their `-foreground`), `font-sans`, `font-serif`, `font-mono`. A value is any CSS value without `;`, `{`, `}`, `<`, `>`, `\` or a line break. Keep only what differs from the kit: `highlevel ui show` lists the kit's values. The `tokens` object is the `cssVars` of a shadcn `registry:theme` item, so a theme made for shadcn can be put here as it is (`highlevel ui import`).
+
+## page
+
+A page made of blocks, drawn when `ui` is on. One of its own has a `name`; a model's page names the `resource` and the `view`.
+
+```json
+{
+  "kind": "page",
+  "name": "Overview",
+  "icon": "LayoutDashboard",
+  "range": "30d",
+  "blocks": [
+    {"type": "header", "description": "How the shop is doing."},
+    {"type": "grid", "columns": 4, "blocks": [
+      {"type": "stat", "id": "revenue", "label": "Revenue", "model": "Order", "measure": "sum:total", "format": "money", "range": "page", "compare": true, "trend": true},
+      {"type": "stat", "id": "orders", "label": "Orders", "model": "Order", "range": "page", "compare": true}
+    ]},
+    {"type": "grid", "columns": 3, "blocks": [
+      {"type": "chart", "id": "sales", "span": 2, "title": "Orders by day", "model": "Order", "x": "created_at", "series": "status", "range": "page"},
+      {"type": "chart", "title": "Orders by status", "model": "Order", "kind": "share", "x": "status"}
+    ]},
+    {"type": "kanban", "id": "board", "model": "Order", "group": "status", "card": ["number", "customer.name", "total"]}
+  ]
+}
+```
+
+```json
+{"kind": "page", "resource": "Order", "view": "list", "blocks": [
+  {"type": "header", "buttons": ["ship_paid", "create"]},
+  {"type": "table", "id": "records", "columns": ["number", "status", "customer", "total"], "filters": ["status"]}
+]}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `name` | | a page of its own, in StudlyCase |
+| `resource`, `view` | | a model's page instead: `list`, `create` or `record`. Without an entry, it has its default blocks; with one, the blocks given |
+| `title` | the name in words | the page's title; on a record's page `{field}` reads the record: `Order {number}` |
+| `path` | the name in kebab case | where a page of its own is, under the `ui` prefix. A model's page is where its controller is |
+| `icon` | | its icon in the sidebar, a lucide-react name. A model's page takes one only on its list |
+| `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. A model's page follows the model's policy |
+| `nav` | `true` | whether a page of its own is in the sidebar |
+| `range` | none | a range control above the blocks, starting here: `7d`, `30d`, `90d`, `12m`, `all` |
+| `domain` | | files a page of its own under a domain |
+| `blocks` | | the blocks, in order |
+
+Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` names it to the commands and to its data endpoint; without one it is known by its type (`grid`, `grid_2`). `span` is how many columns of a grid it takes.
+
+| Type | Props (required in bold) |
+| --- | --- |
+| `header` | `title`, `description`, `buttons`: `create`, `delete`, an endpoint by name (`pay`, or `Order.pay` for another model's), or a link `{"label": "Help", "to": "/help"}`. A button the user may not use is not shown |
+| `text` | **`body`**; a blank line starts a paragraph, `{field}` reads the record |
+| `callout` | **`title`**, `body`, `tone`: `info`, `success`, `warning`, `danger` |
+| `grid` | **`blocks`**, `columns` (1–4, default 2) |
+| `section` | **`title`**, `description`, **`blocks`** |
+| `tabs` | **`tabs`**: `[{"label": "Open", "blocks": […]}]` |
+| `divider` | |
+| `stat` | **`label`**, `model`, `measure` (`count`, or `sum:`, `avg:`, `min:`, `max:` a number field), `where`, `range` (default `all`), `date` (default `created_at`), `format` (`number`, `money`, `percent`), `compare` (the change from the range before; needs a range), `trend` (a sparkline), `up` (`good` or `bad`: what a rise is) |
+| `progress` | **`label`**, **`target`**, `model`, `measure`, `where`, `range`, `date`, `format` |
+| `chart` | **`title`**, **`x`** (a date field, by day, week or month as the range calls for; or an enum, a yes/no or a relation), `model`, `kind` (`bar`, `line`, `area`, `share`), `measure`, `series` (a field that splits it), `where`, `range`, `format` |
+| `table` | `title`, `model`, `columns`, `where`, `sort` (default `-created_at`), `sortable`, `search` (default true), `filters`, `per_page` (default 25), `link` (each row to its record's page) |
+| `list` | `title`, `model`, `show`, `description`, `meta`, `badge` (fields), `where`, `sort`, `limit` (default 5), `link` |
+| `timeline` | `title`, `model`, `date`, `show`, `description`, `where`, `limit` (default 10), `link` |
+| `kanban` | **`group`** (an enum: a column for each value), `title`, `model`, `card` (fields), `where`, `sort`, `limit` (default 20), `movable` (default true: a card moves when the user may update it), `link` |
+| `details` | `title`, `columns`. On a record's page only |
+| `form` | `title`, `model`, `mode` (`create`, or `update` the page's record), `fields`, `widgets`, `submit` |
+| `action` | **`endpoint`**, `title`, `description`, `widgets`, `submit` |
+
+`model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
+
+A block that reads records is drawn only for users the model's policy lets list it, and reads only what its `where` allows. The data of every block comes from the page's controller; `highlevel page data <Page>` shows what it would be, from sample records.
 
 ## Not yet
 
