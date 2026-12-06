@@ -568,7 +568,7 @@ fn a_model_can_be_searched() {
     let dir = project("search");
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Customer.php")).unwrap();
-    assert!(model.contains("use Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
+    assert!(model.contains("use HasFactory, Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
     let controller = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/CustomerController.php")).unwrap();
     assert!(controller.contains("Customer::search((string) $request->query('search'))"), "{controller}");
     // Meilisearch is told what each index is searched, filtered and sorted by.
@@ -633,4 +633,43 @@ fn each_api_version_has_an_openapi_document() {
     // The document is a generated file like any other.
     let listed = json(&highlevel(&dir, &["--json", "registry", "routes"]));
     assert!(listed.to_string().contains("openapi/v1.json"), "{listed}");
+}
+
+#[test]
+fn models_get_factories_and_endpoints_get_tests() {
+    let dir = project("tests");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    // A factory makes values that pass the field's own rules.
+    let factory = fs::read_to_string(dir.join("database/factories/Domains/Sales/OrderItemFactory.php")).unwrap();
+    assert!(factory.contains("'quantity' => fake()->numberBetween(1, 1001),"), "{factory}");
+    assert!(factory.contains("'order_id' => \\App\\Domains\\Sales\\Models\\Order::factory(),"), "{factory}");
+    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/OrderItem.php")).unwrap();
+    assert!(model.contains("return OrderItemFactory::new();"), "{model}");
+
+    // The tests say who is let in, from the policy.
+    let test = fs::read_to_string(dir.join("tests/Feature/Highlevel/Api/V1/OrderTest.php")).unwrap();
+    for name in [
+        "test_list_needs_a_token",
+        "test_list_is_filtered",
+        "test_list_is_sorted",
+        "test_list_is_searched",
+        "test_show_is_refused_to_a_user_the_policy_does_not_name",
+        "test_show_is_allowed_to_the_owner_of_the_record",
+        "test_create_checks_what_is_sent",
+        "test_delete_removes_the_record",
+    ] {
+        assert!(test.contains(&format!("public function {name}(): void")), "{name}: {test}");
+    }
+    assert!(test.contains("Sanctum::actingAs($this->user('admin'));"), "{test}");
+    // A public endpoint needs no token, so nothing tests that it does.
+    let guest = fs::read_to_string(dir.join("tests/Feature/Highlevel/Api/V1/PageViewTest.php")).unwrap();
+    assert!(!guest.contains("test_create_needs_a_token") && guest.contains("test_list_needs_a_token"), "{guest}");
+    assert!(guest.contains("$this->assertDatabaseCount('page_views', 1, 'analytics');"), "{guest}");
+    assert!(dir.join("tests/Feature/Highlevel/Api/V1/AuthTest.php").exists());
+
+    // The tests are generated files: they go when what they test goes.
+    assert_eq!(highlevel(&dir, &["remove", "resource", "OrderItem"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    assert!(!dir.join("tests/Feature/Highlevel/Api/V1/OrderItemTest.php").exists());
+    assert!(dir.join("database/factories/Domains/Sales/OrderItemFactory.php").exists());
 }

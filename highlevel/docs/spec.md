@@ -520,6 +520,17 @@ Everything Highlevel knows about the app as applied is JSON in `highlevel/state/
 - `plan` compares the entries with `app.json`. An API change that would break a client, such as a removed route or field, stops `apply` unless `--allow-breaking` is passed.
 - Schema changes are worked out from the models, saved as batch records in `migrations/`, and written as Laravel migrations. Laravel's migrator runs them: `php artisan migrate`. The batch records are the source of truth for the schema; if `schema.json` disagrees with them, `plan` and `apply` stop, and `highlevel state --repair` rebuilds it.
 
+## Factories and tests
+
+`apply` writes a factory for every model and a feature test for every API controller, beside the code.
+
+- **Factories** are in `database/factories/`, one per model, and the model uses it: `Order::factory()->create()`. Each made-up value passes the field's own rules: its type, `min`, `max`, `unique`, and the values of an enum. A required relation makes the record it points to.
+- **Tests** are in `tests/Feature/Highlevel/`. For each endpoint they check who is let in, taken from the policy: a guest is answered 401, a user the policy does not name 403, and a user it names, or the record's owner, gets through. They check what the endpoint takes and answers: the fields of the resource, the required fields of the request, each filter, sort and search, and 404 for a record that does not exist. A token API also gets a test of signing in and out.
+
+Run them with `php artisan test tests/Feature/Highlevel`. They start from empty databases. When the default database is in memory, as in a new Laravel app's `phpunit.xml`, the named connections are moved into memory too, so the tests never reach the databases in `.env`. Jobs are recorded and not run, and searches are answered by Scout's collection engine.
+
+The tests are generated files. Your own tests go anywhere else under `tests/`.
+
 ## Generated files are not edited
 
 Highlevel records a hash of every file it writes. A generated file edited by hand has **escaped**: `highlevel status` flags it, and `highlevel apply` refuses to run until the change is moved out or `--force` is passed. Put custom code in files of your own, or in a native function.

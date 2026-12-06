@@ -6,7 +6,8 @@
 #   tests/e2e/run.sh pgsql mysql      only these
 #
 # For each driver: migrations, the feature test of the API (search included,
-# on Scout's database and collection engines), search on Meilisearch, every
+# on Scout's database and collection engines), the tests Highlevel generates
+# for the app, search on Meilisearch, every
 # endpoint held against the generated OpenAPI document, renames and column
 # changes that must keep the data, and a full rollback.
 #
@@ -146,6 +147,13 @@ run_driver() {
     php artisan migrate --force --no-interaction | tail -n 4
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test --filter=HighlevelTest
+    echo "  the tests Highlevel generates for the app"
+    php artisan db:wipe --database=analytics --force --quiet
+    php artisan test tests/Feature/Highlevel
+    if [ "$driver" = sqlite ]; then
+        echo "  the same tests in memory, as a new Laravel app runs them"
+        DB_DATABASE=:memory: DB_ANALYTICS_DATABASE=/nonexistent/analytics.sqlite php artisan test tests/Feature/Highlevel
+    fi
     echo "  the same searches on Scout's collection engine"
     php artisan db:wipe --database=analytics --force --quiet
     SCOUT_DRIVER=collection php artisan test --filter=test_lists_are_searched
@@ -201,6 +209,10 @@ run_driver() {
     php "$HERE/php/verify.php" seeded
     php artisan migrate --force --no-interaction --quiet
     php "$HERE/php/verify.php" changed
+
+    say "$driver: the generated tests follow the renames and changes"
+    php artisan db:wipe --database=analytics --force --quiet
+    php artisan test tests/Feature/Highlevel
 
     cd "$WORK"
     [ -n "${E2E_KEEP:-}" ] || rm -rf "$app"

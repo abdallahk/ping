@@ -1,0 +1,476 @@
+//! Factories for every model and feature tests for every API endpoint, in PHP.
+//!
+//! The tests are worked out from the same manifest as the code: who may call
+//! an endpoint, what it takes and what it answers. They run inside the app,
+//! so they also show that the app around the generated code is set up right.
+
+use super::php::{list, model_class, q, HEADER};
+use super::GenFile;
+use crate::app::{Allow, ApiInfo, AppManifest, ControllerInfo, EntityInfo, FieldInfo, Route};
+use crate::names::studly;
+
+pub fn generate(app: &AppManifest) -> Vec<GenFile> {
+    let mut files = Vec::new();
+    for e in &app.entities {
+        files.push(factory(app, e).of("models", &e.name));
+    }
+    if app.routes.is_empty() {
+        return files;
+    }
+    files.push(base_case(app));
+    for api in app.apis.iter().filter(|a| a.auth == "token") {
+        files.push(auth_test(api).of("routes", &format!("{}/auth", api.version)));
+    }
+    for c in &app.controllers {
+        files.push(controller_test(app, c).of("controllers", &format!("{}/{}", c.api, c.name)));
+    }
+    files
+}
+
+// ----------------------------------------------------------- factories
+
+/// The namespace and folder of a model's factory, and its class name.
+pub(super) fn factory_home(e: &EntityInfo) -> (String, String, String) {
+    let name = format!("{}Factory", e.name);
+    match &e.domain {
+        Some(d) => (format!("Database\\Factories\\Domains\\{d}"), format!("database/factories/Domains/{d}"), name),
+        None => ("Database\\Factories".to_string(), "database/factories".to_string(), name),
+    }
+}
+
+fn bound(text: &Option<String>) -> Option<f64> {
+    text.as_deref()?.parse().ok()
+}
+
+/// A made-up value for a field that passes the field's own rules.
+fn fake(app: &AppManifest, f: &FieldInfo) -> String {
+    let (min, max) = (bound(&f.min), bound(&f.max));
+    // A range that holds whichever ends the field gives.
+    let low = min.unwrap_or(0.0).min(max.unwrap_or(f64::MAX));
+    let high = max.unwrap_or(low + 1000.0);
+    let unique = if f.unique { "unique()->" } else { "" };
+    match f.kind.as_str() {
+        "belongs_to" if f.optional => "null".to_string(),
+        "belongs_to" => format!("\\{}::factory()", model_class(app, f.target.as_deref().unwrap_or_default())),
+        "enum" => {
+            let values: Vec<String> = f.values.iter().map(|v| q(v)).collect();
+            format!("fake()->randomElement({})", list(&values))
+        }
+        "integer" => format!("fake()->{unique}numberBetween({}, {})", low as i64, high as i64),
+        "decimal" => format!("fake()->{unique}randomFloat(4, {low}, {high})"),
+        "money" => format!("fake()->{unique}randomFloat(2, {low}, {high})"),
+        "boolean" => "fake()->boolean()".to_string(),
+        "date" => "fake()->date()".to_string(),
+        "datetime" => "fake()->dateTimeBetween('-1 year')->format('Y-m-d H:i:s')".to_string(),
+        "email" => format!("fake()->{unique}safeEmail()"),
+        "longtext" => "fake()->paragraph()".to_string(),
+        _ => {
+            let longest = max.unwrap_or(255.0) as usize;
+            let shortest = min.unwrap_or(0.0) as usize;
+            if f.unique {
+                let n = 10.clamp(shortest.min(longest), longest.max(1));
+                format!("fake()->unique()->bothify({})", q(&format!("{}{}", "?".repeat(n / 2), "#".repeat(n - n / 2))))
+            } else if longest >= 40 && shortest <= 10 {
+                "fake()->words(3, true)".to_string()
+            } else {
+                let n = 8.clamp(shortest.min(longest), longest.max(1));
+                format!("fake()->lexify({})", q(&"?".repeat(n)))
+            }
+        }
+    }
+}
+
+fn factory(app: &AppManifest, e: &EntityInfo) -> GenFile {
+    let (namespace, dir, name) = factory_home(e);
+    let mut rows = String::new();
+    for f in &e.fields {
+        let Some(column) = &f.column else { continue };
+        rows.push_str(&format!("            {} => {},\n", q(column), fake(app, f)));
+    }
+    let content = format!(
+        "{HEADER}namespace {namespace};\n\nuse {model};\nuse Illuminate\\Database\\Eloquent\\Factories\\Factory;\n\n/**\n * Made-up {entity} records for tests and seeders. Every value passes the model's own rules.\n *\n * @extends Factory<{entity}>\n */\nclass {name} extends Factory\n{{\n    protected $model = {entity}::class;\n\n    public function definition(): array\n    {{\n        return [\n{rows}        ];\n    }}\n}}\n",
+        model = model_class(app, &e.name),
+        entity = e.name,
+    );
+    GenFile::new(format!("{dir}/{name}.php"), content)
+}
+
+// ---------------------------------------------------------------- tests
+
+fn base_case(app: &AppManifest) -> GenFile {
+    let named: Vec<String> = app.named_connections().iter().map(|(name, _)| q(name)).collect();
+    let searchable = app.entities.iter().any(|e| !e.searchable.is_empty());
+    let mut uses = vec![
+        "use App\\Models\\User;",
+        "use Illuminate\\Foundation\\Testing\\RefreshDatabase;",
+        "use Illuminate\\Support\\Facades\\Queue;",
+        "use Tests\\TestCase;",
+    ];
+    let mut body = String::new();
+    if !named.is_empty() {
+        uses.push("use Illuminate\\Foundation\\Testing\\RefreshDatabaseState;");
+        uses.push("use Illuminate\\Support\\Facades\\Artisan;");
+        let mut all = vec!["null".to_string()];
+        all.extend(named.iter().cloned());
+        body.push_str(&format!(
+            "    /** The app's named connections, which are emptied and rolled back like the default one. */\n    protected $connectionsToTransact = {};\n\n",
+            list(&all)
+        ));
+        body.push_str(&format!(
+            "    protected function beforeRefreshingDatabase(): void\n    {{\n        $named = {};\n        // Tests in memory stay in memory: a named connection never reaches the database in .env.\n        if ($this->usingInMemoryDatabase()) {{\n            foreach ($named as $name) {{\n                config([\"database.connections.{{$name}}\" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]);\n            }}\n\n            return;\n        }}\n        // On real test databases the named ones are emptied with the default one.\n        if (! RefreshDatabaseState::$migrated) {{\n            foreach ($named as $name) {{\n                Artisan::call('db:wipe', ['--database' => $name, '--force' => true]);\n            }}\n        }}\n    }}\n\n",
+            list(&named)
+        ));
+    }
+    let scout = if searchable {
+        "        // Searches are answered in memory, whatever engine the app uses.\n        config(['scout.driver' => 'collection']);\n"
+    } else {
+        ""
+    };
+    body.push_str(&format!(
+        "    protected function setUp(): void\n    {{\n        parent::setUp();\n\n        // Jobs are recorded, not run.\n        Queue::fake();\n{scout}    }}\n\n"
+    ));
+    let role = if app.uses_roles() {
+        "    protected function user(?string $role = null): User\n    {\n        $user = User::factory()->create();\n        if ($role !== null) {\n            $user->forceFill(['role' => $role])->save();\n        }\n\n        return $user;\n    }\n"
+    } else {
+        "    protected function user(): User\n    {\n        return User::factory()->create();\n    }\n"
+    };
+    body.push_str(role);
+    uses.sort();
+    let content = format!(
+        "{HEADER}namespace Tests\\Feature\\Highlevel;\n\n{}\n\n/**\n * What every generated API test starts from: empty databases and a user to sign in as.\n */\nabstract class ApiTestCase extends TestCase\n{{\n    use RefreshDatabase;\n\n{body}}}\n",
+        uses.join("\n")
+    );
+    GenFile::new("tests/Feature/Highlevel/ApiTestCase.php", content)
+}
+
+fn auth_test(api: &ApiInfo) -> GenFile {
+    let v = studly(&api.version);
+    let base = format!("/api/{}/auth", api.version);
+    let register = if api.register {
+        format!(
+            "\n    public function test_anyone_can_register(): void\n    {{\n        $account = ['name' => 'Ada', 'email' => 'ada@example.com', 'password' => 'correct horse battery', 'password_confirmation' => 'correct horse battery'];\n\n        $this->postJson('{base}/register', [])\n            ->assertStatus(422)\n            ->assertJsonValidationErrors(['name', 'email', 'password']);\n        $token = $this->postJson('{base}/register', $account)\n            ->assertStatus(201)\n            ->assertJsonPath('data.user.email', 'ada@example.com')\n            ->json('data.token');\n        $this->postJson('{base}/register', $account)->assertStatus(422)->assertJsonValidationErrors(['email']);\n\n        $this->withToken($token)->getJson('{base}/me')->assertStatus(200)->assertJsonPath('data.name', 'Ada');\n    }}\n"
+        )
+    } else {
+        String::new()
+    };
+    let content = format!(
+        "{HEADER}namespace Tests\\Feature\\Highlevel\\Api\\{v};\n\nuse App\\Models\\User;\nuse Illuminate\\Support\\Facades\\Hash;\nuse Tests\\Feature\\Highlevel\\ApiTestCase;\n\nclass AuthTest extends ApiTestCase\n{{\n    public function test_a_user_signs_in_and_out(): void\n    {{\n        $user = User::factory()->create(['password' => Hash::make('correct horse battery')]);\n\n        $this->postJson('{base}/login', ['email' => $user->email, 'password' => 'wrong'])\n            ->assertStatus(422)\n            ->assertJsonValidationErrors(['email']);\n        $token = $this->postJson('{base}/login', ['email' => $user->email, 'password' => 'correct horse battery', 'device_name' => 'phone'])\n            ->assertStatus(200)\n            ->assertJsonPath('data.user.email', $user->email)\n            ->json('data.token');\n\n        $this->getJson('{base}/me')->assertStatus(401);\n        $this->withToken($token)->getJson('{base}/me')->assertStatus(200)->assertJsonPath('data.id', $user->id);\n\n        $this->withToken($token)->postJson('{base}/logout')->assertStatus(204);\n        $this->assertDatabaseCount('personal_access_tokens', 0);\n        $this->app['auth']->forgetGuards();\n        $this->withToken($token)->getJson('{base}/me')->assertStatus(401);\n    }}\n{register}\n    public function test_sign_in_attempts_are_limited(): void\n    {{\n        foreach (range(1, 6) as $attempt) {{\n            $this->postJson('{base}/login', ['email' => 'nobody@example.com', 'password' => 'guess'])->assertStatus(422);\n        }}\n        $this->postJson('{base}/login', ['email' => 'nobody@example.com', 'password' => 'guess'])->assertStatus(429);\n    }}\n}}\n"
+    );
+    GenFile::new(format!("tests/Feature/Highlevel/Api/{v}/AuthTest.php"), content)
+}
+
+/// Who a test signs in as to be let through.
+enum Actor {
+    Guest,
+    Anyone,
+    Role(String),
+    Owner(String),
+    Nobody,
+}
+
+fn actor(token_api: bool, rule: Option<&Vec<Allow>>, on_record: bool) -> Actor {
+    let Some(rule) = rule else { return Actor::Nobody };
+    if rule.contains(&Allow::Public) {
+        return Actor::Guest;
+    }
+    if !token_api {
+        return Actor::Nobody;
+    }
+    if rule.contains(&Allow::Authenticated) {
+        return Actor::Anyone;
+    }
+    for allow in rule {
+        if let Allow::Role { role } = allow {
+            return Actor::Role(role.clone());
+        }
+    }
+    for allow in rule {
+        if let (true, Allow::Owner { field }) = (on_record, allow) {
+            return Actor::Owner(field.clone());
+        }
+    }
+    Actor::Nobody
+}
+
+/// The exposed fields as `assertJsonStructure` takes them.
+fn structure(fields: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut done: Vec<&str> = Vec::new();
+    for path in fields {
+        match path.split_once('.') {
+            None => parts.push(q(path)),
+            Some((head, _)) if !done.contains(&head) => {
+                done.push(head);
+                let inner: Vec<String> = fields
+                    .iter()
+                    .filter_map(|p| p.split_once('.'))
+                    .filter(|(h, _)| *h == head)
+                    .map(|(_, rest)| q(rest))
+                    .collect();
+                parts.push(format!("{} => {}", q(head), list(&inner)));
+            }
+            Some(_) => {}
+        }
+    }
+    list(&parts)
+}
+
+struct Case<'a> {
+    app: &'a AppManifest,
+    entity: &'a EntityInfo,
+    model: &'a str,
+    uri: String,
+    token_api: bool,
+    /// `, 'analytics'` for a model off the default connection.
+    connection: String,
+    shape: String,
+}
+
+impl Case<'_> {
+    fn rule(&self, op: &str) -> Option<&Vec<Allow>> {
+        self.app.policies.iter().find(|p| p.entity == self.model).and_then(|p| p.rules.get(op))
+    }
+
+    /// The lines that sign the caller in, and what a record needs to belong to them.
+    fn sign_in(&self, who: &Actor) -> (String, String) {
+        match who {
+            Actor::Guest | Actor::Nobody => (String::new(), String::new()),
+            Actor::Anyone => ("        Sanctum::actingAs($this->user());\n".to_string(), String::new()),
+            Actor::Role(role) => (format!("        Sanctum::actingAs($this->user({}));\n", q(role)), String::new()),
+            Actor::Owner(field) => (
+                "        Sanctum::actingAs($user = $this->user());\n".to_string(),
+                format!("[{} => $user->id]", q(&format!("{field}_id"))),
+            ),
+        }
+    }
+
+    fn method(&self, op: &str) -> (&'static str, bool) {
+        match op {
+            "list" => ("getJson", false),
+            "create" => ("postJson", false),
+            "show" => ("getJson", true),
+            "update" => ("patchJson", true),
+            _ => ("deleteJson", true),
+        }
+    }
+
+    /// A call to the endpoint with nothing worth sending, for the tests of who gets in.
+    fn bare_call(&self, op: &str) -> String {
+        let (method, on_record) = self.method(op);
+        let target = if on_record { format!("\"{}/{{$record->id}}\"", self.uri) } else { q(&self.uri) };
+        let body = if matches!(op, "create" | "update") { ", []" } else { "" };
+        format!("$this->{method}({target}{body})")
+    }
+
+    fn record(&self, state: &str) -> String {
+        format!("        $record = {}::factory()->create({state});\n", self.model)
+    }
+
+    /// The tests of who is let in, which every operation has.
+    fn access(&self, route: &Route) -> String {
+        let op = route.operation.as_str();
+        let (_, on_record) = self.method(op);
+        let mut out = String::new();
+        let record = if on_record { self.record("") } else { String::new() };
+        if route.auth == "token" {
+            out.push_str(&format!(
+                "\n    public function test_{op}_needs_a_token(): void\n    {{\n{record}{}{}->assertStatus(401);\n    }}\n",
+                if record.is_empty() { "        " } else { "\n        " },
+                self.bare_call(op)
+            ));
+        }
+        let open = self.rule(op).is_some_and(|r| r.contains(&Allow::Public) || r.contains(&Allow::Authenticated));
+        if self.token_api && !open {
+            out.push_str(&format!(
+                "\n    public function test_{op}_is_refused_to_a_user_the_policy_does_not_name(): void\n    {{\n        Sanctum::actingAs($this->user());\n{record}\n        {}->assertStatus(403);\n    }}\n",
+                self.bare_call(op)
+            ));
+        }
+        // A record's owner is let in whatever their role.
+        let owner = self.rule(op).into_iter().flatten().find_map(|a| match a {
+            Allow::Owner { field } => Some(field),
+            _ => None,
+        });
+        if let (true, true, Some(field)) = (self.token_api, on_record, owner) {
+            let status = if op == "delete" { 204 } else { 200 };
+            out.push_str(&format!(
+                "\n    public function test_{op}_is_allowed_to_the_{field}_of_the_record(): void\n    {{\n        Sanctum::actingAs($user = $this->user());\n{}\n        {}->assertStatus({status});\n    }}\n",
+                self.record(&format!("[{} => $user->id]", q(&format!("{field}_id")))),
+                self.bare_call(op)
+            ));
+        }
+        out
+    }
+
+    fn columns(&self, request: Option<&String>, api: &str) -> Vec<&FieldInfo> {
+        let fields = request
+            .and_then(|name| self.app.requests.iter().find(|r| r.api == api && &r.name == name))
+            .map(|r| r.fields.as_slice())
+            .unwrap_or_default();
+        fields.iter().filter_map(|name| self.entity.field(name)).filter(|f| f.column.is_some()).collect()
+    }
+}
+
+fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
+    let v = studly(&c.api);
+    let entity = app.entity(&c.entity);
+    let routes: Vec<&Route> = app.routes.iter().filter(|r| r.api == c.api && r.controller == c.name).collect();
+    let fields = routes.iter().find(|r| !r.fields.is_empty()).map(|r| r.fields.clone()).unwrap_or_default();
+    let Some(entity) = entity else {
+        return GenFile::new(format!("tests/Feature/Highlevel/Api/{v}/{}Test.php", c.entity), String::new());
+    };
+    let token_api = app.apis.iter().any(|a| a.version == c.api && a.auth == "token");
+    let case = Case {
+        app,
+        entity,
+        model: &c.entity,
+        uri: routes.first().map(|r| r.path.replace("/{id}", "")).unwrap_or_default(),
+        token_api,
+        connection: entity.named_connection().map(|n| format!(", {}", q(n))).unwrap_or_default(),
+        shape: structure(&fields),
+    };
+    let (model, uri, shape, table) = (case.model, case.uri.as_str(), case.shape.as_str(), entity.table.as_str());
+    let conn = case.connection.as_str();
+    let mut methods = String::new();
+
+    for route in &routes {
+        let op = route.operation.as_str();
+        let (_, on_record) = case.method(op);
+        let who = actor(token_api, case.rule(op), on_record);
+        let allowed = !matches!(who, Actor::Nobody);
+        let (sign_in, state) = case.sign_in(&who);
+        methods.push_str(&case.access(route));
+        if !allowed {
+            continue;
+        }
+        match op {
+            "list" => {
+                methods.push_str(&format!(
+                    "\n    public function test_list_answers_with_a_page_of_records(): void\n    {{\n{sign_in}        {model}::factory()->count(3)->create();\n\n        $this->getJson('{uri}')\n            ->assertStatus(200)\n            ->assertJsonCount(3, 'data')\n            ->assertJsonPath('meta.total', 3)\n            ->assertJsonStructure(['data' => ['*' => {shape}]]);\n    }}\n"
+                ));
+                let mut checks = String::new();
+                let mut typed = None;
+                for name in &route.filters {
+                    let Some(f) = entity.field(name) else { continue };
+                    let Some(column) = &f.column else { continue };
+                    if f.kind != "text" && f.kind != "longtext" && f.kind != "email" {
+                        typed.get_or_insert(name.clone());
+                    }
+                    // A date is compared as the database holds it, which a test cannot say in general.
+                    if matches!(f.kind.as_str(), "date" | "datetime") {
+                        continue;
+                    }
+                    let sent = if f.kind == "boolean" { "$value ? 1 : 0" } else { "$value" };
+                    checks.push_str(&format!(
+                        "\n        $value = $records[0]->{column};\n        $this->getJson('{uri}?'.http_build_query([{n} => {sent}]))\n            ->assertStatus(200)\n            ->assertJsonCount({model}::where({c}, $value)->count(), 'data');\n",
+                        n = q(name),
+                        c = q(column),
+                    ));
+                }
+                if let Some(name) = typed {
+                    checks.push_str(&format!(
+                        "\n        // A value of the wrong kind is the caller's mistake.\n        $this->getJson('{uri}?{name}=not-a-value')->assertStatus(422)->assertJsonValidationErrors([{}]);\n",
+                        q(&name)
+                    ));
+                }
+                if !checks.is_empty() {
+                    methods.push_str(&format!(
+                        "\n    public function test_list_is_filtered(): void\n    {{\n{sign_in}        $records = {model}::factory()->count(3)->create();\n{checks}    }}\n"
+                    ));
+                }
+                if !route.sorts.is_empty() {
+                    let mut checks = String::new();
+                    for name in &route.sorts {
+                        checks.push_str(&format!(
+                            "        $this->getJson('{uri}?sort={name}')->assertStatus(200)->assertJsonPath('data.*.id', {model}::orderBy({c})->orderBy('id')->pluck('id')->all());\n        $this->getJson('{uri}?sort=-{name}')->assertStatus(200)->assertJsonPath('data.*.id', {model}::orderByDesc({c})->orderBy('id')->pluck('id')->all());\n",
+                            c = q(name),
+                        ));
+                    }
+                    // The order is told by the ids, so the resource has to show them.
+                    if fields.iter().any(|f| f == "id") {
+                        methods.push_str(&format!(
+                            "\n    public function test_list_is_sorted(): void\n    {{\n{sign_in}        {model}::factory()->count(3)->create();\n\n{checks}    }}\n"
+                        ));
+                    }
+                }
+                if route.search {
+                    let by = entity
+                        .searchable
+                        .iter()
+                        .find(|name| entity.field(name).is_some_and(|f| !f.optional && f.kind != "enum"))
+                        .or(entity.searchable.first());
+                    if let (Some(by), true) = (by, fields.iter().any(|f| f == "id")) {
+                        methods.push_str(&format!(
+                            "\n    public function test_list_is_searched(): void\n    {{\n{sign_in}        $records = {model}::factory()->count(3)->create();\n\n        $this->getJson('{uri}?'.http_build_query(['search' => $records[0]->{by}]))\n            ->assertStatus(200)\n            ->assertJsonFragment(['id' => $records[0]->id]);\n        $this->getJson('{uri}?search=no-record-says-this')->assertStatus(200)->assertJsonCount(0, 'data');\n    }}\n"
+                        ));
+                    }
+                }
+            }
+            "create" => {
+                let columns = case.columns(c.requests.get("create"), &c.api);
+                let names: Vec<String> = columns.iter().filter_map(|f| f.column.as_ref()).map(|c| q(c)).collect();
+                methods.push_str(&format!(
+                    "\n    public function test_create_stores_a_record(): void\n    {{\n{sign_in}        $data = Arr::only({model}::factory()->raw(), {});\n\n        $this->postJson('{uri}', $data)\n            ->assertStatus(201)\n            ->assertJsonStructure(['data' => {shape}]);\n\n        $this->assertDatabaseCount('{table}', 1{conn});\n    }}\n",
+                    list(&names)
+                ));
+                let required: Vec<String> = columns
+                    .iter()
+                    .filter(|f| !f.optional && f.default.is_none())
+                    .filter_map(|f| f.column.as_ref())
+                    .map(|c| q(c))
+                    .collect();
+                if !required.is_empty() {
+                    methods.push_str(&format!(
+                        "\n    public function test_create_checks_what_is_sent(): void\n    {{\n{sign_in}\n        $this->postJson('{uri}', [])\n            ->assertStatus(422)\n            ->assertJsonValidationErrors({});\n\n        $this->assertDatabaseCount('{table}', 0{conn});\n    }}\n",
+                        list(&required)
+                    ));
+                }
+            }
+            "show" => {
+                let id = if fields.iter().any(|f| f == "id") { "\n            ->assertJsonPath('data.id', $record->id)" } else { "" };
+                methods.push_str(&format!(
+                    "\n    public function test_show_answers_with_the_record(): void\n    {{\n{sign_in}{}\n        $this->getJson(\"{uri}/{{$record->id}}\")\n            ->assertStatus(200){id}\n            ->assertJsonStructure(['data' => {shape}]);\n    }}\n\n    public function test_show_answers_404_when_there_is_no_such_record(): void\n    {{\n{sign_in}\n        $this->getJson('{uri}/0')->assertStatus(404);\n    }}\n",
+                    case.record(&state)
+                ));
+            }
+            "update" => {
+                let columns = case.columns(c.requests.get("update"), &c.api);
+                let names: Vec<String> = columns.iter().filter_map(|f| f.column.as_ref()).map(|c| q(c)).collect();
+                // One field whose new value reads back exactly as it was sent.
+                let told = columns
+                    .iter()
+                    .find(|f| matches!(f.kind.as_str(), "text" | "email" | "enum" | "integer" | "longtext"))
+                    .and_then(|f| f.column.as_ref())
+                    .map(|column| format!("\n        $this->assertSame($data[{}], $record->refresh()->{column});\n", q(column)))
+                    .unwrap_or_default();
+                methods.push_str(&format!(
+                    "\n    public function test_update_changes_the_record(): void\n    {{\n{sign_in}{}        $data = Arr::only({model}::factory()->raw(), {});\n\n        $this->patchJson(\"{uri}/{{$record->id}}\", $data)\n            ->assertStatus(200)\n            ->assertJsonStructure(['data' => {shape}]);\n{told}    }}\n",
+                    case.record(&state),
+                    list(&names)
+                ));
+            }
+            _ => {
+                methods.push_str(&format!(
+                    "\n    public function test_delete_removes_the_record(): void\n    {{\n{sign_in}{}\n        $this->deleteJson(\"{uri}/{{$record->id}}\")->assertStatus(204);\n\n        $this->assertDatabaseMissing('{table}', ['id' => $record->id]{conn});\n    }}\n",
+                    case.record(&state)
+                ));
+            }
+        }
+    }
+
+    let mut uses = vec![format!("use {};", model_class(app, model)), "use Tests\\Feature\\Highlevel\\ApiTestCase;".to_string()];
+    if methods.contains("Arr::only(") {
+        uses.push("use Illuminate\\Support\\Arr;".to_string());
+    }
+    if methods.contains("Sanctum::") {
+        uses.push("use Laravel\\Sanctum\\Sanctum;".to_string());
+    }
+    uses.sort();
+    let content = format!(
+        "{HEADER}namespace Tests\\Feature\\Highlevel\\Api\\{v};\n\n{}\n\n/**\n * The {model} endpoints of the {} API: who is let in, what they take and what they answer.\n */\nclass {model}Test extends ApiTestCase\n{{{}}}\n",
+        uses.join("\n"),
+        c.api,
+        methods.trim_start_matches('\n').lines().map(|l| format!("\n{l}")).collect::<String>() + "\n",
+    );
+    GenFile::new(format!("tests/Feature/Highlevel/Api/{v}/{model}Test.php"), content)
+}
