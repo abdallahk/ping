@@ -478,6 +478,9 @@ enum Change {
         /// Move it before another block, by id
         #[arg(long, conflicts_with_all = ["props", "into"])]
         before: Option<String>,
+        /// Move it to the end of the page, or of --into
+        #[arg(long, conflicts_with_all = ["props", "before"])]
+        last: bool,
     },
 }
 
@@ -871,9 +874,9 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Change(Change::Field { model, field }) => {
             with(cli, |l| edit_cmd(cli, l, "Changed", |ctx| ops::change_field(ctx, model, field)))
         }
-        Cmd::Change(Change::Block { page, id, props, into, tab, before }) => with(cli, |l| {
-            if into.is_some() || before.is_some() {
-                let place = ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref() };
+        Cmd::Change(Change::Block { page, id, props, into, tab, before, last }) => with(cli, |l| {
+            if into.is_some() || before.is_some() || *last {
+                let place = ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref(), last: *last };
                 edit_cmd(cli, l, "Moved", |ctx| ops::move_block(ctx, page, id, &place))
             } else {
                 edit_cmd(cli, l, "Changed", |ctx| ops::change_block(ctx, page, id, props))
@@ -2205,7 +2208,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             },
         ),
         Add::Block { page, block, into, tab, before } => match ops::block(block) {
-            Ok(b) => ops::add_block(ctx, page, b, &ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref() }),
+            Ok(b) => ops::add_block(ctx, page, b, &ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref(), last: false }),
             Err(message) => Err(ops::Failure::Usage(message)),
         },
         Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts } => ops::add_test(

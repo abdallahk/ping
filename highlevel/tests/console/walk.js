@@ -651,6 +651,73 @@ async function main() {
   await page.click('.rail-foot >> text=Storyboard');
   await page.waitForSelector('#lane-Order');
 
+  // Pages: each page as its blocks, set from the catalog's props, drawn with what they read from sample records.
+  await page.click('.top .seg button:has-text("Pages")');
+  await page.waitForSelector('.pv-page .is-stat .pv-big');
+  const overview = () => entry(shop, 'pages/Overview.json');
+  const findBlock = (blocks, id) => {
+    for (const b of blocks || []) {
+      if (b.id === id) return b;
+      const inner = findBlock(b.blocks, id) || (b.tabs || []).map((t) => findBlock(t.blocks, id)).find(Boolean);
+      if (inner) return inner;
+    }
+    return null;
+  };
+  // Grids are named by where they are (grid, grid_2, …), not in the entry.
+  const thirdGrid = () => overview().blocks.filter((b) => b.type === 'grid')[2];
+  check('a page of its own opens with its blocks, and what they read', (await page.locator('.pg-row').count()) === 15 && /\d/.test(await page.innerText('.pv-block[data-block="revenue"] .pv-big')));
+  await page.click('.pv-block[data-block="sales"]');
+  check('a block chosen in the page is chosen in the outline', await page.isVisible('.pg-row.on[data-id="sales"]'));
+  await page.click('.pg-prop[data-prop="kind"] button:has-text("Area")');
+  await page.locator('.pg-prop[data-prop="title"] input').fill('Orders, day by day');
+  await page.click('.pg-commit');
+  await settled();
+  check('props set in the inspector are written to the page', findBlock(overview().blocks, 'sales').kind === 'area' && findBlock(overview().blocks, 'sales').title === 'Orders, day by day');
+  await page.click('.pv-seg.live button:has-text("90D")');
+  await page.waitForFunction(() => S.pg.data && S.pg.data.range === '90d');
+  check('the range above the page reads the blocks again', (await page.innerText('.pv-block[data-block="revenue"]')).includes('90 days before'));
+  await page.click('.pv-url');
+  check('clicking the page outside a block lets the block go', (await page.locator('.pg-row.on').count()) === 0);
+  await page.locator('.pg-row[data-id="goal"]').dragTo(page.locator('.pg-row[data-id="grid"]'), { targetPosition: { x: 40, y: 3 } });
+  await settled();
+  check('a block dragged in the outline moves there', overview().blocks[1].id === 'goal');
+  await page.click('.pg-add:has-text("Add into grid_3")');
+  await page.click('.pg-tile:has-text("Callout")');
+  await page.fill('.drawer .pg-prop[data-prop="title"] input', 'Large orders are checked by hand');
+  await page.click('.drawer-foot .btn.primary');
+  await settled();
+  await page.waitForSelector('.pg-row.on .pg-type:text-is("callout")');
+  check('a block is added from the palette, where it was asked for, and chosen', thirdGrid().blocks.some((b) => b.type === 'callout'));
+  await page.click('.pg-inspect button:has-text("Remove")');
+  await page.click('.pg-inspect button:has-text("Remove it")');
+  await settled();
+  check('and taken out again', !thirdGrid().blocks.some((b) => b.type === 'callout'));
+  await page.click('.pg-link[data-page="Customer.list"]');
+  await page.waitForSelector('.pg-note');
+  await page.click('.pg-row[data-id="records"]');
+  await page.locator('.pg-prop[data-prop="per_page"] input').fill('10');
+  await page.click('.pg-commit');
+  await settled();
+  check('a model’s page is written out from its defaults at its first change', has(shop, 'domains/sales/pages/Customer.list.json') && findBlock(entry(shop, 'domains/sales/pages/Customer.list.json').blocks, 'records').per_page === 10);
+  await press('Reset to default');
+  await press('Put the defaults back?');
+  await settled();
+  await page.waitForSelector('.pg-note');
+  check('and given its defaults back', !has(shop, 'domains/sales/pages/Customer.list.json'));
+  await page.click('.rail-pages .rail-head .add');
+  await page.fill('.drawer [data-focus="new:name"]', 'Reports');
+  await page.click('.drawer-foot .btn.primary');
+  await settled();
+  await page.waitForSelector('.pg-title h1:text-is("Reports")');
+  check('a page is added, and opened', has(shop, 'pages/Reports.json'));
+  await shot('pages');
+  await press('Remove page');
+  await press('Remove Reports?');
+  await settled();
+  check('and removed', !has(shop, 'pages/Reports.json'));
+  await page.click('.top .seg button:has-text("Storyboard")');
+  await page.waitForSelector('#lane-Order');
+
   // Review and apply.
   await page.click('.top-end .btn >> nth=0');
   await page.waitForSelector('.drawer-review');

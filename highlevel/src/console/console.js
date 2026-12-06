@@ -560,10 +560,12 @@ function render() {
   root.className = S.drawer ? 'with-drawer' : '';
   const library = S.view === 'library';
   const design = S.view === 'design';
+  const pages = S.view === 'pages';
   const shelf = root.querySelector('.library, .design');
   const shelfAt = shelf ? shelf.scrollTop : 0;
-  const rail2 = library ? LibraryRail() : design ? DesignRail() : S.view === 'entry' ? EntryRail() : Rail();
-  const main = library ? Library() : design ? Design() : Stage();
+  const kept = pages ? keepPages() : null;
+  const rail2 = library ? LibraryRail() : design ? DesignRail() : pages ? PagesRail() : S.view === 'entry' ? EntryRail() : Rail();
+  const main = library ? Library() : design ? Design() : pages ? Pages() : Stage();
   const next = [TopBar(), h('div', { class: 'work' }, rail2, main, drawer || h('aside', { class: 'drawer', hidden: true }))];
   root.replaceChildren(...next);
   root.querySelector('.rail').scrollTop = railAt;
@@ -572,6 +574,8 @@ function render() {
   } else if (library) {
     root.querySelector('.library').scrollTop = shelfAt;
     filterLibrary();
+  } else if (pages) {
+    settlePages(kept);
   } else if (S.view === 'entry') {
     filterEntries();
   }

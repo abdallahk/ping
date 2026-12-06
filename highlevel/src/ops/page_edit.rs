@@ -343,6 +343,8 @@ pub struct Place<'a> {
     pub tab: Option<&'a str>,
     /// Before a block, by id, in whatever it is in.
     pub before: Option<&'a str>,
+    /// At the end of the page, or of `into`: how a move says it goes last.
+    pub last: bool,
 }
 
 /// Add a block to a page, with an id of its own when it has none.
@@ -484,8 +486,8 @@ pub fn remove_block(ctx: &Ctx, page: &str, id: &str) -> Result<Edit, Failure> {
 
 /// Move a block before another, or into a grid, section or tab.
 pub fn move_block(ctx: &Ctx, page: &str, id: &str, place: &Place) -> Result<Edit, Failure> {
-    if place.before.is_none() && place.into.is_none() {
-        return usage("Say where it goes: --before <id>, or --into <id>.");
+    if place.before.is_none() && place.into.is_none() && !place.last {
+        return usage("Say where it goes: --before <id>, --into <id>, or --last.");
     }
     if place.before == Some(id) || place.into == Some(id) {
         return usage("A block cannot go before or into itself.");

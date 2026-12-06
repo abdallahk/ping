@@ -464,7 +464,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "change_block",
-        about: "Set props of a block, or move it. Props are prop=value, read as JSON when they are JSON: `kind=line`, `range=90d`, `columns=[\"number\",\"total\"]`; `prop=null` takes one out. To move it, give `into` or `before` and no props.",
+        about: "Set props of a block, or move it. Props are prop=value, read as JSON when they are JSON: `kind=line`, `range=90d`, `columns=[\"number\",\"total\"]`; `prop=null` takes one out. To move it, give `into`, `before` or `last` and no props.",
         command: &["change", "block"],
         args: &[
             Arg::Pos("page", "The page: `Overview`, `Order.list`, `Order.record`."),
@@ -473,6 +473,7 @@ const TOOLS: &[Tool] = &[
             Arg::Opt("into", "--into", "Move it into a grid, a section or a tabs block, by id."),
             Arg::Opt("tab", "--tab", "With `into` a tabs block: the label of the tab."),
             Arg::Opt("before", "--before", "Move it before another block, by id."),
+            Arg::Flag("last", "--last", "Move it to the end of the page, or of `into`."),
         ],
         required: &["page", "id"],
         reads: false,
@@ -819,6 +820,8 @@ mod tests {
         assert_eq!(argv(tool("add_block"), &input(json!({ "page": "Overview", "block": "stat" }))).unwrap_err(), "`block` is an object");
         let args = argv(tool("change_block"), &input(json!({ "page": "Overview", "id": "sales", "props": ["kind=line", "range=90d"] }))).unwrap();
         assert_eq!(args, ["change", "block", "Overview", "sales", "kind=line", "range=90d"]);
+        let args = argv(tool("change_block"), &input(json!({ "page": "Overview", "id": "goal", "last": true }))).unwrap();
+        assert_eq!(args, ["change", "block", "--last", "Overview", "goal"]);
         let args = argv(tool("page_data"), &input(json!({ "name": "Order.list", "range": "90d", "query": {"records": {"search": "ada"}} }))).unwrap();
         assert_eq!(args, ["page", "data", "--range", "90d", "--query", "{\"records\":{\"search\":\"ada\"}}", "Order.list"]);
         let args = argv(tool("remove"), &input(json!({ "what": "block", "names": ["Overview", "sales"] }))).unwrap();

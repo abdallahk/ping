@@ -1492,6 +1492,7 @@ fn pages_are_composed_block_by_block_and_read_from_samples() {
         vec!["add", "block", "Sales", "callout", "title=In dollars", "--before", "stats"],
         vec!["change", "block", "Sales", "orders_by_day", "kind=line"],
         vec!["change", "block", "Sales", "in_dollars", "--into", "stats"],
+        vec!["change", "block", "Sales", "stats", "--last"],
     ] {
         let run = highlevel(&dir, &args);
         assert_eq!(run.code, 0, "{args:?}: {}{}", run.out, run.err);
@@ -1500,10 +1501,10 @@ fn pages_are_composed_block_by_block_and_read_from_samples() {
     assert_eq!(page["url"], "/sales");
     let blocks = page["page"]["blocks"].as_array().unwrap();
     let ids: Vec<&str> = blocks.iter().filter_map(|b| b["id"].as_str()).collect();
-    assert_eq!(ids, ["header", "stats", "orders_by_day"]);
-    let inside: Vec<&str> = blocks[1]["blocks"].as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
+    assert_eq!(ids, ["header", "orders_by_day", "stats"]);
+    let inside: Vec<&str> = blocks[2]["blocks"].as_array().unwrap().iter().filter_map(|b| b["id"].as_str()).collect();
     assert_eq!(inside, ["revenue", "in_dollars"]);
-    assert_eq!(blocks[2]["kind"], "line");
+    assert_eq!(blocks[1]["kind"], "line");
 
     // What is wrong is refused, and nothing is written.
     let before = fs::read_to_string(dir.join("highlevel/pages/Sales.json")).unwrap();
