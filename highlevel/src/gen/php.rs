@@ -75,7 +75,7 @@ fn document(content: String, lines: &[String]) -> String {
         return content;
     }
     // The class statement, or the attribute above it.
-    let Some(at) = ["\n#[", "\nclass ", "\nfinal class "].iter().filter_map(|m| content.find(m)).min() else {
+    let Some(at) = ["\n#[", "\nclass ", "\nfinal class ", "\nabstract class "].iter().filter_map(|m| content.find(m)).min() else {
         return content;
     };
     let (head, tail) = content.split_at(at + 1);
@@ -104,13 +104,78 @@ fn described(file: GenFile, app: &AppManifest, name: &str) -> GenFile {
     GenFile { content: document(file.content, &lines), ..file }
 }
 
+// ------------------------------------------------ classes you extend
+//
+// A model, a policy, a request and a resource come in two halves. The
+// generated half sits under `app/Highlevel/Generated/`, in a namespace of its
+// own, and every apply writes it again. Yours keeps Laravel's usual name and
+// place, extends it, and is written once: Highlevel never writes it again.
+// Everything else names yours, so what you add there is what the app uses.
+
+/// The namespace of a generated half: Laravel's, under `Highlevel\Generated`.
+fn generated_ns(ns: &str) -> String {
+    format!("App\\Highlevel\\Generated{}", ns.strip_prefix("App").unwrap_or(ns))
+}
+
+/// The folder of a generated half: Laravel's, under `app/Highlevel/Generated`.
+fn generated_dir(dir: &str) -> String {
+    format!("app/Highlevel/Generated{}", dir.strip_prefix("app").unwrap_or(dir))
+}
+
+const MODEL_IS_YOURS: &str = "Add relations, scopes, accessors and methods of your own here. The fields, casts and relations highlevel/ describes are in the class this extends, which every apply writes again.";
+const POLICY_IS_YOURS: &str = "A method here takes the place of the rule of the same name. The rules highlevel/ describes are in the class this extends, which every apply writes again; the generated tests and the dry runs still follow them.";
+const REQUEST_IS_YOURS: &str = "To add rules, override rules() and merge parent::rules(). The rules highlevel/ describes are in the class this extends, which every apply writes again.";
+const RESOURCE_IS_YOURS: &str = "To add fields, override toArray() and merge parent::toArray($request). The fields highlevel/ exposes are in the class this extends, which every apply writes again.";
+
+/// Words wrapped for a docblock.
+fn wrapped(text: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = lines.last_mut().unwrap();
+        if !line.is_empty() && line.len() + 1 + word.len() > width {
+            lines.push(word.to_string());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+    }
+    lines
+}
+
+/// Split a generated class, written to its generated place, into its two
+/// halves: the generated one made abstract and pointed at yours, and yours.
+fn halves(base: GenFile, about: &str) -> [GenFile; 2] {
+    let rest = base.path.strip_prefix("app/Highlevel/Generated/").expect("a generated half lives under app/Highlevel/Generated");
+    let path = format!("app/{rest}");
+    let class = rest.rsplit('/').next().unwrap_or(rest).trim_end_matches(".php").to_string();
+    let base_ns = base
+        .content
+        .lines()
+        .find_map(|l| l.strip_prefix("namespace ").map(|n| n.trim_end_matches(';').to_string()))
+        .expect("a generated class has a namespace");
+    let ns = format!("App{}", base_ns.strip_prefix("App\\Highlevel\\Generated").unwrap_or(&base_ns));
+    let header = format!("{}\n// Your own code goes in {ns}\\{class}, which extends this class.\n\n", HEADER.trim_end_matches('\n'));
+    let content = base
+        .content
+        .replacen(HEADER, &header, 1)
+        .replacen(&format!("\nclass {class} "), &format!("\nabstract class {class} "), 1);
+    let about: String = wrapped(about, 72).iter().map(|l| format!(" * {l}\n")).collect();
+    let yours = format!(
+        "<?php\n\nnamespace {ns};\n\nuse {base_ns}\\{class} as Generated;\n\n/**\n * Yours. Highlevel wrote this file once and does not write it again.\n *\n{about} */\nclass {class} extends Generated\n{{\n    //\n}}\n"
+    );
+    let from = base.from.clone();
+    [GenFile { content, ..base }, GenFile { path, content: yours, frozen: false, owned: true, from }]
+}
+
 pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let mut files = Vec::new();
     for e in &app.entities {
-        files.push(model(app, e).of("models", &e.name));
+        files.extend(halves(model(app, e), MODEL_IS_YOURS).map(|f| f.of("models", &e.name)));
     }
     for p in &app.policies {
-        files.push(described(policy(app, p), app, &p.name).of("policies", &p.name));
+        files.extend(halves(described(policy(app, p), app, &p.name), POLICY_IS_YOURS).map(|f| f.of("policies", &p.name)));
     }
     for o in &app.observers {
         files.push(observer(app, o).of("observers", &o.name));
@@ -142,10 +207,12 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(GenFile::new(format!("app/Highlevel/{}.php", m.name), body).of("middleware", &m.name));
     }
     for r in &app.requests {
-        files.push(described(request(app, r), app, &r.name).of("requests", &format!("{}/{}", r.api, r.name)));
+        let from = format!("{}/{}", r.api, r.name);
+        files.extend(halves(described(request(app, r), app, &r.name), REQUEST_IS_YOURS).map(|f| f.of("requests", &from)));
     }
     for r in &app.resources {
-        files.push(described(resource(app, r), app, &r.name).of("resources", &format!("{}/{}", r.api, r.name)));
+        let from = format!("{}/{}", r.api, r.name);
+        files.extend(halves(described(resource(app, r), app, &r.name), RESOURCE_IS_YOURS).map(|f| f.of("resources", &from)));
     }
     for c in &app.controllers {
         files.push(described(controller(app, c), app, &c.name).of("controllers", &format!("{}/{}", c.api, c.name)));
@@ -348,7 +415,9 @@ fn searchable_array(app: &AppManifest, e: &EntityInfo) -> String {
 
 fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     let (ns, dir) = home(&e.domain);
-    let namespace = format!("{ns}\\Models");
+    // The generated half: relations name the other models' classes, yours.
+    let namespace = generated_ns(&format!("{ns}\\Models"));
+    let dir = generated_dir(&dir);
     let mut fillable = Vec::new();
     let mut casts = Vec::new();
     let mut defaults = Vec::new();
@@ -558,12 +627,13 @@ fn policy(app: &AppManifest, p: &PolicyInfo) -> GenFile {
     let mut uses = [format!("use {};", model_class(app, &p.entity)), "use App\\Models\\User;".to_string()];
     uses.sort();
     let content = format!(
-        "{HEADER}namespace {ns}\\Policies;\n\n{}\n\nclass {name}\n{{\n{}}}\n",
+        "{HEADER}namespace {}\\Policies;\n\n{}\n\nclass {name}\n{{\n{}}}\n",
+        generated_ns(&ns),
         uses.join("\n"),
         methods.join("\n"),
         name = p.name
     );
-    GenFile::new(format!("{dir}/Policies/{}.php", p.name), content)
+    GenFile::new(format!("{}/Policies/{}.php", generated_dir(&dir), p.name), content)
 }
 
 // ------------------------------------------- observers, events, listeners
@@ -716,7 +786,7 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
         "{{header}}namespace {{ns}}\\Http\\Requests\\Api\\{{v}};\n\nuse {{model_class}};\nuse Illuminate\\Foundation\\Http\\FormRequest;\nuse Illuminate\\Support\\Facades\\Gate;\nuse Illuminate\\Validation\\Rule;\n\nclass {{class}} extends FormRequest\n{\n    public function authorize(): bool\n    {\n        return {{gate}};\n    }\n\n    public function rules(): array\n    {\n        return [\n{{rules}}        ];\n    }\n}\n",
         &[
             ("header", HEADER),
-            ("ns", &ns),
+            ("ns", &generated_ns(&ns)),
             ("v", &v),
             ("model_class", &model_class(app, &r.entity)),
             ("class", class),
@@ -724,7 +794,7 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
             ("rules", &rules),
         ],
     );
-    GenFile::new(format!("{dir}/Http/Requests/Api/{v}/{class}.php"), content)
+    GenFile::new(format!("{}/Http/Requests/Api/{v}/{class}.php", generated_dir(&dir)), content)
 }
 
 // ----------------------------------------------------------- resources
@@ -768,14 +838,14 @@ fn resource(app: &AppManifest, res: &ResourceInfo) -> GenFile {
         "{{header}}namespace {{ns}}\\Http\\Resources\\Api\\{{v}};\n\nuse Illuminate\\Http\\Request;\nuse Illuminate\\Http\\Resources\\Json\\JsonResource;\n\n/** @mixin \\{{model_class}} */\nclass {{name}} extends JsonResource\n{\n    public function toArray(Request $request): array\n    {\n        return [\n{{lines}}        ];\n    }\n}\n",
         &[
             ("header", HEADER),
-            ("ns", &ns),
+            ("ns", &generated_ns(&ns)),
             ("v", &v),
             ("model_class", &model_class(app, &res.entity)),
             ("name", &res.name),
             ("lines", &lines),
         ],
     );
-    GenFile::new(format!("{dir}/Http/Resources/Api/{v}/{}.php", res.name), content)
+    GenFile::new(format!("{}/Http/Resources/Api/{v}/{}.php", generated_dir(&dir), res.name), content)
 }
 
 // --------------------------------------------------------- controllers
@@ -1180,15 +1250,20 @@ fn routes(app: &AppManifest, api: &ApiInfo) -> GenFile {
             [one] => format!("->middleware({one})"),
             many => format!("->middleware([{}])", many.join(", ")),
         };
-        lines.push_str(&format!("        Route::{verb}('{path}', [{c}::class, '{action}']){middleware};\n"));
+        // Named under the version, as `highlevel.api.v1.orders.index`, so no
+        // route of the developer's own can take the name.
+        let resource = if c == app::AUTH_CONTROLLER { "auth".to_string() } else { table_name(&route.entity) };
+        let name = if route.action.is_some() { route.operation.clone() } else { action.to_string() };
+        lines.push_str(&format!("        Route::{verb}('{path}', [{c}::class, '{action}']){middleware}->name('{resource}.{name}');\n"));
     }
     uses.push("use Illuminate\\Support\\Facades\\Route;".into());
     uses.sort();
     let content = format!(
-        "{HEADER}{}\n\nRoute::prefix('api/{}')\n    ->middleware([{}])\n    ->group(function (): void {{\n{lines}    }});\n",
+        "{HEADER}{}\n\nRoute::prefix('api/{}')\n    ->middleware([{}])\n    ->name('highlevel.api.{}.')\n    ->group(function (): void {{\n{lines}    }});\n",
         uses.join("\n"),
         api.version,
-        group.join(", ")
+        group.join(", "),
+        api.version
     );
     GenFile::new(format!("routes/highlevel/api_{}.php", api.version), content)
 }
@@ -1854,6 +1929,7 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
         path: format!("database/migrations/2026_01_01_{batch:06}_highlevel_batch_{batch}{suffix}.php"),
         content,
         frozen: true,
+        owned: false,
         from: None,
     }
 }

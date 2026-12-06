@@ -16,13 +16,23 @@ pub struct GenFile {
     pub content: String,
     /// Written once and never regenerated (migrations).
     pub frozen: bool,
+    /// Written once, then yours: the half of a class you extend, or the
+    /// stub of a component of your own. Highlevel writes it when it is
+    /// missing and never again, and does not hold it to a hash.
+    pub owned: bool,
     /// The registry entry the file was written from, as `registry/name`.
     pub from: Option<String>,
 }
 
 impl GenFile {
     pub fn new(path: impl Into<String>, content: impl Into<String>) -> Self {
-        GenFile { path: path.into(), content: content.into(), frozen: false, from: None }
+        GenFile { path: path.into(), content: content.into(), frozen: false, owned: false, from: None }
+    }
+
+    /// Mark the file as yours once it is written.
+    pub fn owned(mut self) -> Self {
+        self.owned = true;
+        self
     }
 
     /// Record the registry entry this file was written from.

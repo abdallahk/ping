@@ -124,7 +124,17 @@ fn check_plan_apply_cycle() {
     ] {
         assert_eq!(files["files"][file]["from"], from, "{file}");
     }
-    let order = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
+    // A model is two classes: the generated base, written on every apply, and
+    // the class at the usual path, written once and then the developer's.
+    assert_eq!(files["files"]["app/Domains/Sales/Models/Order.php"]["owned"], true);
+    assert_eq!(files["files"]["app/Highlevel/Generated/Domains/Sales/Models/Order.php"]["from"], "models/Order");
+    assert!(files["files"]["app/Highlevel/Generated/Domains/Sales/Models/Order.php"].get("owned").is_none());
+    let yours = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
+    assert!(yours.contains("use App\\Highlevel\\Generated\\Domains\\Sales\\Models\\Order as Generated;"), "{yours}");
+    assert!(yours.contains("class Order extends Generated\n{"), "{yours}");
+    let order = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/Order.php")).unwrap();
+    assert!(order.contains("namespace App\\Highlevel\\Generated\\Domains\\Sales\\Models;"), "{order}");
+    assert!(order.contains("\nabstract class Order extends Model"), "{order}");
     assert!(order.contains("#[ObservedBy(OrderObserver::class)]"));
     // The glossary's terms become docblocks, under the same names the entries use.
     assert!(order.contains("/**\n * A customer's purchase, from draft to shipped.\n"), "{order}");
@@ -157,8 +167,12 @@ fn check_plan_apply_cycle() {
     assert!(!first.contains("page_views"));
     // A rule that lets guests in is not put behind the token check.
     let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
-    assert!(routes.contains("Route::post('page-views', [PageViewController::class, 'store'])->middleware(OptionalAuth::class.':sanctum');"));
-    assert!(routes.contains("Route::get('customers', [CustomerController::class, 'index'])->middleware('auth:sanctum');"));
+    assert!(routes.contains("Route::post('page-views', [PageViewController::class, 'store'])->middleware(OptionalAuth::class.':sanctum')->name('page_views.store');"));
+    assert!(routes.contains("Route::get('customers', [CustomerController::class, 'index'])->middleware('auth:sanctum')->name('customers.index');"));
+    // Every generated route is named under `highlevel.`, a name no route of the developer's own takes.
+    assert!(routes.contains("    ->name('highlevel.api.v1.')\n    ->group("), "{routes}");
+    assert!(routes.contains("[OrderController::class, 'shipPaid'])->middleware('auth:sanctum')->name('orders.ship_paid');"), "{routes}");
+    assert!(routes.contains("[AuthController::class, 'login'])->middleware('throttle:6,1')->name('auth.login');"), "{routes}");
 
     // A second apply finds nothing to do.
     let again = highlevel(&dir, &["plan", "--json"]);
@@ -174,9 +188,10 @@ fn check_plan_apply_cycle() {
         fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
     assert!(second.contains("$table->dateTime('shipped_at')->nullable()"));
     assert_eq!(fs::read_to_string(&migration).unwrap(), first);
-    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap();
-    assert!(model.contains("namespace App\\Domains\\Sales\\Models;"));
+    let model = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/Order.php")).unwrap();
     assert!(model.contains("'shipped_at'"));
+    // The developer's class is not written again.
+    assert_eq!(fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap(), yours);
     // A model in another domain is named in full.
     assert!(model.contains("belongsTo(\\App\\Models\\User::class, 'owner_id')"));
 }
@@ -187,13 +202,27 @@ fn escaped_files_stop_apply() {
     write_bodies(&dir);
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
 
+    // The class at the usual path is the developer's: an edit there is expected,
+    // is not escaped, and outlives every apply.
+    let yours = dir.join("app/Domains/Sales/Models/Order.php");
+    let stub = fs::read_to_string(&yours).unwrap();
+    let edited = stub.replace("    //\n", "    public function scopeRecent($query)\n    {\n        return $query->latest();\n    }\n");
+    assert_ne!(edited, stub);
+    fs::write(&yours, &edited).unwrap();
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
+    highlevel(&dir, &["add", "field", "Order", "note:string?"]);
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    assert_eq!(fs::read_to_string(&yours).unwrap(), edited);
+
     // A hand edit to a generated file changes its hash.
-    let model = dir.join("app/Domains/Sales/Models/Order.php");
+    let model = dir.join("app/Highlevel/Generated/Domains/Sales/Models/Order.php");
     let original = fs::read_to_string(&model).unwrap();
+    assert!(original.contains("'note'"), "{original}");
     fs::write(&model, format!("{original}\n// a hand edit\n")).unwrap();
 
     let status = json(&highlevel(&dir, &["status", "--json"]));
-    assert_eq!(status["escaped"], serde_json::json!(["app/Domains/Sales/Models/Order.php"]));
+    assert_eq!(status["escaped"], serde_json::json!(["app/Highlevel/Generated/Domains/Sales/Models/Order.php"]));
 
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
@@ -1242,8 +1271,8 @@ fn a_token_api_can_be_signed_in_to() {
     let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
     assert!(controller.contains("public function login") && controller.contains("public function register"));
     let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
-    assert!(routes.contains("Route::post('auth/login', [AuthController::class, 'login'])->middleware('throttle:6,1');"), "{routes}");
-    assert!(routes.contains("Route::get('auth/me', [AuthController::class, 'me'])->middleware('auth:sanctum');"), "{routes}");
+    assert!(routes.contains("Route::post('auth/login', [AuthController::class, 'login'])->middleware('throttle:6,1')->name('auth.login');"), "{routes}");
+    assert!(routes.contains("Route::get('auth/me', [AuthController::class, 'me'])->middleware('auth:sanctum')->name('auth.me');"), "{routes}");
 
     // Closing registration takes an endpoint away, which a client may rely on.
     assert_eq!(highlevel(&dir, &["add", "api", "v1", "--no-register"]).code, 0);
@@ -1277,7 +1306,7 @@ fn a_token_api_can_be_signed_in_to() {
 fn a_model_can_be_searched() {
     let dir = project("search");
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
-    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/Customer.php")).unwrap();
+    let model = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/Customer.php")).unwrap();
     assert!(model.contains("use HasFactory, Notifiable, Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
     let controller = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/CustomerController.php")).unwrap();
     assert!(controller.contains("Customer::search((string) $request->query('search'))"), "{controller}");
@@ -1358,7 +1387,7 @@ fn models_get_factories_and_endpoints_get_tests() {
     let factory = fs::read_to_string(dir.join("database/factories/Domains/Sales/OrderItemFactory.php")).unwrap();
     assert!(factory.contains("'quantity' => fake()->numberBetween(1, 1001),"), "{factory}");
     assert!(factory.contains("'order_id' => \\App\\Domains\\Sales\\Models\\Order::factory(),"), "{factory}");
-    let model = fs::read_to_string(dir.join("app/Domains/Sales/Models/OrderItem.php")).unwrap();
+    let model = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/OrderItem.php")).unwrap();
     assert!(model.contains("return OrderItemFactory::new();"), "{model}");
 
     // The tests say who is let in, from the policy.
@@ -1701,4 +1730,56 @@ fn the_shape_is_corners_spacing_and_shadows() {
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     let css = fs::read_to_string(dir.join("resources/css/highlevel.css")).unwrap();
     assert!(css.contains("@theme inline {\n    --shadow-2xs: var(--shadow-2xs);") && css.contains("--shadow-sm: 0 0 #0000;"), "{css}");
+}
+
+#[test]
+fn your_classes_follow_a_rename_and_older_apps_move_in() {
+    let dir = project("yours");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+
+    // A model renamed takes the developer's changes along; a class nobody
+    // changed is written again under the new name.
+    let yours = read("app/Domains/Sales/Models/Order.php");
+    let scope = "    public function scopeRecent($query)\n    {\n        return $query->latest();\n    }\n";
+    fs::write(dir.join("app/Domains/Sales/Models/Order.php"), yours.replace("    //\n", scope)).unwrap();
+    assert_eq!(highlevel(&dir, &["rename", "model", "Order", "Purchase"]).code, 0);
+    let plan = highlevel(&dir, &["plan"]);
+    assert!(plan.out.contains("+ app/Domains/Sales/Models/Purchase.php   (yours, carried over from app/Domains/Sales/Models/Order.php with your changes)"), "{}", plan.out);
+    assert!(plan.out.contains("- app/Domains/Sales/Models/Order.php   (moved to app/Domains/Sales/Models/Purchase.php, with your changes)"), "{}", plan.out);
+    assert!(plan.out.contains("- app/Domains/Sales/Policies/OrderPolicy.php   (yours, but never changed; it goes with its entry)"), "{}", plan.out);
+    let applied = highlevel(&dir, &["apply", "--allow-breaking"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    let purchase = read("app/Domains/Sales/Models/Purchase.php");
+    assert!(purchase.contains("use App\\Highlevel\\Generated\\Domains\\Sales\\Models\\Purchase as Generated;"), "{purchase}");
+    assert!(purchase.contains("class Purchase extends Generated\n{\n") && purchase.contains(scope), "{purchase}");
+    assert!(!dir.join("app/Domains/Sales/Models/Order.php").exists());
+    assert!(!dir.join("app/Highlevel/Generated/Domains/Sales/Models/Order.php").exists());
+    assert!(read("app/Domains/Sales/Policies/PurchasePolicy.php").contains("class PurchasePolicy extends Generated\n{\n    //\n}"));
+    // The carried class is the developer's, changed: the next apply leaves it be.
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
+    let again = json(&highlevel(&dir, &["plan", "--json"]));
+    assert_eq!(again["summary"]["create"].as_u64().unwrap() + again["summary"]["update"].as_u64().unwrap(), 0, "{again}");
+
+    // An app generated before the split held one class per model, written on
+    // every apply. Untouched, it becomes the developer's class; edited by hand,
+    // apply stops, since the edit cannot be told apart from what was generated.
+    let manifest_path = dir.join("highlevel/state/files.json");
+    let mut manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    let base = "app/Highlevel/Generated/Domains/Sales/Models/Customer.php";
+    let old = "app/Domains/Sales/Models/Customer.php";
+    manifest["files"][old] = serde_json::json!({ "hash": manifest["files"][base]["hash"], "from": "models/Customer" });
+    fs::write(&manifest_path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    fs::write(dir.join(old), read(base)).unwrap();
+    let plan = highlevel(&dir, &["plan"]);
+    assert!(plan.out.contains(&format!("~ {old}   (yours from now on: what is generated moves to a class it extends)")), "{}", plan.out);
+    fs::write(dir.join(old), format!("{}// an edit\n", read(base))).unwrap();
+    let refused = highlevel(&dir, &["apply"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.out.contains(&format!("! {old}   (escaped")), "{}", refused.out);
+    fs::write(dir.join(old), read(base)).unwrap();
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert!(read(old).contains("class Customer extends Generated\n{\n    //\n}"));
+    let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+    assert_eq!(manifest["files"][old]["owned"], true);
 }

@@ -4,6 +4,7 @@ mod app;
 mod brand;
 mod cadence;
 mod check;
+mod clash;
 mod agent;
 mod console;
 mod dev;
@@ -1962,9 +1963,23 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     if !plan.changes.is_empty() && std::env::var_os(dev::MIGRATES).is_none() {
         next.push("Run `php artisan migrate` to apply the schema changes.".into());
     }
+    // A route of the developer's own on a generated route's address hides
+    // one of the two; only the app itself, booted, can say which.
+    let (clashes, unchecked) = if clash::can_run(&l.project.root) && has_php() {
+        match clash::find(&l.project.root) {
+            Ok(found) => (found, None),
+            Err(why) => (Vec::new(), Some(why)),
+        }
+    } else {
+        (Vec::new(), None)
+    };
     if cli.json {
         let mut out = plan_json(&plan);
         out["applied"] = json!(true);
+        out["route_clashes"] = json!(clashes);
+        if let Some(why) = &unchecked {
+            out["routes_unchecked"] = json!(why);
+        }
         out["stubs_created"] = json!(new_stubs);
         out["provider_registered"] = json!(wired);
         out["kit_wired"] = json!(kit_wired);
@@ -1987,6 +2002,12 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     }
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
+    }
+    for c in &clashes {
+        println!("Warning: {}", c.describe());
+    }
+    if let Some(why) = &unchecked {
+        println!("Note: the app did not start, so its routes were not compared with the generated ones: {why}");
     }
     for line in &next {
         println!("Next: {line}");

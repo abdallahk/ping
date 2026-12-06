@@ -46,6 +46,11 @@ pub struct Managed {
     pub hash: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub frozen: bool,
+    /// Yours after the first write: never written again and never escaped.
+    /// The hash is that of what Highlevel first wrote, so an untouched stub
+    /// can be told from one you changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owned: bool,
     /// The registry entry in `app.json` the file was written from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -71,6 +76,13 @@ pub struct FilePlan {
     pub content: Option<String>,
     #[serde(skip)]
     pub frozen: bool,
+    /// Yours once written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub owned: bool,
+    /// For a file of yours carried over from its old name: the hash of what
+    /// Highlevel would have written, so it still counts as changed by you.
+    #[serde(skip)]
+    pub stub_hash: Option<String>,
     /// The registry entry the file is written from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -100,6 +112,29 @@ pub enum BodyState {
     Written,
     Stub,
     Missing,
+}
+
+/// What `apply` does with a file that is yours once written: write it when it
+/// is missing, and otherwise leave it. A file that was generated in full
+/// before, and was never changed, becomes yours in its place.
+fn owned_action(managed: Option<&Managed>, disk: Option<&str>, new_hash: &str, force: bool) -> (Action, Option<String>) {
+    let say = |s: &str| Some(s.to_string());
+    match (managed, disk) {
+        (Some(m), Some(_)) if m.owned => (Action::Unchanged, None),
+        (Some(_), None) => (Action::Create, say("was deleted; written again, since the generated code uses it")),
+        (Some(m), Some(disk)) if hash(disk) == m.hash => {
+            (Action::Update, say("yours from now on: what is generated moves to a class it extends"))
+        }
+        (Some(_), Some(_)) if force => (Action::Update, say("escaped; the hand edit is replaced by a class of yours")),
+        (Some(_), Some(_)) => (
+            Action::Conflict,
+            say("escaped: edited by hand since it was generated. Move the change out and apply: the file becomes yours"),
+        ),
+        (None, None) => (Action::Create, say("yours from now on")),
+        (None, Some(disk)) if hash(disk) == new_hash => (Action::Unchanged, None),
+        (None, Some(_)) if force => (Action::Update, say("overwriting a file Highlevel did not write")),
+        (None, Some(_)) => (Action::Conflict, say("already exists and was not written by Highlevel")),
+    }
 }
 
 impl Project {
@@ -254,7 +289,7 @@ impl Project {
         let path = format!("{STATE}/schema.json");
         self.write(&path, &content)?;
         let mut manifest = self.manifest()?;
-        manifest.files.insert(path, Managed { hash: hash(&content), frozen: false, from: None });
+        manifest.files.insert(path, Managed { hash: hash(&content), frozen: false, owned: false, from: None });
         self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)?;
         Ok(state)
     }
@@ -322,7 +357,7 @@ impl Project {
         Ok(manifest
             .files
             .iter()
-            .filter(|(path, managed)| self.read(path).is_some_and(|disk| hash(&disk) != managed.hash))
+            .filter(|(path, managed)| !managed.owned && self.read(path).is_some_and(|disk| hash(&disk) != managed.hash))
             .map(|(path, _)| path.clone())
             .collect())
     }
@@ -360,6 +395,7 @@ impl Project {
                 path: Self::batch_path(next.batch),
                 content: to_json(&batch).map_err(|e| vec![e])?,
                 frozen: true,
+                owned: false,
                 from: None,
             });
             batches.push(batch);
@@ -372,11 +408,28 @@ impl Project {
         generated.push(GenFile::new(format!("{STATE}/app.json"), app.to_json().map_err(|e| vec![e])?));
         generated.push(GenFile::new(format!("{STATE}/schema.json"), to_json(&next).map_err(|e| vec![e])?));
 
+        let carried = self.carried(app, &manifest, &generated);
         let mut files = Vec::new();
         for file in &generated {
             let on_disk = self.read(&file.path);
             let new_hash = hash(&file.content);
-            let (action, note) = match (manifest.files.get(&file.path), &on_disk) {
+            if let Some((old, content)) = carried.get(&file.path) {
+                files.push(FilePlan {
+                    path: file.path.clone(),
+                    action: Action::Create,
+                    note: Some(format!("yours, carried over from {old} with your changes")),
+                    content: Some(content.clone()),
+                    frozen: false,
+                    owned: true,
+                    stub_hash: Some(new_hash),
+                    from: file.from.clone(),
+                });
+                continue;
+            }
+            let (action, note) = if file.owned {
+                owned_action(manifest.files.get(&file.path), on_disk.as_deref(), &new_hash, force)
+            } else {
+                match (manifest.files.get(&file.path), &on_disk) {
                 (Some(_), None) => (Action::Create, Some("was deleted; restoring".to_string())),
                 // The file no longer matches the hash recorded when it was written.
                 (Some(managed), Some(disk)) if hash(disk) != managed.hash => {
@@ -402,6 +455,7 @@ impl Project {
                         )
                     }
                 }
+                }
             };
             files.push(FilePlan {
                 path: file.path.clone(),
@@ -409,6 +463,8 @@ impl Project {
                 note,
                 content: Some(file.content.clone()),
                 frozen: file.frozen,
+                owned: file.owned,
+                stub_hash: None,
                 from: file.from.clone(),
             });
         }
@@ -417,17 +473,62 @@ impl Project {
             if managed.frozen || generated.iter().any(|g| &g.path == path) {
                 continue;
             }
+            let moved = carried.iter().find(|(_, (old, _))| old == path).map(|(new, _)| new);
             let (action, note) = match self.read(path) {
                 None => continue,
+                Some(_) if moved.is_some() => {
+                    (Action::Delete, Some(format!("moved to {}, with your changes", moved.unwrap())))
+                }
+                // Yours, as Highlevel wrote it: it goes with its entry.
+                Some(disk) if managed.owned && hash(&disk) == managed.hash => {
+                    (Action::Delete, Some("yours, but never changed; it goes with its entry".to_string()))
+                }
+                // Yours and changed: never deleted. Forced, it is left as it is and forgotten.
+                Some(_) if managed.owned && force => {
+                    (Action::Unchanged, Some("yours and changed; kept as it is, and no longer tracked".to_string()))
+                }
+                Some(_) if managed.owned => (
+                    Action::Conflict,
+                    Some("yours and changed, but the class it extends is no longer generated: delete it, or `highlevel eject` it to keep it".to_string()),
+                ),
                 Some(disk) if hash(&disk) != managed.hash && !force => {
                     (Action::Conflict, Some("escaped: no longer generated, but edited by hand".to_string()))
                 }
                 Some(_) => (Action::Delete, None),
             };
-            files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false, from: None });
+            files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false, owned: managed.owned, stub_hash: None, from: None });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next })
+    }
+
+    /// Classes of yours that a renamed entity takes with it. A class you
+    /// changed is not left behind under the old name: it is written under the
+    /// new one, its class and the class it extends renamed, and the rest as
+    /// you wrote it. One you never changed is simply written again.
+    fn carried(&self, app: &AppManifest, manifest: &Manifest, generated: &[GenFile]) -> BTreeMap<String, (String, String)> {
+        let mut carried = BTreeMap::new();
+        for file in generated.iter().filter(|f| f.owned) {
+            if manifest.files.contains_key(&file.path) || self.read(&file.path).is_some() {
+                continue;
+            }
+            let Some((dir, name)) = file.path.rsplit_once('/') else { continue };
+            let Some(stem) = name.strip_suffix(".php") else { continue };
+            for e in &app.entities {
+                let Some(was) = e.was.as_deref().filter(|_| stem.contains(&e.name)) else { continue };
+                let old_stem = stem.replacen(&e.name, was, 1);
+                let old = format!("{dir}/{old_stem}.php");
+                let still_generated = generated.iter().any(|g| g.path == old);
+                let Some(managed) = manifest.files.get(&old).filter(|m| m.owned && !still_generated) else { continue };
+                let Some(disk) = self.read(&old).filter(|disk| hash(disk) != managed.hash) else { continue };
+                let content = disk
+                    .replacen(&format!("\\{old_stem} as Generated;"), &format!("\\{stem} as Generated;"), 1)
+                    .replacen(&format!("class {old_stem} extends Generated"), &format!("class {stem} extends Generated"), 1);
+                carried.insert(file.path.clone(), (old, content));
+                break;
+            }
+        }
+        carried
     }
 
     /// Carry out a plan and record what was written.
@@ -439,16 +540,21 @@ impl Project {
             match (file.action, &file.content) {
                 (Action::Create | Action::Update, Some(content)) => {
                     self.write(&file.path, content)?;
+                    let recorded = file.stub_hash.clone().unwrap_or_else(|| hash(content));
                     manifest
                         .files
-                        .insert(file.path.clone(), Managed { hash: hash(content), frozen: file.frozen, from: file.from.clone() });
+                        .insert(file.path.clone(), Managed { hash: recorded, frozen: file.frozen, owned: file.owned, from: file.from.clone() });
                 }
                 (Action::Unchanged, Some(content)) => {
                     manifest
                         .files
                         .entry(file.path.clone())
-                        .or_insert(Managed { hash: hash(content), frozen: file.frozen, from: None })
+                        .or_insert(Managed { hash: hash(content), frozen: file.frozen, owned: file.owned, from: None })
                         .from = file.from.clone();
+                }
+                // Yours and kept, but no longer anything Highlevel writes.
+                (Action::Unchanged, None) => {
+                    manifest.files.remove(&file.path);
                 }
                 (Action::Delete, _) => {
                     let path = self.root.join(&file.path);
