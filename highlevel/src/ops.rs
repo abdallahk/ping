@@ -9,14 +9,21 @@
 
 use crate::check;
 use crate::diag::Diagnostic;
-use crate::names::{snake, studly};
+use crate::names::{snake, studly, table_name};
+use crate::stdlib;
+use std::collections::BTreeMap;
 use crate::project::{Project, DIR};
 use crate::source::{self, Files, Source};
 use serde_json::{json, Map, Value};
 
-/// A proposed change: the files to write, whole.
+/// A proposed change: the files to write, whole, and the files to delete.
+#[derive(Default)]
 pub struct Edit {
     pub files: Vec<(String, String)>,
+    /// Source files that hold nothing any more, and native bodies that go with them.
+    pub delete: Vec<String>,
+    /// Files outside the entries to write: a native body under its new name.
+    pub other: Vec<(String, String)>,
     pub summary: String,
 }
 
@@ -44,6 +51,9 @@ fn pretty(value: &Value) -> String {
 /// Check the app as it would be after the edit, then write the files.
 pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     let mut files = ctx.files.clone();
+    for path in &edit.delete {
+        files.remove(path);
+    }
     for (path, content) in &edit.files {
         files.insert(path.clone(), content.clone());
     }
@@ -54,8 +64,11 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     if !diags.is_empty() {
         return Err(Failure::Invalid { diags });
     }
-    for (path, content) in &edit.files {
+    for (path, content) in edit.files.iter().chain(&edit.other) {
         ctx.project.write(path, content).map_err(Failure::Usage)?;
+    }
+    for path in &edit.delete {
+        ctx.project.remove(path).map_err(Failure::Usage)?;
     }
     // A new native function reserves its name in every language straight away.
     let app = crate::app::from_source(&source).map_err(Failure::Usage)?;
@@ -272,7 +285,7 @@ pub fn add_model(ctx: &Ctx, name: &str, domain: Option<&str>, fields: &[String])
     let fields: Vec<Value> = fields.iter().map(|f| field(f).map_err(Failure::Usage)).collect::<Result<_, _>>()?;
     let entry = with_domain(json!({ "kind": "model", "name": name, "fields": fields }), domain);
     let file = create(ctx, Source::path(domain, "models", None, name), entry)?;
-    Ok(Edit { files: vec![file], summary: format!("model {name}") })
+    Ok(Edit { files: vec![file], summary: format!("model {name}"), ..Edit::default() })
 }
 
 pub fn add_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> {
@@ -287,7 +300,7 @@ pub fn add_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> {
             other => *other = Value::Array(vec![new]),
         }
     })?;
-    Ok(Edit { files: vec![file], summary: format!("field {model}.{name}") })
+    Ok(Edit { files: vec![file], summary: format!("field {model}.{name}"), ..Edit::default() })
 }
 
 /// Rules as `operations=who`: `list,create=authenticated`, `show=owner:owner,role:admin`.
@@ -327,7 +340,7 @@ pub fn add_policy(ctx: &Ctx, model: &str, rules: &[String]) -> Result<Edit, Fail
             create(ctx, Source::path(m.domain.as_deref(), "policies", None, &name), entry)?
         }
     };
-    Ok(Edit { files: vec![file], summary })
+    Ok(Edit { files: vec![file], summary, ..Edit::default() })
 }
 
 pub struct NativeArgs<'a> {
@@ -350,7 +363,7 @@ pub fn add_native(ctx: &Ctx, args: &NativeArgs) -> Result<Edit, Failure> {
         entry["uses"] = json!(args.uses);
     }
     let file = create(ctx, Source::path(None, "services", None, args.name), entry)?;
-    Ok(Edit { files: vec![file], summary: format!("native function {}", args.name) })
+    Ok(Edit { files: vec![file], summary: format!("native function {}", args.name), ..Edit::default() })
 }
 
 pub struct JobArgs<'a> {
@@ -400,7 +413,7 @@ pub fn add_job(ctx: &Ctx, args: &JobArgs) -> Result<Edit, Failure> {
         files.push(create(ctx, Source::path(args.domain, "commands", None, &name), command)?);
         summary.push_str(&format!(" and command {signature}"));
     }
-    Ok(Edit { files, summary })
+    Ok(Edit { files, summary, ..Edit::default() })
 }
 
 /// Start a job when something happens to a model: an event, and a listener for it.
@@ -422,7 +435,7 @@ pub fn add_hook(ctx: &Ctx, model: &str, on: &str, job: &str, sync: bool) -> Resu
         listener["run"] = json!("sync");
     }
     files.push(create(ctx, Source::path(domain, "listeners", None, &name), listener)?);
-    Ok(Edit { files, summary: format!("event {event} and listener {name}") })
+    Ok(Edit { files, summary: format!("event {event} and listener {name}"), ..Edit::default() })
 }
 
 pub struct ScheduleArgs<'a> {
@@ -454,6 +467,7 @@ pub fn add_schedule(ctx: &Ctx, args: &ScheduleArgs) -> Result<Edit, Failure> {
     Ok(Edit {
         files: vec![(path, pretty(&Value::Array(list)))],
         summary: format!("schedule `{}` -> job {}", args.cadence.trim(), args.job),
+        ..Edit::default()
     })
 }
 
@@ -534,7 +548,7 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
         entry["sorts"] = json!(args.sort);
     }
     files.push(create(ctx, Source::path(domain, "controllers", Some(api), &controller), entry)?);
-    Ok(Edit { files, summary: format!("{controller}, {resource} and their requests in api {api}") })
+    Ok(Edit { files, summary: format!("{controller}, {resource} and their requests in api {api}"), ..Edit::default() })
 }
 
 /// Say what something means. The text becomes a docblock or a comment
@@ -553,7 +567,759 @@ pub fn add_term(ctx: &Ctx, term: &str, text: &str) -> Result<Edit, Failure> {
     } else {
         (path, pretty(&json!({ "kind": "glossary", "terms": { term: text } })))
     };
-    Ok(Edit { files: vec![file], summary: format!("glossary term {term}") })
+    Ok(Edit { files: vec![file], summary: format!("glossary term {term}"), ..Edit::default() })
+}
+
+// ------------------------------------------------------- whole-app edits
+
+type Entry = Map<String, Value>;
+
+fn text<'a>(e: &'a Entry, key: &str) -> &'a str {
+    e.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn is(e: &Entry, kind: &str) -> bool {
+    text(e, "kind") == kind
+}
+
+fn set(e: &mut Entry, key: &str, value: &str) {
+    e.insert(key.to_string(), Value::from(value));
+}
+
+/// Replace a name wherever it is listed under `key`.
+fn rename_in_list(e: &mut Entry, key: &str, change: &dyn Fn(&str) -> Option<String>) {
+    if let Some(Value::Array(items)) = e.get_mut(key) {
+        for item in items {
+            if let Some(new) = item.as_str().and_then(change) {
+                *item = Value::from(new);
+            }
+        }
+    }
+}
+
+fn drop_from_list(e: &mut Entry, key: &str, gone: &dyn Fn(&str) -> bool) {
+    if let Some(Value::Array(items)) = e.get_mut(key) {
+        items.retain(|item| !item.as_str().is_some_and(gone));
+    }
+}
+
+/// Every source file as JSON, for a change that reaches across entries.
+struct Docs {
+    files: BTreeMap<String, Value>,
+    /// What was taken out, as `kind name`.
+    removed: Vec<String>,
+    edit: Edit,
+}
+
+impl Docs {
+    fn load(ctx: &Ctx) -> Result<Docs, Failure> {
+        let mut files = BTreeMap::new();
+        for (path, content) in ctx.files {
+            let value = serde_json::from_str(content).map_err(|e| Failure::Usage(format!("{path}: {e}")))?;
+            files.insert(path.clone(), value);
+        }
+        Ok(Docs { files, removed: Vec::new(), edit: Edit::default() })
+    }
+
+    fn each(&mut self, mut change: impl FnMut(&mut Entry)) {
+        for value in self.files.values_mut() {
+            match value {
+                Value::Array(items) => items.iter_mut().filter_map(Value::as_object_mut).for_each(&mut change),
+                Value::Object(entry) => change(entry),
+                _ => {}
+            }
+        }
+    }
+
+    /// Take out every entry the test picks. Returns how many went.
+    fn remove(&mut self, gone: impl Fn(&Entry) -> bool) -> usize {
+        let before = self.removed.len();
+        let removed = &mut self.removed;
+        let mut note = |e: &Entry| {
+            let name = match text(e, "name") {
+                "" => format!("{} {}", text(e, "when"), text(e, "job")).trim().to_string(),
+                name => name.to_string(),
+            };
+            removed.push(format!("{} {name}", text(e, "kind")));
+        };
+        for value in self.files.values_mut() {
+            match value {
+                Value::Array(items) => items.retain(|item| match item.as_object() {
+                    Some(e) if gone(e) => {
+                        note(e);
+                        false
+                    }
+                    _ => true,
+                }),
+                Value::Object(e) if gone(e) => {
+                    note(e);
+                    *value = Value::Null;
+                }
+                _ => {}
+            }
+        }
+        self.removed.len() - before
+    }
+
+    /// The names of the entries taken out so far.
+    fn removed_names(&self) -> Vec<String> {
+        self.removed.iter().filter_map(|r| r.split_once(' ').map(|(_, name)| name.to_string())).collect()
+    }
+
+    /// Drop the glossary's terms for these names, and for their fields and steps.
+    fn forget_terms(&mut self, names: &[String]) {
+        self.each(|e| {
+            if !is(e, "glossary") {
+                return;
+            }
+            if let Some(Value::Object(terms)) = e.get_mut("terms") {
+                terms.retain(|key, _| !names.iter().any(|n| key == n || key.starts_with(&format!("{n}."))));
+            }
+        });
+    }
+
+    /// Move the glossary's terms from one name to another, keeping their order.
+    fn rename_terms(&mut self, change: &dyn Fn(&str) -> Option<String>) {
+        self.each(|e| {
+            if !is(e, "glossary") {
+                return;
+            }
+            if let Some(Value::Object(terms)) = e.get_mut("terms") {
+                *terms = std::mem::take(terms).into_iter().map(|(key, value)| (change(&key).unwrap_or(key), value)).collect();
+            }
+        });
+    }
+
+    /// A file named after an entry follows the entry's new name.
+    fn rename_file(&mut self, from: &str, to: &str) {
+        let suffix = format!("/{from}.json");
+        let paths: Vec<String> = self.files.keys().filter(|p| p.ends_with(&suffix)).cloned().collect();
+        for path in paths {
+            let new = format!("{}/{to}.json", &path[..path.len() - suffix.len()]);
+            if !self.files.contains_key(&new) {
+                if let Some(value) = self.files.remove(&path) {
+                    self.files.insert(new, value);
+                }
+            }
+        }
+    }
+
+    /// The edit that turns the files on disk into these.
+    fn finish(mut self, ctx: &Ctx, summary: String) -> Edit {
+        for path in ctx.files.keys() {
+            if !self.files.contains_key(path) {
+                self.edit.delete.push(path.clone());
+            }
+        }
+        for (path, value) in self.files {
+            let empty = value.is_null() || value.as_array().is_some_and(Vec::is_empty);
+            let original = ctx.files.get(&path).and_then(|content| serde_json::from_str::<Value>(content).ok());
+            if empty {
+                self.edit.delete.push(path);
+            } else if original.as_ref() != Some(&value) {
+                self.edit.files.push((path, pretty(&value)));
+            }
+        }
+        self.edit.summary = summary;
+        self.edit
+    }
+}
+
+fn listed(removed: &[String]) -> String {
+    match removed {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first}, with {}", rest.join(", ")),
+    }
+}
+
+/// Take a model out, with everything that exists only for it: its policy,
+/// events and their listeners, API entries, and the relations that list it.
+/// Whatever else still refers to it is reported by the check.
+pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    if ctx.source.model(name).is_none() {
+        return usage(format!("There is no model `{name}`."));
+    }
+    let events: Vec<&str> = ctx.source.events.iter().filter(|e| e.entity == name).map(|e| e.name.as_str()).collect();
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "model") && text(e, "name") == name);
+    docs.remove(|e| {
+        (["policy", "event", "request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "model") == name)
+            || (is(e, "listener") && events.contains(&text(e, "event")))
+    });
+    docs.each(|e| {
+        if let (true, Some(Value::Array(fields))) = (is(e, "model"), e.get_mut("fields")) {
+            fields.retain(|f| !(f["type"] == "has_many" && f["model"] == name));
+        }
+    });
+    let names = docs.removed_names();
+    docs.forget_terms(&names);
+    let summary = listed(&docs.removed);
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Take a field out of its model and out of every request, resource,
+/// filter and sort that names it.
+pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(model) else {
+        return usage(format!("There is no model `{model}`."));
+    };
+    let Some(f) = m.field(field) else {
+        return usage(format!("`{model}` has no field `{field}`."));
+    };
+    // The other side's list of these records goes when the last way back to it does.
+    let orphaned = match (f.kind.as_str(), &f.model) {
+        ("belongs_to", Some(target)) => {
+            let others = m.fields.iter().any(|o| o.name != field && o.kind == "belongs_to" && o.model.as_ref() == Some(target));
+            (!others).then(|| target.clone())
+        }
+        _ => None,
+    };
+    let source = ctx.source;
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        let own = text(e, "model") == model;
+        match text(e, "kind") {
+            "model" => {
+                let this = text(e, "name") == model;
+                let other = orphaned.as_deref() == Some(text(e, "name"));
+                if let Some(Value::Array(fields)) = e.get_mut("fields") {
+                    fields.retain(|f| {
+                        !(this && f["name"] == field) && !(other && f["type"] == "has_many" && f["model"] == model)
+                    });
+                }
+            }
+            "request" if own => drop_from_list(e, "fields", &|f| f == field),
+            "controller" if own => {
+                drop_from_list(e, "filters", &|f| f == field);
+                drop_from_list(e, "sorts", &|f| f == field);
+            }
+            "resource" => {
+                let of = text(e, "model").to_string();
+                drop_from_list(e, "fields", &|path| match path.split_once('.') {
+                    // `customer.name` goes with `name` of the model `customer` points to.
+                    Some((head, rest)) => {
+                        let target = source.model(&of).and_then(|m| m.field(head)).and_then(|f| f.model.as_deref());
+                        (of == model && head == field) || (target == Some(model) && rest == field)
+                    }
+                    None => of == model && path == field,
+                });
+            }
+            _ => {}
+        }
+    });
+    docs.forget_terms(&[format!("{model}.{field}")]);
+    Ok(docs.finish(ctx, format!("field {model}.{field}")))
+}
+
+/// Take rules out of a model's policy, or the whole policy when none is named.
+pub fn remove_policy(ctx: &Ctx, model: &str, operations: &[String]) -> Result<Edit, Failure> {
+    let Some(policy) = ctx.source.policy_of(model) else {
+        return usage(format!("`{model}` has no policy."));
+    };
+    let operations: Vec<&str> = operations.iter().flat_map(|o| o.split(',')).map(str::trim).filter(|o| !o.is_empty()).collect();
+    if let Some(missing) = operations.iter().find(|op| !policy.rules.contains_key(**op)) {
+        return usage(format!("{} has no rule for `{missing}`.", policy.name));
+    }
+    let name = policy.name.clone();
+    let mut docs = Docs::load(ctx)?;
+    if operations.is_empty() {
+        docs.remove(|e| is(e, "policy") && text(e, "name") == name);
+        docs.forget_terms(std::slice::from_ref(&name));
+        return Ok(docs.finish(ctx, format!("policy {name}")));
+    }
+    docs.each(|e| {
+        if let (true, Some(Value::Object(rules))) = (is(e, "policy") && text(e, "name") == name, e.get_mut("rules")) {
+            rules.retain(|op, _| !operations.contains(&op.as_str()));
+        }
+    });
+    Ok(docs.finish(ctx, format!("{} from {name}", operations.join(", "))))
+}
+
+/// Take a model out of an API: its controller, resource and requests.
+pub fn remove_resource(ctx: &Ctx, model: &str, api: &str) -> Result<Edit, Failure> {
+    let mut docs = Docs::load(ctx)?;
+    let count = docs.remove(|e| {
+        ["request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "model") == model && text(e, "api") == api
+    });
+    if count == 0 {
+        return usage(format!("`{model}` is not exposed in API {api}."));
+    }
+    let names = docs.removed_names();
+    docs.forget_terms(&names);
+    let summary = listed(&docs.removed);
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Take a native function out. A body that was written by hand is kept.
+pub fn remove_native(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    if ctx.source.service(name).is_none() {
+        return usage(format!("There is no native function `{name}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "service") && text(e, "name") == name);
+    docs.forget_terms(&[name.to_string()]);
+    let mut kept = Vec::new();
+    for lang in check::LANGUAGES {
+        let path = Project::body_path(name, lang);
+        match ctx.project.body_state(name, lang) {
+            crate::project::BodyState::Stub => docs.edit.delete.push(path),
+            crate::project::BodyState::Written => kept.push(path),
+            crate::project::BodyState::Missing => {}
+        }
+    }
+    let mut summary = format!("native function {name}");
+    if !kept.is_empty() {
+        summary.push_str(&format!(". Its hand-written body was kept: {}", kept.join(", ")));
+    }
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Take a job out, with what exists only to run it: its command, the
+/// listeners that start it and its schedules.
+pub fn remove_job(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    if ctx.source.job(name).is_none() {
+        return usage(format!("There is no job `{name}`."));
+    }
+    // An event that only this job listened to has no reason to stay.
+    let lonely: Vec<&str> = ctx
+        .source
+        .events
+        .iter()
+        .filter(|ev| {
+            let mut listeners = ctx.source.listeners.iter().filter(|l| l.event == ev.name).peekable();
+            listeners.peek().is_some() && listeners.all(|l| l.job == name)
+        })
+        .map(|ev| ev.name.as_str())
+        .collect();
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "job") && text(e, "name") == name);
+    docs.remove(|e| {
+        (["command", "listener", "schedule"].contains(&text(e, "kind")) && text(e, "job") == name)
+            || (is(e, "event") && lonely.contains(&text(e, "name")))
+    });
+    let mut names = docs.removed_names();
+    names.push(name.to_string());
+    docs.forget_terms(&names);
+    let summary = listed(&docs.removed);
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Stop a job from starting when something happens to a model.
+pub fn remove_hook(ctx: &Ctx, model: &str, on: &str, job: &str) -> Result<Edit, Failure> {
+    let event = ctx.source.events.iter().find(|e| e.entity == model && e.on == on);
+    let listener = event.and_then(|ev| ctx.source.listeners.iter().find(|l| l.event == ev.name && l.job == job));
+    let (Some(event), Some(listener)) = (event, listener) else {
+        return usage(format!("`{job}` is not started when a `{model}` is {on}."));
+    };
+    let alone = !ctx.source.listeners.iter().any(|l| l.event == event.name && l.name != listener.name);
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "listener") && text(e, "name") == listener.name);
+    if alone {
+        docs.remove(|e| is(e, "event") && text(e, "name") == event.name);
+    }
+    let names = docs.removed_names();
+    docs.forget_terms(&names);
+    let summary = listed(&docs.removed);
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Take a job off the schedule. With several schedules, say which cadence.
+pub fn remove_schedule(ctx: &Ctx, job: &str, cadence: Option<&str>) -> Result<Edit, Failure> {
+    let matching: Vec<&str> = ctx
+        .source
+        .schedules
+        .iter()
+        .filter(|s| s.job == job && cadence.is_none_or(|c| s.when == c))
+        .map(|s| s.when.as_str())
+        .collect();
+    match (matching.len(), cadence) {
+        (0, Some(c)) => return usage(format!("`{job}` has no schedule `{c}`.")),
+        (0, None) => return usage(format!("`{job}` is not scheduled.")),
+        (n, None) if n > 1 => {
+            return usage(format!(
+                "`{job}` has {n} schedules: {}. Say which: `highlevel remove schedule {job} \"{}\"`.",
+                matching.join("; "),
+                matching[0]
+            ))
+        }
+        _ => {}
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.remove(|e| is(e, "schedule") && text(e, "job") == job && cadence.is_none_or(|c| text(e, "when") == c));
+    let summary = listed(&docs.removed);
+    Ok(docs.finish(ctx, summary))
+}
+
+pub fn remove_term(ctx: &Ctx, term: &str) -> Result<Edit, Failure> {
+    if !ctx.source.glossary.iter().any(|g| g.terms.contains_key(term)) {
+        return usage(format!("The glossary has no term `{term}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if let (true, Some(Value::Object(terms))) = (is(e, "glossary"), e.get_mut("terms")) {
+            terms.remove(term);
+        }
+    });
+    docs.remove(|e| is(e, "glossary") && e.get("terms").and_then(Value::as_object).is_some_and(Map::is_empty));
+    Ok(docs.finish(ctx, format!("term {term}")))
+}
+
+/// Give a field another definition, keeping its name and its data.
+pub fn change_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(model) else {
+        return usage(format!("There is no model `{model}`."));
+    };
+    let mut new = field(arg).map_err(Failure::Usage)?;
+    let name = new["name"].as_str().unwrap_or_default().to_string();
+    let Some(old) = m.field(&name) else {
+        return usage(format!("`{model}` has no field `{name}`. Add it with `highlevel add field {model} {arg}`."));
+    };
+    if let (Some(was), Some(map)) = (&old.was, new.as_object_mut()) {
+        map.shift_insert(1, "was".to_string(), Value::from(was.as_str()));
+    }
+    let file = rewrite(ctx, &m.file, "model", Some(model), |entry| {
+        if let Some(Value::Array(fields)) = entry.get_mut("fields") {
+            if let Some(slot) = fields.iter_mut().find(|f| f["name"] == name.as_str()) {
+                *slot = new;
+            }
+        }
+    })?;
+    Ok(Edit { files: vec![file], summary: format!("field {model}.{name}"), ..Edit::default() })
+}
+
+/// Record the old name on an entry, so that the data is renamed with it.
+/// A name that was never applied leaves nothing to rename.
+fn remember(e: &mut Entry, old: &str, applied: bool) {
+    if applied {
+        e.shift_insert(e.keys().position(|k| k == "name").map_or(0, |i| i + 1), "was".to_string(), Value::from(old));
+        // `shift_insert` on a key that is already there only updates the value.
+        set(e, "was", old);
+    }
+}
+
+fn valid_name(new: &str, capital: bool, what: &str) -> Result<(), Failure> {
+    let ok = !new.is_empty()
+        && new.chars().all(|c| c.is_ascii_alphanumeric() || (!capital && c == '_'))
+        && new.chars().next().is_some_and(|c| if capital { c.is_ascii_uppercase() } else { c.is_ascii_lowercase() });
+    if ok {
+        Ok(())
+    } else if capital {
+        usage(format!("`{new}` is not a {what} name. Start it with a capital letter: `OrderItem`."))
+    } else {
+        usage(format!("`{new}` is not a {what} name. Write it in lower case with underscores: `unit_price`."))
+    }
+}
+
+/// Rename a model, and everything named after it or pointing to it. Its
+/// table is renamed with its rows.
+pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    if ctx.source.model(old).is_none() {
+        return usage(format!("There is no model `{old}`."));
+    }
+    valid_name(new, true, "model")?;
+    if ctx.source.model(new).is_some() || new == "User" {
+        return usage(format!("There is already a model `{new}`."));
+    }
+    let applied = ctx.project.state().is_ok_and(|s| s.schema.tables.contains_key(&table_name(old)));
+    // Entries named after the model, in the way `add` names them, follow it.
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    let mut follow = |current: &str, was: String, now: String| {
+        if current == was {
+            names.insert(was, now);
+        }
+    };
+    for p in ctx.source.policies.iter().filter(|p| p.model == old) {
+        follow(&p.name, format!("{old}Policy"), format!("{new}Policy"));
+    }
+    for e in ctx.source.events.iter().filter(|e| e.entity == old) {
+        follow(&e.name, format!("{old}{}", studly(&e.on)), format!("{new}{}", studly(&e.on)));
+    }
+    for r in ctx.source.requests.iter().filter(|r| r.entity == old) {
+        let verb = if r.operation == "create" { "Store" } else { "Update" };
+        follow(&r.name, format!("{verb}{old}Request"), format!("{verb}{new}Request"));
+    }
+    for r in ctx.source.resources.iter().filter(|r| r.entity == old) {
+        follow(&r.name, format!("{old}Resource"), format!("{new}Resource"));
+    }
+    for c in ctx.source.controllers.iter().filter(|c| c.entity == old) {
+        follow(&c.name, format!("{old}Controller"), format!("{new}Controller"));
+    }
+    for l in &ctx.source.listeners {
+        if let Some(event) = names.get(&l.event).cloned() {
+            if l.name == format!("{}On{}", l.job, l.event) {
+                names.insert(l.name.clone(), format!("{}On{event}", l.job));
+            }
+        }
+    }
+    names.insert(old.to_string(), new.to_string());
+    let renamed = |name: &str| names.get(name).cloned();
+
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        let kind = text(e, "kind").to_string();
+        if kind == "model" && text(e, "name") == old {
+            set(e, "name", new);
+            remember(e, old, applied);
+        } else if let Some(now) = (kind != "model" && kind != "service" && kind != "job").then(|| renamed(text(e, "name"))).flatten() {
+            set(e, "name", &now);
+        }
+        for key in ["model", "event", "resource"] {
+            if let Some(now) = (kind != "model").then(|| renamed(text(e, key))).flatten() {
+                set(e, key, &now);
+            }
+        }
+        if let Some(Value::Object(requests)) = e.get_mut("requests") {
+            for request in requests.values_mut() {
+                if let Some(now) = request.as_str().and_then(&renamed) {
+                    *request = Value::from(now);
+                }
+            }
+        }
+        // Relations that point to the model, and parameters of its type.
+        for key in ["fields", "params"] {
+            let which = if key == "fields" { "model" } else { "type" };
+            if let Some(Value::Array(items)) = e.get_mut(key) {
+                for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                    if text(item, which) == old {
+                        set(item, which, new);
+                    }
+                }
+            }
+        }
+        if let Some(Value::Object(returns)) = e.get_mut("returns") {
+            if text(returns, "type") == old {
+                set(returns, "type", new);
+            }
+        }
+    });
+    docs.rename_terms(&|key| {
+        let (head, rest) = key.split_once('.').map_or((key, None), |(h, r)| (h, Some(r)));
+        renamed(head).map(|now| rest.map_or(now.clone(), |r| format!("{now}.{r}")))
+    });
+    for (was, now) in &names {
+        docs.rename_file(was, now);
+    }
+    let others = names.len() - 1;
+    let mut summary = format!("model {old} to {new}");
+    if others > 0 {
+        summary.push_str(&format!(", and {others} {} named after it", if others == 1 { "entry" } else { "entries" }));
+    }
+    Ok(docs.finish(ctx, summary))
+}
+
+/// Follow a `$reference` through the records it reaches into, and rename
+/// one field of one model wherever the path passes through it.
+fn rename_in_path(
+    source: &Source,
+    types: &BTreeMap<String, String>,
+    path: &str,
+    model: &str,
+    old: &str,
+    new: &str,
+) -> Option<String> {
+    let mut parts: Vec<String> = path.split('.').map(str::to_string).collect();
+    let mut current = types.get(&parts[0]).cloned();
+    let mut changed = false;
+    for part in parts.iter_mut().skip(1) {
+        let Some(of) = current else { break };
+        current = source.model(&of).and_then(|m| m.field(part)).and_then(|f| f.model.clone());
+        if of == model && part == old {
+            *part = new.to_string();
+            changed = true;
+        }
+    }
+    changed.then(|| parts.join("."))
+}
+
+/// Rename a field, wherever it is named. Its column is renamed with its values.
+pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit, Failure> {
+    let Some(m) = ctx.source.model(model) else {
+        return usage(format!("There is no model `{model}`."));
+    };
+    let Some(f) = m.field(old) else {
+        return usage(format!("`{model}` has no field `{old}`."));
+    };
+    valid_name(new, false, "field")?;
+    if m.field(new).is_some() {
+        return usage(format!("`{model}` already has a field `{new}`."));
+    }
+    let applied = f.column().is_some_and(|column| {
+        ctx.project
+            .state()
+            .ok()
+            .and_then(|s| s.schema.tables.get(&table_name(model)).map(|t| t.columns.iter().any(|c| c.name == column)))
+            .unwrap_or(false)
+    });
+    let source = ctx.source;
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        let own = text(e, "model") == model;
+        let exact = |f: &str| (f == old).then(|| new.to_string());
+        match text(e, "kind") {
+            "model" if text(e, "name") == model => {
+                if let Some(Value::Array(fields)) = e.get_mut("fields") {
+                    for field in fields.iter_mut().filter_map(Value::as_object_mut) {
+                        if text(field, "name") == old {
+                            set(field, "name", new);
+                            remember(field, old, applied);
+                        }
+                    }
+                }
+            }
+            "request" if own => rename_in_list(e, "fields", &exact),
+            "controller" if own => {
+                rename_in_list(e, "filters", &exact);
+                rename_in_list(e, "sorts", &exact);
+            }
+            "policy" if own => {
+                if let Some(Value::Object(rules)) = e.get_mut("rules") {
+                    for who in rules.values_mut().filter_map(Value::as_array_mut).flatten() {
+                        if who.as_str() == Some(&format!("owner:{old}")) {
+                            *who = Value::from(format!("owner:{new}"));
+                        }
+                    }
+                }
+            }
+            "resource" => {
+                let of = text(e, "model").to_string();
+                rename_in_list(e, "fields", &|path| match path.split_once('.') {
+                    Some((head, rest)) if of == model && head == old => Some(format!("{new}.{rest}")),
+                    Some((head, rest)) => {
+                        let target = source.model(&of).and_then(|m| m.field(head)).and_then(|f| f.model.as_deref());
+                        (target == Some(model) && rest == old).then(|| format!("{head}.{new}"))
+                    }
+                    None => (of == model).then(|| exact(path)).flatten(),
+                });
+            }
+            "job" => {
+                // What each name holds: the parameters, then each step's result.
+                let mut types: BTreeMap<String, String> = e
+                    .get("params")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|p| (p["name"].as_str().unwrap_or_default().to_string(), p["type"].as_str().unwrap_or_default().to_string()))
+                    .collect();
+                let fix = |value: &mut Value, types: &BTreeMap<String, String>| {
+                    let Some(path) = value.as_str().and_then(|s| s.strip_prefix('$')).filter(|p| !p.starts_with('$')) else { return };
+                    if let Some(now) = rename_in_path(source, types, path, model, old, new) {
+                        *value = Value::from(format!("${now}"));
+                    }
+                };
+                for step in e.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
+                    for arg in step.get_mut("args").and_then(Value::as_array_mut).into_iter().flatten() {
+                        fix(arg, &types);
+                    }
+                    if let Some(when) = step.get_mut("when") {
+                        fix(when, &types);
+                    }
+                    let call = step["call"].as_str().unwrap_or_default();
+                    let returns = match stdlib::find(call) {
+                        Some(function) => function.returns.map(str::to_string),
+                        None => source.service(call).and_then(|s| s.returns.as_ref()).map(|t| t.kind.clone()),
+                    };
+                    if let (Some(name), Some(ty)) = (step["as"].as_str(), returns) {
+                        types.insert(name.to_string(), ty);
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+    let key = format!("{model}.{old}");
+    docs.rename_terms(&|term| (term == key).then(|| format!("{model}.{new}")));
+    Ok(docs.finish(ctx, format!("field {model}.{old} to {new}")))
+}
+
+/// Rename a job, with its command, its listeners and its schedules.
+pub fn rename_job(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    if ctx.source.job(old).is_none() {
+        return usage(format!("There is no job `{old}`."));
+    }
+    valid_name(new, true, "job")?;
+    if ctx.source.job(new).is_some() {
+        return usage(format!("There is already a job `{new}`."));
+    }
+    let signature = |job: &str| format!("job:{}", snake(job).replace('_', "-"));
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for c in ctx.source.commands.iter().filter(|c| c.job == old && c.name == format!("Run{old}")) {
+        names.insert(c.name.clone(), format!("Run{new}"));
+    }
+    for l in ctx.source.listeners.iter().filter(|l| l.job == old && l.name == format!("{old}On{}", l.event)) {
+        names.insert(l.name.clone(), format!("{new}On{}", l.event));
+    }
+    names.insert(old.to_string(), new.to_string());
+    let renamed = |name: &str| names.get(name).cloned();
+
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        let kind = text(e, "kind").to_string();
+        if kind == "job" && text(e, "name") == old {
+            set(e, "name", new);
+        } else if ["command", "listener", "schedule"].contains(&kind.as_str()) && text(e, "job") == old {
+            set(e, "job", new);
+            if let Some(now) = renamed(text(e, "name")) {
+                set(e, "name", &now);
+            }
+            if text(e, "signature") == signature(old) {
+                set(e, "signature", &signature(new));
+            }
+        }
+    });
+    docs.rename_terms(&|key| {
+        let (head, rest) = key.split_once('.').map_or((key, None), |(h, r)| (h, Some(r)));
+        renamed(head).map(|now| rest.map_or(now.clone(), |r| format!("{now}.{r}")))
+    });
+    for (was, now) in &names {
+        docs.rename_file(was, now);
+    }
+    Ok(docs.finish(ctx, format!("job {old} to {new}")))
+}
+
+/// Rename a native function: its entry, every step that calls it, and its bodies.
+pub fn rename_native(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    if ctx.source.service(old).is_none() {
+        return usage(format!("There is no native function `{old}`."));
+    }
+    valid_name(new, false, "function")?;
+    if ctx.source.service(new).is_some() {
+        return usage(format!("There is already a native function `{new}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if is(e, "service") && text(e, "name") == old {
+            set(e, "name", new);
+        }
+        for step in e.get_mut("steps").and_then(Value::as_array_mut).into_iter().flatten() {
+            if step["call"] == old {
+                step["call"] = Value::from(new);
+            }
+        }
+    });
+    docs.rename_terms(&|key| (key == old).then(|| new.to_string()));
+    docs.rename_file(old, new);
+    // A stub is written again under the new name; a written body moves.
+    let mut moved = Vec::new();
+    for lang in check::LANGUAGES {
+        let (from, to) = (Project::body_path(old, lang), Project::body_path(new, lang));
+        match ctx.project.body_state(old, lang) {
+            crate::project::BodyState::Stub => docs.edit.delete.push(from),
+            crate::project::BodyState::Written => {
+                if let Some(content) = ctx.project.read(&from) {
+                    docs.edit.other.push((to.clone(), content));
+                    docs.edit.delete.push(from);
+                    moved.push(to);
+                }
+            }
+            crate::project::BodyState::Missing => {}
+        }
+    }
+    let mut summary = format!("native function {old} to {new}");
+    if !moved.is_empty() {
+        summary.push_str(&format!(". Its body moved to {}", moved.join(", ")));
+    }
+    Ok(docs.finish(ctx, summary))
 }
 
 #[cfg(test)]

@@ -90,6 +90,17 @@ enum Cmd {
     /// Add something to the app
     #[command(subcommand)]
     Add(Add),
+    /// Remove something from the app, with what exists only for it
+    #[command(subcommand)]
+    Remove(Remove),
+    /// Rename something, everywhere it is named, keeping its data
+    #[command(subcommand)]
+    Rename(Rename),
+    /// Change something in place
+    #[command(subcommand)]
+    Change(Change),
+    /// Show how the entries differ from the app as last applied
+    Diff,
     /// List the API endpoints the app defines
     Routes,
     /// List a registry: models, policies, events, jobs, commands, services, …
@@ -130,6 +141,58 @@ struct Target {
 struct Rest {
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     args: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Remove {
+    /// Remove a model, with its policy, events and API entries
+    Model { name: String },
+    /// Remove a field from a model and from everything that names it
+    Field { model: String, field: String },
+    /// Remove rules from a model's policy, or the whole policy when none is named
+    Policy {
+        model: String,
+        /// Operations whose rules go: list, show, create, update, delete
+        operations: Vec<String>,
+    },
+    /// Take a model out of the API: its controller, resource and requests
+    Resource {
+        model: String,
+        #[arg(long, default_value = "v1")]
+        api: String,
+    },
+    /// Remove a native function. A body written by hand is kept
+    Native { name: String },
+    /// Remove a job, with its command, listeners and schedules
+    Job { name: String },
+    /// Stop a job from starting when a record is created, updated or deleted
+    Hook { model: String, on: String, job: String },
+    /// Take a job off the schedule: `remove schedule PruneDrafts "daily at 02:00"`
+    Schedule {
+        job: String,
+        /// The cadence, when the job has several schedules
+        cadence: Option<String>,
+    },
+    /// Remove a glossary term
+    Term { term: String },
+}
+
+#[derive(Subcommand)]
+enum Rename {
+    /// Rename a model and what is named after it. Its table keeps its rows
+    Model { old: String, new: String },
+    /// Rename a field wherever it is named. Its column keeps its values
+    Field { model: String, old: String, new: String },
+    /// Rename a job, with its command, listeners and schedules
+    Job { old: String, new: String },
+    /// Rename a native function, the steps that call it and its bodies
+    Native { old: String, new: String },
+}
+
+#[derive(Subcommand)]
+enum Change {
+    /// Give a field a new definition: `change field Order note:text=none`
+    Field { model: String, field: String },
 }
 
 #[derive(Subcommand)]
@@ -274,7 +337,32 @@ fn run(cli: &Cli) -> u8 {
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
+        Cmd::Remove(remove) => with(cli, |l| {
+            edit_cmd(cli, l, "Removed", |ctx| match remove {
+                Remove::Model { name } => ops::remove_model(ctx, name),
+                Remove::Field { model, field } => ops::remove_field(ctx, model, field),
+                Remove::Policy { model, operations } => ops::remove_policy(ctx, model, operations),
+                Remove::Resource { model, api } => ops::remove_resource(ctx, model, api),
+                Remove::Native { name } => ops::remove_native(ctx, name),
+                Remove::Job { name } => ops::remove_job(ctx, name),
+                Remove::Hook { model, on, job } => ops::remove_hook(ctx, model, on, job),
+                Remove::Schedule { job, cadence } => ops::remove_schedule(ctx, job, cadence.as_deref()),
+                Remove::Term { term } => ops::remove_term(ctx, term),
+            })
+        }),
+        Cmd::Rename(rename) => with(cli, |l| {
+            edit_cmd(cli, l, "Renamed", |ctx| match rename {
+                Rename::Model { old, new } => ops::rename_model(ctx, old, new),
+                Rename::Field { model, old, new } => ops::rename_field(ctx, model, old, new),
+                Rename::Job { old, new } => ops::rename_job(ctx, old, new),
+                Rename::Native { old, new } => ops::rename_native(ctx, old, new),
+            })
+        }),
+        Cmd::Change(Change::Field { model, field }) => {
+            with(cli, |l| edit_cmd(cli, l, "Changed", |ctx| ops::change_field(ctx, model, field)))
+        }
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
+        Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
@@ -1061,54 +1149,33 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
 // ------------------------------------------------------------ add
 
 fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
+    edit_cmd(cli, l, "Added", |ctx| add_edit(ctx, add))
+}
+
+/// Make one edit to the entries: build it, check the app with it, write it.
+fn edit_cmd(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) -> Result<ops::Edit, ops::Failure>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
     let ctx = ops::Ctx { project: &l.project, files: &l.files, source: &l.source };
-    let edit = match add {
-        Add::Model { name, fields, domain } => ops::add_model(&ctx, name, domain.as_deref(), fields),
-        Add::Field { model, field } => ops::add_field(&ctx, model, field),
-        Add::Policy { model, rules } => ops::add_policy(&ctx, model, rules),
-        Add::Resource { model, api, fields, only, filter, sort } => ops::add_resource(
-            &ctx,
-            &ops::ResourceArgs { model, api, fields, only, filter, sort },
-        ),
-        Add::Native { name, params, returns, uses } => ops::add_native(
-            &ctx,
-            &ops::NativeArgs { name, params, returns: returns.as_deref(), uses },
-        ),
-        Add::Job { name, params, sync, timeout, queue, retries, steps, domain } => ops::add_job(
-            &ctx,
-            &ops::JobArgs {
-                name,
-                domain: domain.as_deref(),
-                params,
-                sync: *sync,
-                timeout: *timeout,
-                queue: queue.as_deref(),
-                retries: *retries,
-                steps,
-            },
-        ),
-        Add::Hook { model, on, job, sync } => ops::add_hook(&ctx, model, on, job, *sync),
-        Add::Schedule { cadence, job, sync, timezone } => ops::add_schedule(
-            &ctx,
-            &ops::ScheduleArgs { cadence, job, sync: *sync, timezone: timezone.as_deref() },
-        ),
-        Add::Term { term, text } => ops::add_term(&ctx, term, text),
-    };
-    let result = edit.and_then(|edit| ops::commit(&ctx, &edit).map(|_| edit));
+    let result = build(&ctx).and_then(|edit| ops::commit(&ctx, &edit).map(|_| edit));
     match result {
         Ok(edit) => {
-            let files: Vec<&str> = edit.files.iter().map(|(path, _)| path.as_str()).collect();
+            let files: Vec<&str> = edit.files.iter().chain(&edit.other).map(|(path, _)| path.as_str()).collect();
             if cli.json {
-                println!("{}", json!({ "ok": true, "files": files, "added": edit.summary }));
+                println!(
+                    "{}",
+                    json!({ "ok": true, "files": files, "deleted": edit.delete, done.to_lowercase(): edit.summary })
+                );
             } else {
-                println!("Added {}", edit.summary);
+                println!("{done} {}", edit.summary);
                 for file in files {
                     println!("  {file}");
                 }
-                println!("Run `highlevel plan` to see what it generates.");
+                for file in &edit.delete {
+                    println!("  - {file}");
+                }
+                println!("Run `highlevel plan` to see what it changes.");
             }
             OK
         }
@@ -1122,6 +1189,41 @@ fn add_cmd(cli: &Cli, l: &Loaded, add: &Add) -> u8 {
             }
             FAILED
         }
+    }
+}
+
+fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
+    match add {
+        Add::Model { name, fields, domain } => ops::add_model(ctx, name, domain.as_deref(), fields),
+        Add::Field { model, field } => ops::add_field(ctx, model, field),
+        Add::Policy { model, rules } => ops::add_policy(ctx, model, rules),
+        Add::Resource { model, api, fields, only, filter, sort } => ops::add_resource(
+            ctx,
+            &ops::ResourceArgs { model, api, fields, only, filter, sort },
+        ),
+        Add::Native { name, params, returns, uses } => ops::add_native(
+            ctx,
+            &ops::NativeArgs { name, params, returns: returns.as_deref(), uses },
+        ),
+        Add::Job { name, params, sync, timeout, queue, retries, steps, domain } => ops::add_job(
+            ctx,
+            &ops::JobArgs {
+                name,
+                domain: domain.as_deref(),
+                params,
+                sync: *sync,
+                timeout: *timeout,
+                queue: queue.as_deref(),
+                retries: *retries,
+                steps,
+            },
+        ),
+        Add::Hook { model, on, job, sync } => ops::add_hook(ctx, model, on, job, *sync),
+        Add::Schedule { cadence, job, sync, timezone } => ops::add_schedule(
+            ctx,
+            &ops::ScheduleArgs { cadence, job, sync: *sync, timezone: timezone.as_deref() },
+        ),
+        Add::Term { term, text } => ops::add_term(ctx, term, text),
     }
 }
 
@@ -1221,6 +1323,98 @@ fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
             }
         }
     }
+    OK
+}
+
+/// What names an entry inside its registry.
+fn entry_key(entry: &serde_json::Value) -> String {
+    let text = |key: &str| entry[key].as_str().unwrap_or_default();
+    match (text("name"), text("method"), text("when")) {
+        ("", "", "") => entry.to_string(),
+        ("", "", when) => format!("{when} -> {}", text("job")),
+        ("", method, _) => format!("{method} {}", text("path")),
+        (name, _, _) => name.to_string(),
+    }
+}
+
+/// How the entries differ from the app as last applied, entry by entry.
+fn diff_cmd(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let applied = match l.project.app() {
+        Ok(app) => app,
+        Err(e) => return fail(cli, &e),
+    };
+    let was = serde_json::to_value(&applied).unwrap_or_default();
+    let now = serde_json::to_value(&l.app).unwrap_or_default();
+    let mut changes: Vec<serde_json::Value> = Vec::new();
+    let first = l.project.read(&format!("{DIR}/state/app.json")).is_none();
+    for key in ["name", "targets", "timezone", "connections", "primitives", "apis"] {
+        if !first && was[key] != now[key] {
+            changes.push(json!({ "change": "changed", "registry": "app", "name": key }));
+        }
+    }
+    for registry in app::REGISTRIES {
+        let rows = |v: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
+            v[registry].as_array().into_iter().flatten().map(|e| (entry_key(e), e.clone())).collect()
+        };
+        let (old, new) = (rows(&was), rows(&now));
+        for (name, entry) in &new {
+            match old.iter().find(|(n, _)| n == name) {
+                None => changes.push(json!({ "change": "added", "registry": registry, "name": name })),
+                Some((_, before)) if before != entry => {
+                    // Say which parts of the entry are different.
+                    let keys: Vec<&String> = entry
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|m| m.keys())
+                        .chain(before.as_object().into_iter().flat_map(|m| m.keys()))
+                        .filter(|k| before.get(k.as_str()) != entry.get(k.as_str()))
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
+                    changes.push(json!({ "change": "changed", "registry": registry, "name": name, "keys": keys }));
+                }
+                Some(_) => {}
+            }
+        }
+        for (name, _) in &old {
+            if !new.iter().any(|(n, _)| n == name) {
+                changes.push(json!({ "change": "removed", "registry": registry, "name": name }));
+            }
+        }
+    }
+    for (term, text) in &l.app.glossary {
+        match applied.glossary.get(term) {
+            None => changes.push(json!({ "change": "added", "registry": "glossary", "name": term })),
+            Some(before) if before != text => changes.push(json!({ "change": "changed", "registry": "glossary", "name": term })),
+            Some(_) => {}
+        }
+    }
+    for term in applied.glossary.keys().filter(|t| !l.app.glossary.contains_key(*t)) {
+        changes.push(json!({ "change": "removed", "registry": "glossary", "name": term }));
+    }
+    if cli.json {
+        println!("{}", json!({ "ok": true, "changes": changes }));
+        return OK;
+    }
+    if changes.is_empty() {
+        println!("The entries match the app as last applied.");
+        return OK;
+    }
+    println!("{}", if first { "Nothing has been applied yet. To be generated:" } else { "Since the last apply:" });
+    for c in &changes {
+        let mark = match c["change"].as_str() {
+            Some("added") => '+',
+            Some("removed") => '-',
+            _ => '~',
+        };
+        let keys: Vec<&str> = c["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+        let detail = if keys.is_empty() { String::new() } else { format!("  ({})", keys.join(", ")) };
+        println!("  {mark} {}/{}{detail}", c["registry"].as_str().unwrap_or_default(), c["name"].as_str().unwrap_or_default());
+    }
+    println!("\nRun `highlevel plan` to see the files, schema and API changes this makes.");
     OK
 }
 

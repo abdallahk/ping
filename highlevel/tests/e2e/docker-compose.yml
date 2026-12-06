@@ -1,0 +1,40 @@
+# The databases the end-to-end test runs the generated app against.
+# Images come from the Amazon mirror of the official ones, which has no pull limit.
+name: highlevel-e2e
+
+services:
+  pgsql:
+    image: public.ecr.aws/docker/library/postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: shop
+    ports: ["${E2E_PGSQL_PORT:-54329}:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mysql:
+    image: public.ecr.aws/docker/library/mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: secret
+      MYSQL_DATABASE: shop
+    ports: ["${E2E_MYSQL_PORT:-33069}:3306"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -uroot -psecret -e 'select 1' shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 90
+
+  mariadb:
+    image: public.ecr.aws/docker/library/mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: secret
+      MARIADB_DATABASE: shop
+    ports: ["${E2E_MARIADB_PORT:-33079}:3306"]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 3s
+      retries: 90

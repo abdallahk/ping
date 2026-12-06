@@ -135,6 +135,18 @@ Every model gets `id`, `created_at` and `updated_at`. `User` is built in; relate
 | `min`, `max` | bound a number's value or a text's length |
 | `default` | the value a new record starts with |
 
+### Renames and changes
+
+`"was"` on a model or a field is the name it had before. `highlevel rename` writes it.
+
+```json
+{"kind": "model", "name": "Purchase", "was": "Order", "fields": [{"name": "reference", "was": "number", "type": "text"}]}
+```
+
+At the next `apply`, a table or column that still has the old name is renamed, with its rows, indexes and foreign keys. Without `"was"` the same edit would drop one column and add another. Once applied, `"was"` asks for nothing and can stay or go.
+
+A field whose type, optionality, default or uniqueness changes is changed in place. A narrower type needs `--allow-destructive`. A field that becomes required needs a default, which rows with no value are given. A field that clients may filter or sort by gets an index.
+
 `"connection": "analytics"` on the model puts it on a named database connection. A relation between models on different connections keeps the id and an index, with no foreign key, because a database cannot enforce a key across connections.
 
 ## policy
@@ -476,4 +488,4 @@ Highlevel records a hash of every file it writes. A generated file edited by han
 
 ## Not in v0.1
 
-Loops and branches in jobs, actions, notifications, custom endpoints, UI pages, the console, changing the type of an existing column, and the Go and Rust emitters.
+Loops and branches in jobs, actions, notifications, custom endpoints, UI pages, the console, and the Go and Rust emitters.

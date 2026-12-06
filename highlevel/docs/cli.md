@@ -102,6 +102,10 @@ Checks the stored state in `highlevel/state/`:
 
 Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
+### `highlevel diff` — v0.1
+
+Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. `plan` shows what those differences do to files, the schema and the API.
+
 ### `highlevel routes` — v0.1
 
 Lists every API endpoint, the operation behind it and who is allowed to call it.
@@ -198,7 +202,50 @@ Steps are written as calls: `fn(a, b)`, `result = fn(a)` to name what it returns
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for a job's first step |
 
-Planned: `add endpoint`, `add page`, `remove …`, `rename …` (a rename that keeps the data).
+Planned: `add endpoint`, `add page`.
+
+### `highlevel remove …` — v0.1
+
+Takes something out, together with what exists only for it. Anything else that still refers to it stops the removal, and `check`'s report says what.
+
+| Command | Also removes |
+| --- | --- |
+| `remove model <Name>` | its policy, events and their listeners, API entries, glossary terms, and the `has_many` fields that list it |
+| `remove field <Model> <field>` | the field from requests, resources, filters and sorts, and its glossary term |
+| `remove policy <Model> [operations…]` | only the rules named, or the whole policy when none is |
+| `remove resource <Model>` | the controller, the resource and the requests (`--api v1`) |
+| `remove native <name>` | its stubs. A body written by hand is kept, and the command says where |
+| `remove job <Name>` | its command, the listeners that start it, its schedules, and events nothing else listens to |
+| `remove hook <Model> <created\|updated\|deleted> <Job>` | the event, when nothing else listens to it |
+| `remove schedule <Job> ["<cadence>"]` | the cadence is needed when the job has several schedules |
+| `remove term <term>` | |
+
+Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
+
+### `highlevel rename …` — v0.1
+
+Renames something everywhere it is named, and keeps its data.
+
+| Command | Follows it |
+| --- | --- |
+| `rename model <Old> <New>` | relations and parameters of that type, and the entries `add` named after it: `OrderPolicy`, `OrderCreated`, `StoreOrderRequest`, `OrderResource`, `OrderController`, their listeners, files and glossary terms |
+| `rename field <Model> <old> <new>` | requests, resources (including `customer.name` paths in other resources), filters, sorts, `owner:` rules, `$record.field` references in job steps, and the glossary |
+| `rename job <Old> <New>` | its command and signature, listeners, schedules and glossary terms |
+| `rename native <old> <new>` | every step that calls it, the glossary, and its bodies in `highlevel/native/` |
+
+A renamed model or field records its old name as `"was"`. At the next `apply` the table or column is renamed, with its rows, its indexes and its foreign keys, instead of being dropped and created. The model's routes change with its name, so `apply` asks for `--allow-breaking`.
+
+### `highlevel change field <Model> <field>` — v0.1
+
+Gives a field a new definition, written as for `add field`: `highlevel change field Order note:text=none`. The column is changed in place at the next `apply`.
+
+| Change | Needs |
+| --- | --- |
+| A wider type (`integer` to `decimal`, `text` to `longtext`, `date` to `datetime`, anything to text) | nothing |
+| A narrower type (`longtext` to `text`, `decimal` to `integer`, text to a number) | `--allow-destructive`; values that do not fit are cut or refused by the database |
+| Optional to required | a default, which rows with no value are given first |
+| Unique, a default, or an index for a filter or sort | nothing |
+| A relation pointed at another model | not possible in place: add a new field |
 
 ## Planned commands
 
@@ -209,7 +256,6 @@ Planned: `add endpoint`, `add page`, `remove …`, `rename …` (a rename that k
 | `highlevel dev` | v0.4 | Run the app server, front-end server, queue workers and scheduler. Watch `highlevel/`, regenerate and reload on change. The only place stubs are allowed. |
 | `highlevel console` | v0.4 | The visual builder: models, API endpoints, schedules and jobs, over the same entries. |
 | `highlevel schedule run <Job>` | v0.4 | Run a schedule's job once, now. |
-| `highlevel diff` | v0.4 | Show how the entries changed since the last apply. |
 | `highlevel upgrade` | v0.5 | Move the project to a newer Highlevel version. |
 | `highlevel deploy <platform>` | v0.6 | Deploy the generated app. |
 

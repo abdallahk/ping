@@ -82,6 +82,8 @@ pub struct AppDecl {
 #[serde(deny_unknown_fields)]
 pub struct ModelDecl {
     pub name: String,
+    /// The name the model had before a rename.
+    pub was: Option<String>,
     pub domain: Option<String>,
     pub connection: Option<String>,
     #[serde(default)]
@@ -98,6 +100,8 @@ impl ModelDecl {
 #[serde(deny_unknown_fields)]
 pub struct FieldDecl {
     pub name: String,
+    /// The name the field had before a rename.
+    pub was: Option<String>,
     /// A scalar type, `enum`, `belongs_to` or `has_many`.
     #[serde(rename = "type")]
     pub kind: String,

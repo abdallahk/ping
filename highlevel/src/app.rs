@@ -101,6 +101,9 @@ pub struct AppManifest {
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct EntityInfo {
     pub name: String,
+    /// The name it had before, so that its table is renamed and keeps its rows.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub was: Option<String>,
     pub domain: Option<String>,
     pub connection: String,
     pub table: String,
@@ -263,6 +266,9 @@ pub struct ControllerInfo {
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
 pub struct FieldInfo {
     pub name: String,
+    /// The name it had before, so that its column is renamed and keeps its values.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub was: Option<String>,
     /// A scalar type, `enum`, `belongs_to` or `has_many`.
     #[serde(rename = "type")]
     pub kind: String,
@@ -617,6 +623,7 @@ fn build(source: &Source) -> AppManifest {
         .iter()
         .map(|m| EntityInfo {
             name: m.name.clone(),
+            was: m.was.clone(),
             domain: m.domain.clone(),
             connection: m.connection.clone().unwrap_or_else(|| "default".into()),
             table: table_name(&m.name),
@@ -625,6 +632,7 @@ fn build(source: &Source) -> AppManifest {
                 .iter()
                 .map(|f| FieldInfo {
                     name: f.name.clone(),
+                    was: f.was.clone(),
                     kind: f.kind.clone(),
                     column: f.column(),
                     target: f.model.clone(),

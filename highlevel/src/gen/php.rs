@@ -1105,10 +1105,132 @@ fn column(c: &Column) -> String {
     if c.unique {
         s.push_str("->unique()");
     }
+    if c.index {
+        s.push_str("->index()");
+    }
     if let Some(v) = &c.default {
         s.push_str(&format!("->default({})", value(v)));
     }
     s
+}
+
+/// The column as `change()` wants it: its type, optionality and default.
+/// Indexes and keys are not part of a change; they are added and dropped by name.
+fn column_base(c: &Column) -> String {
+    let bare = Column {
+        kind: if c.kind.contains(':') { "id".to_string() } else { c.kind.clone() },
+        unique: false,
+        index: false,
+        ..c.clone()
+    };
+    column(&bare).replacen("$table->string(", if bare.kind == "id" { "$table->unsignedBigInteger(" } else { "$table->string(" }, 1)
+}
+
+/// Laravel's own name for an index, so that later migrations find it.
+fn index_name(table: &str, column: &str, kind: &str) -> String {
+    q(&format!("{table}_{column}_{kind}"))
+}
+
+/// `DB::` on the default connection, `DB::connection('name')->` on a named one.
+fn db(connection: &Option<String>) -> String {
+    match connection {
+        Some(c) => format!("DB::connection({})->", q(c)),
+        None => "DB::".to_string(),
+    }
+}
+
+/// Rename a column and what is named after it. A foreign key is dropped
+/// first and comes back as the second value, to be added once every table
+/// and column is in place.
+fn rename_column(connection: &Option<String>, table: &str, c: &Column, to: &str) -> (Vec<String>, Option<String>) {
+    let mut steps = Vec::new();
+    if c.references().is_some() {
+        steps.push(alter(connection, table, &[format!("$table->dropForeign([{}])", q(&c.name))]));
+    }
+    steps.push(alter(connection, table, &[format!("$table->renameColumn({}, {})", q(&c.name), q(to))]));
+    let mut indexes = Vec::new();
+    if c.unique {
+        indexes.push(format!("$table->renameIndex({}, {})", index_name(table, &c.name, "unique"), index_name(table, to, "unique")));
+    }
+    if c.index || c.kind.starts_with("ref:") {
+        indexes.push(format!("$table->renameIndex({}, {})", index_name(table, &c.name, "index"), index_name(table, to, "index")));
+    }
+    if !indexes.is_empty() {
+        steps.push(alter(connection, table, &indexes));
+    }
+    let renamed = Column { name: to.to_string(), ..c.clone() };
+    (steps, foreign(&renamed).map(|fk| alter(connection, table, &[fk])))
+}
+
+/// Rename a table and the indexes named after it. Its foreign keys are
+/// dropped first and come back as the second value.
+fn rename_table(t: &Table, to: &str) -> (Vec<String>, Option<String>) {
+    let mut steps = Vec::new();
+    let drops: Vec<String> = t
+        .columns
+        .iter()
+        .filter(|c| c.references().is_some())
+        .map(|c| format!("$table->dropForeign([{}])", q(&c.name)))
+        .collect();
+    if !drops.is_empty() {
+        steps.push(alter(&t.connection, &t.name, &drops));
+    }
+    steps.push(format!("        {}rename({}, {});\n", schema(&t.connection), q(&t.name), q(to)));
+    let mut indexes = Vec::new();
+    for c in &t.columns {
+        if c.unique {
+            indexes.push(format!("$table->renameIndex({}, {})", index_name(&t.name, &c.name, "unique"), index_name(to, &c.name, "unique")));
+        }
+        if c.index || c.kind.starts_with("ref:") {
+            indexes.push(format!("$table->renameIndex({}, {})", index_name(&t.name, &c.name, "index"), index_name(to, &c.name, "index")));
+        }
+    }
+    if !indexes.is_empty() {
+        steps.push(alter(&t.connection, to, &indexes));
+    }
+    let fks: Vec<String> = t.columns.iter().filter_map(foreign).collect();
+    (steps, (!fks.is_empty()).then(|| alter(&t.connection, to, &fks)))
+}
+
+/// Change a column in place. Rows with no value get the default before the
+/// column stops accepting none.
+fn change_column(connection: &Option<String>, table: &str, from: &Column, to: &Column) -> Vec<String> {
+    let name = q(&to.name);
+    let mut steps = Vec::new();
+    if from.nullable && !to.nullable {
+        if let Some(v) = &to.default {
+            steps.push(format!(
+                "        {}table({})->whereNull({name})->update([{name} => {}]);\n",
+                db(connection),
+                q(table),
+                value(v)
+            ));
+        }
+    }
+    let mut before = Vec::new();
+    if from.unique && !to.unique {
+        before.push(format!("$table->dropUnique([{name}])"));
+    }
+    if from.index && !to.index {
+        before.push(format!("$table->dropIndex([{name}])"));
+    }
+    if !before.is_empty() {
+        steps.push(alter(connection, table, &before));
+    }
+    if column_base(from) != column_base(to) {
+        steps.push(alter(connection, table, &[format!("{}->change()", column_base(to))]));
+    }
+    let mut after = Vec::new();
+    if !from.unique && to.unique {
+        after.push(format!("$table->unique({name})"));
+    }
+    if !from.index && to.index {
+        after.push(format!("$table->index({name})"));
+    }
+    if !after.is_empty() {
+        steps.push(alter(connection, table, &after));
+    }
+    steps
 }
 
 fn create_table(t: &Table) -> String {
@@ -1182,6 +1304,26 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
                 "        if (! Schema::hasColumn('users', 'role')) {\n            Schema::table('users', function (Blueprint $table): void {\n                $table->string('role')->nullable();\n            });\n        }\n"
                     .to_string(),
             ),
+            Change::RenameTable { table: t, to } => {
+                let (steps, key) = rename_table(t, to);
+                up.extend(steps);
+                keys.extend(key);
+                let renamed = Table { name: to.clone(), ..t.clone() };
+                let (steps, key) = rename_table(&renamed, &t.name);
+                down.push(steps.into_iter().chain(key).collect::<Vec<_>>().join("\n"));
+            }
+            Change::RenameColumn { table, connection, column: c, to } => {
+                let (steps, key) = rename_column(connection, table, c, to);
+                up.extend(steps);
+                keys.extend(key);
+                let renamed = Column { name: to.clone(), ..c.clone() };
+                let (steps, key) = rename_column(connection, table, &renamed, &c.name);
+                down.push(steps.into_iter().chain(key).collect::<Vec<_>>().join("\n"));
+            }
+            Change::ChangeColumn { table, connection, from, to } => {
+                up.extend(change_column(connection, table, from, to));
+                down.push(change_column(connection, table, to, from).join("\n"));
+            }
             Change::CreateTable { table: t } => {
                 up.push(create_table(t));
                 let fks: Vec<String> = t.columns.iter().filter_map(foreign).collect();
@@ -1231,8 +1373,10 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
         None => (String::new(), String::new()),
     };
     let schema = schema(connection);
+    let uses_db = up.iter().chain(&down).any(|step| step.contains("DB::"));
+    let db_import = if uses_db { "use Illuminate\\Support\\Facades\\DB;\n" } else { "" };
     let content = format!(
-        "<?php\n\n// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\nuse Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n{property}    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        {schema}disableForeignKeyConstraints();\n\n{}\n        {schema}enableForeignKeyConstraints();\n    }}\n}};\n",
+        "<?php\n\n// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse Illuminate\\Database\\Migrations\\Migration;\nuse Illuminate\\Database\\Schema\\Blueprint;\n{db_import}use Illuminate\\Support\\Facades\\Schema;\n\nreturn new class extends Migration\n{{\n{property}    public function up(): void\n    {{\n{}    }}\n\n    public function down(): void\n    {{\n        {schema}disableForeignKeyConstraints();\n\n{}\n        {schema}enableForeignKeyConstraints();\n    }}\n}};\n",
         up.join("\n"),
         down.join("\n")
     );

@@ -344,6 +344,111 @@ fn an_invalid_edit_writes_nothing() {
 }
 
 #[test]
+fn entries_are_removed_renamed_and_changed() {
+    let dir = project("editing");
+    write_bodies(&dir);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(json(&highlevel(&dir, &["--json", "diff"]))["changes"], serde_json::json!([]));
+    let entry = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let run = highlevel(&dir, args);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.err);
+        run
+    };
+
+    // A field is renamed wherever it is named, and remembers its old name.
+    ok(&["rename", "field", "Order", "number", "reference"]);
+    let order = entry("highlevel/domains/sales/models/Order.json");
+    assert_eq!(order["fields"][0], serde_json::json!({"name": "reference", "was": "number", "type": "text", "unique": true}));
+    assert_eq!(entry("highlevel/domains/sales/requests/v1/StoreOrderRequest.json")["fields"][0], "reference");
+    assert_eq!(entry("highlevel/domains/sales/resources/v1/OrderResource.json")["fields"][1], "reference");
+    // A step that reaches into the record follows.
+    let job = entry("highlevel/domains/sales/jobs/SendReceipt.json");
+    assert_eq!(job["steps"][1]["args"][1], "$order.reference");
+    assert!(entry("highlevel/glossary.json")["terms"]["Order.reference"].is_string());
+
+    // A model takes the entries named after it along, and their files.
+    let renamed = ok(&["rename", "model", "Order", "Purchase"]);
+    assert!(renamed.out.contains("7 entries named after it"), "{}", renamed.out);
+    assert!(!dir.join("highlevel/domains/sales/models/Order.json").exists());
+    let purchase = entry("highlevel/domains/sales/models/Purchase.json");
+    assert_eq!((purchase["name"].as_str(), purchase["was"].as_str()), (Some("Purchase"), Some("Order")));
+    assert_eq!(entry("highlevel/domains/sales/policies/PurchasePolicy.json")["model"], "Purchase");
+    assert_eq!(entry("highlevel/domains/sales/listeners/SendReceiptOnPurchaseCreated.json")["event"], "PurchaseCreated");
+    assert_eq!(entry("highlevel/domains/sales/controllers/v1/PurchaseController.json")["requests"]["create"], "StorePurchaseRequest");
+    assert_eq!(entry("highlevel/domains/sales/models/Customer.json")["fields"][2]["model"], "Purchase");
+    assert_eq!(entry("highlevel/domains/sales/jobs/SendReceipt.json")["params"][0]["type"], "Purchase");
+    assert_eq!(entry("highlevel/services/send_receipt.json")["params"][0]["type"], "Purchase");
+    assert!(entry("highlevel/glossary.json")["terms"]["Purchase.reference"].is_string());
+
+    // The plan renames the table and the column; nothing is dropped.
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("rename table orders to purchases"), "{plan}");
+    assert!(plan.contains("rename column purchases.number to reference"), "{plan}");
+    assert!(!plan.contains("drop "), "{plan}");
+    // The old routes are gone, which clients would notice.
+    assert_eq!(highlevel(&dir, &["apply"]).code, 1);
+    ok(&["apply", "--allow-breaking"]);
+    let migration =
+        fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
+    assert!(migration.contains("Schema::rename('orders', 'purchases');"), "{migration}");
+    assert!(migration.contains("$table->renameColumn('number', 'reference');"), "{migration}");
+    assert!(migration.contains("$table->renameIndex('orders_number_unique', 'purchases_number_unique');"), "{migration}");
+    assert!(migration.contains("$table->renameIndex('purchases_number_unique', 'purchases_reference_unique');"), "{migration}");
+    // Once applied, the old names ask for nothing more.
+    assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["summary"]["create"], 0);
+
+    // A field's definition changes in place. Narrowing it needs consent.
+    ok(&["change", "field", "Purchase", "note:text=none"]);
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("change column purchases.note: longtext to text, now required, default none"), "{plan}");
+    let refused = highlevel(&dir, &["apply"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("--allow-destructive"), "{}", refused.err);
+    ok(&["apply", "--allow-destructive"]);
+    let migration =
+        fs::read_to_string(dir.join("database/migrations/2026_01_01_000003_highlevel_batch_3.php")).unwrap();
+    assert!(migration.contains("DB::table('purchases')->whereNull('note')->update(['note' => 'none']);"), "{migration}");
+    assert!(migration.contains("$table->string('note')->default('none')->change();"), "{migration}");
+
+    // Removing takes along what exists only for the thing removed.
+    let job = ok(&["remove", "job", "PruneDrafts"]);
+    assert!(job.out.contains("command RunPruneDrafts"), "{}", job.out);
+    assert!(!dir.join("highlevel/schedules.json").exists());
+    assert!(entry("highlevel/glossary.json")["terms"]["PruneDrafts.4"].is_null());
+    ok(&["remove", "hook", "Purchase", "created", "SendReceipt"]);
+    assert!(!dir.join("highlevel/domains/sales/events/PurchaseCreated.json").exists());
+    ok(&["remove", "field", "Purchase", "note"]);
+    assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/resources/v1/PurchaseResource.json")).unwrap().contains("note"));
+    // What still depends on it stops the removal, and says why.
+    let policy = highlevel(&dir, &["remove", "policy", "Customer", "delete"]);
+    assert_eq!(policy.code, 1);
+    assert!(policy.err.contains("CustomerController"), "{}", policy.err);
+    let model = highlevel(&dir, &["remove", "model", "Customer"]);
+    assert_eq!(model.code, 1);
+    assert!(model.err.contains("Customer"), "{}", model.err);
+    assert!(dir.join("highlevel/domains/sales/models/Customer.json").exists());
+    ok(&["remove", "resource", "OrderItem"]);
+    let gone = ok(&["remove", "model", "OrderItem"]);
+    assert!(gone.out.contains("policy OrderItemPolicy"), "{}", gone.out);
+    // The list of items on the other side went with it.
+    assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/models/Purchase.json")).unwrap().contains("has_many"));
+    // A native body written by hand is not deleted with its entry.
+    let native = ok(&["remove", "native", "prune_drafts"]);
+    assert!(native.out.contains("was kept"), "{}", native.out);
+    assert!(dir.join("highlevel/native/prune_drafts.php").exists());
+    assert!(!dir.join("highlevel/native/prune_drafts.go").exists());
+
+    let diff = highlevel(&dir, &["diff"]).out;
+    assert!(diff.contains("- models/OrderItem"), "{diff}");
+    assert!(diff.contains("- jobs/PruneDrafts"), "{diff}");
+    assert!(diff.contains("~ models/Purchase  (fields)"), "{diff}");
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+}
+
+#[test]
 fn problems_point_into_the_entry() {
     let dir = project("problems");
     let job = dir.join("highlevel/domains/sales/jobs/SendReceipt.json");

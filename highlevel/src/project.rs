@@ -176,6 +176,23 @@ impl Project {
         fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Delete a file, and the folders it leaves empty, up to `highlevel/`.
+    pub fn remove(&self, rel: &str) -> Result<(), String> {
+        let path = self.root.join(rel);
+        if path.exists() {
+            fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        let top = self.root.join(DIR);
+        let mut dir = path.parent();
+        while let Some(d) = dir.filter(|d| d.starts_with(&top) && *d != top) {
+            if fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+        Ok(())
+    }
+
     fn json<T: for<'a> Deserialize<'a> + Default>(&self, rel: &str) -> Result<T, String> {
         match self.read(rel) {
             Some(text) => serde_json::from_str(&text).map_err(|e| format!("{rel}: {e}")),
@@ -316,7 +333,7 @@ impl Project {
         self.verify_state().map_err(|e| vec![e])?;
         let state = self.state().map_err(|e| vec![e])?;
         let schema = schema::from_app(app);
-        let changes = schema::diff(&state, &schema, app.uses_roles())?;
+        let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))?;
 
         let mut generated: Vec<GenFile> = gen::php::generate(app);
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
