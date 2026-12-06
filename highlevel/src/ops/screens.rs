@@ -53,22 +53,16 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
 
 /// Turn the pages off. The generated pages go at the next `apply`.
 pub fn remove_ui(ctx: &Ctx) -> Result<Edit, Failure> {
-    let path = entry_file(ctx)?;
-    let text = ctx.files.get(&path).cloned().unwrap_or_default();
-    let value: Value = serde_json::from_str(&text).map_err(|e| Failure::Usage(format!("{path}: {e}")))?;
-    let mut edit = Edit { summary: "the pages, and their design tokens".into(), ..Edit::default() };
-    match value {
-        Value::Array(mut items) => {
-            items.retain(|v| v.get("kind").and_then(Value::as_str) != Some("ui"));
-            if items.is_empty() {
-                edit.delete.push(path);
-            } else {
-                edit.files.push((path, super::pretty(&Value::Array(items))));
-            }
-        }
-        _ => edit.delete.push(path),
-    }
-    Ok(edit)
+    entry_file(ctx)?;
+    // The pages go with what they are drawn on.
+    let mut docs = super::Docs::load(ctx)?;
+    docs.remove(|e| matches!(e.get("kind").and_then(Value::as_str), Some("ui" | "page")));
+    let pages = docs.removed.iter().filter(|r| r.starts_with("page ")).count();
+    let summary = match pages {
+        0 => "the pages, and their design tokens".to_string(),
+        n => format!("the pages, their design tokens, and {n} page {}", if n == 1 { "entry" } else { "entries" }),
+    };
+    Ok(docs.finish(ctx, summary))
 }
 
 /// Write the tokens back into the entry, leaving out what is empty.

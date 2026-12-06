@@ -95,6 +95,10 @@ pub struct AppManifest {
     /// The API as served: one entry per endpoint.
     pub routes: Vec<Route>,
     pub schedules: Vec<ScheduleInfo>,
+    /// The app's pages, each made of blocks: every view of every model the
+    /// pages are drawn from, and the custom ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<crate::pages::PageInfo>,
     /// What things mean, keyed by entry name, `Model.field` or `Job.<step>`.
     /// Emitters write these as docblocks and comments.
     #[serde(default)]
@@ -1089,7 +1093,7 @@ fn build(source: &Source) -> AppManifest {
         icons: u.icons.clone(),
     });
 
-    AppManifest {
+    let mut manifest = AppManifest {
         format: FORMAT,
         name: app.map(|a| a.name.clone()).unwrap_or_default(),
         targets,
@@ -1116,7 +1120,10 @@ fn build(source: &Source) -> AppManifest {
         routes,
         schedules,
         glossary: source.glossary.iter().flat_map(|g| g.terms.clone()).collect(),
-    }
+        pages: Vec::new(),
+    };
+    manifest.pages = crate::pages::build(source, &manifest);
+    manifest
 }
 
 /// The steps of an entry as the manifest holds them. The entry has been

@@ -1,0 +1,31 @@
+{
+  "kind": "page",
+  "resource": "Order",
+  "view": "list",
+  "blocks": [
+    {"type": "header", "buttons": ["ship_paid", "create"]},
+    {
+      "type": "grid",
+      "columns": 3,
+      "blocks": [
+        {"type": "stat", "id": "drafts", "label": "Drafts", "where": {"status": "draft"}},
+        {"type": "stat", "id": "to_ship", "label": "Paid, not shipped", "where": {"status": "paid"}},
+        {
+          "type": "stat",
+          "id": "shipped",
+          "label": "Shipped this week",
+          "where": {"status": "shipped"},
+          "range": "7d",
+          "date": "updated_at"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "id": "records",
+      "filters": ["status", "customer"],
+      "sortable": ["total", "created_at"],
+      "columns": ["number", "status", "customer", "total", "created_at"]
+    }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "kind": "page",
+  "name": "Overview",
+  "path": "overview",
+  "icon": "LayoutDashboard",
+  "range": "30d",
+  "blocks": [
+    {
+      "type": "header",
+      "description": "How the shop is doing: what was sold, what is waiting, and who is buying."
+    },
+    {
+      "type": "grid",
+      "columns": 4,
+      "blocks": [
+        {
+          "type": "stat",
+          "id": "revenue",
+          "label": "Revenue",
+          "model": "Order",
+          "measure": "sum:total",
+          "where": {"status": {"in": ["paid", "shipped"]}},
+          "range": "page",
+          "compare": true,
+          "trend": true
+        },
+        {
+          "type": "stat",
+          "id": "orders",
+          "label": "Orders",
+          "model": "Order",
+          "range": "page",
+          "compare": true,
+          "trend": true
+        },
+        {
+          "type": "stat",
+          "id": "average",
+          "label": "Average order",
+          "model": "Order",
+          "measure": "avg:total",
+          "where": {"status": {"in": ["paid", "shipped"]}},
+          "range": "page",
+          "compare": true
+        },
+        {
+          "type": "stat",
+          "id": "customers",
+          "label": "New customers",
+          "model": "Customer",
+          "range": "page",
+          "compare": true
+        }
+      ]
+    },
+    {
+      "type": "grid",
+      "columns": 3,
+      "blocks": [
+        {
+          "type": "chart",
+          "id": "sales",
+          "title": "Orders by day",
+          "model": "Order",
+          "kind": "bar",
+          "x": "created_at",
+          "series": "status",
+          "range": "page"
+        },
+        {
+          "type": "chart",
+          "id": "by_status",
+          "title": "Orders by status",
+          "model": "Order",
+          "kind": "share",
+          "x": "status"
+        }
+      ]
+    },
+    {
+      "type": "grid",
+      "columns": 2,
+      "blocks": [
+        {
+          "type": "list",
+          "id": "latest",
+          "title": "Latest orders",
+          "model": "Order",
+          "description": "customer.name",
+          "meta": "total",
+          "badge": "status",
+          "limit": 6
+        },
+        {
+          "type": "timeline",
+          "id": "visits",
+          "title": "Recent visits",
+          "model": "PageView",
+          "date": "seen_at",
+          "show": "path",
+          "description": "customer.name",
+          "limit": 6
+        }
+      ]
+    },
+    {
+      "type": "section",
+      "title": "Fulfilment",
+      "description": "Drag an order to move it along. Only orders you may change can be moved.",
+      "blocks": [
+        {
+          "type": "kanban",
+          "id": "board",
+          "model": "Order",
+          "group": "status",
+          "card": ["number", "customer", "total"]
+        }
+      ]
+    },
+    {
+      "type": "progress",
+      "id": "goal",
+      "label": "Revenue toward this month's goal",
+      "model": "Order",
+      "measure": "sum:total",
+      "where": {"status": {"in": ["paid", "shipped"]}},
+      "target": 25000,
+      "range": "30d"
+    }
+  ]
+}

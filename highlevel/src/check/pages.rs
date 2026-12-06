@@ -1,0 +1,720 @@
+//! Pages: every block is a component of the catalog, every prop is one it
+//! takes and holds what it should, and every field, model, endpoint and
+//! condition it names is there.
+
+use super::steps::Body;
+use super::{is_lower_name, is_upper_name, suggest, Ck};
+use crate::app::ParamInfo;
+use crate::diag::{Diagnostic, Span};
+use crate::pages::{component, Component, CATALOG, CHARTS, FORMATS, RANGES, TONES, VIEWS, WIDGETS};
+use crate::source::{Entry, PageDecl};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+/// Paths the kit and Laravel serve themselves.
+pub(super) const TAKEN: [&str; 16] = [
+    "dashboard", "settings", "login", "logout", "register", "forgot-password", "reset-password", "email", "user",
+    "two-factor-challenge", "confirm-password", "verify-email", "up", "storage", "api", "build",
+];
+
+const NUMBERS: [&str; 3] = ["integer", "decimal", "money"];
+
+/// Where a page's blocks are: what they may read and name.
+struct Place<'p> {
+    file: &'p str,
+    page: String,
+    view: &'p str,
+    /// The model of a model's page.
+    model: Option<String>,
+    ids: HashSet<String>,
+}
+
+impl Place<'_> {
+    fn at(&self, path: &str) -> String {
+        format!("{}: {path}", self.page)
+    }
+}
+
+fn what_is(v: &Value) -> &'static str {
+    match v {
+        Value::String(_) => "a text",
+        Value::Number(_) => "a number",
+        Value::Bool(_) => "yes or no",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+        Value::Null => "null",
+    }
+}
+
+/// The names `{field}` reads in a template.
+fn placeholders(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        match after.find('}') {
+            Some(close) => {
+                out.push(after[..close].to_string());
+                rest = &after[close + 1..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+impl<'a> Ck<'a> {
+    fn ui_api(&self) -> Option<&'a str> {
+        let ui = self.src.ui.as_ref()?;
+        ui.api.as_deref().or_else(|| self.src.app.as_ref().and_then(|a| a.apis.first().map(|api| api.version.as_str())))
+    }
+
+    fn page_controller(&self, model: &str) -> Option<&'a crate::app::ControllerInfo> {
+        let api = self.ui_api()?;
+        self.src.controllers.iter().map(|c| &c.decl).find(|c| c.api == api && c.entity == model)
+    }
+
+    /// The kind of a field, built-in fields too; a path reaches through relations.
+    fn kind_of(&self, model: &str, path: &str) -> Option<(String, Vec<String>)> {
+        let (head, rest) = match path.split_once('.') {
+            Some((h, r)) => (h, Some(r)),
+            None => (path, None),
+        };
+        let builtin = |name: &str| -> Option<(String, Vec<String>)> {
+            let users = [("name", "text"), ("email", "email")];
+            crate::pages::BUILT_IN
+                .iter()
+                .chain(if model == "User" { users.iter() } else { [].iter() })
+                .find(|(n, _)| *n == name)
+                .map(|(_, k)| (k.to_string(), Vec::new()))
+        };
+        let (kind, values, target) = match self.src.model(model).and_then(|m| m.field(head)) {
+            Some(f) => (f.kind.clone(), f.values.clone(), f.model.clone()),
+            None => {
+                let (k, v) = builtin(head)?;
+                (k, v, None)
+            }
+        };
+        match rest {
+            None => Some((kind, values)),
+            Some(rest) if kind == "belongs_to" => self.kind_of(target.as_deref()?, rest),
+            Some(_) => None,
+        }
+    }
+
+    fn field_names(&self, model: &str) -> Vec<&'a str> {
+        let mut names: Vec<&str> = self.src.model(model).map(|m| m.fields.iter().map(|f| f.name.as_str()).collect()).unwrap_or_default();
+        names.extend(crate::pages::BUILT_IN.iter().map(|(n, _)| *n));
+        names
+    }
+
+    pub(super) fn pages(&mut self) {
+        let mut names = HashSet::new();
+        let mut paths: Vec<(String, String)> = Vec::new();
+        let mut overrides = HashSet::new();
+        let prefix = self.src.ui.as_ref().and_then(|u| u.prefix.as_deref()).map(|p| p.trim_matches('/')).unwrap_or_default().to_string();
+        // The paths of the models' own pages.
+        let resource_paths: Vec<String> = match self.ui_api() {
+            Some(api) => self.src.controllers.iter().filter(|c| c.api == api).map(|c| crate::names::url_segment(&c.entity)).collect(),
+            None => Vec::new(),
+        };
+        for page in &self.src.pages {
+            self.page(page, &mut names, &mut overrides, &mut paths, &prefix, &resource_paths);
+        }
+    }
+
+    fn page(
+        &mut self,
+        page: &'a Entry<PageDecl>,
+        names: &mut HashSet<String>,
+        overrides: &mut HashSet<String>,
+        paths: &mut Vec<(String, String)>,
+        prefix: &str,
+        resource_paths: &[String],
+    ) {
+        let file = page.file.as_str();
+        let d = &page.decl;
+        let label = d.name.clone().or_else(|| d.resource.as_ref().map(|r| format!("{r}.{}", d.view.as_deref().unwrap_or("?")))).unwrap_or_else(|| "page".into());
+        if self.src.ui.is_none() {
+            self.err_help("page", file, label.clone(), "pages are drawn on the starter kit, and the app has no pages yet", "turn them on with `highlevel add ui`");
+        }
+        let mut view = "custom";
+        let mut model: Option<String> = None;
+        match (&d.name, &d.resource) {
+            (Some(_), Some(_)) => {
+                self.err_help("page", file, label.clone(), "a page has a name or a resource, not both", "a custom page has a name and a path; a model's page has `resource` and `view`");
+                return;
+            }
+            (None, None) => {
+                self.err_help("page", file, "", "a page needs a name, or a resource and a view", "`\"name\": \"Overview\"`, or `\"resource\": \"Order\", \"view\": \"list\"`");
+                return;
+            }
+            (Some(name), None) => {
+                if !is_upper_name(name) {
+                    self.err("name", file, name.as_str(), "page names start with a capital letter and hold only letters and digits");
+                }
+                if !names.insert(name.clone()) {
+                    self.err("name", file, name.as_str(), format!("page `{name}` is declared twice"));
+                }
+                if d.view.is_some() {
+                    self.err_help("page", file, format!("{name}: view"), "only a model's page has a view", "add `\"resource\"` for a view of a model's pages");
+                }
+                self.domain(file, name, &d.domain);
+                let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| crate::names::url_segment(name));
+                let segment_ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+                if !path.split('/').all(segment_ok) {
+                    self.err_help("page", file, format!("{name}: path"), format!("`{path}` cannot be a page's path"), "lowercase words with dashes, separated by `/`: `overview`");
+                }
+                let first = path.split('/').next().unwrap_or_default().to_string();
+                if prefix.is_empty() && TAKEN.contains(&first.as_str()) {
+                    let help = if d.path.is_none() { "give it a path of its own: `\"path\": \"overview\"`" } else { "choose another path, or serve the pages under a prefix" };
+                    self.err_help("page", file, format!("{name}: path"), format!("`/{first}` is a path the starter kit serves already"), help);
+                }
+                if resource_paths.contains(&first) {
+                    self.err_help("page", file, format!("{name}: path"), format!("`/{first}` is where a model's pages are"), "choose another path");
+                }
+                if let Some((other, _)) = paths.iter().find(|(_, p)| *p == path) {
+                    self.err("page", file, format!("{name}: path"), format!("page `{other}` is at `/{path}` already"));
+                }
+                paths.push((name.clone(), path));
+                for (i, who) in d.allow.iter().enumerate() {
+                    match crate::check::parse_who(who) {
+                        Err(e) => self.err_help("page", file, format!("{name}: allow.{i}"), e, "authenticated, role:<name>"),
+                        Ok(crate::app::Allow::Public) => {
+                            self.err_help("page", file, format!("{name}: allow.{i}"), "the pages are for signed-in users", "leave `allow` out for any signed-in user, or name a role: `role:admin`")
+                        }
+                        Ok(crate::app::Allow::Owner { .. }) => {
+                            self.err_help("page", file, format!("{name}: allow.{i}"), "a custom page has no record to be the owner of", "name a role: `role:admin`")
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            (None, Some(resource)) => {
+                let Some(v) = d.view.as_deref() else {
+                    self.err_help("page", file, label.clone(), format!("which of {resource}'s pages is this?"), "add `\"view\"`: list, create or record");
+                    return;
+                };
+                if !VIEWS.contains(&v) {
+                    self.unknown("page", file, format!("{label}: view"), "view", v, VIEWS.to_vec());
+                    return;
+                }
+                if self.src.model(resource).is_none() {
+                    self.unknown("page", file, format!("{label}: resource"), "model", resource, self.model_names());
+                    return;
+                }
+                let Some(c) = self.page_controller(resource) else {
+                    self.err_help("page", file, format!("{label}: resource"), format!("{resource} has no pages: the pages' API has no controller for it"), "add one with `highlevel add controller`");
+                    return;
+                };
+                let ops: Vec<&str> = c.operations.iter().map(String::as_str).collect();
+                let has_view = match v {
+                    "list" => ops.contains(&"list"),
+                    "create" => ops.contains(&"create"),
+                    _ => ops.contains(&"show") || ops.contains(&"update"),
+                };
+                if !has_view {
+                    self.err_help("page", file, format!("{label}: view"), format!("{resource} has no {v} page: its controller does not {}", match v { "list" => "list", "create" => "create", _ => "show or update" }), "add the operation to its controller");
+                }
+                if !overrides.insert(label.clone()) {
+                    self.err("page", file, label.clone(), format!("`{label}` is written out twice"));
+                }
+                for (key, set) in [("path", d.path.is_some()), ("allow", !d.allow.is_empty()), ("domain", d.domain.is_some())] {
+                    if set {
+                        let why = match key {
+                            "path" => "a model's pages are where its controller puts them",
+                            "allow" => "a model's pages follow its policy",
+                            _ => "a model's pages are in its domain",
+                        };
+                        self.err_help("page", file, format!("{label}: {key}"), why, format!("leave `{key}` out"));
+                    }
+                }
+                if d.icon.is_some() && v != "list" {
+                    self.err("page", file, format!("{label}: icon"), "only a model's table has a place in the sidebar, and an icon");
+                }
+                view = v;
+                model = Some(resource.clone());
+            }
+        }
+        if let Some(icon) = &d.icon {
+            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
+            if !ok {
+                self.err_help("page", file, format!("{label}: icon"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `LayoutDashboard`");
+            }
+        }
+        if let Some(range) = &d.range {
+            if !RANGES.contains(&range.as_str()) {
+                self.unknown("page", file, format!("{label}: range"), "range", range, RANGES.to_vec());
+            }
+        }
+        if d.blocks.is_empty() && d.resource.is_some() && d.title.is_none() {
+            self.err_help("page", file, label.clone(), "this page entry changes nothing", "write its blocks, or a title");
+        }
+        if d.blocks.is_empty() && d.name.is_some() {
+            self.err_help("page", file, label.clone(), format!("page `{label}` is empty"), "add a block: `{\"type\": \"header\"}`");
+        }
+        let mut place = Place { file, page: label, view, model, ids: HashSet::new() };
+        for (i, b) in d.blocks.iter().enumerate() {
+            self.block(&mut place, b, &format!("blocks.{i}"));
+        }
+    }
+
+    fn block(&mut self, place: &mut Place, b: &Value, path: &str) {
+        let file = place.file;
+        let Some(map) = b.as_object() else {
+            self.err_help("page", file, place.at(path), format!("a block is an object, not {}", what_is(b)), "`{\"type\": \"text\", \"body\": \"…\"}`");
+            return;
+        };
+        let Some(kind) = map.get("type").and_then(Value::as_str) else {
+            let names: Vec<&str> = CATALOG.iter().map(|c| c.name).collect();
+            self.err_help("page", file, place.at(path), "a block says which component it is with `type`", format!("components: {}", names.join(", ")));
+            return;
+        };
+        let Some(c) = component(kind) else {
+            self.unknown("page", file, place.at(&format!("{path}.type")), "component", kind, CATALOG.iter().map(|c| c.name).collect());
+            return;
+        };
+        // Name the block by its id from here on, which stays put when blocks move.
+        let id = map.get("id").and_then(Value::as_str).map(str::to_string);
+        let at = match &id {
+            Some(id) => format!("blocks.{id}"),
+            None => path.to_string(),
+        };
+        if let Some(id) = &id {
+            if !is_lower_name(id) {
+                self.err_help("page", file, place.at(&at), format!("`{id}` cannot be a block's id"), "lowercase words with underscores: `revenue`");
+            } else if !place.ids.insert(id.clone()) {
+                self.err("page", file, place.at(&at), format!("two blocks of the page have the id `{id}`"));
+            }
+        } else if c.server {
+            // The block's endpoint is named by its id, so one that is given stays the same when blocks move.
+            let made = kind.to_string();
+            place.ids.insert(made);
+        }
+        if !c.views.is_empty() && !c.views.contains(&place.view) {
+            self.err_help("page", file, place.at(&at), format!("`{kind}` shows the record of a record's page, and this page has none"), "put it on a model's record page: `\"resource\": \"Order\", \"view\": \"record\"`");
+        }
+        for (key, value) in map {
+            if key == "type" || key == "id" {
+                continue;
+            }
+            if key == "span" {
+                if !value.as_i64().is_some_and(|n| (1..=4).contains(&n)) {
+                    self.err_help("page", file, place.at(&format!("{at}.span")), "`span` is how many of a grid's columns the block takes: 1 to 4", "`\"span\": 2`");
+                }
+                continue;
+            }
+            match c.props.iter().find(|p| p.name == key) {
+                None => {
+                    let diag = Diagnostic::new("page", &Span::new(file, place.at(&format!("{at}.{key}"))), format!("a {kind} has no prop `{key}`"));
+                    let names: Vec<&str> = c.props.iter().map(|p| p.name).collect();
+                    self.d.push(match suggest(key, names.iter().copied()) {
+                        Some(hint) => diag.help(hint),
+                        None if names.is_empty() => diag.help(format!("a {kind} takes no props")),
+                        None => diag.help(format!("{kind} props: {}", names.join(", "))),
+                    });
+                }
+                Some(prop) => self.prop(place, c, map, &at, prop, value),
+            }
+        }
+        for prop in c.props.iter().filter(|p| p.required) {
+            if !map.contains_key(prop.name) {
+                self.err_help("page", file, place.at(&at), format!("a {kind} needs `{}`", prop.name), format!("`{}`: {}", prop.name, prop.about));
+            }
+        }
+        // A block that reads records needs a model.
+        if c.props.iter().any(|p| p.name == "model") && !map.contains_key("model") && place.model.is_none() {
+            self.err_help("page", file, place.at(&at), format!("a {kind} needs `model`: this page is not a model's"), "`\"model\": \"Order\"`");
+        }
+        self.semantics(place, kind, map, &at);
+    }
+
+    /// The model a block reads.
+    fn block_model(place: &Place, map: &serde_json::Map<String, Value>) -> Option<String> {
+        map.get("model").and_then(Value::as_str).map(str::to_string).or_else(|| place.model.clone())
+    }
+
+    fn prop(&mut self, place: &mut Place, c: &Component, map: &serde_json::Map<String, Value>, at: &str, prop: &crate::pages::Prop, value: &Value) {
+        let file = place.file;
+        let here = place.at(&format!("{at}.{}", prop.name));
+        let model = Self::block_model(place, map);
+        let wrong = |want: &str| format!("`{}` takes {want}, not {}", prop.name, what_is(value));
+        match prop.ty {
+            "text" => {
+                if !value.is_string() {
+                    self.err("page", file, here, wrong("a text"));
+                }
+            }
+            "template" => match value.as_str() {
+                None => self.err("page", file, here, wrong("a text")),
+                Some(text) => {
+                    for name in placeholders(text) {
+                        match place.view {
+                            "record" => {
+                                let m = place.model.clone().unwrap_or_default();
+                                if self.kind_of(&m, &name).is_none() {
+                                    self.unknown("page", file, here.clone(), &format!("field of {m}"), &name, self.field_names(&m));
+                                }
+                            }
+                            _ => self.err_help("page", file, here.clone(), format!("`{{{name}}}` reads a record, and only a record's page has one"), "write the text out, or put the block on a record's page"),
+                        }
+                    }
+                }
+            },
+            "number" => {
+                if !value.is_number() {
+                    self.err("page", file, here, wrong("a number"));
+                } else if let (Some(n), true) = (value.as_i64(), prop.name != "target") {
+                    let (lo, hi) = match prop.name {
+                        "columns" => (1, 4),
+                        "per_page" => (5, 100),
+                        "limit" if c.name == "kanban" => (1, 100),
+                        _ => (1, 50),
+                    };
+                    if n < lo || n > hi {
+                        self.err("page", file, here, format!("`{}` is {lo} to {hi}", prop.name));
+                    }
+                }
+            }
+            "boolean" => {
+                if !value.is_boolean() {
+                    self.err("page", file, here, wrong("true or false"));
+                }
+            }
+            "choice" => match value.as_str() {
+                Some(v) if prop.values.contains(&v) => {}
+                Some(v) => self.unknown("page", file, here, prop.name, v, prop.values.to_vec()),
+                None => self.err("page", file, here, wrong(&format!("one of {}", prop.values.join(", ")))),
+            },
+            "model" => match value.as_str() {
+                None => self.err("page", file, here, wrong("a model's name")),
+                Some(m) if self.src.model(m).is_none() => {
+                    let names: Vec<&str> = self.src.models.iter().map(|m| m.name.as_str()).collect();
+                    self.unknown("page", file, here, "model", m, names);
+                }
+                Some(m) => {
+                    if c.server {
+                        let listed = self.src.policy_of(m).is_some_and(|p| p.rules.contains_key("list"));
+                        if !listed {
+                            self.err_help("page", file, here, format!("no one may list {m}'s records, so the {} would be empty for everyone", c.name), format!("give {m}'s policy a `list` rule"));
+                        }
+                    }
+                }
+            },
+            "field" => {
+                let Some(m) = model else { return };
+                match value.as_str() {
+                    None => self.err("page", file, here, wrong("a field's name")),
+                    Some(f) => self.field_ref(file, &here, &m, f, prop.kinds),
+                }
+            }
+            "fields" => {
+                let Some(m) = model.or_else(|| place.model.clone()) else { return };
+                match value.as_array() {
+                    None => self.err("page", file, here, wrong("a list of field names")),
+                    Some(items) => {
+                        for (i, item) in items.iter().enumerate() {
+                            match item.as_str() {
+                                None => self.err("page", file, format!("{here}.{i}"), "a field's name is a text"),
+                                Some(f) => self.field_ref(file, &format!("{here}.{i}"), &m, f, prop.kinds),
+                            }
+                        }
+                    }
+                }
+            }
+            "sort" => {
+                let Some(m) = model else { return };
+                let items: Vec<&Value> = match value {
+                    Value::Array(items) => items.iter().collect(),
+                    one => vec![one],
+                };
+                for item in items {
+                    match item.as_str() {
+                        Some(s) if !s.trim_start_matches('-').is_empty() => {
+                            let f = s.trim_start_matches('-');
+                            if self.kind_of(&m, f).is_none() || f.contains('.') {
+                                self.unknown("page", file, here.clone(), &format!("field of {m}"), f, self.field_names(&m));
+                            }
+                        }
+                        _ => self.err_help("page", file, here.clone(), "`sort` takes field names", "`\"-created_at\"`: a minus sign sorts downwards"),
+                    }
+                }
+            }
+            "measure" => {
+                let Some(m) = model else { return };
+                match value.as_str() {
+                    Some("count") => {}
+                    Some(text) => match text.split_once(':') {
+                        Some((op, f)) if ["sum", "avg", "min", "max"].contains(&op) => match self.kind_of(&m, f) {
+                            Some((k, _)) if NUMBERS.contains(&k.as_str()) => {}
+                            Some((k, _)) => self.err("page", file, here, format!("`{f}` is {k}; only a number field is summed or averaged")),
+                            None => self.unknown("page", file, here, &format!("field of {m}"), f, self.field_names(&m)),
+                        },
+                        _ => self.err_help("page", file, here, format!("`{text}` is not a measure"), "count, or sum, avg, min or max of a number field: `sum:total`"),
+                    },
+                    None => self.err("page", file, here, wrong("a text")),
+                }
+            }
+            "where" => {
+                let Some(m) = model else { return };
+                self.block_where(place, &here, &m, map, value);
+            }
+            "blocks" => match value.as_array() {
+                None => self.err("page", file, here, wrong("a list of blocks")),
+                Some(items) => {
+                    for (i, inner) in items.iter().enumerate() {
+                        self.block(place, inner, &format!("{at}.blocks.{i}"));
+                    }
+                }
+            },
+            "tabs" => match value.as_array() {
+                Some(tabs) if !tabs.is_empty() => {
+                    for (t, tab) in tabs.iter().enumerate() {
+                        let Some(tab_map) = tab.as_object() else {
+                            self.err_help("page", file, format!("{here}.{t}"), "a tab is an object", "`{\"label\": \"Open\", \"blocks\": […]}`");
+                            continue;
+                        };
+                        if !tab_map.get("label").is_some_and(Value::is_string) {
+                            self.err("page", file, format!("{here}.{t}"), "a tab needs a `label`");
+                        }
+                        for key in tab_map.keys().filter(|k| *k != "label" && *k != "blocks") {
+                            self.err("page", file, format!("{here}.{t}.{key}"), format!("a tab has a label and blocks, not `{key}`"));
+                        }
+                        for (i, inner) in tab_map.get("blocks").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                            self.block(place, inner, &format!("{at}.tabs.{t}.blocks.{i}"));
+                        }
+                    }
+                }
+                _ => self.err_help("page", file, here, "`tabs` is a list of tabs", "`[{\"label\": \"Open\", \"blocks\": […]}]`"),
+            },
+            "buttons" => match value.as_array() {
+                None => self.err("page", file, here, wrong("a list")),
+                Some(items) => {
+                    for (i, item) in items.iter().enumerate() {
+                        self.button_ref(place, &format!("{here}.{i}"), item);
+                    }
+                }
+            },
+            "endpoint" => match value.as_str() {
+                None => self.err("page", file, here, wrong("an endpoint's name")),
+                Some(text) => self.endpoint_ref(place, &here, text),
+            },
+            "widgets" => match value.as_object() {
+                None => self.err_help("page", file, here, wrong("an object of field and widget"), "`{\"status\": \"radio\"}`"),
+                Some(widgets) => {
+                    let Some(m) = model else { return };
+                    for (field, widget) in widgets {
+                        let at = format!("{here}.{field}");
+                        let Some(w) = widget.as_str() else {
+                            self.err("page", file, at, "a widget is named by a text");
+                            continue;
+                        };
+                        let Some((_, kinds)) = WIDGETS.iter().find(|(name, _)| *name == w) else {
+                            self.unknown("page", file, at, "widget", w, WIDGETS.iter().map(|(n, _)| *n).collect());
+                            continue;
+                        };
+                        let kind = if c.name == "action" { self.param_kind(place, map, field) } else { self.kind_of(&m, field).map(|(k, _)| k) };
+                        match kind {
+                            None => self.err("page", file, at, format!("there is no field `{field}` to draw")),
+                            Some(k) if !kinds.contains(&k.as_str()) => self.err_help("page", file, at, format!("`{field}` is {k}, which a {w} cannot ask for"), format!("a {w} asks for {}", kinds.join(", "))),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+
+    /// The kind of an input of an action block's endpoint.
+    fn param_kind(&self, place: &Place, map: &serde_json::Map<String, Value>, name: &str) -> Option<String> {
+        let text = map.get("endpoint")?.as_str()?;
+        let (model, endpoint) = match text.split_once('.') {
+            Some((m, e)) => (m.to_string(), e.to_string()),
+            None => (place.model.clone()?, text.to_string()),
+        };
+        let e = self.page_controller(&model)?.endpoints.iter().find(|e| e.name == endpoint)?;
+        let action = self.src.action(&e.action)?;
+        let p = action.params.iter().find(|p| p.name == name)?;
+        Some(if self.src.model(&p.kind).is_some() || p.kind == "User" { "belongs_to".into() } else { p.kind.clone() })
+    }
+
+    fn field_ref(&mut self, file: &str, here: &str, model: &str, field: &str, kinds: &[&str]) {
+        match self.kind_of(model, field) {
+            None => self.unknown("page", file, here.to_string(), &format!("field of {model}"), field, self.field_names(model)),
+            Some((kind, _)) if kind == "has_many" => self.err("page", file, here.to_string(), format!("`{field}` is a to-many relation; show its records with a table on the record's page")),
+            Some((kind, _)) if !kinds.is_empty() && !kinds.contains(&kind.as_str()) => {
+                let prop = here.rsplit('.').find(|p| p.parse::<usize>().is_err()).unwrap_or("it");
+                self.err_help("page", file, here.to_string(), format!("`{field}` is {kind}, and `{prop}` takes {}", kinds.join(" or ")), "choose another field")
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn endpoint_ref(&mut self, place: &Place, here: &str, text: &str) {
+        let file = place.file;
+        let (model, name) = match text.split_once('.') {
+            Some((m, n)) => (m.to_string(), n.to_string()),
+            None => match &place.model {
+                Some(m) => (m.clone(), text.to_string()),
+                None => {
+                    self.err_help("page", file, here.to_string(), format!("whose endpoint is `{text}`?"), format!("name the model: `Order.{text}`"));
+                    return;
+                }
+            },
+        };
+        let Some(c) = self.page_controller(&model) else {
+            self.err("page", file, here.to_string(), format!("{model} has no controller in the pages' API"));
+            return;
+        };
+        let Some(e) = c.endpoints.iter().find(|e| e.name == name) else {
+            self.unknown("page", file, here.to_string(), &format!("endpoint of {model}"), &name, c.endpoints.iter().map(|e| e.name.as_str()).collect());
+            return;
+        };
+        let own_record = place.view == "record" && place.model.as_deref() == Some(model.as_str());
+        if e.on == "record" && !own_record {
+            self.err_help("page", file, here.to_string(), format!("`{name}` is run on one {model}, and this page has no {model} to run it on"), "use it on the record's page of the model");
+        }
+    }
+
+    fn button_ref(&mut self, place: &Place, here: &str, item: &Value) {
+        let file = place.file;
+        match item {
+            Value::Object(link) => {
+                for key in link.keys().filter(|k| *k != "label" && *k != "to") {
+                    self.err("page", file, format!("{here}.{key}"), format!("a link has a label and where it goes (`to`), not `{key}`"));
+                }
+                if !link.get("label").is_some_and(Value::is_string) {
+                    self.err("page", file, here.to_string(), "a link needs a `label`");
+                }
+                match link.get("to").and_then(Value::as_str) {
+                    None => self.err_help("page", file, here.to_string(), "a link needs `to`", "a path, `/help`, or a page by name, `Overview`"),
+                    Some(to) if to.starts_with('/') => {}
+                    Some(to) => {
+                        if !self.src.pages.iter().any(|p| p.name.as_deref() == Some(to)) {
+                            let names: Vec<&str> = self.src.pages.iter().filter_map(|p| p.name.as_deref()).collect();
+                            self.unknown("page", file, here.to_string(), "page", to, names);
+                        }
+                    }
+                }
+            }
+            Value::String(text) if text == "delete" => {
+                let ok = place.view == "record" && place.model.as_ref().and_then(|m| self.page_controller(m)).is_some_and(|c| c.operations.iter().any(|o| o == "delete"));
+                if !ok {
+                    self.err_help("page", file, here.to_string(), "`delete` deletes the record of a record's page", "only on the record's page of a model whose controller deletes");
+                }
+            }
+            Value::String(text) if text == "create" || text.starts_with("create:") => {
+                let model = match text.strip_prefix("create:") {
+                    Some(m) => Some(m.to_string()),
+                    None => place.model.clone(),
+                };
+                let Some(model) = model else {
+                    self.err_help("page", file, here.to_string(), "a new what? this page is not a model's", "`create:Order`");
+                    return;
+                };
+                let ok = self.page_controller(&model).is_some_and(|c| c.operations.iter().any(|o| o == "create"));
+                if !ok {
+                    self.err("page", file, here.to_string(), format!("{model} has no page for a new one: its controller does not create"));
+                }
+            }
+            Value::String(text) => self.endpoint_ref(place, here, text),
+            other => self.err("page", file, here.to_string(), format!("a button is `create`, `delete`, an endpoint's name or a link, not {}", what_is(other))),
+        }
+    }
+
+    /// A block's `where`, checked as the `where` of a query step.
+    fn block_where(&mut self, place: &Place, here: &str, model: &str, map: &serde_json::Map<String, Value>, value: &Value) {
+        let mut step = json!({ "query": model, "where": value, "as": "rows" });
+        if let Some(sort) = map.get("sort") {
+            step["sort"] = sort.clone();
+        }
+        let params: Vec<ParamInfo> = match (place.view, &place.model) {
+            ("record", Some(m)) => vec![ParamInfo { name: "record".into(), kind: m.clone(), optional: false, list: false }],
+            _ => Vec::new(),
+        };
+        let name = format!("{} where", place.page);
+        let before = self.d.len();
+        self.body(&Body { file: place.file, name: &name, what: "page", returns: None }, &[step], &params);
+        for diag in &mut self.d[before..] {
+            // `Page where: steps.1` is the block's `where`.
+            if diag.span.at.starts_with(&name) {
+                diag.span.at = here.to_string();
+            }
+            if diag.message.contains("unknown reference `$") && place.view != "record" {
+                diag.help = Some("a block's `where` reads `$record` on a record's page, and calls such as `auth.user()`".into());
+            }
+        }
+    }
+
+    fn semantics(&mut self, place: &Place, kind: &str, map: &serde_json::Map<String, Value>, at: &str) {
+        let file = place.file;
+        let here = place.at(at);
+        let model = Self::block_model(place, map);
+        let s = |key: &str| map.get(key).and_then(Value::as_str);
+        match kind {
+            "chart" => {
+                let Some(m) = model else { return };
+                let x_kind = s("x").and_then(|x| self.kind_of(&m, x)).map(|(k, _)| k);
+                let by_date = x_kind.as_deref().is_some_and(|k| k == "date" || k == "datetime");
+                if let Some(k) = &x_kind {
+                    if !by_date && !["enum", "boolean", "belongs_to"].contains(&k.as_str()) {
+                        self.err_help("page", file, format!("{here}.x"), format!("a chart is broken down by a date or a field of a few values, and `{}` is {k}", s("x").unwrap_or_default()), "a date, an enum, a yes/no or a relation");
+                    }
+                }
+                if map.contains_key("series") && !by_date {
+                    self.err("page", file, format!("{here}.series"), "a chart is split into series only when it is by date");
+                }
+                if s("kind") == Some("share") && by_date {
+                    self.err_help("page", file, format!("{here}.kind"), "a share is one whole split into its parts, and dates are not parts", "break it down by an enum, a yes/no or a relation");
+                }
+                if s("range") == Some("page") || s("range").is_none() {
+                    // Fine: by date it follows the page, and by a field it covers everything.
+                }
+                let _ = CHARTS;
+            }
+            "stat" => {
+                let compare = map.get("compare").and_then(Value::as_bool).unwrap_or(false) || map.get("trend").and_then(Value::as_bool).unwrap_or(false);
+                if compare && matches!(s("range"), None | Some("all")) {
+                    self.err_help("page", file, here, "a change or a trend is over a range, and this stat covers all dates", "give it a range: `\"range\": \"30d\"`, or `\"page\"`");
+                }
+            }
+            "form" => {
+                let Some(m) = model else { return };
+                let mode = s("mode").unwrap_or(if place.view == "record" && place.model.as_deref() == Some(m.as_str()) { "update" } else { "create" });
+                if mode == "update" && !(place.view == "record" && place.model.as_deref() == Some(m.as_str())) {
+                    self.err_help("page", file, here.clone(), format!("an update form changes the record of the page, and this page has no {m}"), format!("put it on {m}'s record page, or make it a `create` form"));
+                    return;
+                }
+                let Some(c) = self.page_controller(&m) else {
+                    self.err("page", file, here, format!("{m} has no controller in the pages' API, so a form has nowhere to go"));
+                    return;
+                };
+                if !c.operations.iter().any(|o| o == mode) {
+                    self.err("page", file, here, format!("{m}'s controller does not {mode}"));
+                    return;
+                }
+                let takes: Vec<String> = c.requests.get(mode).and_then(|r| self.src.requests.iter().find(|q| q.api == c.api && &q.name == r)).map(|r| r.fields.clone()).unwrap_or_default();
+                for (i, f) in map.get("fields").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    if let Some(f) = f.as_str() {
+                        if !takes.iter().any(|t| t == f) && self.kind_of(&m, f).is_some() {
+                            self.err_help("page", file, format!("{here}.fields.{i}"), format!("{m}'s {mode} request does not take `{f}`"), format!("it takes {}", takes.join(", ")));
+                        }
+                    }
+                }
+            }
+            "kanban" => {
+                let Some(m) = model else { return };
+                if map.get("movable").and_then(Value::as_bool) == Some(true) {
+                    let group = s("group").unwrap_or_default();
+                    let takes = self.page_controller(&m).and_then(|c| c.requests.get("update")).and_then(|r| self.src.requests.iter().find(|q| &q.name == r)).is_some_and(|r| r.fields.iter().any(|f| f == group));
+                    if !takes {
+                        self.err_help("page", file, format!("{here}.movable"), format!("moving a card sets `{group}`, and {m}'s update request does not take it"), format!("add `{group}` to the request, or leave `movable` out"));
+                    }
+                }
+            }
+            _ => {}
+        }
+        let _ = (FORMATS, TONES);
+    }
+}

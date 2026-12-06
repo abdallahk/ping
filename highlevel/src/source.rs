@@ -21,9 +21,9 @@ use std::ops::Deref;
 /// Source files keyed by their path relative to the project root.
 pub type Files = BTreeMap<String, String>;
 
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 17] = [
     "app", "model", "policy", "event", "listener", "job", "action", "notification", "command", "service",
-    "request", "resource", "controller", "schedule", "glossary", "ui",
+    "request", "resource", "controller", "schedule", "glossary", "ui", "page",
 ];
 
 pub const SCALARS: [&str; 9] =
@@ -62,6 +62,8 @@ pub struct Source {
     pub controllers: Vec<Entry<ControllerInfo>>,
     pub schedules: Vec<Entry<ScheduleDecl>>,
     pub glossary: Vec<Entry<GlossaryDecl>>,
+    /// Pages made of components: custom ones, and the views of models' resources written out.
+    pub pages: Vec<Entry<PageDecl>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,6 +106,34 @@ pub struct UiDecl {
     /// The icon each model has in the sidebar: a lucide-react name, `Receipt`.
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+}
+
+/// A page made of blocks: a custom page with a name and a path, or one view
+/// of a model's resource (`"resource": "Order", "view": "list"`), written out
+/// in place of its default blocks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PageDecl {
+    pub name: Option<String>,
+    /// The model whose page this is, for a view of its resource.
+    pub resource: Option<String>,
+    /// `list`, `create` or `record`.
+    pub view: Option<String>,
+    pub title: Option<String>,
+    /// Where a custom page is, under the pages' prefix: `overview`.
+    pub path: Option<String>,
+    pub domain: Option<String>,
+    /// Who may open a custom page, as a policy writes it. Signed-in users by default.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Its icon in the sidebar: a lucide-react name.
+    pub icon: Option<String>,
+    /// Whether it has a place in the sidebar. Yes by default.
+    pub nav: Option<bool>,
+    /// The range a date control above the blocks starts at: `7d`, `30d`, `90d`, `12m` or `all`.
+    pub range: Option<String>,
+    #[serde(default)]
+    pub blocks: Vec<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -436,6 +466,7 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                 "controller" => source.controllers.extend(entry(file, value, &mut d)),
                 "schedule" => source.schedules.extend(entry(file, value, &mut d)),
                 "glossary" => source.glossary.extend(entry(file, value, &mut d)),
+                "page" => source.pages.extend(entry(file, value, &mut d)),
                 other => {
                     let diag = Diagnostic::new("json", &Span::new(file, ""), format!("unknown kind `{other}`"));
                     d.push(diag.help(format!("kinds: {}", KINDS.join(", "))));

@@ -24,6 +24,7 @@ const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
 pub const OPERATIONS: [&str; 5] = ["list", "show", "create", "update", "delete"];
 const MOMENTS: [&str; 3] = ["created", "updated", "deleted"];
 
+mod pages;
 mod steps;
 
 pub fn check(source: &Source) -> Vec<Diagnostic> {
@@ -41,6 +42,7 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
     c.schedules();
     c.glossary();
     c.ui();
+    c.pages();
     c.d
 }
 

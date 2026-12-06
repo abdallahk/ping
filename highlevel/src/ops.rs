@@ -7,6 +7,7 @@
 //! `artisan make:model -mcr`: `add resource` writes a request, a resource
 //! and a controller, each of which can then be edited on its own.
 
+mod pages;
 mod screens;
 mod steps;
 
@@ -904,6 +905,7 @@ impl Docs {
         let removed = &mut self.removed;
         let mut note = |e: &Entry| {
             let name = match text(e, "name") {
+                "" if is(e, "page") => format!("{}.{}", text(e, "resource"), text(e, "view")),
                 "" => format!("{} {}", text(e, "when"), text(e, "job")).trim().to_string(),
                 name => name.to_string(),
             };
@@ -1014,6 +1016,12 @@ impl Docs {
     }
 }
 
+/// The API the pages are drawn from.
+fn ui_api(ctx: &Ctx) -> Option<String> {
+    let ui = ctx.source.ui.as_ref()?;
+    ui.api.clone().or_else(|| ctx.source.app.as_ref().and_then(|a| a.apis.first().map(|api| api.version.clone())))
+}
+
 fn listed(removed: &[String]) -> String {
     match removed {
         [] => String::new(),
@@ -1043,7 +1051,11 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
         if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
             icons.remove(name);
         }
+        if is(e, "page") {
+            pages::remove_model(e, name);
+        }
     });
+    docs.remove(|e| is(e, "page") && (text(e, "resource") == name || (e.contains_key("name") && pages::is_empty(e))));
     let names = docs.removed_names();
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
@@ -1106,9 +1118,11 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
                 });
             }
             "action" => steps::forget_field_in_tests(e, model, field),
+            "page" => pages::remove_field(source, e, model, field),
             _ => {}
         }
     });
+    docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     docs.forget_terms(&[format!("{model}.{field}")]);
     let mut edit = docs.finish(ctx, format!("field {model}.{field}"));
     edit.notes = by_hand(ctx, field, true);
@@ -1147,6 +1161,15 @@ pub fn remove_resource(ctx: &Ctx, model: &str, api: &str) -> Result<Edit, Failur
     });
     if count == 0 {
         return usage(format!("`{model}` is not exposed in API {api}."));
+    }
+    if ui_api(ctx).as_deref() == Some(api) {
+        docs.remove(|e| is(e, "page") && text(e, "resource") == model);
+        docs.each(|e| {
+            if is(e, "page") {
+                pages::remove_controller(e, model);
+            }
+        });
+        docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     }
     docs.forget_endpoint_rules();
     let names = docs.removed_names();
@@ -1247,8 +1270,22 @@ pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
     if !ctx.source.app.as_ref().is_some_and(|a| a.apis.iter().any(|v| v.version == version)) {
         return usage(format!("There is no API version `{version}`."));
     }
+    let drawn_from = ui_api(ctx).as_deref() == Some(version);
     let mut docs = Docs::load(ctx)?;
     docs.remove(|e| ["request", "resource", "controller"].contains(&text(e, "kind")) && text(e, "api") == version);
+    if drawn_from {
+        // The models' pages, and what custom pages send to their controllers, go with the API they are drawn from.
+        let models: Vec<String> = ctx.source.controllers.iter().filter(|c| c.api == version).map(|c| c.entity.clone()).collect();
+        docs.remove(|e| is(e, "page") && !text(e, "resource").is_empty());
+        docs.each(|e| {
+            if is(e, "page") {
+                for model in &models {
+                    pages::remove_controller(e, model);
+                }
+            }
+        });
+        docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
+    }
     docs.forget_endpoint_rules();
     let names = docs.removed_names();
     docs.forget_terms(&names);
@@ -1353,6 +1390,7 @@ pub fn remove_endpoint(ctx: &Ctx, model: &str, name: &str, api: &str) -> Result<
         return usage(format!("`{model}` has no endpoint `{name}` in API {api}."));
     };
     let controller = controller.name.clone();
+    let pages_api = ui_api(ctx).as_deref() == Some(api);
     let mut docs = Docs::load(ctx)?;
     docs.each(|e| {
         if is(e, "controller") && text(e, "name") == controller && text(e, "api") == api {
@@ -1363,7 +1401,11 @@ pub fn remove_endpoint(ctx: &Ctx, model: &str, name: &str, api: &str) -> Result<
                 }
             }
         }
+        if is(e, "page") && pages_api {
+            pages::remove_endpoint(e, model, name);
+        }
     });
+    docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     // Another API version may serve an endpoint of the same name under the same rule; then the rule stays.
     docs.forget_endpoint_rules();
     Ok(docs.finish(ctx, format!("endpoint {name} from {controller}")))
@@ -1644,7 +1686,7 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         if kind == "model" && text(e, "name") == old {
             set(e, "name", new);
             remember(e, old, applied);
-        } else if let Some(now) = (!["model", "service", "job", "action", "notification"].contains(&kind.as_str())).then(|| renamed(text(e, "name"))).flatten() {
+        } else if let Some(now) = (!["model", "service", "job", "action", "notification", "page"].contains(&kind.as_str())).then(|| renamed(text(e, "name"))).flatten() {
             set(e, "name", &now);
         }
         for key in ["model", "event", "resource"] {
@@ -1675,6 +1717,9 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
                 set(returns, "type", new);
             }
         }
+        if kind == "page" {
+            pages::rename_model(e, old, new);
+        }
         // The icon the model has in the sidebar.
         if let (true, Some(Value::Object(icons))) = (kind == "ui", e.get_mut("icons")) {
             *icons = std::mem::take(icons).into_iter().map(|(k, v)| (if k == old { new.to_string() } else { k }, v)).collect();
@@ -1686,6 +1731,9 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     });
     for (was, now) in &names {
         docs.rename_file(was, now);
+    }
+    for view in crate::pages::VIEWS {
+        docs.rename_file(&format!("{old}.{view}"), &format!("{new}.{view}"));
     }
     let others = names.len() - 1;
     let mut summary = format!("model {old} to {new}");
@@ -1760,6 +1808,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
                 });
             }
             "job" | "action" | "notification" => renamer.entry(source, e),
+            "page" => pages::rename_field(source, e, model, old, new),
             _ => {}
         }
     });

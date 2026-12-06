@@ -297,7 +297,7 @@ fn shown_field<'a>(app: &'a AppManifest, e: &'a EntityInfo, path: &str) -> Optio
 }
 
 /// What kind of value a shown path holds, for how a cell shows it.
-fn shown_kind(app: &AppManifest, e: &EntityInfo, path: &str) -> String {
+pub fn shown_kind(app: &AppManifest, e: &EntityInfo, path: &str) -> String {
     let last = path.rsplit('.').next().unwrap_or(path);
     match shown_field(app, e, path) {
         Some(f) => f.kind.clone(),
@@ -309,7 +309,7 @@ fn shown_kind(app: &AppManifest, e: &EntityInfo, path: &str) -> String {
 }
 
 /// The field a record is named by in a list to choose from: its first text.
-fn label_column(app: &AppManifest, entity: &str) -> Option<String> {
+pub fn label_column(app: &AppManifest, entity: &str) -> Option<String> {
     if entity == "User" {
         return Some("name".into());
     }
@@ -321,7 +321,7 @@ fn label_column(app: &AppManifest, entity: &str) -> Option<String> {
 }
 
 /// A form field as the pages describe it.
-fn form_field(f: &FieldInfo) -> Option<Value> {
+pub fn form_field(f: &FieldInfo) -> Option<Value> {
     let column = f.column.as_ref()?;
     let mut field = json!({ "name": column, "label": words(&f.name), "kind": f.kind });
     if !f.optional && f.default.is_none() {
@@ -352,7 +352,7 @@ fn request_fields<'a>(app: &'a AppManifest, s: &Screen<'a>, op: &str) -> Vec<&'a
 }
 
 /// An endpoint's input as form fields: what its action takes besides the record.
-fn endpoint_fields(app: &AppManifest, e: &EndpointInfo) -> Vec<Value> {
+pub fn endpoint_fields(app: &AppManifest, e: &EndpointInfo) -> Vec<Value> {
     let Some(action) = app.action(&e.action) else { return Vec::new() };
     let skip = usize::from(e.on == "record");
     action

@@ -13,6 +13,7 @@ mod logic;
 mod mcp;
 mod names;
 mod ops;
+mod pages;
 mod project;
 mod schema;
 mod source;
@@ -177,6 +178,14 @@ enum Cmd {
     /// The app's own pages and the design tokens they are drawn with
     #[command(subcommand)]
     Ui(UiCmd),
+    /// The app's pages, made of components: list them, show one, or see the data its blocks would read
+    #[command(subcommand)]
+    Page(PageCmd),
+    /// The components pages are made of, and the props each takes
+    Components {
+        /// One component, with every prop
+        name: Option<String>,
+    },
     /// (planned) Deploy to a platform
     Deploy(Rest),
     /// (planned) Move the project to a newer Highlevel version
@@ -324,6 +333,14 @@ enum UiCmd {
         #[arg(long, conflicts_with = "icon")]
         reset: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum PageCmd {
+    /// Every page: the views of each model's resource and the custom ones
+    List,
+    /// One page and its blocks, with every default filled in: `page show Overview`, `page show Order.list`
+    Show { name: String },
 }
 
 #[derive(Subcommand)]
@@ -757,6 +774,9 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Fn(FnCmd::Test { name }) => with(cli, |l| fn_test(cli, l, name.as_deref())),
         Cmd::Fn(FnCmd::Call { name, args, who, data, records, pretend, now }) => with(cli, |l| fn_call(cli, l, name, args, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Ui(UiCmd::Show) => with(cli, |l| ui_show(cli, l)),
+        Cmd::Page(PageCmd::List) => with(cli, |l| page_list(cli, l)),
+        Cmd::Page(PageCmd::Show { name }) => with(cli, |l| page_show(cli, l, name)),
+        Cmd::Components { name } => components(cli, name.as_deref()),
         Cmd::Ui(UiCmd::Export) => with(cli, |l| ui_export(cli, l)),
         Cmd::Ui(UiCmd::Token { name, value, mode, reset: _ }) => {
             with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_token(ctx, mode, name, value.as_deref())))
@@ -787,6 +807,113 @@ fn theme_input(file: Option<&str>, theme: Option<&str>) -> Result<Value, String>
 }
 
 /// What pages there are and the tokens they are drawn with.
+fn page_list(cli: &Cli, l: &Loaded) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let list = pages::describe(&l.app);
+    if cli.json {
+        println!("{}", json!({ "ok": true, "pages": list }));
+        return OK;
+    }
+    if l.app.ui.is_none() {
+        println!("The app has no pages of its own. Turn them on with `highlevel add ui`.");
+        return OK;
+    }
+    for p in list.as_array().into_iter().flatten() {
+        let how = if p["written"] == json!(true) { "written" } else { "default" };
+        let server = p["server"].as_array().map(Vec::len).unwrap_or(0);
+        println!(
+            "  {:<22} {:<26} {:>2} blocks, {} reading records  ({how})",
+            p["name"].as_str().unwrap_or_default(),
+            p["url"].as_str().unwrap_or_default(),
+            p["blocks"],
+            server
+        );
+    }
+    OK
+}
+
+fn page_show(cli: &Cli, l: &Loaded, name: &str) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let Some(page) = l.app.pages.iter().find(|p| p.name == name) else {
+        let names: Vec<&str> = l.app.pages.iter().map(|p| p.name.as_str()).collect();
+        return fail(cli, &format!("there is no page `{name}`; pages: {}", names.join(", ")));
+    };
+    if cli.json {
+        println!("{}", json!({ "ok": true, "page": page, "url": pages::url(&l.app, page) }));
+        return OK;
+    }
+    println!("{} at {}", page.title, pages::url(&l.app, page));
+    if !page.allow.is_empty() {
+        println!("  for {}", app::rule_text(&page.allow));
+    }
+    fn tree(blocks: &[Value], depth: usize) {
+        for b in blocks {
+            let kind = pages::ty(b);
+            let c = pages::component(kind);
+            let what = b.get("title").or_else(|| b.get("label")).and_then(Value::as_str).unwrap_or_default();
+            let model = b.get("model").and_then(Value::as_str).map(|m| format!(" of {m}")).unwrap_or_default();
+            let server = if c.is_some_and(|c| c.server) { "  [reads records]" } else { "" };
+            println!("{}{:<10} {:<14} {what}{model}{server}", "  ".repeat(depth + 1), kind, b["id"].as_str().unwrap_or_default());
+            for inner in pages::children(b) {
+                tree(inner, depth + 1);
+            }
+            for tab in b.get("tabs").and_then(Value::as_array).into_iter().flatten() {
+                let _ = tab;
+            }
+        }
+    }
+    tree(&page.blocks, 0);
+    OK
+}
+
+fn components(cli: &Cli, name: Option<&str>) -> u8 {
+    let all = pages::catalog_json();
+    if let Some(name) = name {
+        let Some(c) = all.as_array().into_iter().flatten().find(|c| c["name"] == json!(name)) else {
+            let names: Vec<&str> = pages::CATALOG.iter().map(|c| c.name).collect();
+            return fail(cli, &format!("there is no component `{name}`; components: {}", names.join(", ")));
+        };
+        if cli.json {
+            println!("{}", json!({ "ok": true, "component": c }));
+            return OK;
+        }
+        println!("{}: {}", name, c["about"].as_str().unwrap_or_default());
+        for p in c["props"].as_array().into_iter().flatten() {
+            let mut extra = Vec::new();
+            if p["required"] == json!(true) {
+                extra.push("required".to_string());
+            }
+            if let Some(d) = p["default"].as_str() {
+                extra.push(format!("default {d}"));
+            }
+            if let Some(v) = p["values"].as_array() {
+                extra.push(v.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" | "));
+            }
+            let extra = if extra.is_empty() { String::new() } else { format!(" ({})", extra.join("; ")) };
+            println!("  {:<12} {:<9} {}{extra}", p["name"].as_str().unwrap_or_default(), p["type"].as_str().unwrap_or_default(), p["about"].as_str().unwrap_or_default());
+        }
+        return OK;
+    }
+    if cli.json {
+        println!("{}", json!({ "ok": true, "components": all }));
+        return OK;
+    }
+    for group in ["layout", "data", "record"] {
+        println!("{}", match group { "layout" => "Layout", "data" => "Data (each reads records through an endpoint of its own)", _ => "A record, and input" });
+        for c in pages::CATALOG.iter().filter(|c| c.group == group) {
+            let first = c.about.split(". ").next().unwrap_or(c.about).trim_end_matches('.');
+            println!("  {:<10} {first}", c.name);
+        }
+    }
+    println!("
+`highlevel components <name>` for its props.");
+    OK
+}
+
 fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
