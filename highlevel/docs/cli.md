@@ -110,6 +110,10 @@ Lists how the entries differ from the app as last applied, entry by entry: `+ mo
 
 Lists every API endpoint, the operation behind it and who is allowed to call it.
 
+### `highlevel openapi [--api <version>]` — v0.1
+
+Prints the OpenAPI 3.1 document of an API version, as the entries define it now. `apply` writes the same document to `openapi/<version>.json`.
+
 ### `highlevel registry [name]` — v0.1
 
 Lists what the app is made of, by kind. Without a name it prints every registry and its size:
@@ -284,7 +288,7 @@ One language is finished before the next is started. PHP comes first, all the wa
 
 | Version | Scope |
 | --- | --- |
-| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. To do: an OpenAPI document per API version, factories and generated API tests, `dev`, `schedule run`, `mcp`. |
+| **v0.1** (in progress) | The back end and the CLI for PHP. Done: JSON entries, check, plan, apply; the manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, jobs as function calls, standard and native functions, commands, observers, events and listeners, schedules; migrations that rename and change in place; `add`, `remove`, `rename`, `change`, `diff`; the glossary; tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker. To do: factories and generated API tests, `dev`, `schedule run`, `mcp`. |
 | v0.2 | The logic API: loops, branches and more standard functions as steps; actions, notifications and custom endpoints, which fill the `actions` and `notifications` registries; `highlevel fn test`. |
 | v0.3 | UI generation for PHP: pages, forms and tables from the same entries. |
 | v0.4 | The console: the visual builder over the same entries. |

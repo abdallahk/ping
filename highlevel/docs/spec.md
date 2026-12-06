@@ -417,6 +417,10 @@ Three entries expose a model through an API. `highlevel add resource Order` writ
 - Every exposed operation needs a rule in the model's policy. `check` refuses otherwise.
 - An operation whose policy rule is `public` is reachable without a token, even when the API's `auth` is `token`. A token that is sent still identifies the caller.
 
+### The OpenAPI document
+
+`apply` writes `openapi/<version>.json` for each API version: an OpenAPI 3.1 document with every endpoint, its parameters, what it takes and what it answers, who is allowed to call it, and the glossary's text as descriptions. Resources and requests appear under their own names (`OrderResource`, `StoreOrderRequest`). A decimal is a number in a request and text in a response (`"19.90"`), so that no digit is lost. `highlevel openapi` prints the document for the entries as they are now.
+
 ### Signing in
 
 An API whose `auth` is `token` has these endpoints, in a generated `AuthController`:

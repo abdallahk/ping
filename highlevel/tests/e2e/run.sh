@@ -6,8 +6,9 @@
 #   tests/e2e/run.sh pgsql mysql      only these
 #
 # For each driver: migrations, the feature test of the API (search included,
-# on Scout's database and collection engines), search on Meilisearch, renames
-# and column changes that must keep the data, and a full rollback.
+# on Scout's database and collection engines), search on Meilisearch, every
+# endpoint held against the generated OpenAPI document, renames and column
+# changes that must keep the data, and a full rollback.
 #
 # Needs php, composer, cargo and docker. The databases and Meilisearch run in
 # Docker; PHP and the highlevel binary run on this machine.
@@ -157,6 +158,10 @@ run_driver() {
         php artisan scout:sync-index-settings | sed 's/^/  /'
         php "$HERE/php/search.php"
     )
+
+    say "$driver: every answer has the shape the OpenAPI document gives it"
+    fresh
+    php "$HERE/php/contract.php" | grep -v '^  ok  .* \(is in the document\|declares [0-9]*\|fits its request schema\|has no body\)$'
     # Start again from empty databases.
     fresh
 

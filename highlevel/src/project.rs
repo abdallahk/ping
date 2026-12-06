@@ -336,6 +336,7 @@ impl Project {
         let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))?;
 
         let mut generated: Vec<GenFile> = gen::php::generate(app);
+        generated.extend(gen::openapi::generate(app));
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
         // Every recorded batch becomes one migration in the target language.
         let mut batches = self.batches(self.batch_count()).map_err(|e| vec![e])?;

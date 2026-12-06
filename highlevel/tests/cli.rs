@@ -613,3 +613,24 @@ fn a_model_can_be_searched() {
     assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
     assert!(!fs::read_to_string(dir.join("config/highlevel.php")).unwrap().contains("'search'"));
 }
+
+#[test]
+fn each_api_version_has_an_openapi_document() {
+    let dir = project("openapi");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("openapi/v1.json")).unwrap()).unwrap();
+    assert_eq!(written["openapi"], "3.1.0");
+    assert_eq!(written["paths"]["/api/v1/orders/{id}"]["patch"]["operationId"], "updateOrder");
+    // The command prints the document the entries define now, applied or not.
+    let printed = highlevel(&dir, &["openapi"]);
+    assert_eq!(printed.code, 0, "{}", printed.err);
+    assert_eq!(json(&printed), written);
+    assert_eq!(highlevel(&dir, &["remove", "resource", "OrderItem"]).code, 0);
+    assert!(json(&highlevel(&dir, &["openapi", "--api", "v1"]))["paths"].get("/api/v1/order-items").is_none());
+    let unknown = highlevel(&dir, &["openapi", "--api", "v9"]);
+    assert_eq!(unknown.code, 1);
+    assert!(unknown.err.contains("There is no API version `v9`"), "{}", unknown.err);
+    // The document is a generated file like any other.
+    let listed = json(&highlevel(&dir, &["--json", "registry", "routes"]));
+    assert!(listed.to_string().contains("openapi/v1.json"), "{listed}");
+}

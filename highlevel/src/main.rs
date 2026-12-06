@@ -103,6 +103,12 @@ enum Cmd {
     Diff,
     /// List the API endpoints the app defines
     Routes,
+    /// Print the OpenAPI document of an API version, as the entries now define it
+    Openapi {
+        /// The API version (default: the only one, or v1)
+        #[arg(long)]
+        api: Option<String>,
+    },
     /// List a registry: models, policies, events, jobs, commands, services, …
     Registry {
         /// The registry to list. Without it, every registry and its size.
@@ -392,6 +398,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
+        Cmd::Openapi { api } => with(cli, |l| openapi(cli, l, api.as_deref())),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
@@ -1300,6 +1307,34 @@ fn routes(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
+/// The OpenAPI document is the output itself, so it can be piped to a file or a tool.
+fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let apis = &l.app.apis;
+    let api = match version {
+        Some(version) => apis.iter().find(|a| a.version == version),
+        None if apis.len() == 1 => apis.first(),
+        None => apis.iter().find(|a| a.version == "v1"),
+    };
+    let Some(api) = api else {
+        let known: Vec<&str> = apis.iter().map(|a| a.version.as_str()).collect();
+        return fail(cli, &match (version, known.is_empty()) {
+            (_, true) => "The app declares no API version. Add one with `highlevel add api v1`.".to_string(),
+            (Some(version), _) => format!("There is no API version `{version}`. Versions: {}.", known.join(", ")),
+            (None, _) => format!("Say which version with `--api`: {}.", known.join(", ")),
+        });
+    };
+    match serde_json::to_string_pretty(&gen::openapi::document(&l.app, api)) {
+        Ok(text) => {
+            println!("{text}");
+            OK
+        }
+        Err(e) => fail(cli, &e.to_string()),
+    }
+}
+
 /// What a registry holds, and where each entry's code was written.
 fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
@@ -1337,7 +1372,16 @@ fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
         written
             .files
             .iter()
-            .filter(|(_, m)| m.from.as_deref() == Some(exact.as_str()) || m.from.as_deref() == Some(whole.as_str()))
+            .filter(|(_, m)| {
+                let from = m.from.as_deref();
+                // A route's files are those of its API version: `routes/v1`
+                // holds every route under /api/v1/, `routes/v1/auth` those under /api/v1/auth/.
+                let of_route = kind == "routes"
+                    && from.and_then(|f| f.strip_prefix("routes/")).is_some_and(|under| {
+                        name.split(' ').nth(1).is_some_and(|path| path.starts_with(&format!("/api/{under}/")))
+                    });
+                from == Some(exact.as_str()) || from == Some(whole.as_str()) || of_route
+            })
             .map(|(path, _)| path.as_str())
             .collect()
     };

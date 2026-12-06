@@ -149,7 +149,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     for api in &app.apis {
         if api.auth == "token" {
-            files.push(auth_controller(app, api).of("routes", &api.version));
+            files.push(auth_controller(app, api).of("routes", &format!("{}/auth", api.version)));
         }
         files.push(routes(app, api).of("routes", &api.version));
     }
@@ -238,7 +238,8 @@ fn cast(scalar: &str) -> Option<&'static str> {
         "decimal" => Some("decimal:4"),
         "money" => Some("decimal:2"),
         "boolean" => Some("boolean"),
-        "date" => Some("date"),
+        // A date is sent as a date, with no time of day: "2026-03-01".
+        "date" => Some("date:Y-m-d"),
         "datetime" => Some("datetime"),
         _ => None,
     }
