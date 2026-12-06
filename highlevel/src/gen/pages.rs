@@ -804,6 +804,11 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
         "import { BlockPage } from '@/components/highlevel/page';".to_string(),
         "import type { Block, PageProps } from '@/components/highlevel/page';".to_string(),
     ];
+    // The developer's own components, drawn where a `custom` block names them.
+    let own = page.custom_components();
+    for name in &own {
+        imports.push((name.clone(), format!("@/components/custom/{name}")));
+    }
     let mut defaults: Vec<String> = imports.iter().map(|(n, from)| format!("import {n} from '{from}';")).collect();
     defaults.sort();
     defaults.dedup();
@@ -813,6 +818,9 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
         attrs.push(format!("range=\"{range}\""));
     }
     attrs.push("blocks={blocks}".into());
+    if !own.is_empty() {
+        attrs.push(format!("custom={{{{ {} }}}}", own.join(", ")));
+    }
     attrs.push("{...props}".into());
     let one = format!("    return <BlockPage {} />;", attrs.join(" "));
     let middle = format!("        <BlockPage {} />", attrs.join(" "));
@@ -864,4 +872,62 @@ pub fn support(app: &AppManifest) -> Vec<GenFile> {
         files.push(GenFile::new(path, content).of("ui", "components"));
     }
     files
+}
+
+// ------------------------------------------------------- your own
+
+/// Where a component of the developer's own is.
+pub fn custom_path(name: &str) -> String {
+    format!("resources/js/components/custom/{name}.tsx")
+}
+
+/// The TypeScript type of a prop's value.
+fn ts_type(v: &Value) -> &'static str {
+    match v {
+        Value::String(_) => "string",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::Null => "null",
+        Value::Array(_) => "unknown[]",
+        Value::Object(_) => "Record<string, unknown>",
+    }
+}
+
+/// A component of the developer's own, as Highlevel writes it the once: it
+/// takes the props the blocks give it, and shows them, with what the page
+/// knows, until it is written.
+pub fn custom_stub(name: &str, pages: &[String], given: &[&Map<String, Value>]) -> GenFile {
+    let mut types: std::collections::BTreeMap<String, BTreeSet<&'static str>> = std::collections::BTreeMap::new();
+    for props in given {
+        for (key, value) in props.iter() {
+            types.entry(key.clone()).or_default().insert(ts_type(value));
+        }
+    }
+    let props = if types.is_empty() {
+        "type Props = Record<string, unknown>;".to_string()
+    } else {
+        let fields: String = types
+            .iter()
+            .map(|(key, kinds)| {
+                let plain = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let key = if plain { key.clone() } else { format!("'{}'", key.replace('\\', "\\\\").replace('\'', "\\'")) };
+                format!("    {key}?: {};\n", kinds.iter().copied().collect::<Vec<_>>().join(" | "))
+            })
+            .collect();
+        format!("type Props = {{\n{fields}}};")
+    };
+    let on = match pages {
+        [] => "a page".to_string(),
+        [one] => format!("the {one} page"),
+        [rest @ .., last] => format!("the {} and {last} pages", rest.join(", ")),
+    };
+    let about = format!(
+        "Yours. Highlevel wrote this file once and does not write it again. A `custom` block draws it on {on}, and gives it the block's props. usePageState() reads the page's record, on a record's page, and the range its numbers cover."
+    );
+    let head: String = super::php::wrapped(&about, 74).iter().map(|l| format!("// {l}\n")).collect();
+    let path = custom_path(name);
+    let content = format!(
+        "{head}\nimport {{ usePageState }} from '@/components/highlevel/data';\n\n{props}\n\nconst file = '{path}';\n\nexport default function {name}(props: Props) {{\n    const {{ record, range }} = usePageState();\n\n    return (\n        <div className=\"grid gap-2 rounded-lg border border-dashed p-5 text-sm\">\n            <p className=\"font-medium\">{name}</p>\n            <p className=\"text-muted-foreground\">Yours to write, in {{file}}.</p>\n            <pre className=\"overflow-x-auto text-xs text-muted-foreground\">\n                {{JSON.stringify({{ props, record, range }}, null, 2)}}\n            </pre>\n        </div>\n    );\n}}\n"
+    );
+    GenFile::new(path, content).owned()
 }

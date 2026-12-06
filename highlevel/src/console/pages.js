@@ -391,6 +391,7 @@ function blockSummary(b) {
   if (b.type === 'grid') return (b.columns || 2) + ' columns';
   if (b.type === 'tabs') return (b.tabs || []).map((t) => t.label).join(', ');
   if (b.type === 'action') return named || b.endpoint;
+  if (b.type === 'custom') return b.component || '';
   if (b.type === 'form') return named || (b.mode === 'update' ? 'Change ' : 'New ') + lower(b.model || '');
   if (named) return named;
   if (b.model) return plural(lower(b.model));
@@ -426,6 +427,7 @@ function Glyph(type) {
     details: `<path ${line} d="M2.5 4h4M9 4h4.5M2.5 8h4M9 8h4.5M2.5 12h4M9 12h3"/>`,
     form: `<rect ${line} x="2" y="2.5" width="12" height="4" rx="1"/><rect ${line} x="2" y="9" width="12" height="4.5" rx="1"/>`,
     action: `<path ${line} d="M6 3.5 11.5 8 6 12.5z"/>`,
+    custom: `<path ${line} d="M5.5 4.5 2.5 8l3 3.5M10.5 4.5l3 3.5-3 3.5"/>`,
   };
   return s(paths[type] || `<rect ${line} x="2.5" y="2.5" width="11" height="11" rx="2"/>`);
 }
@@ -593,6 +595,7 @@ function PropControl(p, value, eff, ctx) {
       return TabsEditor(value, ctx, p);
     case 'where':
     case 'widgets':
+    case 'props':
       return JsonArea(p, value, eff, ctx, id, focus);
     case 'template':
     case 'text':
@@ -686,7 +689,7 @@ function JsonArea(p, value, eff, ctx, id, focus) {
   const text = ctx.text[p.name] !== undefined ? ctx.text[p.name] : value === undefined ? '' : JSON.stringify(value);
   return h('textarea', {
     id, rows: 2, class: 'mono pg-json', spellcheck: 'false', 'data-focus': focus,
-    placeholder: eff !== undefined ? JSON.stringify(eff) : p.type === 'where' ? '{"status": "paid"}' : '{}',
+    placeholder: eff !== undefined && p.type !== 'props' ? JSON.stringify(eff) : p.type === 'where' ? '{"status": "paid"}' : p.type === 'props' ? '{"region": "emea"}' : '{}',
     oninput: (e) => {
       const t = e.target.value;
       ctx.text[p.name] = t;
@@ -1016,6 +1019,11 @@ const DRAW = {
       svg('path', { d: b.tone === 'success' ? 'M5.5 8.2 7.2 9.8 10.5 6.4' : b.tone === 'danger' ? 'M6 6l4 4M10 6l-4 4' : b.tone === 'warning' ? 'M8 5v3.5M8 10.8v.01' : 'M8 7.4v3.6M8 5.2v.01', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })),
     h('div', {}, h('b', {}, b.title), b.body && h('p', { class: 'pv-muted' }, b.body))),
   divider: () => h('hr', { class: 'pv-hr' }),
+  custom: (b) => h('div', { class: 'pv-ghost' },
+    h('b', {}, b.component),
+    h('span', {}, 'Your own component. The app draws it; the console shows where it goes.'),
+    h('span', { class: 'mono pv-props' }, 'resources/js/components/custom/' + b.component + '.tsx'),
+    Object.keys(b.props || {}).length > 0 && h('span', { class: 'mono pv-props' }, JSON.stringify(b.props))),
   grid: (b, d, ctx) => h('div', { class: 'pv-grid', style: '--cols:' + (b.columns || 2) }, (b.blocks || []).map((x) => Block(x, ctx)),
     !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, 'An empty grid: add blocks into it.')),
   section: (b, d, ctx) => h('div', { class: 'pv-section' },
@@ -1196,12 +1204,12 @@ DRAWERS['page-block'] = (d) => {
   d.text = d.text || {};
   d.bad = d.bad || {};
   if (!d.comp) {
-    const groups = [['layout', 'Layout'], ['data', 'Data'], ['record', 'Records and input']];
+    const groups = [['layout', 'Layout'], ['data', 'Data'], ['record', 'Records and input'], ['custom', 'Your own']];
     return {
       over: d.page,
       title: 'Add a block',
       body: groups.map(([g, label]) => {
-        const list = comps.filter((c) => (g === 'record' ? c.group !== 'layout' && c.group !== 'data' : c.group === g))
+        const list = comps.filter((c) => (g === 'record' ? !['layout', 'data', 'custom'].includes(c.group) : c.group === g))
           .filter((c) => !c.views.length || (page && c.views.includes(page.view)));
         return list.length > 0 && h('div', { class: 'sec' },
           h('h4', {}, label),
@@ -1279,6 +1287,7 @@ function starter(comp, page) {
   if (comp.name === 'tabs') out.tabs = [{ label: 'First', blocks: [] }, { label: 'Second', blocks: [] }];
   if (comp.name === 'progress') out.target = 100;
   if (comp.name === 'callout') out.tone = 'info';
+  if (comp.name === 'custom') out.component = 'MyComponent';
   if ((comp.name === 'stat' || comp.name === 'chart') && page && page.range) out.range = 'page';
   return out;
 }

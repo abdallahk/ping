@@ -277,6 +277,27 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         }
         files.push(pages::page_file(app, page, &place).of(registry, &from));
     }
+    // A component of the developer's own is written once, for every page that draws it.
+    let mut own: Vec<(String, Vec<String>, Vec<&serde_json::Map<String, Value>>, String)> = Vec::new();
+    for page in &app.pages {
+        for b in page.all_blocks().into_iter().filter(|b| crate::pages::ty(b) == "custom") {
+            let (Some(name), Some(props)) = (b["component"].as_str(), b["props"].as_object()) else { continue };
+            let i = match own.iter().position(|(n, ..)| n == name) {
+                Some(i) => i,
+                None => {
+                    own.push((name.to_string(), Vec::new(), Vec::new(), page.name.clone()));
+                    own.len() - 1
+                }
+            };
+            if !own[i].1.contains(&page.title) {
+                own[i].1.push(page.title.clone());
+            }
+            own[i].2.push(props);
+        }
+    }
+    for (name, titles, props, from) in own {
+        files.push(pages::custom_stub(&name, &titles, &props).of("pages", &from));
+    }
     files
 }
 

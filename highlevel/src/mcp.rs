@@ -85,6 +85,18 @@ const TOOLS: &[Tool] = &[
         reads: false,
     },
     Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "eject",
+        about: "Take generated files out of Highlevel's hands, for code that cannot be said in the entries: it stops writing them, their header goes, and `plan` notes when what it would write for them changes. Prefer the class of the developer's own beside each generated one (models, policies, requests, resources) and the `custom` page block: neither needs ejecting. With `all` and `yes`, leave Highlevel altogether.",
+        command: &["eject"],
+        args: &[
+            Arg::Pos("target", "A file Highlevel writes (`routes/highlevel/api_v1.php`), or an entry as the registry names it (`models/Order`), for every file written from it."),
+            Arg::Flag("all", "--all", "Every file, and highlevel/state with them: the app leaves Highlevel. Needs `yes`."),
+            Arg::Flag("yes", "--yes", "Go ahead with `all`. Only when the person has asked to leave Highlevel."),
+        ],
+        required: &[],
+        reads: false,
+    },
     Tool { name: "routes", about: "Every API endpoint: method, path, model, operation, who is allowed, the fields it shows, its filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
     Tool {
         name: "try",

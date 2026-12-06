@@ -156,6 +156,18 @@ enum Cmd {
         #[arg(long)]
         api: Option<String>,
     },
+    /// Take generated files out of Highlevel's hands: a file, an entry's files, or all of them
+    Eject {
+        /// A file (`app/Highlevel/Generated/Domains/Sales/Models/Order.php`) or an entry as the
+        /// registry names it (`models/Order`): every file written from it
+        targets: Vec<String>,
+        /// Leave Highlevel altogether: no file says it is generated any more, and highlevel/state goes
+        #[arg(long)]
+        all: bool,
+        /// Go ahead with --all
+        #[arg(long)]
+        yes: bool,
+    },
     /// List a registry: models, policies, events, jobs, commands, services, …
     Registry {
         /// The registry to list. Without it, every registry and its size.
@@ -963,6 +975,7 @@ fn run(cli: &Cli) -> u8 {
             with(cli, |l| apply(cli, l, target, consent))
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
+        Cmd::Eject { targets, all, yes } => with(cli, |l| eject(cli, l, targets, *all, *yes)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
         Cmd::Remove(remove) => with(cli, |l| {
             edit_cmd(cli, l, "Removed", |ctx| match remove {
@@ -1228,7 +1241,7 @@ fn page_show(cli: &Cli, l: &Loaded, name: &str) -> u8 {
         for b in blocks {
             let kind = pages::ty(b);
             let c = pages::component(kind);
-            let what = b.get("title").or_else(|| b.get("label")).and_then(Value::as_str).unwrap_or_default();
+            let what = b.get("title").or_else(|| b.get("label")).or_else(|| b.get("component")).and_then(Value::as_str).unwrap_or_default();
             let model = b.get("model").and_then(Value::as_str).map(|m| format!(" of {m}")).unwrap_or_default();
             let server = if c.is_some_and(|c| c.server) { "  [reads records]" } else { "" };
             println!("{}{:<10} {:<14} {what}{model}{server}", "  ".repeat(depth + 1), kind, b["id"].as_str().unwrap_or_default());
@@ -1276,8 +1289,13 @@ fn components(cli: &Cli, name: Option<&str>) -> u8 {
         println!("{}", json!({ "ok": true, "components": all }));
         return OK;
     }
-    for group in ["layout", "data", "record"] {
-        println!("{}", match group { "layout" => "Layout", "data" => "Data (each reads records through an endpoint of its own)", _ => "A record, and input" });
+    for group in ["layout", "data", "record", "custom"] {
+        println!("{}", match group {
+            "layout" => "Layout",
+            "data" => "Data (each reads records through an endpoint of its own)",
+            "record" => "A record, and input",
+            _ => "Your own",
+        });
         for c in pages::CATALOG.iter().filter(|c| c.group == group) {
             let first = c.about.split(". ").next().unwrap_or(c.about).trim_end_matches('.');
             println!("  {:<10} {first}", c.name);
@@ -1699,8 +1717,13 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
 
 fn print_plan(l: &Loaded, plan: &Plan) {
     println!("Plan for {} ({})\n", app_name(l), plan.lang);
+    // Files left as they are, with something to say: ejected ones, mostly.
+    let noted: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Unchanged && f.note.is_some()).collect();
     if plan.is_empty() {
         println!("Nothing to do. The generated code matches the app's entries.");
+        for f in &noted {
+            println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+        }
         return;
     }
     for f in plan.files.iter().filter(|f| f.action != Action::Unchanged) {
@@ -1708,6 +1731,9 @@ fn print_plan(l: &Loaded, plan: &Plan) {
             Some(note) => println!("  {} {}   ({note})", symbol(f.action), f.path),
             None => println!("  {} {}", symbol(f.action), f.path),
         }
+    }
+    for f in &noted {
+        println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
     }
     if !plan.changes.is_empty() {
         println!("\nSchema, batch {} (Laravel's migrator runs it):", plan.state.batch);
@@ -2170,6 +2196,8 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                     "schedules": s.schedules.len(), "native_functions": s.services.len(),
                 },
                 "generated_files": manifest.files.len(),
+                "yours": manifest.files.iter().filter(|(_, m)| m.owned).map(|(p, _)| p).collect::<Vec<_>>(),
+                "ejected": manifest.ejected.keys().collect::<Vec<_>>(),
                 "languages": languages,
                 "native_functions": natives,
                 "laravel": laravel,
@@ -2195,7 +2223,16 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         more(s.actions.len(), s.notifications.len()),
     );
     println!("  targets    {}", targets.join(", "));
-    println!("  generated  {}", count(manifest.files.len(), "file", "files"));
+    let yours = manifest.files.values().filter(|m| m.owned).count();
+    let mut also = Vec::new();
+    if yours > 0 {
+        also.push(format!("{yours} of them yours once written"));
+    }
+    if !manifest.ejected.is_empty() {
+        also.push(format!("{} ejected", count(manifest.ejected.len(), "file", "files")));
+    }
+    let also = if also.is_empty() { String::new() } else { format!(" ({})", also.join("; ")) };
+    println!("  generated  {}{also}", count(manifest.files.len(), "file", "files"));
     if let Some(pages) = &pages {
         let at = pages["prefix"].as_str().map(|p| format!("/{p}")).unwrap_or_else(|| "/".into());
         let screens = pages["screens"].as_u64().unwrap_or(0) as usize;
@@ -2633,6 +2670,99 @@ fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>) -> u8 {
 }
 
 /// What a registry holds, and where each entry's code was written.
+/// Files out of Highlevel's hands, by name or by the entry they come from;
+/// or, with `--all`, every one of them, and Highlevel's state with them.
+fn eject(cli: &Cli, l: &Loaded, targets: &[String], all: bool, yes: bool) -> u8 {
+    let manifest = match l.project.manifest() {
+        Ok(m) => m,
+        Err(e) => return fail(cli, &e),
+    };
+    if all {
+        if !targets.is_empty() {
+            return fail(cli, "--all ejects every file: name no files with it");
+        }
+        let count = manifest.files.keys().chain(manifest.ejected.keys()).filter(|p| !p.starts_with(project::STATE)).count();
+        if !yes {
+            let what = format!(
+                "This takes all {count} files Highlevel wrote out of its hands: none says it is generated any more, and highlevel/state, which records what was written, goes. The code stays as it is and keeps working. The entries in highlevel/ stay, and so do the bodies in highlevel/native, which the code loads. Pass --yes to go ahead."
+            );
+            if cli.json {
+                println!("{}", json!({ "ok": false, "error": "needs --yes", "files": count, "message": what }));
+            } else {
+                eprintln!("{what}\nNothing was changed.");
+            }
+            return FAILED;
+        }
+        return match l.project.leave() {
+            Ok(changed) => {
+                if cli.json {
+                    println!("{}", json!({ "ok": true, "left": true, "files": count, "headers_removed": changed }));
+                } else {
+                    println!("Highlevel has let go of this app: {count} files are now plain code, and highlevel/state is gone.");
+                    println!("The entries in highlevel/ are left as they were; highlevel/native holds the native functions' bodies, which the code loads.");
+                }
+                OK
+            }
+            Err(e) => fail(cli, &e),
+        };
+    }
+    if targets.is_empty() {
+        return fail(cli, "name a file, or an entry such as `models/Order`; or pass --all to leave Highlevel altogether");
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for target in targets {
+        let target = target.trim_start_matches("./");
+        let found: Vec<String> = if manifest.files.contains_key(target) {
+            vec![target.to_string()]
+        } else {
+            manifest.files.iter().filter(|(_, m)| m.from.as_deref() == Some(target)).map(|(p, _)| p.clone()).collect()
+        };
+        if found.is_empty() {
+            let why = if manifest.ejected.contains_key(target) {
+                format!("{target} is ejected already")
+            } else {
+                let near: std::collections::BTreeSet<&str> = manifest
+                    .files
+                    .iter()
+                    .flat_map(|(p, m)| [Some(p.as_str()), m.from.as_deref()])
+                    .flatten()
+                    .filter(|x| x.to_lowercase().contains(&target.to_lowercase()))
+                    .take(6)
+                    .collect();
+                let hint = if near.is_empty() { String::new() } else { format!(": {}", near.into_iter().collect::<Vec<_>>().join(", ")) };
+                format!("`{target}` is neither a file Highlevel writes nor an entry it writes files from{hint}")
+            };
+            return fail(cli, &why);
+        }
+        for path in found {
+            if path.starts_with(project::STATE) {
+                return fail(cli, &format!("{path} is Highlevel's own record of the app, not code"));
+            }
+            if manifest.files.get(&path).is_some_and(|m| m.frozen) {
+                return fail(
+                    cli,
+                    &format!("{path} is a migration, written once and run against a database already. Change the schema in the entries: the next batch's migration does it"),
+                );
+            }
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    if let Err(e) = l.project.eject(&paths) {
+        return fail(cli, &e);
+    }
+    if cli.json {
+        println!("{}", json!({ "ok": true, "ejected": paths }));
+    } else {
+        for path in &paths {
+            println!("Ejected {path}");
+        }
+        println!("Highlevel no longer writes {}. When what it would write changes, `highlevel plan` says so.", if paths.len() == 1 { "it" } else { "them" });
+    }
+    OK
+}
+
 fn registry(cli: &Cli, l: &Loaded, kind: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;

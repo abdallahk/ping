@@ -1252,6 +1252,8 @@ details.more > summary:hover { color: var(--ink); }
 .pv-ghost { display: flex; flex-direction: column; gap: 2px; padding: 14px; border: 1px dashed var(--t-border); border-radius: var(--r-xl); color: var(--t-muted-foreground); font-size: 12px; }
 .pv-ghost b { font-weight: 500; color: var(--t-foreground); }
 .pv-ghost.bad span { color: var(--t-destructive); }
+.pv-ghost .pv-props { font-size: 11px; overflow-wrap: anywhere; }
+.pv-ghost .pv-props + .pv-props { margin-top: 4px; }
 
 .pv-card { background: var(--t-card); color: var(--t-card-foreground); border: 1px solid var(--t-border); border-radius: var(--r-xl); min-width: 0; overflow: hidden; }
 .pv-card-head { padding: 12px 14px 0; font-weight: 500; }

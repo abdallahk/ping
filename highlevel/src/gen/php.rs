@@ -128,7 +128,7 @@ const REQUEST_IS_YOURS: &str = "To add rules, override rules() and merge parent:
 const RESOURCE_IS_YOURS: &str = "To add fields, override toArray() and merge parent::toArray($request). The fields highlevel/ exposes are in the class this extends, which every apply writes again.";
 
 /// Words wrapped for a docblock.
-fn wrapped(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrapped(text: &str, width: usize) -> Vec<String> {
     let mut lines = vec![String::new()];
     for word in text.split_whitespace() {
         let line = lines.last_mut().unwrap();

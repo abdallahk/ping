@@ -188,6 +188,18 @@ pub const CATALOG: &[Component] = &[
         props: &[p("tabs", "tabs", "The tabs: `[{\"label\": \"Open\", \"blocks\": […]}]`.").req()],
     },
     Component { name: "divider", group: "layout", server: false, about: "A hairline between what is above and below.", views: &[], props: &[] },
+    // Your own.
+    Component {
+        name: "custom",
+        group: "custom",
+        server: false,
+        about: "A React component of your own, in resources/js/components/custom/. Highlevel writes it once as a stub, and the page draws it with `props`; it reads the page's record and range with `usePageState()`.",
+        views: &[],
+        props: &[
+            p("component", "component", "Its name, which is its file's: `RevenueMap` is resources/js/components/custom/RevenueMap.tsx.").req(),
+            p("props", "props", "What it is given, as JSON: `{\"region\": \"emea\"}`."),
+        ],
+    },
     // Data: these read records.
     Component {
         name: "stat",
@@ -439,6 +451,19 @@ impl PageInfo {
     /// The blocks that read records.
     pub fn server_blocks(&self) -> Vec<&Value> {
         self.all_blocks().into_iter().filter(|b| component(ty(b)).is_some_and(|c| c.server)).collect()
+    }
+
+    /// The components of the developer's own the page draws, each once.
+    pub fn custom_components(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for b in self.all_blocks().into_iter().filter(|b| ty(b) == "custom") {
+            if let Some(name) = b.get("component").and_then(Value::as_str) {
+                if !out.iter().any(|n| n == name) {
+                    out.push(name.to_string());
+                }
+            }
+        }
+        out
     }
 
     pub fn block(&self, id: &str) -> Option<&Value> {
@@ -768,6 +793,10 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             copy(&mut out, b, &["title", "body"]);
         }
         "divider" => {}
+        "custom" => {
+            put(&mut out, "component", b.get("component").cloned()?);
+            put(&mut out, "props", b.get("props").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({})));
+        }
         "grid" | "section" => {
             if kind == "grid" {
                 put(&mut out, "columns", json!(number(b, "columns", 2, 1, 4)));

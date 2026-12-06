@@ -306,7 +306,7 @@ impl<'a> Ck<'a> {
             }
             match c.props.iter().find(|p| p.name == key) {
                 None => {
-                    let diag = Diagnostic::new("page", &Span::new(file, place.at(&format!("{at}.{key}"))), format!("a {kind} has no prop `{key}`"));
+                    let diag = Diagnostic::new("page", &Span::new(file, place.at(&format!("{at}.{key}"))), format!("a {} has no prop `{key}`", noun(kind)));
                     let names: Vec<&str> = c.props.iter().map(|p| p.name).collect();
                     self.d.push(match suggest(key, names.iter().copied()) {
                         Some(hint) => diag.help(hint),
@@ -319,7 +319,7 @@ impl<'a> Ck<'a> {
         }
         for prop in c.props.iter().filter(|p| p.required) {
             if !map.contains_key(prop.name) {
-                self.err_help("page", file, place.at(&at), format!("a {kind} needs `{}`", prop.name), format!("`{}`: {}", prop.name, prop.about));
+                self.err_help("page", file, place.at(&at), format!("a {} needs `{}`", noun(kind), prop.name), format!("`{}`: {}", prop.name, prop.about));
             }
         }
         // A block that reads records needs a model.
@@ -453,6 +453,25 @@ impl<'a> Ck<'a> {
                         _ => self.err_help("page", file, here, format!("`{text}` is not a measure"), "count, or sum, avg, min or max of a number field: `sum:total`"),
                     },
                     None => self.err("page", file, here, wrong("a text")),
+                }
+            }
+            "component" => match value.as_str() {
+                Some(name) if is_component_name(name) && taken_name(name) => self.err_help(
+                    "page",
+                    file,
+                    here,
+                    format!("`{name}` is a name the page's own imports go by"),
+                    "pages end in Page and controllers in Controller; call it what it draws: `RevenueMap`",
+                ),
+                Some(name) if is_component_name(name) => {}
+                Some(name) => self.err_help("page", file, here, format!("`{name}` cannot name a component"), "a name in PascalCase, which is also its file's: `RevenueMap`"),
+                None => self.err("page", file, here, wrong("a component's name")),
+            },
+            "props" => {
+                if !value.is_object() {
+                    self.err_help("page", file, here, wrong("an object"), "`{\"region\": \"emea\"}`");
+                } else if let Some(key) = value.as_object().and_then(|m| m.keys().find(|k| *k == "key" || *k == "ref")) {
+                    self.err_help("page", file, format!("{here}.{key}"), format!("React keeps `{key}` for itself, so a component is never given it"), "call it something else");
                 }
             }
             "where" => {
@@ -717,4 +736,20 @@ impl<'a> Ck<'a> {
         }
         let _ = (FORMATS, TONES);
     }
+}
+
+/// A component's name: PascalCase, as React and its file both want it.
+pub fn is_component_name(name: &str) -> bool {
+    name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Names a generated page imports or is, which a component of the
+/// developer's own would clash with.
+fn taken_name(name: &str) -> bool {
+    matches!(name, "Block" | "BlockPage" | "PageProps") || name.ends_with("Page") || name.ends_with("Controller")
+}
+
+/// A block named by its component, in a sentence: `a stat`, `a custom block`.
+fn noun(kind: &str) -> String {
+    if kind == "custom" { "custom block".to_string() } else { kind.to_string() }
 }

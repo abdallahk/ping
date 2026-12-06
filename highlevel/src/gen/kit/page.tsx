@@ -9,7 +9,8 @@ import {
     InfoIcon,
     OctagonAlertIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
+import type { ComponentType } from 'react';
 import { cn } from '@/lib/utils';
 import { Segmented } from './controls';
 import type { FormTarget, Links } from './data';
@@ -69,6 +70,12 @@ export type CalloutBlock = Base & {
     body?: string;
 };
 export type DividerBlock = Base & { type: 'divider' };
+/** A component of the developer's own, in resources/js/components/custom. */
+export type CustomBlock = Base & {
+    type: 'custom';
+    component: string;
+    props: Record<string, unknown>;
+};
 export type GridBlock = Base & {
     type: 'grid';
     columns: number;
@@ -209,6 +216,7 @@ export type Block =
     | TextBlock
     | CalloutBlock
     | DividerBlock
+    | CustomBlock
     | GridBlock
     | SectionBlock
     | TabsBlock
@@ -435,6 +443,17 @@ function Tabs({ block }: { block: TabsBlock }) {
     );
 }
 
+/** The developer's own components a page draws, by name. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Custom = Record<string, ComponentType<any>>;
+
+const CustomContext = createContext<Custom>({});
+
+function Own({ block }: { block: CustomBlock }) {
+    const Component = useContext(CustomContext)[block.component];
+    return Component ? <Component {...block.props} /> : null;
+}
+
 /** One block, whatever it is. */
 export function One({ block, bare = false }: { block: Block; bare?: boolean }) {
     switch (block.type) {
@@ -450,6 +469,8 @@ export function One({ block, bare = false }: { block: Block; bare?: boolean }) {
             return <Callout block={block} />;
         case 'divider':
             return <hr className="border-border" />;
+        case 'custom':
+            return <Own block={block} />;
         case 'grid':
             return <Grid block={block} />;
         case 'section':
@@ -527,7 +548,13 @@ export function BlockPage({
     links = {},
     forms = {},
     data,
-}: PageProps & { title: string; range?: string; blocks: Block[] }) {
+    custom = {},
+}: PageProps & {
+    title: string;
+    range?: string;
+    blocks: Block[];
+    custom?: Custom;
+}) {
     const [range, setRange] = useState(() => startRange(initial));
     const [reloading, setReloading] = useState(false);
     const header = blocks.find((b): b is HeaderBlock => b.type === 'header');
@@ -559,32 +586,37 @@ export function BlockPage({
         <PageContext.Provider
             value={{ record, links, forms, data, range, setRange, reloading }}
         >
-            <Head title={shown} />
-            <div className="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
-                <div
-                    className={cn('flex flex-col gap-6', narrow && 'max-w-4xl')}
-                >
-                    {(header || control) && (
-                        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b pb-5">
-                            <div className="grid min-w-0 gap-1">
-                                <h1 className="truncate text-xl font-medium tracking-tight">
-                                    {shown}
-                                </h1>
-                                {header?.description && (
-                                    <p className="max-w-2xl text-sm text-muted-foreground">
-                                        {fill(header.description, record)}
-                                    </p>
-                                )}
+            <CustomContext.Provider value={custom}>
+                <Head title={shown} />
+                <div className="mx-auto w-full max-w-7xl flex-1 p-4 md:p-6">
+                    <div
+                        className={cn(
+                            'flex flex-col gap-6',
+                            narrow && 'max-w-4xl',
+                        )}
+                    >
+                        {(header || control) && (
+                            <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b pb-5">
+                                <div className="grid min-w-0 gap-1">
+                                    <h1 className="truncate text-xl font-medium tracking-tight">
+                                        {shown}
+                                    </h1>
+                                    {header?.description && (
+                                        <p className="max-w-2xl text-sm text-muted-foreground">
+                                            {fill(header.description, record)}
+                                        </p>
+                                    )}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    {control}
+                                    {header && <HeaderButtons block={header} />}
+                                </div>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                                {control}
-                                {header && <HeaderButtons block={header} />}
-                            </div>
-                        </div>
-                    )}
-                    <Blocks blocks={rest} />
+                        )}
+                        <Blocks blocks={rest} />
+                    </div>
                 </div>
-            </div>
+            </CustomContext.Provider>
         </PageContext.Provider>
     );
 }

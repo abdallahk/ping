@@ -1783,3 +1783,125 @@ fn your_classes_follow_a_rename_and_older_apps_move_in() {
     let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
     assert_eq!(manifest["files"][old]["owned"], true);
 }
+
+#[test]
+fn a_page_draws_a_component_of_your_own() {
+    let dir = project("custom-block");
+    let page = dir.join("highlevel/pages/Overview.json");
+    let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
+    let blocks = entry["blocks"].as_array_mut().unwrap();
+    blocks.insert(1, serde_json::json!({ "type": "custom", "component": "RevenueMap", "props": { "region": "emea", "zoom": 3 } }));
+    blocks.push(serde_json::json!({ "type": "grid", "blocks": [{ "type": "custom", "component": "RevenueMap", "props": { "region": "apac", "legend": true } }] }));
+    fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+
+    // The page imports it and hands it to the blocks that name it.
+    let tsx = fs::read_to_string(dir.join("resources/js/pages/highlevel/pages/overview.tsx")).unwrap();
+    assert!(tsx.contains("import RevenueMap from '@/components/custom/RevenueMap';"), "{tsx}");
+    assert!(tsx.contains("custom={{ RevenueMap }}"), "{tsx}");
+    assert!(tsx.contains("component: 'RevenueMap',\n        props: { region: 'emea', zoom: 3 },"), "{tsx}");
+
+    // The component is written once, typed by every block's props, and is the developer's.
+    let path = dir.join("resources/js/components/custom/RevenueMap.tsx");
+    let stub = fs::read_to_string(&path).unwrap();
+    assert!(stub.starts_with("// Yours. Highlevel wrote this file once and does not write it again."), "{stub}");
+    assert!(stub.contains("type Props = {\n    legend?: boolean;\n    region?: string;\n    zoom?: number;\n};"), "{stub}");
+    assert!(stub.contains("export default function RevenueMap(props: Props) {"), "{stub}");
+    let files: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/files.json")).unwrap()).unwrap();
+    assert_eq!(files["files"]["resources/js/components/custom/RevenueMap.tsx"]["owned"], true);
+    let written = "export default function RevenueMap() {\n    return <div>A map</div>;\n}\n";
+    fs::write(&path, written).unwrap();
+    let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
+    entry["blocks"][1]["props"]["zoom"] = serde_json::json!(4);
+    fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
+
+    // Once no block names it, a component the developer wrote stays until they say.
+    let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
+    let blocks = entry["blocks"].as_array_mut().unwrap();
+    blocks.remove(1);
+    blocks.pop();
+    fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    let kept = highlevel(&dir, &["apply"]);
+    assert_eq!(kept.code, 1);
+    assert!(kept.out.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.out);
+
+    // A component's name is its file's, and cannot be one the page's imports go by.
+    let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
+    entry["blocks"].as_array_mut().unwrap().push(serde_json::json!({ "type": "custom", "component": "OverviewPage" }));
+    entry["blocks"].as_array_mut().unwrap().push(serde_json::json!({ "type": "custom", "component": "revenue-map", "props": ["a"] }));
+    fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    let checked = highlevel(&dir, &["check"]);
+    assert_eq!(checked.code, 1);
+    for said in [
+        "`OverviewPage` is a name the page's own imports go by",
+        "`revenue-map` cannot name a component",
+        "`props` takes an object, not a list",
+    ] {
+        assert!(checked.err.contains(said) || checked.out.contains(said), "{said}: {}{}", checked.out, checked.err);
+    }
+}
+
+#[test]
+fn ejected_files_are_left_alone_and_leaving_takes_everything() {
+    let dir = project("eject");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+
+    // One file: its header goes, and Highlevel stops writing it.
+    let routes = "routes/highlevel/api_v1.php";
+    let ejected = highlevel(&dir, &["eject", routes]);
+    assert_eq!(ejected.code, 0, "{}", ejected.err);
+    assert!(read(routes).starts_with("<?php\n\nuse "), "{}", read(routes));
+    fs::write(dir.join(routes), format!("{}// mine\n", read(routes))).unwrap();
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
+
+    // An entry: every file written from it.
+    let entry = json(&highlevel(&dir, &["--json", "eject", "models/Customer"]));
+    assert_eq!(
+        entry["ejected"],
+        serde_json::json!([
+            "app/Domains/Sales/Models/Customer.php",
+            "app/Highlevel/Generated/Domains/Sales/Models/Customer.php",
+            "database/factories/Domains/Sales/CustomerFactory.php"
+        ])
+    );
+    let base = "app/Highlevel/Generated/Domains/Sales/Models/Customer.php";
+    let before = read(base);
+
+    // A change Highlevel would make to an ejected file is news, once, and nothing is written.
+    assert_eq!(highlevel(&dir, &["add", "field", "Customer", "vip:boolean=false"]).code, 0);
+    let plan = highlevel(&dir, &["plan"]);
+    assert!(plan.out.contains(&format!("· {base}   (ejected; Highlevel would write it differently now, and leaves it as it is)")), "{}", plan.out);
+    assert!(!plan.out.contains(&format!("· {routes}")), "{}", plan.out);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(read(base), before);
+    assert!(read(routes).ends_with("// mine\n"));
+    assert!(!highlevel(&dir, &["plan"]).out.contains("·"));
+    let status = json(&highlevel(&dir, &["status", "--json"]));
+    assert_eq!(status["ejected"].as_array().map(Vec::len), Some(4), "{status}");
+    assert!(status["yours"].as_array().unwrap().iter().all(|p| p != "app/Domains/Sales/Models/Customer.php"), "{status}");
+
+    // What cannot be ejected says why.
+    let migration = highlevel(&dir, &["eject", "database/migrations/2026_01_01_000001_highlevel_batch_1.php"]);
+    assert_eq!(migration.code, 1);
+    assert!(migration.err.contains("is a migration"), "{}", migration.err);
+    let unknown = highlevel(&dir, &["eject", "Customer"]);
+    assert!(unknown.err.contains("controllers/v1/CustomerController"), "{}", unknown.err);
+    assert!(highlevel(&dir, &["eject", routes]).err.contains("ejected already"));
+
+    // Leaving takes consent, then every header and the state.
+    let asked = highlevel(&dir, &["eject", "--all"]);
+    assert_eq!(asked.code, 1);
+    assert!(asked.err.contains("Pass --yes"), "{}", asked.err);
+    assert!(dir.join("highlevel/state").exists());
+    let left = highlevel(&dir, &["eject", "--all", "--yes"]);
+    assert_eq!(left.code, 0, "{}", left.err);
+    assert!(!dir.join("highlevel/state").exists());
+    assert!(dir.join("highlevel/native").exists() && dir.join("highlevel/domains").exists());
+    let order = read("app/Highlevel/Generated/Domains/Sales/Models/Order.php");
+    assert!(!order.contains("Generated by Highlevel") && order.starts_with("<?php\n\nnamespace "), "{order}");
+}
