@@ -220,15 +220,19 @@ function drawMap() {
   if (W <= board.clientWidth + 4 && H <= board.clientHeight + 4) { el.hidden = true; return; }
   el.hidden = false;
   const s = Math.min(176 / W, 132 / H);
-  el.style.width = Math.round(W * s) + 'px';
+  // A board far taller than it is wide is drawn wider than to scale, so that
+  // the map stays wide enough to see and to point at.
+  const sx = Math.max(s, Math.min(176, 72) / W);
+  el.style.width = Math.round(W * sx) + 'px';
   el.style.height = Math.round(H * s) + 'px';
   const b = board.getBoundingClientRect();
   const blocks = [...board.querySelectorAll('[data-map]')].filter((item) => item.getClientRects().length).map((item) => {
     const r = item.getBoundingClientRect();
-    return h('i', { class: 'mm mm-' + item.dataset.map, style: `left:${(r.left - b.left + board.scrollLeft) * s}px;top:${(r.top - b.top + board.scrollTop) * s}px;width:${Math.max(2, r.width * s)}px;height:${Math.max(2, r.height * s)}px` });
+    return h('i', { class: 'mm mm-' + item.dataset.map, style: `left:${(r.left - b.left + board.scrollLeft) * sx}px;top:${(r.top - b.top + board.scrollTop) * s}px;width:${Math.max(2, r.width * sx)}px;height:${Math.max(2, r.height * s)}px` });
   });
   el.replaceChildren(...blocks, h('i', { class: 'mm-view' }));
   el.dataset.scale = s;
+  el.dataset.scaleX = sx;
   moveMapView();
 }
 
@@ -238,7 +242,8 @@ function moveMapView() {
   const view = el && el.querySelector('.mm-view');
   if (!view) return;
   const s = Number(el.dataset.scale);
-  view.style.cssText = `left:${board.scrollLeft * s}px;top:${board.scrollTop * s}px;width:${board.clientWidth * s}px;height:${board.clientHeight * s}px`;
+  const sx = Number(el.dataset.scaleX) || s;
+  view.style.cssText = `left:${board.scrollLeft * sx}px;top:${board.scrollTop * s}px;width:${board.clientWidth * sx}px;height:${board.clientHeight * s}px`;
 }
 
 function mapGo(e) {
@@ -247,7 +252,7 @@ function mapGo(e) {
   const s = Number(el.dataset.scale);
   if (!s || (e.type === 'pointermove' && !(e.buttons & 1))) return;
   const r = el.getBoundingClientRect();
-  board.scrollLeft = (e.clientX - r.left) / s - board.clientWidth / 2;
+  board.scrollLeft = (e.clientX - r.left) / (Number(el.dataset.scaleX) || s) - board.clientWidth / 2;
   board.scrollTop = (e.clientY - r.top) / s - board.clientHeight / 2;
   e.preventDefault();
 }

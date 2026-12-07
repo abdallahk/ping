@@ -149,7 +149,7 @@ async function runWizard(w) {
 }
 
 /// One of a set of choices, as a card with a radio button.
-function Choice(on, group, name, about, pick) {
+function WizardChoice(on, group, name, about, pick) {
   return h('label', { class: 'choice' + (on ? ' on' : '') },
     h('input', { type: 'radio', name: group, checked: on, onchange: () => { pick(); render(); } }),
     h('span', {}, h('strong', {}, name), h('span', { class: 'hint' }, about)));
@@ -179,7 +179,7 @@ function WizardStep(w) {
     return [
       h('p', { class: 'lead' }, 'Highlevel keeps an app as a small set of entries in a ', code('highlevel/'), ' folder and generates the code around them. This wizard writes the first ones; the storyboard is where you carry on.'),
       h('div', { class: 'field', role: 'radiogroup', 'aria-label': 'Language' }, h('span', { class: 'field-label' }, 'Language'),
-        h('div', { class: 'choices three' }, Object.entries(LANGS).map(([key, x]) => Choice(w.lang === key, 'lang', x.name, LANG_ABOUT[key], () => { w.lang = key; })))),
+        h('div', { class: 'choices three' }, Object.entries(LANGS).map(([key, x]) => WizardChoice(w.lang === key, 'lang', x.name, LANG_ABOUT[key], () => { w.lang = key; })))),
       AppForm(w.app),
       h('p', { class: 'hint where' }, 'In ', code(S.state.root), madeHere(w.lang)
         ? ' · already ' + l.an + ' app.'
@@ -191,8 +191,8 @@ function WizardStep(w) {
     return [
       h('p', { class: 'lead' }, 'Everything the app does is reached through a versioned API. The tables and forms on the storyboard are drawn from its resources and requests.'),
       h('div', { class: 'choices' },
-        Choice(signs, 'auth', 'People sign in', 'Each request carries a token. The API gets endpoints to sign in and out, and policies can speak of signed-in users, roles and owners.', () => { w.api.auth = 'token'; }),
-        Choice(!signs, 'auth', 'No sign-in', 'Anyone who can reach the API can use what is open. For an internal service, or to start with.', () => { w.api.auth = 'none'; w.entities.forEach((e) => { e.access = e.access === 'none' ? 'none' : 'open'; }); })),
+        WizardChoice(signs, 'auth', 'People sign in', 'Each request carries a token. The API gets endpoints to sign in and out, and policies can speak of signed-in users, roles and owners.', () => { w.api.auth = 'token'; }),
+        WizardChoice(!signs, 'auth', 'No sign-in', 'Anyone who can reach the API can use what is open. For an internal service, or to start with.', () => { w.api.auth = 'none'; w.entities.forEach((e) => { e.access = e.access === 'none' ? 'none' : 'open'; }); })),
       signs && check('Anyone may register an account', w.api.register, (v) => { w.api.register = v; }),
       h('div', { class: 'row2' }, field('Version', input(w.api.version, (v) => { w.api.version = v.trim(); }, { placeholder: 'v1' }), 'Paths start with /api/' + (w.api.version || 'v1') + '.')),
     ];
@@ -229,8 +229,8 @@ function WizardStep(w) {
       S.state.ui
         ? h('p', { class: 'hint' }, 'The app has its pages already: each model in the API is in them.')
         : h('div', { class: 'choices' },
-          Choice(w.pages, 'pages', 'With pages', ['A list, a form to create and a record page for each model in the API, in the app’s own navigation, on the shadcn Laravel starter kit. The same as ', code('highlevel add ui'), '.'], () => { w.pages = true; }),
-          Choice(!w.pages, 'pages', 'API only', 'JSON endpoints and no pages of its own. Pages can be turned on later, under Design.', () => { w.pages = false; })),
+          WizardChoice(w.pages, 'pages', 'With pages', ['A list, a form to create and a record page for each model in the API, in the app’s own navigation, on the shadcn Laravel starter kit. The same as ', code('highlevel add ui'), '.'], () => { w.pages = true; }),
+          WizardChoice(!w.pages, 'pages', 'API only', 'JSON endpoints and no pages of its own. Pages can be turned on later, under Design.', () => { w.pages = false; })),
     ];
   }
   const plan = wizardPlan(w);
