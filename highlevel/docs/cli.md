@@ -56,10 +56,20 @@ Reads every JSON file in `highlevel/` and checks the entries against each other.
 ```
 error[policy]: `OrderController` exposes `delete`, but `Order` has no policy rule for it
   --> highlevel/domains/sales/controllers/v1/OrderController.json: OrderController: operations
-  = help: add `"delete": ["authenticated"]` (or another rule) to `rules` in policy OrderPolicy, or leave `delete` out of `operations`
+  = help: say who may: `highlevel add policy Order delete=role:admin`, or leave `delete` out of the controller's `operations`
 ```
 
-A file that is not valid JSON is reported with its line and column.
+A file that is not valid JSON is reported with its line and column and what was found there, such as a comma before `}` or a key that is not in double quotes. A key an entry does not have is a problem like any other, with its place, its line and the key it may have meant. Every problem is reported in the same run.
+
+Once the app has been applied, `check` also compares the models with the database as last applied (`highlevel/state/schema.json`), and reports what `plan` and `apply` would refuse: a new field that is required but has no default, a field made required without one, a relation pointed at another model, or a model moved to another connection. Each is reported on its field or model, with the change that fixes it:
+
+```
+error[schema]: new field `page_views.referrer` is required but has no default, so existing rows would have no value. Make it optional or give it a default.
+  --> highlevel/domains/analytics/models/PageView.json: PageView: fields.referrer
+  = help: make it optional, `highlevel change field PageView referrer:text?`, or give it a default, `highlevel change field PageView referrer:text=<value>`
+```
+
+A stored state that cannot be trusted is reported too; see `highlevel state`. A change that only needs your consent, such as dropping a column or breaking the API, is not a problem: `plan` marks it and `apply` asks for it.
 
 ### `highlevel format` — v0.1
 
@@ -89,6 +99,8 @@ Shows what is built and what can run:
 - the database connections;
 - **escaped** files: generated files edited by hand;
 - what `apply` would change.
+
+When the plan cannot be made, it says why in place of what `apply` would change; with `--json` the reasons are in `plan_errors`. When the entries are not valid, it still shows the app's name, its folder and its files, then the problems, and says that nothing can be planned or applied until they are fixed.
 
 ### `highlevel plan [--lang <lang>]` — v0.1
 
@@ -341,7 +353,7 @@ Takes generated files out of Highlevel's hands: a file by its path, or every fil
 
 ### `highlevel add …` — v0.1
 
-Each `add` builds the new or changed entry, checks the whole app with it, and writes only if the result is valid. It is a shorthand: everything it writes is plain JSON that can be written or edited by hand. The console and the agent interface call the same operations.
+Each `add` builds the new or changed entry, checks the whole app with it, as `check` does, and writes only if the result is valid. So what `plan` would refuse, such as a required field with no default on a table that already exists, is refused when it is made, with the same message. It is a shorthand: everything it writes is plain JSON that can be written or edited by hand. The console and the agent interface call the same operations.
 
 ```
 highlevel add model Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
@@ -378,13 +390,13 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add field <Model> <field>` | a field on the model | |
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
 | `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
-| `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
+| `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only` (default `list,show,create,update,delete`; each needs a rule in the model's policy, so leave `delete` out or add one first: `add policy Order delete=role:admin`), `--filter`, `--sort` |
 | `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
 | `add action <Name>` | an action | `--domain Name`, `--param name:type` (repeat; `Order[]` is a list), `--returns type` (`Order[]` for a list, `Order?` when it may be nothing), `--do <step>` (repeat), `--no-transaction` |
 | `add notification <Name>` | a notification | `--domain Name`, `--to Model`, `--param name:type` (repeat), `--via mail,database`, `--subject`, `--line` (repeat), `--action-text` and `--action-url`, `--data key=value` (repeat), `--notice-title`, `--notice-body`, `--notice-url` and `--tone` for what the bell shows of a stored one, `--queued` |
-| `add endpoint <Model> <name> <Action>` | an endpoint on the model's controller, and its policy rule with `--allow` | `--api v1`, `--method get\|post\|put\|patch\|delete`, `--collection`, `--allow <who>` |
+| `add endpoint <Model> <name> <Action>` | an endpoint on the model's controller, and its policy rule with `--allow` | `--api v1`, `--method get\|post\|put\|patch\|delete`, `--collection`, `--allow <who>` (needed unless the policy already has a rule for the endpoint) |
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
 | `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
@@ -711,7 +723,7 @@ On the right, the page as the app draws it, inside the app's own sidebar or head
 
 The storyboard's frames are drawn from the entries: a column is a resource field, an input is a request field with the control its type calls for. The pages are generated from the same entries.
 
-**Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting.
+**Review and apply.** One button shows what `plan` shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev` changes are applied as they are made, and the button lists only what is waiting. When the entries have a problem, or the plan cannot be made, the header says what it is and the button says "Cannot apply"; the panel lists the reasons and offers nothing to apply.
 
 **Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
 
