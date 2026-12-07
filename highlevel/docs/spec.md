@@ -134,7 +134,7 @@ Every model gets `id`, `created_at` and `updated_at`. `User` is built in; relate
 | `richtext` | formatted text, kept as HTML and cleaned when it is written |
 | `boolean` | `true` or `false` |
 | `date`, `datetime` | a day; a moment |
-| `email` | a checked email address |
+| `email` | a checked email address, taken alike in every language: a name of letters, digits and `!#$%&'*+/=?^_`{\|}~-` in parts joined by single dots, `@`, and a host of labels of letters, digits and hyphens (`ada@localhost` is one). A name in quotes, a comment or an address in brackets is not |
 | `enum` | one of `values` |
 | `tags` | a list of words; only `values`, when it lists some |
 | `keyvalue` | names, each with a text: `{"color": "Oak", "size": "Large"}` |

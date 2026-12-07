@@ -238,6 +238,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
     files.push(GenFile::new("app/Highlevel/Moment.php", MOMENT));
     files.push(GenFile::new("app/Highlevel/Decimal.php", DECIMAL));
+    files.push(GenFile::new("app/Highlevel/Email.php", EMAIL));
     // Files and formatted text are kept by classes of their own, written only for an app that has them.
     if holds_files(app) {
         files.push(GenFile::new("app/Highlevel/Files.php", FILES));
@@ -777,6 +778,7 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
     let mut rules = String::new();
     // The dates and moments sent, as `'seen_at' => 'datetime'`.
     let mut moments: Vec<String> = Vec::new();
+    let mut emails = false;
     for f in r.fields.iter().filter_map(|name| entity?.field(name)) {
         let Some(column) = &f.column else { continue };
         let mut r: Vec<String> = Vec::new();
@@ -848,7 +850,13 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
                     "integer" => r.push(q("integer")),
                     "decimal" | "money" => r.push(q("numeric")),
                     "text" | "email" => {
-                        r.push(q(if scalar == "email" { "email" } else { "string" }));
+                        // An address is taken as it is in every language Highlevel writes.
+                        if scalar == "email" {
+                            r.push("new Email".into());
+                            emails = true;
+                        } else {
+                            r.push(q("string"));
+                        }
                         if f.max.is_none() {
                             r.push(q("max:255"));
                         }
@@ -887,6 +895,9 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
         format!("Gate::allows('create', {}::class)", r.entity)
     };
     let mut uses = vec![model_class(app, &r.entity), "Illuminate\\Foundation\\Http\\FormRequest".into(), "Illuminate\\Support\\Facades\\Gate".into(), "Illuminate\\Validation\\Rule".into()];
+    if emails {
+        uses.push("App\\Highlevel\\Email".into());
+    }
     // A moment is kept as it is in UTC, in every language Highlevel writes.
     let prepare = if moments.is_empty() {
         String::new()
@@ -1103,7 +1114,10 @@ pub(super) fn endpoint_inputs(app: &AppManifest, action: &ActionInfo, on_record:
             "decimal" | "money" => "'numeric'".to_string(),
             "boolean" => "'boolean'".to_string(),
             "date" | "datetime" => "new Moment".to_string(),
-            "email" => "'email', 'max:255'".to_string(),
+            "email" => {
+                uses.push("use App\\Highlevel\\Email;".to_string());
+                "new Email, 'max:255'".to_string()
+            }
             "text" => "'string', 'max:255'".to_string(),
             "longtext" => "'string'".to_string(),
             model => {
@@ -1307,11 +1321,12 @@ fn auth_controller(app: &AppManifest, api: &ApiInfo) -> GenFile {
     let v = studly(&api.version);
     let role = if app.uses_roles() { ", 'role' => $user->role" } else { "" };
     let register = if api.register {
-        "    public function register(Request $request)\n    {\n        $input = $request->validate([\n            'name' => ['required', 'string', 'max:255'],\n            'email' => ['required', 'string', 'email', 'max:255', 'unique:users,email'],\n            'password' => ['required', 'string', 'confirmed', Password::defaults()],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::create([\n            'name' => $input['name'],\n            'email' => $input['email'],\n            'password' => Hash::make($input['password']),\n        ]);\n        event(new Registered($user));\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')], 201);\n    }\n\n"
+        "    public function register(Request $request)\n    {\n        $input = $request->validate([\n            'name' => ['required', 'string', 'max:255'],\n            'email' => ['required', 'string', new Email, 'max:255', 'unique:users,email'],\n            'password' => ['required', 'string', 'confirmed', Password::defaults()],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::create([\n            'name' => $input['name'],\n            'email' => $input['email'],\n            'password' => Hash::make($input['password']),\n        ]);\n        event(new Registered($user));\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')], 201);\n    }\n\n"
     } else {
         ""
     };
     let mut uses = vec![
+        "use App\\Highlevel\\Email;",
         "use App\\Http\\Controllers\\Controller;",
         "use App\\Models\\User;",
         "use Illuminate\\Http\\Request;",
@@ -1324,7 +1339,7 @@ fn auth_controller(app: &AppManifest, api: &ApiInfo) -> GenFile {
     }
     uses.sort();
     let content = fill(
-        "{{header}}namespace App\\Http\\Controllers\\Api\\{{v}};\n\n{{uses}}\n\n/**\n * Signing in and out of the {{version}} API. A caller signs in with an email\n * and a password, is given a token, and sends it as `Authorization: Bearer`.\n */\nclass AuthController extends Controller\n{\n{{register}}    public function login(Request $request)\n    {\n        $input = $request->validate([\n            'email' => ['required', 'string', 'email'],\n            'password' => ['required', 'string'],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::where('email', $input['email'])->first();\n        if ($user === null || ! Hash::check($input['password'], $user->password)) {\n            throw ValidationException::withMessages(['email' => [__('auth.failed')]]);\n        }\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')]);\n    }\n\n    /** Ends the session the request was made with; other devices stay signed in. */\n    public function logout(Request $request)\n    {\n        $token = $request->user()->currentAccessToken();\n        if (method_exists($token, 'delete')) {\n            $token->delete();\n        }\n\n        return response()->noContent();\n    }\n\n    public function me(Request $request)\n    {\n        return response()->json(['data' => $this->profile($request->user())]);\n    }\n\n    private function signedIn(User $user, string $device): array\n    {\n        return ['token' => $user->createToken($device)->plainTextToken, 'user' => $this->profile($user)];\n    }\n\n    private function profile(User $user): array\n    {\n        return ['id' => $user->id, 'name' => $user->name, 'email' => $user->email{{role}}];\n    }\n}\n",
+        "{{header}}namespace App\\Http\\Controllers\\Api\\{{v}};\n\n{{uses}}\n\n/**\n * Signing in and out of the {{version}} API. A caller signs in with an email\n * and a password, is given a token, and sends it as `Authorization: Bearer`.\n */\nclass AuthController extends Controller\n{\n{{register}}    public function login(Request $request)\n    {\n        $input = $request->validate([\n            'email' => ['required', 'string', new Email],\n            'password' => ['required', 'string'],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::where('email', $input['email'])->first();\n        if ($user === null || ! Hash::check($input['password'], $user->password)) {\n            throw ValidationException::withMessages(['email' => [__('auth.failed')]]);\n        }\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')]);\n    }\n\n    /** Ends the session the request was made with; other devices stay signed in. */\n    public function logout(Request $request)\n    {\n        $token = $request->user()->currentAccessToken();\n        if (method_exists($token, 'delete')) {\n            $token->delete();\n        }\n\n        return response()->noContent();\n    }\n\n    public function me(Request $request)\n    {\n        return response()->json(['data' => $this->profile($request->user())]);\n    }\n\n    private function signedIn(User $user, string $device): array\n    {\n        return ['token' => $user->createToken($device)->plainTextToken, 'user' => $this->profile($user)];\n    }\n\n    private function profile(User $user): array\n    {\n        return ['id' => $user->id, 'name' => $user->name, 'email' => $user->email{{role}}];\n    }\n}\n",
         &[
             ("header", HEADER),
             ("v", &v),
@@ -1686,6 +1701,7 @@ const HAS_FILES: &str = include_str!("kit/HasFiles.php");
 const RICH_TEXT: &str = include_str!("kit/RichText.php");
 const MOMENT: &str = include_str!("kit/Moment.php");
 const DECIMAL: &str = include_str!("kit/Decimal.php");
+const EMAIL: &str = include_str!("kit/Email.php");
 
 const FILE_ROUTES: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the entries in highlevel/ and run `highlevel apply`.\n\nuse App\\Highlevel\\Files;\nuse Illuminate\\Support\\Facades\\Route;\n\n// A record's file, through a link that is signed and works for an hour.\nRoute::get('highlevel/files/{path}', [Files::class, 'serve'])\n    ->where('path', '.*')\n    ->middleware('signed')\n    ->name('highlevel.files');\n";
 

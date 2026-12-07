@@ -312,7 +312,7 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                         }
                     },
                     Kind::Email => {
-                        let fine = text.is_some_and(|t| t.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.') && !host.contains('@') && !t.contains(' ')));
+                        let fine = text.is_some_and(values::is_email);
                         if !fine {
                             wrong.push(format!("The {attr} field must be a valid email address."));
                         } else if text.is_some_and(|t| t.chars().count() > 255) {

@@ -190,13 +190,21 @@ fn shared_term(searchable: &[String], rows: &[Value]) -> Option<String> {
 /// What a write is sent in place of what fits, where a language could read
 /// it its own way: a moment with an offset, which is kept as it is in UTC; a
 /// date in words, or on a day that is not on the calendar, which are refused;
+/// an email address that Laravel's own rule and the others' would read apart;
 /// and a password longer than bcrypt reads, which is refused.
 fn odd_values(app: &AppManifest, route: &crate::app::Route, sent: &Map<String, Value>) -> Vec<(String, Map<String, Value>)> {
     let one = |key: &str, value: Value| Map::from_iter([(key.to_string(), value)]);
     let mut out = Vec::new();
     let entity = app.entity(&route.entity);
     for key in sent.keys() {
-        let Some(field) = entity.and_then(|e| e.fields.iter().find(|f| f.column.as_deref() == Some(key.as_str()))) else { continue };
+        let field = entity.and_then(|e| e.fields.iter().find(|f| f.column.as_deref() == Some(key.as_str())));
+        // An address: one with no dot in its host is taken; one in quotes, or with two dots in a row, is not.
+        if field.is_some_and(|f| f.kind == "email") || (key == "email" && sent.contains_key("password")) {
+            out.push((format!("with {key} at a host with no dot"), one(key, json!("ada@localhost"))));
+            out.push((format!("with {key} in quotes"), one(key, json!("\"ada lovelace\"@example.com"))));
+            out.push((format!("with {key} with two dots in a row"), one(key, json!("ada..lovelace@example.com"))));
+        }
+        let Some(field) = field else { continue };
         if matches!(field.kind.as_str(), "date" | "datetime") {
             out.push((format!("with {key} at an offset"), one(key, json!("2026-01-15T09:30:00+02:00"))));
             out.push((format!("with {key} in words"), one(key, json!("5 January 2026"))));

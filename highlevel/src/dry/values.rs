@@ -438,6 +438,22 @@ pub fn decimal_at(text: &str, places: usize) -> Option<String> {
     Some(if kept.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{kept}") })
 }
 
+/// An email address, as every language Highlevel writes takes one (PHP's
+/// `App\Highlevel\Email`): a name of letters, digits and
+/// `!#$%&'*+/=?^_`{|}~-` in parts joined by single dots, an `@`, and a host
+/// of labels joined by dots, each of letters, digits and hyphens, at most 63
+/// bytes, neither starting nor ending with a hyphen. Letters beyond ASCII
+/// are letters. A name in quotes, a comment or an address in brackets is not one.
+pub fn is_email(text: &str) -> bool {
+    let Some((name, host)) = text.rsplit_once('@') else { return false };
+    let named = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c);
+    let label = |part: &str| {
+        let letter = |c: char| !c.is_ascii() || c.is_ascii_alphanumeric();
+        !part.is_empty() && part.len() <= 63 && part.chars().all(|c| letter(c) || c == '-') && !part.starts_with('-') && !part.ends_with('-')
+    };
+    name.split('.').all(|part| !part.is_empty() && part.chars().all(named)) && host.split('.').all(label)
+}
+
 /// PHP's `round`: halves go away from zero.
 pub fn round(n: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
@@ -492,6 +508,17 @@ mod tests {
         }
         for (text, places, want) in [("19.995", 2, Some("20.00")), ("-19.995", 2, Some("-20.00")), ("-0.001", 2, Some("0.00")), (".5", 0, Some("1")), ("9.99", 4, Some("9.9900")), ("ten", 2, None), ("", 2, None)] {
             assert_eq!(decimal_at(text, places).as_deref(), want, "{text} at {places}");
+        }
+    }
+
+    #[test]
+    fn an_email_address_is_read_as_every_language_reads_it() {
+        let long = |n: usize| format!("a@{}.c", "b".repeat(n));
+        for fine in ["a@localhost", "a.b@c", "a@b.c", "é@c.d", "a@b", "a+b@c.d", "A@B.C", "a@1.2.3.4", "a@xn--bcher-kva.ch", "a@bücher.ch", "a!#$%&'*+/=?^_`{|}~@c.d", "Ab@C-d.E1", "a@b-c.d", &long(63)] {
+            assert!(is_email(fine), "{fine}");
+        }
+        for wrong in ["a b@c.d", "\"a b\"@c.d", "a@-c.d", "a..b@c.d", "a@c.d.", "a@[127.0.0.1]", ".a@b.c", "a.@b.c", "a@b_c.d", "a@b..c", "a@b.c-", "a@b-.c", "a(b)@c.d", "a@@c.d", "@c.d", "a@", "a@c.d\n", "a\"b@c.d", "", "abc", &long(64)] {
+            assert!(!is_email(wrong), "{wrong}");
         }
     }
 

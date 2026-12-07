@@ -14,7 +14,9 @@
 //!   the brand's mark is drawn instead, and its page head links the
 //!   brand's icon in place of the kit's;
 //! - its sidebar and its header lose the links to the kit's own repository
-//!   and documentation, which the kit leaves for an app to replace.
+//!   and documentation, which the kit leaves for an app to replace;
+//! - with pages or without, its sign-up and profile take an email address as
+//!   the app takes one in every language, with Highlevel's `Email` rule.
 //!
 //! A line is added once and taken out again when the pages go. The layout
 //! and the sidebar's look are set at every `apply`, so they follow the entry.
@@ -37,6 +39,9 @@ pub const AUTH: [&str; 3] = [
     "resources/js/layouts/auth/auth-split-layout.tsx",
 ];
 pub const BLADE: &str = "resources/views/app.blade.php";
+/// Where the kit checks the email address of a user signing up or changing
+/// their profile, with Laravel's `email` rule.
+pub const PROFILE_RULES: &str = "app/Concerns/ProfileValidationRules.php";
 
 const NAV: &str = "@/components/highlevel/nav";
 const HEADER_NAV: &str = "@/components/highlevel/header-nav";
@@ -110,6 +115,7 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
                 .into(),
         );
     }
+    addresses(files, &mut out)?;
     match files.read(CSS) {
         Some(_) => change(files, &mut out, CSS, "Imported the design tokens", css)?,
         None => out.notes.push(format!(
@@ -235,7 +241,36 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
         change(files, &mut out, path, "Gave the kit back its links to its repository and documentation", |t| Ok(links_on(t, name, folder)))?;
     }
     brand(files, &mut out, false, false, false)?;
+    addresses(files, &mut out)?;
     Ok(out)
+}
+
+/// The kit's sign-up and profile take an email address as the app does in
+/// every language, with or without pages: Laravel's `email` rule would take
+/// a few the others would not read alike (in quotes, with a comment, or at
+/// an address in brackets).
+fn addresses(files: &dyn Files, out: &mut Wired) -> Result<(), String> {
+    change(files, out, PROFILE_RULES, "Took email addresses at sign-up as the app takes them", profile_email)
+}
+
+const KIT_EMAIL_RULE: &str = "            'email',\n";
+const EMAIL: &str = "use App\\Highlevel\\Email;\n";
+
+fn profile_email(text: &str) -> Change {
+    if text.contains("new Email,") {
+        return Ok(None);
+    }
+    let note = || format!("Take email addresses at sign-up as the app takes them: put `new Email` (`{}`) in place of `'email'` in the email rules of {PROFILE_RULES}.", EMAIL.trim());
+    let Some(rules) = text.find("protected function emailRules(") else { return Err(note()) };
+    let Some(at) = text[rules..].find(KIT_EMAIL_RULE).map(|i| rules + i) else { return Err(note()) };
+    let mut out = format!("{}            new Email,\n{}", &text[..at], &text[at + KIT_EMAIL_RULE.len()..]);
+    if !out.contains(EMAIL) {
+        let Some(first) = out.find("\nuse ").map(|i| i + 1) else { return Err(note()) };
+        // In its place among the imports, as they are sorted.
+        let place = out[first..].lines().take_while(|l| l.starts_with("use ") && *l < EMAIL.trim()).map(|l| l.len() + 1).sum::<usize>();
+        out.insert_str(first + place, EMAIL);
+    }
+    Ok(Some(out))
 }
 
 /// Where the kit links to its own repository and documentation: the list
@@ -692,6 +727,25 @@ mod tests {
         assert!(back.done.len() <= 1, "{:?}", back.done);
         unwire(&files).unwrap();
         assert_eq!(*files.0.borrow(), before, "unwired, the kit's files are as they were");
+    }
+
+    #[test]
+    fn sign_up_takes_an_email_address_as_the_app_does() {
+        const RULES: &str = "<?php\n\nnamespace App\\Concerns;\n\nuse App\\Models\\User;\nuse Illuminate\\Contracts\\Validation\\ValidationRule;\nuse Illuminate\\Validation\\Rule;\n\ntrait ProfileValidationRules\n{\n    protected function nameRules(): array\n    {\n        return ['required', 'string', 'max:255'];\n    }\n\n    protected function emailRules(?int $userId = null): array\n    {\n        return [\n            'required',\n            'string',\n            'email',\n            'max:255',\n            Rule::unique(User::class),\n        ];\n    }\n}\n";
+        let kit = std::fs::read_to_string(format!("{KIT}/{PROFILE_RULES}")).ok();
+        for text in [Some(RULES.to_string()), kit].into_iter().flatten() {
+            let files = Memory(RefCell::new(BTreeMap::from([(PROFILE_RULES.to_string(), text.clone())])));
+            let out = unwire(&files).unwrap();
+            assert!(out.notes.is_empty(), "{:?}", out.notes);
+            let wired = files.0.borrow()[PROFILE_RULES].clone();
+            assert!(wired.contains("use App\\Highlevel\\Email;\nuse App\\Models\\User;\n"), "{wired}");
+            assert!(wired.contains("            'string',\n            new Email,\n            'max:255',\n"), "{wired}");
+            assert_eq!(wired.matches("'email'").count(), text.matches("'email'").count() - 1, "only the rule: {wired}");
+            assert!(wire(&files, &ui("sidebar")).unwrap().done.iter().all(|d| !d.contains(PROFILE_RULES)), "once");
+        }
+        // A file the app has made its own is left as it is, and said so.
+        let files = Memory(RefCell::new(BTreeMap::from([(PROFILE_RULES.to_string(), "<?php\n\ntrait ProfileValidationRules {}\n".to_string())])));
+        assert!(unwire(&files).unwrap().notes.iter().any(|n| n.contains("put `new Email`")));
     }
 
     #[test]
