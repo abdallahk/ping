@@ -40,7 +40,7 @@ pub const TOKEN: &str = "dry-run-token";
 use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};
 use steps::{Failure, Run, Why};
-use values::{as_text, date_text, day_text, iso_text, loose_eq, parse_date, V};
+use values::{as_text, date_text, day_text, iso_text, loose_eq, parse_date, slug, V};
 use world::{id_of, sample_of, World, USER};
 
 /// What to play, and from where.
@@ -393,25 +393,34 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                             }
                         }
                     }
+                    // Each rule of a file is checked, as Laravel checks them: that
+                    // it is one, what it holds, and its size.
                     Kind::File { accept, folder } => match upload(value) {
-                        None => wrong.push(format!("The {attr} field must be a file.")),
+                        None => {
+                            wrong.push(format!("The {attr} field must be a file."));
+                            if !accept.is_empty() {
+                                wrong.push(format!("The {attr} field must be a file of type: {}.", accept.join(", ")));
+                            }
+                        }
                         Some((name, kilobytes)) => {
-                            let (stem, ext) = match name.rsplit_once('.') {
-                                Some((stem, ext)) if !ext.is_empty() => (stem, ext.to_lowercase()),
-                                _ => (name.as_str(), String::new()),
+                            let (stem, client) = match name.rsplit_once('.') {
+                                Some((stem, ext)) => (stem, ext.to_lowercase()),
+                                None => (name.as_str(), String::new()),
                             };
-                            if !accept.is_empty() && !accept.iter().any(|a| a.eq_ignore_ascii_case(&ext)) {
+                            let guessed = guessed_extension(&client);
+                            if !accept.is_empty() && !accepts_file(accept, &client, guessed.as_deref()) {
                                 wrong.push(format!("The {attr} field must be a file of type: {}.", accept.join(", ")));
                             }
                             size = Some((kilobytes, " kilobytes"));
                             let stem = slug(stem);
                             let stem = if stem.is_empty() { "file".to_string() } else { stem.chars().take(80).collect() };
+                            let ext = guessed.unwrap_or(client);
                             // Kept in a folder of its own, which the app names at random.
                             kept = Some(json!(if ext.is_empty() { format!("{folder}/dry-run/{stem}") } else { format!("{folder}/dry-run/{stem}.{ext}") }));
                         }
                     },
                 }
-                if let (true, Some((size, unit))) = (wrong.is_empty(), size) {
+                if let (true, Some((size, unit))) = (wrong.is_empty() || matches!(rule.kind, Kind::File { .. }), size) {
                     if let Some(min) = rule.min.filter(|min| size < *min) {
                         wrong.push(format!("The {attr} field must be at least {}{unit}.", as_text(&V::num(min))));
                     }
@@ -462,17 +471,35 @@ fn upload(value: &Value) -> Option<(String, f64)> {
     }
 }
 
-/// A name as `Str::slug` writes it: lowercase words joined by hyphens.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
+/// The extension the app gives a file sent with a name, as Laravel's
+/// `guessExtension` tells it from what the file holds. A dry run has only the
+/// name, so it tells it from the name as PHP would from a file that is what
+/// its name says: a `.jpeg` is a jpg, a text of any kind a txt, and a script
+/// none at all.
+fn guessed_extension(client: &str) -> Option<String> {
+    let guessed = match client {
+        "" | "py" | "sh" | "bash" | "pl" | "rb" | "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "phar" => return None,
+        "jpeg" | "jpe" | "jpg" => "jpg",
+        "tiff" | "tif" => "tif",
+        "htm" | "html" => "html",
+        "eps" | "ps" | "ai" => "ai",
+        "aiff" | "aif" => "aif",
+        "md" | "markdown" | "css" | "js" | "mjs" | "ts" | "log" | "ini" | "conf" | "cfg" | "yml" | "yaml" | "sql" | "tsv" | "text" | "toml" | "txt" => "txt",
+        other => other,
+    };
+    Some(guessed.to_string())
+}
+
+/// Whether a file is one of the kinds a field takes, as Laravel's `mimes`
+/// rule has it: by what it holds, with jpg and jpeg one kind, and a PHP
+/// script never, by its name, unless PHP is taken.
+fn accepts_file(accept: &[String], client: &str, guessed: Option<&str>) -> bool {
+    let takes = |ext: &str| accept.iter().any(|a| a.eq_ignore_ascii_case(ext));
+    let scripts = ["php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar"];
+    if !takes("php") && scripts.contains(&client.trim()) {
+        return false;
     }
-    out.trim_end_matches('-').to_string()
+    guessed.is_some_and(|ext| takes(ext) || (ext == "jpg" && takes("jpeg")))
 }
 
 fn invalid(errors: Map<String, Value>) -> (u16, Value) {

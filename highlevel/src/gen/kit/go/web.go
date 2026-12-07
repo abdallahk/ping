@@ -10,7 +10,11 @@ import (
 	"errors"
 	"io"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -134,18 +138,128 @@ func (t Throttle) Handle(r *web.Request, next web.Next) *web.Response {
 	return answer
 }
 
-// Sent is what a request sends, as Laravel reads it: the query of a read,
-// the JSON body of a write.
+// Sent is what a request was sent with, as Laravel's input reads it: the
+// query of a GET; else the body, as JSON, a form or a form with files, as
+// its type says, with what the query asks where the body does not say it.
+// Texts are trimmed and an empty one is nothing. A file is an *Upload; one
+// not chosen is nothing. PHP reads a form with files only from a POST, so
+// such a form sent by PUT or PATCH is read as nothing sent, unless it was
+// a POST that named its method, as an HTML form does with `_method`.
 func Sent(r *web.Request) (map[string]any, error) {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return ReadQuery(r.URL.RawQuery), nil
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
+	kind, params, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	body, kept := r.Value(formKey{}).([]byte)
+	if !kept {
+		read, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = read
+		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
-	return ReadJSON(bytes.NewReader(body))
+	sent := map[string]any{}
+	switch {
+	case strings.Contains(kind, "/json") || strings.Contains(kind, "+json"):
+		read, err := ReadJSON(bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		sent = read
+	case kind == "application/x-www-form-urlencoded":
+		sent = ReadQuery(string(body))
+	case kind == "multipart/form-data":
+		fields, files, err := readForm(body, params["boundary"])
+		if err != nil {
+			return nil, err
+		}
+		if r.Method == http.MethodPost || fields.Has("_method") || r.Header.Get("X-HTTP-Method-Override") != "" || r.URL.Query().Has("_method") {
+			sent = ReadQuery(fields.Encode())
+			for name, file := range files {
+				sent[name] = file
+			}
+		}
+	}
+	for name, value := range ReadQuery(r.URL.RawQuery) {
+		if _, said := sent[name]; !said {
+			sent[name] = value
+		}
+	}
+	return sent, nil
+}
+
+// KeepForm keeps a form with files as it was sent, for Sent to read in the
+// order it was sent: the framework reads one into a map, which keeps no
+// order, before the handler runs. It keeps no more than the request's limit
+// for uploads, past which the framework refuses the form.
+type KeepForm struct{}
+
+type formKey struct{}
+
+// Handle keeps the form, then calls next.
+func (KeepForm) Handle(r *web.Request, next web.Next) *web.Response {
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if kind != "multipart/form-data" {
+		return next(r)
+	}
+	limit := r.Limits().Uploads
+	if limit < 0 || limit >= math.MaxInt32 {
+		limit = math.MaxInt32 - 1
+	}
+	body, err := r.PeekBody(int(limit) + 1)
+	if err != nil {
+		// The framework reports it when it reads the body.
+		return next(r)
+	}
+	return next(r.WithContext(context.WithValue(r.Request.Context(), formKey{}, body)))
+}
+
+// formFields are a form's fields in the order they were sent, which a
+// query keeps and url.Values does not.
+type formFields []string
+
+func (f formFields) Has(name string) bool {
+	return slices.ContainsFunc(f, func(pair string) bool { return strings.HasPrefix(pair, url.QueryEscape(name)+"=") })
+}
+
+func (f formFields) Encode() string { return strings.Join(f, "&") }
+
+// readForm reads a form with files: its fields, and its files by name. A
+// file field with no file chosen is nothing, as PHP has it.
+func readForm(body []byte, boundary string) (formFields, map[string]any, error) {
+	var fields formFields
+	files := map[string]any{}
+	parts := multipart.NewReader(bytes.NewReader(body), boundary)
+	for {
+		part, err := parts.NextPart()
+		if errors.Is(err, io.EOF) {
+			return fields, files, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		name := part.FormName()
+		_, disposition, _ := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		filename, isFile := disposition["filename"]
+		switch {
+		case name == "":
+		case isFile && filename == "":
+			files[name] = nil
+		case isFile:
+			upload, err := ReadUpload(filename, part)
+			if err != nil {
+				return nil, nil, err
+			}
+			files[name] = upload
+		default:
+			value, err := io.ReadAll(part)
+			if err != nil {
+				return nil, nil, err
+			}
+			fields = append(fields, url.QueryEscape(name)+"="+url.QueryEscape(string(value)))
+		}
+	}
 }
 
 // On is a context whose queries run on a named connection; "" is the default one.

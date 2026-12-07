@@ -5,7 +5,6 @@ package highlevel
 
 import (
 	"context"
-	"path"
 	"slices"
 
 	"go.laravel.com/model"
@@ -81,14 +80,6 @@ func Children[T any](ctx context.Context, column string, keys []int64, key func(
 		found[key(record)] = append(found[key(record)], record)
 	}
 	return found, nil
-}
-
-// FileLink is a kept file as an answer gives it: its name and where it is.
-func FileLink(kept *string) any {
-	if kept == nil || *kept == "" {
-		return nil
-	}
-	return Ordered{{Key: "name", Value: path.Base(*kept)}, {Key: "url", Value: "/highlevel/files/" + *kept}}
 }
 
 // Numeral is a value read as a number, 0 where it is none.

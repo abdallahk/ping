@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"mime/multipart"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -312,19 +310,25 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 					}
 				}
 			case KindFile:
-				file, ok := value.(*multipart.FileHeader)
-				if !ok {
+				// Each rule of a file is checked, as Laravel checks them: that it
+				// is one, what it holds, and its size.
+				file, isFile := value.(*Upload)
+				if !isFile {
 					said = append(said, "The "+attr+" field must be a file.")
-					break
 				}
-				ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(file.Filename), "."))
-				if len(rule.Accept) > 0 && !slices.ContainsFunc(rule.Accept, func(a string) bool { return strings.EqualFold(a, ext) }) {
+				if len(rule.Accept) > 0 && !(isFile && AcceptsFile(rule.Accept, file)) {
 					said = append(said, fmt.Sprintf("The %s field must be a file of type: %s.", attr, strings.Join(rule.Accept, ", ")))
 				}
-				kilobytes := float64(file.Size) / 1024
-				size, unit = &kilobytes, " kilobytes"
+				switch {
+				case isFile:
+					kilobytes := file.Kilobytes()
+					size, unit = &kilobytes, " kilobytes"
+				case isText:
+					count := float64(len([]rune(text)))
+					size, unit = &count, " characters"
+				}
 			}
-			if len(said) == 0 && size != nil {
+			if (len(said) == 0 || rule.Kind == KindFile) && size != nil {
 				if rule.Min != nil && *size < *rule.Min {
 					said = append(said, fmt.Sprintf("The %s field must be at least %s%s.", attr, NumberText(*rule.Min), unit))
 				}
@@ -394,3 +398,18 @@ func NumberText(n float64) string {
 
 // Float is a pointer to a number, for a rule's bounds.
 func Float(n float64) *float64 { return &n }
+
+// AcceptsFile is whether a file is of one of the extensions a rule accepts,
+// as Laravel's `mimes` rule tells it: by what it holds, not by its name, jpg
+// and jpeg as one, and a PHP script refused unless php is asked for.
+func AcceptsFile(accept []string, file *Upload) bool {
+	scripts := []string{"php", "php3", "php4", "php5", "php7", "php8", "phtml", "phar"}
+	if !slices.Contains(accept, "php") && slices.Contains(scripts, strings.ToLower(strings.TrimSpace(file.ClientExtension()))) {
+		return false
+	}
+	if slices.Contains(accept, "jpg") || slices.Contains(accept, "jpeg") {
+		accept = append(slices.Clone(accept), "jpg", "jpeg")
+	}
+	guessed := file.Extension()
+	return guessed != "" && slices.Contains(accept, guessed)
+}

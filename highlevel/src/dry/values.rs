@@ -339,17 +339,49 @@ pub fn php_format(secs: i64, format: &str) -> String {
 
 // ------------------------------------------------------------------ text
 
-/// Laravel's `Str::slug`, for plain letters and digits.
-pub fn slug(text: &str) -> String {
-    let mut out = String::new();
+/// Laravel's `Str::ascii($text, 'en')`: each letter past ASCII as Laravel
+/// spells it in ASCII, from the table read from Laravel itself, and any it
+/// has no spelling for dropped.
+pub fn ascii(text: &str) -> String {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<char, &'static str>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        include_str!("../gen/kit/ascii.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split_once('\t'))
+            .filter_map(|(code, with)| u32::from_str_radix(code, 16).ok().and_then(char::from_u32).map(|c| (c, with)))
+            .collect()
+    });
+    let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
+        if c.is_ascii() {
+            out.push(c);
+        } else if let Some(with) = table.get(&c) {
+            out.push_str(with);
         }
     }
-    out.trim_end_matches('-').to_string()
+    out
+}
+
+/// Laravel's `Str::slug`: the text in ASCII, `_` as `-` and `@` as `at`,
+/// small letters, any other mark dropped, and each run of spaces and
+/// hyphens one hyphen: `It's Ça_va (2)` is `its-ca-va-2`.
+pub fn slug(text: &str) -> String {
+    let text = ascii(text).replace('_', "-").replace('@', "-at-").to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut gap = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            if gap && !out.is_empty() {
+                out.push('-');
+            }
+            gap = false;
+            out.push(c);
+        } else if c == '-' || matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r') {
+            gap = true;
+        }
+    }
+    out
 }
 
 /// Each word with a capital, the rest small.
@@ -525,6 +557,15 @@ mod tests {
     #[test]
     fn texts_and_numbers_are_shaped_as_laravel_shapes_them() {
         assert_eq!(slug("Hello,  World!"), "hello-world");
+        // As Laravel's Str::slug: marks dropped, letters spelled in ASCII.
+        assert_eq!(slug("Résumé Final (2)"), "resume-final-2");
+        assert_eq!(slug("it's a test"), "its-a-test");
+        assert_eq!(slug("receipt.v2"), "receiptv2");
+        assert_eq!(slug("a@b.com"), "a-at-bcom");
+        assert_eq!(slug("Straße x—y–z"), "strasse-x-y-z");
+        assert_eq!(slug("Привет мир 日本語"), "privet-mir");
+        assert_eq!(slug("--Hello_World--"), "hello-world");
+        assert_eq!(slug("C++ & C#"), "c-c");
         assert_eq!(title("the quick-brown FOX"), "The Quick-Brown Fox");
         assert_eq!(number_format(1234.5, 2), "1,234.50");
         assert_eq!(number_format(-1234567.891, 0), "-1,234,568");

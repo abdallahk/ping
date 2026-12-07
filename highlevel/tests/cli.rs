@@ -1643,6 +1643,22 @@ fn go_is_written_with_its_conformance_host() {
     for line in ["options.Jobs = append(options.Jobs, logic.Jobs...)", "options.Listeners = append(options.Listeners, logic.Listeners...)", "options.Commands = append(options.Commands, logic.Commands...)", "logic.Schedule(ctx, s)", "options.NotificationChannels = append(options.NotificationChannels, highlevel.Notices)"] {
         assert!(wiring.contains(line), "{line}: {wiring}");
     }
+    // Files: a form is read as PHP reads it, the files sent are kept before the
+    // record is written, a file replaced or left behind is forgotten, and a
+    // kept file is linked by a signed address the app serves.
+    for line in ["laravel.Listen(highlevel.ForgetReplaced[models.Product]),", "laravel.Listen(highlevel.ForgetHeld[models.Product]),", "route.Get(\"/highlevel/files/{path...}\", highlevel.ServeFile).Name(\"highlevel.files\")"] {
+        assert!(wiring.contains(line), "{line}: {wiring}");
+    }
+    assert_eq!(products.matches("if err := highlevel.KeepFiles(r, \"products\", passed); err != nil {").count(), 2, "{products}");
+    let routes = fs::read_to_string(dir.join("routes/highlevel_gen.go")).unwrap();
+    assert!(routes.contains("v1 := route.Prefix(\"/v1\").Middleware(highlevel.KeepForm{})"), "{routes}");
+    let model = fs::read_to_string(dir.join("models/product_gen.go")).unwrap();
+    assert!(model.contains("func (m Product) Files() highlevel.Files {\n\treturn highlevel.Files{\"manual\": m.Manual, \"photo\": m.Photo}\n}"), "{model}");
+    let resource = fs::read_to_string(dir.join("handlers/api/v1/resources/product_resource_gen.go")).unwrap();
+    assert!(resource.contains("{Key: \"photo\", Value: highlevel.FileLink(r, record.Photo)},"), "{resource}");
+    assert!(dir.join("internal/highlevel/ascii.tsv").exists() && dir.join("internal/highlevel/files.go").exists());
+    // Orders hold no files, so nothing about them is forgotten.
+    assert!(!wiring.contains("ForgetHeld[models.Order]"), "{wiring}");
 }
 
 #[test]

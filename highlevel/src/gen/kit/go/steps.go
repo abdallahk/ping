@@ -6,6 +6,7 @@ package highlevel
 import (
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -388,17 +390,63 @@ func Title(value any) string {
 	return out.String()
 }
 
-// Slug is a text as a part of an address: `Hello World` as `hello-world`.
-func Slug(value any) string {
-	var out strings.Builder
-	for _, c := range TextOf(value) {
-		if unicode.IsLetter(c) || unicode.IsDigit(c) {
-			out.WriteString(strings.ToLower(string(c)))
-		} else if out.Len() > 0 && !strings.HasSuffix(out.String(), "-") {
-			out.WriteByte('-')
+// asciiTable is what Laravel's Str::ascii makes of each letter past ASCII
+// that it keeps, read from Laravel itself.
+//
+//go:embed ascii.tsv
+var asciiTable string
+
+var asciiLetters = sync.OnceValue(func() map[rune]string {
+	letters := map[rune]string{}
+	for _, line := range strings.Split(asciiTable, "\n") {
+		code, with, ok := strings.Cut(line, "\t")
+		if !ok || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if n, err := strconv.ParseUint(code, 16, 32); err == nil {
+			letters[rune(n)] = with
 		}
 	}
-	return strings.TrimRight(out.String(), "-")
+	return letters
+})
+
+// ASCII is a text in ASCII, as Laravel's `Str::ascii($text, 'en')` spells
+// it: `Ça va` as `Ca va`, `Привет` as `Privet`; a letter it has no
+// spelling for is dropped.
+func ASCII(value any) string {
+	letters := asciiLetters()
+	var out strings.Builder
+	for _, c := range TextOf(value) {
+		if c < utf8.RuneSelf {
+			out.WriteRune(c)
+		} else {
+			out.WriteString(letters[c])
+		}
+	}
+	return out.String()
+}
+
+// Slug is a text as a part of an address, as Laravel's `Str::slug` writes
+// it: in ASCII, `_` as `-` and `@` as `at`, in small letters, any other mark
+// dropped, and each run of spaces and hyphens one hyphen. `It's Ça_va (2)`
+// is `its-ca-va-2`.
+func Slug(value any) string {
+	text := strings.ToLower(strings.NewReplacer("_", "-", "@", "-at-").Replace(ASCII(value)))
+	var out strings.Builder
+	gap := false
+	for _, c := range text {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			if gap && out.Len() > 0 {
+				out.WriteByte('-')
+			}
+			gap = false
+			out.WriteRune(c)
+		case c == '-', c == ' ', c >= '\t' && c <= '\r':
+			gap = true
+		}
+	}
+	return out.String()
 }
 
 // Trim is a text without the spaces at its ends.

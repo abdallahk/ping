@@ -242,6 +242,21 @@ fn formatted_text_tags_pairs_and_files_are_taken_as_the_app_takes_them() {
     );
     let big = tried(&app, "POST /api/v1/products", None, Some(json!({"name": "x", "labels": ["new", "sale", "gift"], "photo": {"name": "big.png", "size": 4000}})));
     assert_eq!(big["outcome"]["body"]["errors"], json!({"photo": ["The photo field must not be greater than 2048 kilobytes."]}));
+    // Each rule of a file is checked on its own, as Laravel checks them.
+    let both = tried(&app, "POST /api/v1/products", None, Some(json!({"name": "x", "labels": ["new"], "manual": 5, "photo": {"name": "big.txt", "size": 4000}})));
+    let kinds = crate::source::IMAGES.join(", ");
+    assert_eq!(
+        both["outcome"]["body"]["errors"],
+        json!({
+            "manual": ["The manual field must be a file.", "The manual field must be a file of type: pdf."],
+            "photo": [format!("The photo field must be a file of type: {kinds}."), "The photo field must not be greater than 2048 kilobytes."],
+        })
+    );
+    // A file is told by what it holds: a `.jpeg` is kept as a jpg, a script is never one.
+    let shot = tried(&app, "POST /api/v1/products", None, Some(json!({"name": "x", "labels": ["new"], "photo": "Shot 1.JPEG"})));
+    assert_eq!(shot["outcome"]["body"]["data"]["photo"]["url"], "/highlevel/files/products/photo/dry-run/shot-1.jpg");
+    let script = tried(&app, "POST /api/v1/products", None, Some(json!({"name": "x", "labels": ["new"], "manual": "run.pdf.php"})));
+    assert_eq!(script["outcome"]["body"]["errors"], json!({"manual": ["The manual field must be a file of type: pdf."]}));
 
     // An empty value takes a file or the pairs away; tags that must be there stay.
     let emptied = tried(&app, "PATCH /api/v1/products/1", None, Some(json!({"photo": "", "specs": ""})));

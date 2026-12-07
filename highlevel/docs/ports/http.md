@@ -406,6 +406,7 @@ From HL `php.rs` `request()` near line 759, `list_query()` and `auth_controller(
 - **Verdict:** BRIDGE-IN-GO, BRIDGE-IN-RUST.
   - The kit's `mimes` runs the port's detector, then maps the detected MIME to extensions with a table generated from symfony/mime `MimeTypes`. Highlevel ships it as data.
   - **Test:** a corpus of sample files (png, jpg, gif, webp, pdf, csv, txt, docx, xlsx, svg, zip, and a renamed exe) classified by PHP.
+- **Built in Go:** not on a detector library, whose types differ from libmagic's on text, csv, svg and Office files, but on the kit's own reading of what a file holds, written to the libmagic PHP asks for the files an app is sent, with Symfony's first extension for each type (`files.go`). 110 files, from pictures and Office documents to UTF-16 text and renamed scripts, are told alike by PHP and Go, and the kit's tests hold a sample of them with what PHP said.
 
 ### 2.10 Trimming and empty strings
 - **PHP:**

@@ -442,3 +442,96 @@ func TestAScheduleIsDueOnTheClockOfItsZone(t *testing.T) {
 		t.Fatal("no check")
 	}
 }
+
+func TestAFileIsToldByWhatItHoldsAsPHPTellsIt(t *testing.T) {
+	// What PHP's guessExtension says of each, read from PHP.
+	binary := []byte{0xde, 0xad, 0xbe, 0xef}
+	for i := range 508 {
+		binary = append(binary, byte((i*37+11)%256))
+	}
+	cases := []struct{ name, content, extension string }{
+		{"a.pdf", "%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n", "pdf"},
+		{"a.png", "\x89PNG\x0d\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82", "png"},
+		{"png-named.pdf", "\x89PNG\x0d\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82", "png"},
+		{"a.jpg", "\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9", "jpg"},
+		{"a.gif", "GIF89a\x01\x00\x01\x00\x00\x00\x00;", "gif"},
+		{"a.webp", "RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x000\x01\x00\x9d\x01*\x01\x00\x01\x00\x00\x00", "webp"},
+		{"a.json", "{\"a\": [1, 2], \"b\": \"x\"}\n", "json"},
+		{"a.csv", "name,size,colour\nrug,2,red\nmat,1,blue\n", "csv"},
+		{"a.txt", "Plain words, on a line.\nAnd another.\n", "txt"},
+		{"a.md", "# Title\n\nSome *words*.\n", "txt"},
+		{"a.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"></svg>\n", "svg"},
+		{"a.xml", "<?xml version=\"1.0\"?>\n<note><to>x</to></note>\n", "xml"},
+		{"a.html", "<!DOCTYPE html>\n<html><body><p>hi</p></body></html>\n", "html"},
+		{"a.php", "<?php\necho 'hi';\n", ""},
+		{"a.sh", "#!/bin/sh\necho hi\n", ""},
+		{"a.py", "import os\n\ndef main():\n    print(os.getcwd())\n", ""},
+		{"a.rtf", "{\\rtf1\\ansi hi}\n", "rtf"},
+		{"a.gz", "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00", "gz"},
+		{"a.bin", string(binary), "bin"},
+		{"utf16.txt", "\xff\xfeh\x00i\x00\n\x00", "txt"},
+		{"empty.txt", "", ""},
+	}
+	for _, c := range cases {
+		file := &Upload{Name: c.name, Content: []byte(c.content)}
+		if got := file.Extension(); got != c.extension {
+			t.Errorf("%s: the extension is %q, not %q", c.name, got, c.extension)
+		}
+	}
+	// A kept file is sent as the type Laravel's disk tells, a text in UTF-8.
+	served := map[string]struct{ content, extension, kind string }{
+		"a picture":     {cases[1].content, "png", "image/png"},
+		"a text":        {cases[8].content, "txt", "text/plain; charset=UTF-8"},
+		"a sheet":       {cases[7].content, "csv", "text/csv; charset=UTF-8"},
+		"a script":      {cases[13].content, "php", "text/x-php; charset=UTF-8"},
+		"an empty text": {"", "txt", "text/plain; charset=UTF-8"},
+		"unknown bytes": {string(binary), "bin", "application/octet-stream"},
+	}
+	for label, c := range served {
+		if got := servedType([]byte(c.content), c.extension); got != c.kind {
+			t.Errorf("%s is sent as %q, not %q", label, got, c.kind)
+		}
+	}
+}
+
+func TestAFileIsTakenByWhatItHoldsAndKeptUnderAPlainName(t *testing.T) {
+	jpeg := "\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+	takes := []struct {
+		accept []string
+		name   string
+		takes  bool
+	}{
+		{[]string{"jpeg"}, "shot.JPEG", true},
+		{[]string{"jpg"}, "shot.jpeg", true},
+		{[]string{"pdf"}, "shot.pdf", false},
+		{[]string{"jpg"}, "shot.php", false},
+		{[]string{"jpg"}, "shot.PHAR", false},
+		{[]string{"jpg", "php"}, "shot.php", true},
+	}
+	for _, c := range takes {
+		if got := AcceptsFile(c.accept, &Upload{Name: c.name, Content: []byte(jpeg)}); got != c.takes {
+			t.Errorf("%v takes %s: %v, not %v", c.accept, c.name, got, c.takes)
+		}
+	}
+	// A name is kept as Str::slug writes it, read from PHP.
+	names := map[string]string{
+		"Résumé Final (2)":    "resume-final-2",
+		"it's a test":         "its-a-test",
+		"receipt.v2":          "receiptv2",
+		"a@b.com":             "a-at-bcom",
+		"Straße x—y–z":        "strasse-x-y-z",
+		"Привет мир 日本語":      "privet-mir",
+		"C++ & C#":            "c-c",
+		"__init__ file":       "init-file",
+		"  --Already-Slugged": "already-slugged",
+	}
+	for name, want := range names {
+		if got := Slug(name); got != want {
+			t.Errorf("Slug(%q) is %q, not %q", name, got, want)
+		}
+	}
+	file, err := ReadUpload(`C:\Users\ann\photo.png`, strings.NewReader(""))
+	if err != nil || file.Name != "photo.png" {
+		t.Errorf("the folder a file was sent from is kept: %v", err)
+	}
+}
