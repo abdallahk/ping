@@ -1835,16 +1835,24 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let logic = read("src/logic/mod.rs");
     assert!(logic.contains("pub mod native;\n") && logic.contains("pub use pay_order::pay_order;\n"), "{logic}");
     assert!(logic.contains("impl Plain for Order {\n    fn plain(&self) -> Held {\n        Held::Record(\"Order\", self.id)\n    }\n}\n"), "{logic}");
-    // A job runs its steps, which call the native functions; it is not queued in Rust yet.
+    // A job is queued by the name it has in highlevel/, tried as PHP tries it, and fails when its record is gone;
+    // its steps call the native functions.
     let job = read("src/logic/send_receipt_job.rs");
-    assert!(job.contains("        native::send_receipt(&self.order).await?;\n"), "{job}");
+    for line in [
+        "#[derive(Queueable)]\npub struct SendReceiptJob {\n    pub order: Order,\n}\n",
+        "#[job(name = \"SendReceipt\", tries = 4, timeout = 30.seconds(), fail_when_missing_models)]\nimpl SendReceiptJob {\n    async fn handle(self) -> laravel::Result<()> {\n",
+        "        native::send_receipt(&self.order).await?;\n",
+    ] {
+        assert!(job.contains(line), "{line}: {job}");
+    }
+    assert!(read("src/logic/prune_drafts_job.rs").contains("#[job(name = \"PruneDrafts\", tries = 1, timeout = 60.seconds())]\n"));
     // The native functions are modules of the logic, their bodies in highlevel/native/.
     assert!(read("src/logic/native.rs").contains("#[path = \"../../highlevel/native/send_receipt.rs\"]\nmod send_receipt;\n"));
     let stub = read("highlevel/native/prune_drafts.rs");
     assert!(stub.contains("pub async fn prune_drafts(older_than_days: i64) -> laravel::Result<i64> {\n    let _ = older_than_days;\n    Err(not_written(\"prune_drafts\"))\n}\n"), "{stub}");
     assert!(stub.contains("use crate::highlevel::steps::not_written;\n"), "{stub}");
     assert!(applied.out.contains("Warning: generated with stubs for: prune_drafts."), "{}", applied.out);
-    assert!(applied.out.contains("Next: Not done in Rust yet: a job dispatched is noted in the log, not queued"), "{}", applied.out);
+    assert!(applied.out.contains("Next: Not done in Rust yet: a notification is noted in the log, not sent"), "{}", applied.out);
     assert!(!applied.out.contains("Not served in Rust yet"), "{}", applied.out);
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");

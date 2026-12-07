@@ -1988,11 +1988,8 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
     if !plan.changes.is_empty() {
         next.push("Run `cargo run -- migrate` to apply the schema changes.".into());
     }
-    // The actions are served; what they announce once their work is kept is not done in Rust yet.
+    // The actions are served and their jobs queued; what else they announce is not done in Rust yet.
     let mut later: Vec<&str> = Vec::new();
-    if !l.app.jobs.is_empty() {
-        later.push("a job dispatched is noted in the log, not queued (one that runs `sync` runs)");
-    }
     if !l.app.notifications.is_empty() {
         later.push("a notification is noted in the log, not sent");
     }

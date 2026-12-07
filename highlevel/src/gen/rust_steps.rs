@@ -1641,7 +1641,10 @@ impl<'a> Writer<'a> {
                     value.method("dispatch_sync", vec![])
                 } else {
                     match delay.filter(|seconds| *seconds > 0) {
-                        Some(seconds) => value.method("dispatch_later", vec![R::atom(seconds.to_string())]),
+                        Some(seconds) => {
+                            self.uses("laravel::time", "ToSpan");
+                            value.method("dispatch", vec![]).method("delay", vec![R::atom(format!("{seconds}.seconds()"))])
+                        }
                         None => value.method("dispatch", vec![]),
                     }
                 };
@@ -1958,30 +1961,55 @@ fn action_file(app: &AppManifest, a: &crate::app::ActionInfo) -> GenFile {
     GenFile::new(format!("src/logic/{}.rs", snake(&a.name)), content)
 }
 
-/// A job's struct and its steps. It is not queued in Rust yet: a job
-/// dispatched is noted once the work is kept, and one that runs at once runs.
+/// A job: its struct, which a step fills in and dispatches, and its steps
+/// as `handle`, on laravel-rust's queue. A record it holds goes on the
+/// queue by its key and is read again when it runs; one that is gone by
+/// then fails the job, as PHP's does.
 fn job_file(app: &AppManifest, j: &crate::app::JobInfo) -> GenFile {
     let mut w = Writer::new(app, &j.name, None, &j.steps, 2);
     let name = job_type(&j.name);
     let mut fields = String::new();
+    let mut records = false;
     for p in &j.params {
         let ty = Ty::of(&p.ty());
         w.types(&ty);
+        records |= matches!(ty, Ty::Record(_) | Ty::MaybeRecord(_) | Ty::Records(_));
         let field = local(&p.name);
         fields.push_str(&format!("    pub {field}: {},\n", ty.rust()));
         w.bind(&p.name, R::atom(format!("self.{field}")), ty, Hold::Place);
     }
     let mutable = !w.changed.is_empty();
     let body = w.body(&j.steps, j.transaction);
-    w.uses("laravel", "db");
-    w.uses("crate::highlevel::steps", "log");
-    let doc = comment(&about(app, &j.name, format!("The job `{}`, written from its steps in highlevel/.", j.name)), "", "/// ");
+    w.uses("laravel::queue", "Queueable");
+    w.uses("laravel::queue", "job");
+    let mut options = vec![format!("name = {}", lit(&j.name))];
+    if let Some(queue) = &j.queue {
+        options.push(format!("queue = {}", lit(queue)));
+    }
+    options.push(format!("tries = {}", j.retries + 1));
+    if let Some(seconds) = j.timeout {
+        options.push(format!("timeout = {seconds}.seconds()"));
+    }
+    if records {
+        options.push("fail_when_missing_models".into());
+    }
+    let started = if j.run == "sync" { "in place" } else { "on the queue" };
+    let mut doc = comment(&about(app, &j.name, format!("The job `{}`, written from its steps in highlevel/.", j.name)), "", "/// ");
+    doc.push_str("///\n");
+    doc.push_str(&comment(
+        &format!("`dispatch` hands it to the queue's workers, and `dispatch_sync` runs it in place; it is started {started} unless a step says otherwise."),
+        "",
+        "/// ",
+    ));
+    let tries = if j.retries == 0 { "once".to_string() } else { format!("{} times", j.retries + 1) };
+    let timeout = j.timeout.map(|s| format!(", for at most {s} seconds a try")).unwrap_or_default();
+    let missing = if records { " A record it holds that is gone when it runs fails it." } else { "" };
+    let how = comment(&format!("How the queue runs it: tried {tries}{timeout}, by the name it has in highlevel/.{missing}"), "", "/// ");
     let struct_text = if fields.is_empty() { format!("pub struct {name};\n") } else { format!("pub struct {name} {{\n{fields}}}\n") };
-    let said = format!("{} is not queued: Rust does not queue jobs yet.", j.name);
+    let attribute = format!("#[job({})]\n", options.join(", "));
+    let attribute = if attribute.len() <= 121 { attribute } else { format!("#[job(\n{})]\n", options.iter().map(|o| format!("    {o},\n")).collect::<String>()) };
     let rest = format!(
-        "\n{doc}{struct_text}\nimpl {name} {{\n    /// Runs the job's steps.\n    pub async fn handle(&{}self) -> laravel::Result<()> {{\n{body}    }}\n\n    /// Queues the job once the work it is dispatched from is kept. Rust does not queue jobs yet: that it was\n    /// dispatched is noted in the log.\n    pub async fn dispatch(self) -> laravel::Result<()> {{\n        db::after_commit(move || async move {{\n            log(\"warning\", {});\n            Ok(())\n        }})\n        .await\n    }}\n\n    /// Runs the job at once, as a job that runs `sync` does.\n    pub async fn dispatch_sync({}self) -> laravel::Result<()> {{\n        self.handle().await\n    }}\n}}\n",
-        if mutable { "mut " } else { "" },
-        lit(&said),
+        "\n{doc}#[derive(Queueable)]\n{struct_text}\n{how}{attribute}impl {name} {{\n    async fn handle({}self) -> laravel::Result<()> {{\n{body}    }}\n}}\n",
         if mutable { "mut " } else { "" },
     );
     let content = file(&w, &format!("The job `{}`.", j.name), &rest);
