@@ -106,6 +106,19 @@ When the plan cannot be made, it says why in place of what `apply` would change;
 
 Shows what `apply` would do and changes nothing. `+` create, `~` update, `-` delete, `!` escaped or in the way. Schema changes are listed separately; a change that loses data is marked. API changes are listed too, compared with the app as last applied; a change that breaks existing clients is marked.
 
+Files of yours that `apply` edits in place are listed apart, marked `≈`, each with what it changes, worked out from the files as they are (every edit `apply` can make is listed under `apply`):
+
+```
+Files of yours that apply edits in place (≈):
+  ≈ bootstrap/providers.php   (register App\Providers\HighlevelServiceProvider)
+  ≈ resources/css/app.css   (import the design tokens)
+  ≈ resources/js/components/app-sidebar.tsx   (add the app's pages to the sidebar; take out the kit's links to its own repository and documentation)
+
+79 to create, 0 to update, 0 to delete, 0 unchanged; 3 files of yours to edit in place.
+```
+
+With `--json` they are `own_files`, each a `path` and its reasons (`why`), and their number is `summary.own`. `apply` lists the same files once it has edited them, under "Edited in place, in files of yours (≈)", and its `--json` answer gives `own_files` as done. The console's Review lists them under "Files of yours".
+
 `plan` stops if the stored state does not add up. See `highlevel state`.
 
 ### `highlevel state [--repair]` — v0.1
@@ -118,9 +131,25 @@ Checks the stored state in `highlevel/state/`:
 
 Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
-### `highlevel diff` — v0.1
+### `highlevel diff [<file>]` — v0.1
 
 Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. `plan` shows what those differences do to files, the schema and the API.
+
+Given a file Highlevel writes, it shows how the file differs from what Highlevel writes, as `diff -u` does: `-` lines are Highlevel's, `+` lines the file's as it is. It is how to see a hand edit that `apply` refuses to overwrite, or what Highlevel would now write in an ejected file. The heading says what the file is compared with: what Highlevel wrote, or, once the entries have changed, what it would write now. For an edited file it ends with the ways on that `apply` names. `--lang` picks the language; with `--json` the answer holds `same`, `escaped`, `ejected`, `compared_with` and the `diff` lines.
+
+```
+$ highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php
+--- app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as Highlevel wrote it)
++++ app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as it is)
+@@ -28,6 +28,7 @@
+ #[ObservedBy(OrderObserver::class)]
+ abstract class Order extends Model
+ {
++    // mine
+     use HasFactory, Searchable;
+ 
+     protected $table = 'orders';
+```
 
 ### `highlevel routes` — v0.1
 
@@ -328,14 +357,36 @@ Generates code. In order:
 3. Stops if a native function has no real body in the target language, and lists them.
 4. Builds the app manifest and makes the plan from it. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
 5. Writes the files and the state: `app.json`, `schema.json`, `files.json` and the batch record.
-6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there.
-7. When the app has pages (v0.4), wires them into the starter kit once: `@import './highlevel.css';` in `resources/css/app.css`, and `<HighlevelNav />` under `<NavMain … />` in `resources/js/components/app-sidebar.tsx`. Where a file is not as the kit made it, it says what to add instead.
-
-These three lines are the only hand-owned code Highlevel touches.
-
-8. When the folder is a Laravel app with its packages installed, routes not cached and PHP on the path, boots the app once and warns of every route of yours that shares a method and an address with a generated one, with the file it is in and which of the two Laravel keeps. An app that does not start is reported, not fatal.
+6. Edits files of yours in place, a few lines each, where the generated code has to be reached from code that is yours: the provider list, the starter kit's files the pages reach into, and in Go and Rust the files that pass the app through the generated code. Every one is listed below. Each is made once: a second `apply` changes nothing, and taking a feature out takes its lines back out. Where a file is not as the kit made it, the line is left out and a `Next:` line says what to add by hand.
+7. When the folder is a Laravel app with its packages installed, routes not cached and PHP on the path, boots the app once and warns of every route of yours that shares a method and an address with a generated one, with the file it is in and which of the two Laravel keeps. An app that does not start is reported, not fatal.
 
 A file that is yours once written (your class over each generated model, policy, request and resource, and each `custom` component) is written when it is missing and otherwise left alone. The plan marks it `yours from now on` the first time.
+
+Once done, it sums up in a few lines: how many files it created, updated and deleted, each schema change, how many API changes and how many of them break clients, and the files with something to say (ejected ones, `·`, and those of yours it edited, `≈`). `--verbose` prints the whole plan instead, file by file, as `plan` does.
+
+```
+$ highlevel apply
+Applied for shop (php): 2 files created, 23 updated, 140 unchanged.
+Schema, batch 2: add column orders.gift.
+API: 5 changes.
+(`highlevel apply --verbose` lists every file.)
+```
+
+When it stops, it says why, one problem to a line, and changes nothing:
+
+```
+$ highlevel apply
+error: 1 file changed by hand stands in the way (marked `!`):
+  ! app/Highlevel/Generated/Domains/Sales/Models/Order.php   (escaped: edited by hand since it was generated)
+`highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change. Then one of:
+  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over app/Highlevel/Generated/Domains/Sales/Models/Order.php; or into the entries or a native function, and apply again;
+  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php` (a generated base also takes --base, and then no longer follows the entries);
+  - overwrite the change with what Highlevel writes: `highlevel apply --force`.
+Nothing was changed.
+(`highlevel plan` shows the whole plan.)
+```
+
+A change that loses data, or one that breaks clients of the API, is listed a change to a line, followed by the flag that allows it.
 
 | Option | Meaning |
 | --- | --- |
@@ -344,10 +395,70 @@ A file that is yours once written (your class over each generated model, policy,
 | `--allow-destructive` | Allow changes that drop a table or a column. |
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
+| `--verbose`, `-v` | Print the whole plan, file by file, not only the summary. |
+
+#### Files of yours that `apply` edits
+
+These are every edit `apply` makes outside the files it generates. Each is a few lines, made only where the file is as the kit wrote it, and `plan` lists the ones still to come (`≈`).
+
+In a Laravel app (php-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `bootstrap/providers.php` | `HighlevelServiceProvider` registered, its class imported. | Always. |
+| `app/Concerns/ProfileValidationRules.php` | Sign-up and the profile check an email address with `new Email` in place of Laravel's `email`, as the API does. | Always. |
+| `resources/css/app.css` | `@import './highlevel.css';`, the design tokens. | With pages. |
+| `resources/js/components/app-sidebar.tsx` | `<HighlevelNav />`, the `<Sidebar>`'s `variant` and `collapsible`, the kit's links to its repository and documentation taken out, the app's logo. | With pages; the logo with a brand. |
+| `resources/js/components/app-header.tsx` | The menus, the light and dark switch, the notification bell, the kit's links taken out, the app's logo and mark. | With pages; the logo with a brand. |
+| `resources/js/components/app-sidebar-header.tsx` | The notification bell. | With pages. |
+| `resources/js/layouts/app-layout.tsx` | The layout the app is drawn in. | With pages. |
+| `resources/js/app.tsx` | Visitors kept in the modes the app has. | With pages. |
+| `resources/js/components/appearance-tabs.tsx` | Only the app's modes offered. | With pages. |
+| `resources/js/layouts/settings/layout.tsx` | Appearance listed only when there is a mode to choose. | With pages. |
+| `resources/js/layouts/auth/auth-card-layout.tsx`, `auth-simple-layout.tsx`, `auth-split-layout.tsx` | The app's mark in place of the kit's. | With a brand that has a mark. |
+| `resources/views/app.blade.php` | The app's icons in the page head. | With a brand that draws an icon. |
+
+In a Go app (go-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `bootstrap/app.go` | The kit's options passed through `withHighlevel(…)`. | Always. |
+| `models/user.go` | A `Role` field on User. | When an access rule names a role. |
+| `resources/js/app.tsx` | The pages drawn in the kit's shell, as php-react draws them; the app's modes. | With pages. |
+| `resources/views/app.html` | Each page opened in the mode the app keeps; the app's icon. | With pages. |
+| `resources/css/app.css` | The design tokens. | With pages. |
+
+In a Rust app (rust-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `src/lib.rs` | `pub mod highlevel;`, the module the app's Rust is written in. | Always. |
+| `src/models/mod.rs` | The app's models declared beside the kit's. | Always. |
+| `src/routes/mod.rs`, `src/http/handlers/mod.rs` | The modules of the app's routes and handlers declared, for its APIs and its pages. | The routes always; the APIs' handlers with an API; the pages' with pages. |
+| `src/app.rs` | The application passed through `with_highlevel(…)`; the appearance and sidebar cookies read as php-react reads them. | Always; the cookies with pages. |
+| `src/models/user.rs` | A `role` field on User. | When an access rule names a role. |
+| `Cargo.toml` | laravel-rust's features for the app's database drivers, and what the bridges need. | Always. |
+| `resources/js/app.tsx`, `resources/views/app.html`, `resources/css/app.css` | As in Go. | With pages. |
+| `src/http/middleware/handle_inertia_requests.rs` | The user signed in and the sidebar's state shared with every page. | With pages. |
+| `src/routes/web.rs` | The kit's shell and the app's pages served. | With pages. |
+
+In Go and Rust the kit has no sidebar, header or settings pages of its own: the first `apply` with pages writes php-react's, as yours from now on (`+` in the plan), wired as in a Laravel app.
 
 ### `highlevel eject <file|entry>…` — v0.4
 
 Takes generated files out of Highlevel's hands: a file by its path, or every file written from an entry, named as `registry` names it (`models/Order`, `controllers/v1/OrderController`). Each loses the header that says it is generated, is never written again and is never escaped. When what Highlevel would write for it changes, `plan` and `apply` say so once, as a note (`·`). An ejected file nothing generates any more is let go of. Migrations and `highlevel/state` cannot be ejected.
+
+A class of yours over a generated one (a model, policy, request or resource) is yours already: Highlevel wrote it once and never writes it again, so `eject` leaves it as it is and says so. The generated base it extends is what keeps it in step with the entries, so `eject` takes that base, by entry or by path, only with `--base`; without it, it says what the base does, names the entry's other files to eject instead, and changes nothing:
+
+```
+$ highlevel eject models/Order
+error: app/Domains/Sales/Models/Order.php is yours already: Highlevel wrote it once and never writes it again, so your code goes there as it is.
+app/Highlevel/Generated/Domains/Sales/Models/Order.php is the generated base it extends, which keeps it in step with the entries. Ejected, it would stop following them: a field renamed or removed later would leave it reaching for a column that is gone.
+Pass --base to eject the base all the same. To eject only the other files, name them: highlevel eject database/factories/Domains/Sales/OrderFactory.php.
+Nothing was changed.
+```
+
+Once a model's files are ejected, `rename` and `remove` note those that name what they change, and when a schema change touches the model's table, `plan` and `apply` end with a warning naming them (`ejected_behind` with `--json`).
 
 `highlevel eject --all` says what leaving would do; `--all --yes` does it: every file Highlevel wrote loses its header, and `highlevel/state` goes. The code keeps working. The entries in `highlevel/` stay, and so does `highlevel/native`, which the code loads.
 
@@ -387,10 +498,10 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | Command | Writes | Options |
 | --- | --- | --- |
 | `add model <Name> [fields…]` | a model | `--domain Name` |
-| `add field <Model> <field>` | a field on the model | |
+| `add field <Model> <field>` | a field on the model, in its responses and in its create and update requests, in every API that serves it; a file field turns on `storage` when the app has none | `--no-show` keeps it out of the responses (and so the table), `--no-ask` out of the requests (and so the forms) |
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
 | `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
-| `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only` (default `list,show,create,update,delete`; each needs a rule in the model's policy, so leave `delete` out or add one first: `add policy Order delete=role:admin`), `--filter`, `--sort` |
+| `add resource <Model>` | the requests, the resource and the controller. For a model the API serves already, a change to them: each list given takes the place of the one it has | `--api v1`, `--fields` (what responses show), `--ask` (what the requests take), `--only` (default `list,show,create,update,delete`; each needs a rule in the model's policy, so leave `delete` out or add one first: `add policy Order delete=role:admin`), `--filter`, `--sort` |
 | `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
@@ -406,6 +517,17 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`; what is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
 
 `add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3, `add page` and `add block` in v0.4.
+
+`add field` does what the console's Add field form does with its two boxes ticked, and says where the field went:
+
+```
+$ highlevel add field Order gift:boolean=false
+Added field Order.gift, in OrderResource, both requests and the Order.list table
+```
+
+The table is the model's list page: a table that names its own columns gets the field as its last column, and the default table shows the first six fields its response shows, so a note says how to name the columns when the field would not be among them. The forms ask for whatever the requests take, so the field reaches them too. A model that no API serves yet gets a note naming `add resource`.
+
+`add resource` on a model the API already serves changes what is there instead of refusing: `highlevel add resource Order --fields id,number,total,gift` sets what its responses show, `--ask number,total,gift` what both requests take, and `--only` its operations, adding or removing the create and update requests with them. It says what changed: `Changed Order in api v1: OrderResource shows id, number, total, gift`.
 
 ### `highlevel remove …` — v0.1
 
@@ -434,7 +556,7 @@ Takes something out, together with what exists only for it. Anything else that s
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
-Code written by hand is never rewritten. When a body in `highlevel/native/` names the model or field that is removed or renamed, the command ends with a note for each such file: `Note: highlevel/native/prune_drafts.php is written by hand and names `Order`; change it there yourself.` With `--json` the notes are the `notes` list.
+Code written by hand is never rewritten. When a body in `highlevel/native/` names the model or field that is removed or renamed, the command ends with a note for each such file: `Note: highlevel/native/prune_drafts.php is written by hand and names `Order`; change it there yourself.` An ejected file that names it gets the same note, since Highlevel no longer writes it (for a field, an ejected file that names the field and its model). With `--json` the notes are the `notes` list.
 
 ### `highlevel rename …` — v0.1
 
@@ -508,7 +630,15 @@ It serves the [console](#the-console), and it starts three of Laravel's own proc
 
 Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking` and then `php artisan migrate --force`. Nothing is restarted: the three processes read the code afresh for every request, job and minute.
 
-When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called.
+When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called. Each apply is summed up in a few lines, as `apply` sums up; `--verbose` lists every file.
+
+A change that loses data waits for consent, and since a flag cannot reach a running `dev`, it says where to give it:
+
+```
+apply | error: this would lose data:
+apply |   drop column orders.note
+apply | `highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878/), tick "Drop the tables and columns listed, and the data in them" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.
+```
 
 The console served by `dev` knows where the app runs and shows it. A change made there is applied like any other. A change that waits for consent, such as a dropped column, is listed under its Review button; applying it there with the consent ticked also migrates the database.
 
@@ -523,6 +653,7 @@ The console served by `dev` knows where the app runs and shows it. A change made
 | `--no-console` | Do not serve the console. |
 | `--console-port <n>` | Port the console listens on. Default `7878`; `0` picks a free one. |
 | `--open` | Open the console in the browser. |
+| `--verbose`, `-v` | List every file each apply writes, not only the summary. |
 
 Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with code 1. It needs PHP and the Laravel app around the entries.
 
@@ -590,7 +721,7 @@ It is at `/overview` unless `path` says otherwise, opens for signed-in users unl
 | --- | --- |
 | `components [name]` | the components, by group; with a name, its props |
 | `page list` | every page: each model's three and the custom ones, with its address, its blocks, how many of them read records, and whether they are written or the defaults |
-| `page show <Page>` | a page and its blocks, with every default filled in and every id |
+| `page show <Page>` | a page and its blocks, with every id, and under each block its props with every default filled in, written as `change block` takes them (`range=page  compare=true  where='{…}'`) |
 | `page data <Page>` | what each block would read (below) |
 | `add page`, `add block`, `change block`, `remove page`, `remove block` | change a page, block by block; see `add`, `change` and `remove` |
 
@@ -646,7 +777,7 @@ A token is any CSS value; one that could reach out of its declaration (`;`, `{`,
 | `ui shape [--radius 0.5rem\|8px] [--density compact\|default\|comfortable\|0.75–1.25] [--shadows flat\|kit\|raised]` | the shape of the pages, as tokens: how round the corners are (`radius`), how close things sit (Tailwind's `spacing`, the step `p-4`, `gap-4` and `h-9` are counted in, as a share of the kit's 0.25rem), and how shadows fall (`shadow-2xs` to `shadow-2xl`, in light and dark). `flat` lays buttons, fields and cards flat and keeps the shadows of menus and dialogs; `raised` makes them softer and wider, and darker in dark mode. Alone, it says what the shape is |
 | `ui brand [--letters S \| --icon ShoppingBag \| --image <file> \| --kit-mark] [--image-dark <file> \| --no-image-dark] [--name <text> \| --no-name \| --app-name] [--tile\|--no-tile] [--favicon\|--no-favicon] [--reset]` | the app's mark where the kit draws its logo, the name beside it, and the browser's icon drawn from it. A new mark takes the place of the one there was. An image (SVG, PNG, JPEG, WebP or GIF, at most 1 MB) is brought into `highlevel/brand/` as SVG; `--image-data` and `--image-dark-data` take it as a `data:` URL instead of a file. An SVG that could run or load anything is refused, and so is an icon lucide-react does not have, once it is installed. Alone, it says what the brand is |
 
-What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the header's menus and the switches beside the sidebar's groups, in `resources/js/components/highlevel/`, and wires them into the kit's files with one-line changes: the layout `resources/js/layouts/app-layout.tsx` imports, the `<Sidebar>`'s `variant` and `collapsible`, the menus, the switch and the notification bell in `app-header.tsx`, the bell at the end of the bar above each page in `app-sidebar-header.tsx` (it draws nothing until the app keeps notifications for its users), the modes kept in `app.tsx`, the Appearance tab and its Settings link left out when there is one mode, and the kit's two links to its own repository and documentation taken out of the sidebar and the header (they are the kit's, left for an app to replace; a list the app has changed is kept). With pages or without, the kit's sign-up and profile check an email address with `new Email` in place of Laravel's `email` (`app/Concerns/ProfileValidationRules.php`), so the app takes the same addresses on its web pages as in its API and in every language. A second `apply` changes nothing, and removing the pages takes the lines back out. A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
+What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the header's menus and the switches beside the sidebar's groups, in `resources/js/components/highlevel/`, and wires them into the kit's files with one-line changes: the layout `resources/js/layouts/app-layout.tsx` imports, the `<Sidebar>`'s `variant` and `collapsible`, the menus, the switch and the notification bell in `app-header.tsx`, the bell at the end of the bar above each page in `app-sidebar-header.tsx` (it draws nothing until the app keeps notifications for its users), the modes kept in `app.tsx`, the Appearance tab and its Settings link left out when there is one mode, and the kit's two links to its own repository and documentation taken out of the sidebar and the header (they are the kit's, left for an app to replace; a list the app has changed is kept). With pages or without, the kit's sign-up and profile check an email address with `new Email` in place of Laravel's `email` (`app/Concerns/ProfileValidationRules.php`), so the app takes the same addresses on its web pages as in its API and in every language. A second `apply` changes nothing, and removing the pages takes the lines back out. `plan` lists each change still to come, marked `≈`, and every one is in the table under `apply`. A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
 
 The brand is written to `resources/js/components/highlevel/brand.tsx` (the logo with its name) and `brand-mark.tsx` (the mark alone), which take the places of the kit's `app-logo` and `app-logo-icon` with one import changed in `app-sidebar.tsx`, `app-header.tsx` and the three sign-in layouts. Its images are served from `public/highlevel/brand/`, and the browser's icon is `public/highlevel/favicon.svg`, linked by `resources/views/highlevel/icons.blade.php`, which one `@include` puts in place of the kit's three icon links in `app.blade.php`. Each file's address carries a hash of it, so a browser never keeps an old one. Giving the brand back to the kit restores its imports and links.
 

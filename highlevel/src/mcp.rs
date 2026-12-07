@@ -72,7 +72,7 @@ struct Tool {
 const FIELD: &str = "A field: name:type, then rules, then a default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`, `note:text?` (optional). Types: text, longtext, richtext, email, integer, decimal, money, boolean, date, datetime, enum(a,b), tags or tags(a,b), keyvalue, file, image. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n), accept(pdf,docx). `reference` with `field` says more.";
 
 /// A field where `add_model` has said what one is.
-const ONE_FIELD: &str = "A field as add_model takes one: `gift:boolean=false`, `customer:Customer`, `note:text?`.";
+const ONE_FIELD: &str = "A field as add_model takes one: `gift:boolean=false`, `customer:Customer`, `note:text?`, or its entry as JSON.";
 
 const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be the JSON object it is stored as: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. `reference` explains each verb, `when` and each function; `functions` lists what `call` can name.";
 
@@ -116,15 +116,23 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: false,
     },
-    Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "diff",
+        about: "How the entries differ from the app as last applied. With `file`: how a file Highlevel writes differs from what it would write (`-` Highlevel's lines, `+` the file's).",
+        command: &["diff"],
+        args: &[Arg::Pos("file", "Such as one `apply` refused to overwrite.")],
+        required: &[],
+        reads: true,
+    },
     Tool {
         name: "eject",
-        about: "Take generated files out of Highlevel's hands, for code the entries cannot say: it stops writing them, their header goes, and `plan` notes when they would change. Prefer the developer's own class beside each generated one (models, policies, requests, resources) and the `custom` page block: neither needs ejecting. `all` with `yes` leaves Highlevel altogether.",
+        about: "Stop Highlevel writing generated files, for code the entries cannot say; `plan` notes when they would change. Prefer the developer's own class beside each generated one, or the `custom` page block: neither needs ejecting.",
         command: &["eject"],
         args: &[
             Arg::Pos("target", "A generated file (`routes/highlevel/api_v1.php`), or an entry (`models/Order`) for every file written from it."),
-            Arg::Flag("all", "--all", "Every file, and highlevel/state: the app leaves Highlevel. Needs `yes`."),
+            Arg::Flag("all", "--all", "Every file and highlevel/state: the app leaves Highlevel. Needs `yes`."),
             Arg::Flag("yes", "--yes", "Go ahead with `all`. Only when the person asked to leave Highlevel."),
+            Arg::Flag("base", "--base", "Also the generated base under a class of the developer's own; refused without it. Only when the person asked."),
         ],
         required: &[],
         reads: false,
@@ -132,7 +140,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "routes", about: "Every API endpoint: method, path, model, operation and who is allowed; with `verbose`, its fields, filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
     Tool {
         name: "try",
-        about: "Dry-run one way into the app against sample records held in memory (three of each model; a user per role and one with none): no database, queue, mail or PHP. Gives each check and step in order (`trace`), the answer (`outcome`), what would be written, sent, queued and logged (`effects`) and what was stood in for (`pretended`). Use it after changing steps, policies or inputs.",
+        about: "Dry-run one way into the app against sample records in memory (three of each model; a user per role and one with none): no database, queue, mail or PHP. Gives each check and step (`trace`), the answer (`outcome`), what would be written, sent, queued and logged (`effects`) and what was mocked (`pretended`).",
         command: &["try"],
         args: &[
             Arg::Pos("entry", "`POST /api/v1/orders/1/pay` (with any query), `job <Name>`, `action <Name>`, `event <Name> <id>`, `command <name>` (`--queue` to queue it) or `schedule` (what is due at `now`)."),
@@ -197,7 +205,19 @@ const TOOLS: &[Tool] = &[
         required: &["name"],
         reads: false,
     },
-    Tool { name: "add_field", about: "Add a field to a model.", command: &["add", "field"], args: &[Arg::Pos("model", ""), Arg::Pos("field", ONE_FIELD)], required: &["model", "field"], reads: false },
+    Tool {
+        name: "add_field",
+        about: "Add a field to a model, shown in its responses and table and asked for in its requests and forms, as the console does.",
+        command: &["add", "field"],
+        args: &[
+            Arg::Pos("model", ""),
+            Arg::Pos("field", ONE_FIELD),
+            Arg::Switch("show", "--show", "--no-show", "In responses and the table. Default true."),
+            Arg::Switch("ask", "--ask", "--no-ask", "In requests and forms. Default true."),
+        ],
+        required: &["model", "field"],
+        reads: false,
+    },
     Tool {
         name: "add_policy",
         about: "Say who may do what with a model, or add rules to its policy.",
@@ -221,12 +241,13 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_resource",
-        about: "Expose a model through the API: its requests, resource and controller. Each operation exposed needs a rule in the model's policy first (add_policy).",
+        about: "Expose a model through the API: its requests, resource and controller. Each operation needs a policy rule first (add_policy). For one already served, each list given replaces its own.",
         command: &["add", "resource"],
         args: &[
             Arg::Pos("model", ""),
             Arg::Opt("api", "--api", "The API version (default v1)."),
-            Arg::Joined("fields", "--fields", "Fields a response shows (default: id and every stored field). `customer.name` reaches into a relation."),
+            Arg::Joined("fields", "--fields", "Fields a response shows, so the table (default: id and every stored one). `customer.name` reaches into a relation."),
+            Arg::Joined("ask", "--ask", "Fields the requests take, so the forms (default: every writable one)."),
             Arg::Joined("only", "--only", "Operations to expose (default: list, show, create, update, delete)."),
             Arg::Joined("filter", "--filter", "Fields clients may filter by."),
             Arg::Joined("sort", "--sort", "Fields clients may sort by."),
@@ -274,7 +295,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_action",
-        about: "Add an action: steps that other steps call by name and an endpoint can serve. It can take parameters and give something back; what it writes is one database transaction.",
+        about: "Add an action: steps that other steps call by name and an endpoint can serve. It takes parameters, gives something back, and writes in one transaction.",
         command: &["add", "action"],
         args: &[
             Arg::Pos("name", "Capitalised: PayOrder."),
@@ -289,7 +310,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_notification",
-        about: "Add a notification: a message a `notify` step sends to a user, or to a record with an email address. Texts take values: `Order {order.number}`; `recipient` is who it is sent to.",
+        about: "Add a notification: a message a `notify` step sends to a user, or to a record with an email address. Texts take values: `Order {order.number}`, and `recipient`.",
         command: &["add", "notification"],
         args: &[
             Arg::Pos("name", "Capitalised: OrderShipped."),
@@ -302,8 +323,8 @@ const TOOLS: &[Tool] = &[
             Arg::Opt("action_url", "--action-url", "Where the button leads."),
             Arg::Repeated("data", "--data", "What a stored one keeps, as key=value: `order_id=order.id`."),
             Arg::Opt("notice_title", "--notice-title", "Its title in the app's bell (default: the subject)."),
-            Arg::Opt("notice_body", "--notice-body", "The line or two under it (default: the mail's lines)."),
-            Arg::Opt("notice_url", "--notice-url", "Where it leads (default: the button's link, else the page of the record it is given)."),
+            Arg::Opt("notice_body", "--notice-body", "The lines under it (default: the mail's)."),
+            Arg::Opt("notice_url", "--notice-url", "Where it leads (default: the button's link, else the record's page)."),
             Arg::Opt("tone", "--tone", "In the bell: info, success, warning or danger."),
             Arg::Flag("queued", "--queued", "Send it from a queue worker."),
             Arg::Opt("domain", "--domain", DOMAIN),
@@ -313,7 +334,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_endpoint",
-        about: "Serve an action from a model's API, beside list, show, create, update and delete: `POST /orders/{id}/pay`. On a record the action is given the record first; its other parameters are what the caller sends; what it returns is the answer.",
+        about: "Serve an action from a model's API beside its CRUD routes: `POST /orders/{id}/pay`. On a record the action gets the record first, then what the caller sends; what it returns is the answer.",
         command: &["add", "endpoint"],
         args: &[
             Arg::Pos("model", "The model whose controller serves it."),
@@ -425,7 +446,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_brand",
-        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser's icon drawn from the mark. A mark is one or two letters, a lucide icon, or an image (a data: URL of SVG, PNG, JPEG, WebP or GIF, at most 1 MB), on a tile of `sidebar-primary`. Leave out what stays; with nothing given it says what the brand is.",
+        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser icon. A mark is one or two letters, a lucide icon, or an image (a data: URL of SVG, PNG, JPEG, WebP or GIF, up to 1 MB). Leave out what stays; with nothing given it says what the brand is.",
         command: &["ui", "brand"],
         args: &[
             Arg::Opt("name", "--name", "The name beside the mark."),
@@ -447,7 +468,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "add_term", about: "Say what something means: a docblock or comment in the code, and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
-        about: "Add a test to an action, or replace the one of that name; `fn_test` plays it. Say only what matters: a record given with some fields gets plausible values for the rest, and of what comes back only what is written is compared.",
+        about: "Add a test to an action, or replace the one of that name; `fn_test` plays it. Give only what matters: missing record fields get plausible values, and only what is given is compared.",
         command: &["add", "test"],
         args: &[
             Arg::Pos("action", ""),
@@ -520,7 +541,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "page_data",
-        about: "What each block of a page would read, touching nothing: read as the generated controller reads it (the page's check, each block's policy, `where`, range and computation) from about a hundred sample records of every model over the past year, or the records given. Gives `blocks.<id>.data`, or why a block is hidden.",
+        about: "What each block of a page would read, touching nothing, as the generated controller reads it (checks, policy, `where`, range, computation), from about a hundred sample records of each model over the past year, or the records given. Gives `blocks.<id>.data`, or why a block is hidden.",
         command: &["page", "data"],
         args: &[
             Arg::Pos("name", PAGE),
@@ -1159,6 +1180,12 @@ mod tests {
     fn a_tool_call_becomes_a_command_line() {
         let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "fields": ["id", "total"], "filter": ["status"] }))).unwrap();
         assert_eq!(args, ["add", "resource", "--fields", "id,total", "--filter", "status", "Order"]);
+        let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "ask": ["total"] }))).unwrap();
+        assert_eq!(args, ["add", "resource", "--ask", "total", "Order"]);
+        // A field goes where the console's form puts it unless told otherwise.
+        assert_eq!(argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean" }))).unwrap(), ["add", "field", "Order", "gift:boolean"]);
+        let args = argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean", "show": false, "ask": true }))).unwrap();
+        assert_eq!(args, ["add", "field", "--no-show", "--ask", "Order", "gift:boolean"]);
         let args = argv(tool("add_job"), &input(json!({ "name": "Send", "params": ["order:Order"], "steps": ["a(order)", "b()"], "sync": true, "timeout": 30 }))).unwrap();
         assert_eq!(args, ["add", "job", "--param", "order:Order", "--do", "a(order)", "--do", "b()", "--sync", "--timeout", "30", "Send"]);
         let args = argv(tool("add_action"), &input(json!({ "name": "Pay", "returns": "Order", "steps": ["a(order)", {"return": "$order"}] }))).unwrap();

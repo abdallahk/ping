@@ -11,10 +11,16 @@ struct Run {
 }
 
 fn highlevel(dir: &Path, args: &[&str]) -> Run {
+    highlevel_with(dir, args, &[])
+}
+
+/// The binary run with these environment variables set, as `dev` runs it.
+fn highlevel_with(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_highlevel"))
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(vars.iter().copied())
         .output()
         .expect("the binary runs");
     Run {
@@ -289,6 +295,73 @@ fn destructive_changes_need_consent() {
     let allowed = highlevel(&dir, &["apply", "--allow-destructive", "--allow-breaking"]);
     assert_eq!(allowed.code, 0, "{}", allowed.err);
     assert!(dir.join("highlevel/state/migrations/000002.json").exists());
+}
+
+#[test]
+fn a_new_field_reaches_the_api_and_the_forms_as_in_the_console() {
+    let dir = project("field_reach");
+    let entry = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(dir.join("highlevel/domains/sales").join(path)).unwrap()).unwrap()
+    };
+    let has = |path: &str, key: &str, name: &str| entry(path)[key].as_array().unwrap().iter().any(|f| f == name);
+
+    // By default, as the console's form: the responses and the table, the requests and the forms.
+    let add = highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    assert!(add.out.starts_with("Added field Order.gift, in OrderResource, both requests and the Order.list table\n"), "{}", add.out);
+    assert!(has("resources/v1/OrderResource.json", "fields", "gift"));
+    assert!(has("requests/v1/StoreOrderRequest.json", "fields", "gift"));
+    assert!(has("requests/v1/UpdateOrderRequest.json", "fields", "gift"));
+    let columns = &entry("pages/Order.list.json")["blocks"][2]["columns"];
+    assert_eq!(columns.as_array().unwrap().last().unwrap(), "gift", "{columns}");
+
+    // Asked to, it stays out of them.
+    let add = highlevel(&dir, &["add", "field", "Order", "wrap:boolean=false", "--no-show", "--no-ask"]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    assert!(add.out.starts_with("Added field Order.wrap\n"), "{}", add.out);
+    assert!(!has("resources/v1/OrderResource.json", "fields", "wrap"));
+    assert!(!has("requests/v1/StoreOrderRequest.json", "fields", "wrap"));
+    let add = highlevel(&dir, &["add", "field", "Order", "label:text?", "--no-ask"]);
+    assert!(add.out.starts_with("Added field Order.label, in OrderResource and the Order.list table\n"), "{}", add.out);
+    assert!(!has("requests/v1/UpdateOrderRequest.json", "fields", "label"));
+    // A relation is shown by the id it points to; the same field twice is refused.
+    let add = highlevel(&dir, &["add", "field", "Order", "packer:User?", "--json"]);
+    assert_eq!(json(&add)["added"], "field Order.packer, in OrderResource, both requests and the Order.list table", "{}", add.err);
+    assert!(has("resources/v1/OrderResource.json", "fields", "packer.id"));
+    let again = highlevel(&dir, &["add", "field", "Order", "gift:boolean"]);
+    assert_eq!(again.code, 1);
+    assert!(again.err.contains("has a field `gift` already"), "{}", again.err);
+    // The console sends the field as its entry; a file turns the app's storage on, as there.
+    let bare = Path::new(env!("CARGO_TARGET_TMPDIR")).join("field_storage");
+    let _ = fs::remove_dir_all(&bare);
+    fs::create_dir_all(&bare).unwrap();
+    assert_eq!(highlevel(&bare, &["init", "--name", "docs"]).code, 0);
+    assert_eq!(highlevel(&bare, &["add", "model", "Doc", "title:text"]).code, 0);
+    let add = highlevel(&bare, &["add", "field", "Doc", r#"{"name": "scan", "type": "file", "optional": true}"#]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    // In no API yet: said so, with the command that puts it there.
+    assert!(add.out.contains("Doc is in no API yet") && add.out.contains("`highlevel add resource Doc`"), "{}", add.out);
+    assert!(add.out.contains("Note: The app keeps files now"), "{}", add.out);
+    assert!(fs::read_to_string(bare.join("highlevel/app.json")).unwrap().contains("\"storage\": \"local\""));
+    assert_eq!(highlevel(&bare, &["check"]).code, 0);
+
+    // `add resource` on a model the API serves changes it, a list at a time.
+    let bare = highlevel(&dir, &["add", "resource", "Order"]);
+    assert_eq!(bare.code, 1);
+    assert!(bare.err.contains("is in API v1 already") && bare.err.contains("--fields") && bare.err.contains("--ask"), "{}", bare.err);
+    let shown = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    assert!(shown.out.starts_with("Changed Order in api v1: OrderResource shows id, number, status, total, wrap\n"), "{}", shown.out);
+    assert_eq!(entry("resources/v1/OrderResource.json")["fields"], serde_json::json!(["id", "number", "status", "total", "wrap"]));
+    let asked = highlevel(&dir, &["add", "resource", "Order", "--ask", "number,status,total,note,customer,owner,wrap"]);
+    assert_eq!(asked.code, 0, "{}", asked.err);
+    assert!(has("requests/v1/StoreOrderRequest.json", "fields", "wrap") && has("requests/v1/UpdateOrderRequest.json", "fields", "wrap"));
+    assert!(!has("requests/v1/UpdateOrderRequest.json", "fields", "gift"));
+    // Nothing to change is said so.
+    let same = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
+    assert_eq!(same.code, 1);
+    assert!(same.err.contains("already as asked"), "{}", same.err);
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
 }
 
 #[test]
@@ -1823,6 +1896,11 @@ fn rust_is_played_by_its_conformance_host() {
     assert!(other.err.contains("`go` is not one of this app's targets"), "{}", other.err);
 }
 
+/// A file of the app's, as it is now.
+fn read_kit(dir: &Path, path: &str) -> String {
+    fs::read_to_string(dir.join(path)).unwrap_or_default()
+}
+
 /// The files of the rust-react starter kit that applying Rust edits, as the kit has them.
 fn rust_kit(dir: &Path) {
     let files = [
@@ -1854,8 +1932,23 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     fs::write(native.join("prune_drafts.rs"), legacy).unwrap();
     let written = "use crate::models::Order;\n\npub async fn send_receipt(order: &Order) -> laravel::Result<()> {\n    let _ = order;\n    Ok(())\n}\n";
     fs::write(native.join("send_receipt.rs"), written).unwrap();
+    // The plan names each of the kit's files apply edits, and why, before it does.
+    let planned = highlevel(&dir, &["plan", "--lang", "rust"]);
+    assert_eq!(planned.code, 0, "{}{}", planned.out, planned.err);
+    for line in [
+        "  ≈ src/lib.rs   (declare the modules Highlevel writes the app's Rust in)\n",
+        "  ≈ src/models/user.rs   (add the role to User)\n",
+        "  ≈ Cargo.toml   (build laravel-rust with the app's database drivers, and the bridges with what they need)\n",
+    ] {
+        assert!(planned.out.contains(line), "{line}{}", planned.out);
+    }
+    assert!(planned.out.contains("  ≈ src/app.rs   (pass the kit's application through what the app's entries add to it"), "{}", planned.out);
+    assert!(!read_kit(&dir, "src/lib.rs").contains("pub mod highlevel;"));
     let applied = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    assert!(applied.out.contains("\nEdited in place, in files of yours (≈):\n  ≈ src/lib.rs   (declared the modules Highlevel writes the app's Rust in)\n"), "{}", applied.out);
+    let edited = json(&highlevel(&dir, &["--json", "plan", "--lang", "rust"]));
+    assert_eq!(edited["summary"]["own"], 0, "{edited}");
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     assert_eq!(read("highlevel/native/send_receipt.rs"), written);
 
@@ -2354,13 +2447,26 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
     let set = highlevel(&dir, &["ui", "brand", "--letters", "Sh", "--name", "Shop & Co"]);
     assert_eq!(set.code, 0, "{}", set.err);
     assert!(set.out.contains("the letters “Sh” on a tile, beside “Shop & Co”; the browser's icon drawn from it"), "{}", set.out);
+    // The plan names the kit's files apply goes on to edit, each with why,
+    // and leaves them as they are.
+    let planned = highlevel(&dir, &["plan"]);
+    assert!(planned.out.contains("\nFiles of yours that apply edits in place (≈):\n"), "{}", planned.out);
+    for path in ["resources/js/components/app-sidebar.tsx", "resources/js/components/app-header.tsx", "resources/js/layouts/auth/auth-simple-layout.tsx"] {
+        assert!(planned.out.contains(&format!("  ≈ {path}   (draw the app's mark where the kit draws its logo)\n")), "{}", planned.out);
+    }
+    assert!(planned.out.contains("  ≈ resources/views/app.blade.php   (link the app's icon in the page head)\n"), "{}", planned.out);
+    assert!(planned.out.contains("; 4 files of yours to edit in place."), "{}", planned.out);
+    assert_eq!(read("resources/js/components/app-header.tsx"), header);
+    let v = json(&highlevel(&dir, &["--json", "plan"]));
+    assert_eq!(v["summary"]["own"], 4, "{v}");
+    assert_eq!(v["own_files"][3]["path"], "resources/views/app.blade.php", "{v}");
     let applied = highlevel(&dir, &["apply"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     assert!(read("resources/js/components/app-sidebar.tsx").contains("import AppLogo from '@/components/highlevel/brand';"));
     let header_now = read("resources/js/components/app-header.tsx");
     assert!(header_now.contains("import AppLogoIcon from '@/components/highlevel/brand-mark';"), "{header_now}");
     assert!(read("resources/js/layouts/auth/auth-simple-layout.tsx").contains("@/components/highlevel/brand-mark"));
-    assert_eq!(applied.out.matches("logo (resources/js/components/app-header.tsx)").count(), 1, "{}", applied.out);
+    assert_eq!(applied.out.matches("≈ resources/js/components/app-header.tsx   (drew the app's mark where the kit draws its logo)\n").count(), 1, "{}", applied.out);
     let logo = read("resources/js/components/highlevel/brand.tsx");
     assert!(logo.contains("{'Shop & Co'}") && !logo.contains("usePage"), "{logo}");
     let mark = read("resources/js/components/highlevel/brand-mark.tsx");
@@ -2479,7 +2585,7 @@ fn your_classes_follow_a_rename_and_older_apps_move_in() {
     fs::write(dir.join(old), format!("{}// an edit\n", read(base))).unwrap();
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
-    assert!(refused.out.contains(&format!("! {old}   (escaped")), "{}", refused.out);
+    assert!(refused.err.contains(&format!("! {old}   (escaped")), "{}", refused.err);
     fs::write(dir.join(old), read(base)).unwrap();
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     assert!(read(old).contains("class Customer extends Generated\n{\n    //\n}"));
@@ -2530,7 +2636,7 @@ fn a_page_draws_a_component_of_your_own() {
     fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
     let kept = highlevel(&dir, &["apply"]);
     assert_eq!(kept.code, 1);
-    assert!(kept.out.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.out);
+    assert!(kept.err.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.err);
 
     // A component's name is its file's, and cannot be one the page's imports go by.
     let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
@@ -2549,6 +2655,87 @@ fn a_page_draws_a_component_of_your_own() {
 }
 
 #[test]
+fn apply_sums_up_and_a_refusal_names_every_way_on() {
+    let dir = project("ways_on");
+    write_bodies(&dir);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+
+    // By default apply sums up what it did; --verbose lists every file.
+    let first = highlevel(&dir, &["apply"]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    assert!(first.out.starts_with("Applied for shop (php): ") && first.out.contains(" files created, 0 unchanged.\n"), "{}", first.out);
+    assert!(first.out.contains("\nSchema, batch 1: add column users.role; create table customers; ") && first.out.contains("\nAPI: 30 changes.\n"), "{}", first.out);
+    assert!(first.out.contains("(`highlevel apply --verbose` lists every file.)\n") && !first.out.contains("  + app/"), "{}", first.out);
+    assert_eq!(highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]).code, 0);
+    let verbose = highlevel(&dir, &["apply", "--verbose"]);
+    assert_eq!(verbose.code, 0, "{}", verbose.err);
+    assert!(verbose.out.starts_with("Plan for shop (php)\n") && verbose.out.contains("  + database/migrations/2026_01_01_000002_highlevel_batch_2.php\n"), "{}", verbose.out);
+    assert!(verbose.out.contains("\nSchema, batch 2 (Laravel's migrator runs it):\n  add column orders.gift\n") && verbose.out.contains("\nApplied.\n"), "{}", verbose.out);
+    assert!(highlevel(&dir, &["apply"]).out.starts_with("Nothing to do. The generated code matches the app's entries.\n"));
+
+    // A generated file edited by hand: apply stops, says what is in the way
+    // and every way on; `diff <file>` shows the edit.
+    let base = "app/Highlevel/Generated/Domains/Sales/Models/Order.php";
+    let generated = read(base);
+    let edited = generated.replacen("\nabstract class Order extends Model\n{\n", "\nabstract class Order extends Model\n{\n    // mine\n", 1);
+    assert_ne!(edited, generated);
+    fs::write(dir.join(base), &edited).unwrap();
+    let refused = highlevel(&dir, &["apply"]);
+    assert_eq!(refused.code, 1);
+    let said = format!(
+        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n`highlevel diff {base}` shows the change. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base}` (a generated base also takes --base, and then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`.\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
+    );
+    assert_eq!(refused.err, said);
+    let diff = highlevel(&dir, &["diff", base]);
+    assert_eq!(diff.code, 0, "{}", diff.err);
+    assert!(diff.out.starts_with(&format!("--- {base}   (as Highlevel wrote it)\n+++ {base}   (as it is)\n@@ -")), "{}", diff.out);
+    assert!(diff.out.contains("\n abstract class Order extends Model\n {\n+    // mine\n"), "{}", diff.out);
+    assert!(diff.out.contains("\n`highlevel diff") && diff.out.contains("`highlevel eject "), "{}", diff.out);
+    let as_json = json(&highlevel(&dir, &["--json", "diff", base]));
+    assert_eq!((as_json["same"].as_bool(), as_json["escaped"].as_bool()), (Some(false), Some(true)), "{as_json}");
+    assert!(as_json["diff"].as_array().unwrap().iter().any(|l| l == "+    // mine"), "{as_json}");
+    let routes = "routes/highlevel/api_v1.php";
+    assert_eq!(highlevel(&dir, &["diff", routes]).out, format!("{routes} is as Highlevel writes it.\n"));
+    let unknown = highlevel(&dir, &["diff", "app/Nope.php"]);
+    assert!(unknown.code == 1 && unknown.err.contains("`app/Nope.php` is not a file Highlevel writes in php"), "{}", unknown.err);
+    fs::write(dir.join(base), &generated).unwrap();
+
+    // A change that loses data and breaks clients: each listed on a line of its own.
+    assert_eq!(highlevel(&dir, &["remove", "field", "Order", "gift"]).code, 0);
+    let losing = highlevel(&dir, &["apply"]);
+    assert_eq!(losing.code, 1);
+    assert!(losing.err.starts_with("error: this would lose data:\n  drop column orders.gift\nPass --allow-destructive to go ahead.\nerror: this would break clients of the API as it was last applied:\n  "), "{}", losing.err);
+    let broken = losing.err.split("as it was last applied:\n").nth(1).unwrap();
+    assert!(broken.lines().take_while(|l| l.starts_with("  ")).count() > 1, "{}", losing.err);
+    assert!(losing.err.contains("\nPass --allow-breaking to go ahead.\nNothing was changed.\n"), "{}", losing.err);
+
+    // Under `dev`, which a flag cannot reach, it says where to consent.
+    let dev = [("HIGHLEVEL_DEV_CONSOLE", "http://127.0.0.1:7878"), ("HIGHLEVEL_DEV_MIGRATES", "1")];
+    let under_dev = highlevel_with(&dir, &["apply", "--allow-stubs", "--allow-breaking"], &dev);
+    assert_eq!(under_dev.code, 1);
+    assert!(
+        under_dev.err.contains("error: this would lose data:\n  drop column orders.gift\n`highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878), tick \"Drop the tables and columns listed, and the data in them\" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.\n"),
+        "{}",
+        under_dev.err
+    );
+    let applied = highlevel_with(&dir, &["apply", "--allow-stubs", "--allow-breaking", "--allow-destructive"], &dev);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    assert!(applied.out.contains("\nSchema, batch 3: drop column orders.gift (loses data).\n") && !applied.out.contains("--verbose"), "{}", applied.out);
+}
+
+#[test]
+fn page_show_says_each_blocks_props_with_the_defaults_filled_in() {
+    let dir = project("page_show");
+    let shown = highlevel(&dir, &["page", "show", "Overview"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    // Under each block, its props as `change block` takes them, the defaults among them.
+    let revenue = "    stat       revenue        Revenue of Order  [reads records]\n               format=money  measure=sum:total  range=page  date=created_at  poll=null\n               where='{\"status\":{\"in\":[\"paid\",\"shipped\"]}}'  compare=true  trend=true  up=good\n";
+    assert!(shown.out.contains(revenue), "{}", shown.out);
+    assert!(shown.out.contains("  header     header         Overview\n             description=\"How the shop is doing: "), "{}", shown.out);
+    assert!(shown.out.contains("  grid       grid           \n             columns=4\n    stat "), "{}", shown.out);
+}
+
+#[test]
 fn ejected_files_are_left_alone_and_leaving_takes_everything() {
     let dir = project("eject");
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
@@ -2562,17 +2749,24 @@ fn ejected_files_are_left_alone_and_leaving_takes_everything() {
     fs::write(dir.join(routes), format!("{}// mine\n", read(routes))).unwrap();
     assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
 
-    // An entry: every file written from it.
-    let entry = json(&highlevel(&dir, &["--json", "eject", "models/Customer"]));
-    assert_eq!(
-        entry["ejected"],
-        serde_json::json!([
-            "app/Domains/Sales/Models/Customer.php",
-            "app/Highlevel/Generated/Domains/Sales/Models/Customer.php",
-            "database/factories/Domains/Sales/CustomerFactory.php"
-        ])
-    );
+    // An entry: every file written from it. The class of yours over the
+    // model is yours already, and the generated base it extends, which keeps
+    // it in step with the entries, is taken only when asked for.
+    let own = "app/Domains/Sales/Models/Customer.php";
     let base = "app/Highlevel/Generated/Domains/Sales/Models/Customer.php";
+    let factory = "database/factories/Domains/Sales/CustomerFactory.php";
+    let refused = highlevel(&dir, &["eject", "models/Customer"]);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(refused.err.contains(&format!("error: {own} is yours already: Highlevel wrote it once and never writes it again")), "{}", refused.err);
+    assert!(refused.err.contains(&format!("\n{base} is the generated base it extends")), "{}", refused.err);
+    assert!(refused.err.ends_with(&format!("Pass --base to eject the base all the same. To eject only the other files, name them: highlevel eject {factory}.\nNothing was changed.\n")), "{}", refused.err);
+    assert!(read(base).contains("Generated by Highlevel"));
+    let entry = json(&highlevel(&dir, &["--json", "eject", "models/Customer", "--base"]));
+    assert_eq!(entry["ejected"], serde_json::json!([base, factory]), "{entry}");
+    assert_eq!(entry["yours"], serde_json::json!([own]), "{entry}");
+    let mine = highlevel(&dir, &["eject", own]);
+    assert_eq!(mine.code, 0, "{}", mine.err);
+    assert!(mine.out.contains(&format!("{own} is yours already")) && mine.out.ends_with("Nothing to eject.\n"), "{}", mine.out);
     let before = read(base);
 
     // A change Highlevel would make to an ejected file is news, once, and nothing is written.
@@ -2580,13 +2774,26 @@ fn ejected_files_are_left_alone_and_leaving_takes_everything() {
     let plan = highlevel(&dir, &["plan"]);
     assert!(plan.out.contains(&format!("· {base}   (ejected; Highlevel would write it differently now, and leaves it as it is)")), "{}", plan.out);
     assert!(!plan.out.contains(&format!("· {routes}")), "{}", plan.out);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    // The table changes under them: said at the end of the plan, and of apply.
+    let warning = format!("Warning: the table customers changes, but files of Customer are ejected, so Highlevel leaves them as they are: {base}, {factory}. Change them to match by hand, or the app may reach for a column that is gone.\n");
+    assert!(plan.out.ends_with(&warning), "{}", plan.out);
+    let applied = highlevel(&dir, &["apply"]);
+    assert_eq!(applied.code, 0);
+    assert!(applied.out.contains(&warning), "{}", applied.out);
     assert_eq!(read(base), before);
     assert!(read(routes).ends_with("// mine\n"));
     assert!(!highlevel(&dir, &["plan"]).out.contains("·"));
     let status = json(&highlevel(&dir, &["status", "--json"]));
-    assert_eq!(status["ejected"].as_array().map(Vec::len), Some(4), "{status}");
-    assert!(status["yours"].as_array().unwrap().iter().all(|p| p != "app/Domains/Sales/Models/Customer.php"), "{status}");
+    assert_eq!(status["ejected"].as_array().map(Vec::len), Some(3), "{status}");
+    assert!(status["yours"].as_array().unwrap().iter().any(|p| p == own), "{status}");
+
+    // A rename or a removal says which ejected files name what it changes, as it does of native bodies.
+    let renamed = highlevel(&dir, &["rename", "field", "Customer", "name", "full_name"]);
+    assert_eq!(renamed.code, 0, "{}", renamed.err);
+    for path in [base, factory] {
+        assert!(renamed.out.contains(&format!("Note: {path} is ejected and names `name`: Highlevel no longer writes it, so this change does not reach it; change it there yourself.\n")), "{}", renamed.out);
+    }
+    assert!(!renamed.out.contains(routes), "{}", renamed.out);
 
     // What cannot be ejected says why.
     let migration = highlevel(&dir, &["eject", "database/migrations/2026_01_01_000001_highlevel_batch_1.php"]);

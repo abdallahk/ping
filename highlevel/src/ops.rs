@@ -34,6 +34,9 @@ pub struct Edit {
     pub summary: String,
     /// What is left for a person: hand-written code that the edit cannot follow into.
     pub notes: Vec<String>,
+    /// What the edit did, when it is not what the command says: `add
+    /// resource` on a model the API serves already changes it.
+    pub verb: Option<&'static str>,
 }
 
 pub enum Failure {
@@ -63,21 +66,39 @@ fn mentions(code: &str, word: &str, field: bool) -> bool {
     })
 }
 
-/// The hand-written function bodies that name something an edit renames or
-/// removes. They are the one place an edit does not reach.
-fn by_hand(ctx: &Ctx, word: &str, field: bool) -> Vec<String> {
+/// The code an edit that renames or removes a model, or one of its fields,
+/// does not reach: the hand-written function bodies that name it, and the
+/// files taken out of Highlevel's hands (ejected) that name it. A field is
+/// looked for in the ejected files that also name its model.
+fn by_hand(ctx: &Ctx, model: &str, field: Option<&str>) -> Vec<String> {
+    let word = field.unwrap_or(model);
     let dir = ctx.project.dir().join("native");
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut files: Vec<String> = entries
-        .flatten()
-        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| mentions(&code, word, field)))
-        .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
-        .collect();
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| mentions(&code, word, field.is_some())))
+                .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
+                .collect()
+        })
+        .unwrap_or_default();
     files.sort();
-    files
+    let mut notes: Vec<String> = files
         .into_iter()
         .map(|file| format!("{file} is written by hand and names `{word}`; change it there yourself."))
-        .collect()
+        .collect();
+    let ejected = ctx.project.manifest().map(|m| m.ejected.into_keys().collect::<Vec<_>>()).unwrap_or_default();
+    for path in ejected {
+        let Some(code) = ctx.project.read(&path) else { continue };
+        let names = match field {
+            Some(field) => mentions(&code, field, true) && mentions(&code, model, false),
+            None => mentions(&code, model, false),
+        };
+        if names {
+            notes.push(format!("{path} is ejected and names `{word}`: Highlevel no longer writes it, so this change does not reach it; change it there yourself."));
+        }
+    }
+    notes
 }
 
 fn usage<T>(msg: impl Into<String>) -> Result<T, Failure> {
@@ -446,19 +467,178 @@ pub fn add_model(ctx: &Ctx, name: &str, domain: Option<&str>, fields: &[String])
     Ok(Edit { files: vec![file], summary: format!("model {name}"), ..Edit::default() })
 }
 
-pub fn add_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> {
+/// Where a new field reaches beyond its model. Both are on unless asked
+/// otherwise, as in the console's Add field form.
+#[derive(Clone, Copy)]
+pub struct Reach {
+    /// In the responses of every API that serves the model, and so in its table.
+    pub show: bool,
+    /// In the requests that make and change one, and so in its forms.
+    pub ask: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Reach { show: true, ask: true }
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Add a field to a model, and where `reach` says: to the resource of every
+/// controller of the model (and to the columns of its list's table, when
+/// that table names its own), and to the requests that make and change one,
+/// whose fields every form of the model asks for. A file field turns on the
+/// app's storage when it has none. The field is written as on the command
+/// line (`note:text?`) or as its entry, a JSON object.
+pub fn add_field(ctx: &Ctx, model: &str, arg: &str, reach: Reach) -> Result<Edit, Failure> {
     let Some(m) = ctx.source.model(model) else {
         return usage(format!("There is no model `{model}`. Create it with `highlevel add model {model}`."));
     };
-    let new = field(arg).map_err(Failure::Usage)?;
-    let name = new["name"].as_str().unwrap_or_default().to_string();
-    let file = rewrite(ctx, &m.file, "model", Some(model), |entry| {
-        match entry.entry("fields").or_insert_with(|| Value::Array(Vec::new())) {
-            Value::Array(fields) => fields.push(new),
-            other => *other = Value::Array(vec![new]),
+    let new = if arg.trim_start().starts_with('{') {
+        match serde_json::from_str::<Value>(arg) {
+            Ok(entry @ Value::Object(_)) => entry,
+            Ok(_) | Err(_) => return usage(format!("`{arg}` is not a field: write it as name:type, or as its entry, a JSON object.")),
         }
-    })?;
-    Ok(Edit { files: vec![file], summary: format!("field {model}.{name}"), ..Edit::default() })
+    } else {
+        field(arg).map_err(Failure::Usage)?
+    };
+    let name = new["name"].as_str().unwrap_or_default().to_string();
+    let kind = new["type"].as_str().unwrap_or_default().to_string();
+    if m.field(&name).is_some() {
+        return usage(format!("`{model}` has a field `{name}` already. Change it with `highlevel change field {model} {arg}`."));
+    }
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| {
+        if is(e, "model") && text(e, "name") == model {
+            match e.entry("fields").or_insert_with(|| Value::Array(Vec::new())) {
+                Value::Array(fields) => fields.push(new.clone()),
+                other => *other = Value::Array(vec![new.clone()]),
+            }
+        }
+    });
+    let mut reached: Vec<String> = Vec::new();
+    let mut notes = Vec::new();
+    if kind != "has_many" && (reach.show || reach.ask) {
+        let controllers: Vec<&crate::app::ControllerInfo> = ctx.source.controllers.iter().map(|c| &c.decl).filter(|c| c.entity == model).collect();
+        if controllers.is_empty() {
+            notes.push(format!("{model} is in no API yet, so no response or form has `{name}`: `highlevel add resource {model}` puts it there."));
+        }
+        let apis = ctx.source.app.as_ref().map_or(0, |a| a.apis.len());
+        // A response names a relation by a field of the record it points to.
+        let shown = if kind == "belongs_to" { format!("{name}.id") } else { name.clone() };
+        for c in &controllers {
+            let mut here: Vec<String> = Vec::new();
+            if reach.show {
+                if docs.push_to(c, "resource", &c.resource, &shown) {
+                    here.push(c.resource.clone());
+                }
+            }
+            if reach.ask {
+                let asked: Vec<&String> = c.requests.values().filter(|r| docs.push_to(c, "request", r, &name)).collect();
+                match asked.as_slice() {
+                    [] => {}
+                    [one] => here.push(one.to_string()),
+                    _ if asked.len() == c.requests.len() && asked.len() == 2 => here.push("both requests".into()),
+                    many => here.extend(many.iter().map(|r| r.to_string())),
+                }
+            }
+            let api = if apis > 1 { format!(" ({})", c.api) } else { String::new() };
+            reached.extend(here.iter().map(|h| format!("{h}{api}")));
+        }
+        // The list's table, where it names its columns itself.
+        if reach.show && !controllers.is_empty() {
+            let mut table = false;
+            docs.each(|e| {
+                if !(is(e, "page") && text(e, "resource") == model && text(e, "view") == "list") {
+                    return;
+                }
+                for b in e.get_mut("blocks").and_then(Value::as_array_mut).into_iter().flatten() {
+                    let own = b.get("model").is_none_or(|m| m == model);
+                    if b["type"] != "table" || !own {
+                        continue;
+                    }
+                    if let Some(Value::Array(columns)) = b.get_mut("columns") {
+                        let named = columns.iter().any(|c| c == &json!(name) || c.get("field") == Some(&json!(name)));
+                        if !columns.is_empty() && !named {
+                            columns.push(Value::from(name.clone()));
+                            table = true;
+                        }
+                    }
+                }
+            });
+            if table {
+                reached.push(format!("the {model}.list table"));
+            } else if let Some(note) = default_table_full(ctx, model, &name) {
+                notes.push(note);
+            }
+        }
+    }
+    // A file is kept somewhere: the app's storage, on the local disk unless it says otherwise.
+    if matches!(kind.as_str(), "file" | "image") && !ctx.source.primitive("storage") {
+        let mut turned_on = false;
+        docs.each(|e| {
+            if is(e, "app") {
+                if !e.get("primitives").is_some_and(Value::is_object) {
+                    e.insert("primitives".into(), json!({}));
+                }
+                if let Some(Value::Object(p)) = e.get_mut("primitives") {
+                    p.insert("storage".into(), Value::from("local"));
+                    turned_on = true;
+                }
+            }
+        });
+        if turned_on {
+            notes.push("The app keeps files now: `storage` is `local` in its primitives, Laravel's default disk.".into());
+        }
+    }
+    let mut summary = format!("field {model}.{name}");
+    if !reached.is_empty() {
+        summary.push_str(&format!(", in {}", and_list(&reached)));
+    }
+    let mut edit = docs.finish(ctx, summary);
+    edit.notes = notes;
+    Ok(edit)
+}
+
+/// The pages' default table of a model shows the first six fields its
+/// response shows. When those are six already, a field added after them is
+/// not among them: say how to name the columns.
+fn default_table_full(ctx: &Ctx, model: &str, name: &str) -> Option<String> {
+    let api = ui_api(ctx)?;
+    let named = ctx.source.pages.iter().any(|p| {
+        p.resource.as_deref() == Some(model)
+            && p.view.as_deref() == Some("list")
+            && p.blocks.iter().any(|b| b["type"] == "table" && b.get("columns").and_then(Value::as_array).is_some_and(|c| !c.is_empty()))
+    });
+    if named {
+        return None;
+    }
+    let c = ctx.source.controllers.iter().find(|c| c.entity == model && c.api == api)?;
+    let r = ctx.source.resources.iter().find(|r| r.api == api && r.name == c.resource)?;
+    let m = ctx.source.model(model)?;
+    let shown: Vec<&str> = r
+        .fields
+        .iter()
+        .map(String::as_str)
+        .filter(|f| *f != "id" && m.field(f).is_none_or(|f| f.kind != "keyvalue"))
+        .collect();
+    if shown.len() < 6 {
+        return None;
+    }
+    let columns: Vec<&str> = shown.iter().take(5).copied().chain([name]).collect();
+    Some(format!(
+        "The {model} list's table shows the first six fields of {}, so `{name}` is not among them. To show it, name the table's columns: `highlevel change block {model}.list records columns='{}'`.",
+        r.name,
+        json!(columns)
+    ))
 }
 
 /// Rules as `operations=who`: `list,create=authenticated`, `show=owner:owner,role:admin`.
@@ -855,12 +1035,16 @@ pub struct ResourceArgs<'a> {
     pub model: &'a str,
     pub api: &'a str,
     pub fields: &'a [String],
+    /// What the requests take, and so the forms ask for.
+    pub ask: &'a [String],
     pub only: &'a [String],
     pub filter: &'a [String],
     pub sort: &'a [String],
 }
 
-/// Expose a model through the API: its requests, its resource and its controller.
+/// Expose a model through the API: its requests, its resource and its
+/// controller. A model the API serves already has them changed instead:
+/// each list given takes the place of the one it names.
 pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
     let Some(m) = ctx.source.model(args.model) else {
         return usage(format!("There is no model `{}`.", args.model));
@@ -869,6 +1053,9 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
         return usage("The project has no app entry.");
     };
     let (model, api, domain) = (args.model, args.api, m.domain.as_deref());
+    if let Some(c) = ctx.source.controllers.iter().find(|c| c.entity == model && c.api == api) {
+        return change_resource(ctx, args, c);
+    }
     let mut files = Vec::new();
     if !app.apis.iter().any(|a| a.version == api) {
         files.push(rewrite(ctx, &app.file, "app", None, |entry| {
@@ -912,21 +1099,8 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
             capitalised(&ways.join(", or "))
         ));
     }
-    // By default a response holds the id and every stored field.
-    let exposed: Vec<String> = if args.fields.is_empty() {
-        let mut out = vec!["id".to_string()];
-        for f in &m.fields {
-            match f.kind.as_str() {
-                "has_many" => {}
-                "belongs_to" => out.push(format!("{}.id", f.name)),
-                _ => out.push(f.name.clone()),
-            }
-        }
-        out
-    } else {
-        args.fields.to_vec()
-    };
-    let writable: Vec<&str> = m.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.as_str()).collect();
+    let exposed: Vec<String> = if args.fields.is_empty() { shown_by_default(m) } else { args.fields.to_vec() };
+    let writable = asked_of(m, args.ask);
     let mut requests = Map::new();
     for (op, prefix) in [("create", "Store"), ("update", "Update")] {
         if operations.iter().any(|o| o == op) {
@@ -958,6 +1132,139 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
     }
     files.push(create(ctx, Source::path(domain, "controllers", Some(api), &controller), entry)?);
     Ok(Edit { files, summary: format!("{controller}, {resource} and their requests in api {api}"), ..Edit::default() })
+}
+
+/// What a response shows by default: the id and every stored field, a
+/// relation by the id it points to.
+fn shown_by_default(m: &source::ModelDecl) -> Vec<String> {
+    let mut out = vec!["id".to_string()];
+    for f in &m.fields {
+        match f.kind.as_str() {
+            "has_many" => {}
+            "belongs_to" => out.push(format!("{}.id", f.name)),
+            _ => out.push(f.name.clone()),
+        }
+    }
+    out
+}
+
+/// What a request takes: the fields asked for, or every field it can.
+fn asked_of(m: &source::ModelDecl, ask: &[String]) -> Vec<String> {
+    if !ask.is_empty() {
+        return ask.to_vec();
+    }
+    m.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.clone()).collect()
+}
+
+/// `add resource` for a model the API serves already: each list given takes
+/// the place of the one it names. A request comes with the operation it
+/// checks, and goes with it.
+fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInfo) -> Result<Edit, Failure> {
+    let (model, api) = (args.model, args.api);
+    let given = !(args.fields.is_empty() && args.ask.is_empty() && args.only.is_empty() && args.filter.is_empty() && args.sort.is_empty());
+    if !given {
+        let mut names = vec![c.name.clone(), c.resource.clone()];
+        names.extend(c.requests.values().cloned());
+        return usage(format!(
+            "`{model}` is in API {api} already, with {}. To change it, say what: --fields for what its responses (and so its table) show, --ask for what its requests (and so its forms) take, --only for its operations, --filter and --sort. Each list takes the place of the one it has. To add a field to all of them, `highlevel add field {model} name:type`.",
+            and_list(&names)
+        ));
+    }
+    let Some(m) = ctx.source.model(model) else { return usage(format!("There is no model `{model}`.")) };
+    let domain = m.domain.clone();
+    let list = |items: &[String]| Value::from(items.iter().map(|s| Value::from(s.as_str())).collect::<Vec<_>>());
+    let mut said: Vec<String> = Vec::new();
+    let mut docs = Docs::load(ctx)?;
+    if !args.fields.is_empty() {
+        let mut changed = false;
+        docs.each(|e| {
+            if is(e, "resource") && text(e, "name") == c.resource && text(e, "api") == api && e.get("fields") != Some(&list(args.fields)) {
+                e.insert("fields".into(), list(args.fields));
+                changed = true;
+            }
+        });
+        if changed {
+            said.push(format!("{} shows {}", c.resource, args.fields.join(", ")));
+        }
+    }
+    let operations: Vec<String> = if args.only.is_empty() { c.operations.clone() } else { args.only.to_vec() };
+    let mut requests: BTreeMap<String, String> = BTreeMap::new();
+    for (op, prefix) in [("create", "Store"), ("update", "Update")] {
+        let wanted = operations.iter().any(|o| o == op);
+        match (c.requests.get(op), wanted) {
+            (Some(name), true) => {
+                requests.insert(op.to_string(), name.clone());
+                if args.ask.is_empty() {
+                    continue;
+                }
+                let mut changed = false;
+                docs.each(|e| {
+                    if is(e, "request") && text(e, "name") == name && text(e, "api") == api && e.get("fields") != Some(&list(args.ask)) {
+                        e.insert("fields".into(), list(args.ask));
+                        changed = true;
+                    }
+                });
+                if changed {
+                    said.push(format!("{name} takes {}", args.ask.join(", ")));
+                }
+            }
+            (Some(name), false) => {
+                docs.remove(|e| is(e, "request") && text(e, "name") == name && text(e, "api") == api);
+                said.push(format!("{name} goes with `{op}`"));
+            }
+            (None, true) => {
+                let name = format!("{prefix}{model}Request");
+                let path = Source::path(domain.as_deref(), "requests", Some(api), &name);
+                if ctx.files.contains_key(&path) {
+                    return usage(format!("{path} already exists."));
+                }
+                let entry = with_domain(
+                    json!({ "kind": "request", "name": name, "api": api, "model": model, "operation": op, "fields": asked_of(m, args.ask) }),
+                    domain.as_deref(),
+                );
+                docs.files.insert(path, entry);
+                said.push(format!("{name} comes with `{op}`"));
+                requests.insert(op.to_string(), name);
+            }
+            (None, false) => {}
+        }
+    }
+    let mut controller: Vec<String> = Vec::new();
+    if !args.only.is_empty() && c.operations != args.only {
+        controller.push(format!("operations {}", args.only.join(", ")));
+    }
+    if !args.filter.is_empty() && c.filters != args.filter {
+        controller.push(format!("filters {}", args.filter.join(", ")));
+    }
+    if !args.sort.is_empty() && c.sorts != args.sort {
+        controller.push(format!("sorts {}", args.sort.join(", ")));
+    }
+    if !controller.is_empty() {
+        docs.each(|e| {
+            if !(is(e, "controller") && text(e, "name") == c.name && text(e, "api") == api) {
+                return;
+            }
+            e.insert("operations".into(), list(&operations));
+            if requests.is_empty() {
+                e.shift_remove("requests");
+            } else {
+                e.insert("requests".into(), json!(requests));
+            }
+            if !args.filter.is_empty() {
+                e.insert("filters".into(), list(args.filter));
+            }
+            if !args.sort.is_empty() {
+                e.insert("sorts".into(), list(args.sort));
+            }
+        });
+        said.push(format!("{} has {}", c.name, and_list(&controller)));
+    }
+    if said.is_empty() {
+        return usage(format!("`{model}` in API {api} is already as asked; nothing was changed."));
+    }
+    let mut edit = docs.finish(ctx, format!("{model} in api {api}: {}", said.join("; ")));
+    edit.verb = Some("Changed");
+    Ok(edit)
 }
 
 /// Say what something means. The text becomes a docblock or a comment
@@ -1038,6 +1345,24 @@ impl Docs {
                 _ => {}
             }
         }
+    }
+
+    /// Add a name to the `fields` of an entry in a controller's API, unless
+    /// it is there already. Whether it was added.
+    fn push_to(&mut self, c: &crate::app::ControllerInfo, kind: &str, name: &str, value: &str) -> bool {
+        let mut added = false;
+        self.each(|e| {
+            if !(is(e, kind) && text(e, "name") == name && text(e, "api") == c.api) {
+                return;
+            }
+            if let Some(Value::Array(fields)) = e.get_mut("fields") {
+                if !fields.iter().any(|f| f == value) {
+                    fields.push(Value::from(value));
+                    added = true;
+                }
+            }
+        });
+        added
     }
 
     /// Take out every entry the test picks. Returns how many went.
@@ -1201,7 +1526,7 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, name, false);
+    edit.notes = by_hand(ctx, name, None);
     Ok(edit)
 }
 
@@ -1267,7 +1592,7 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
     docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     docs.forget_terms(&[format!("{model}.{field}")]);
     let mut edit = docs.finish(ctx, format!("field {model}.{field}"));
-    edit.notes = by_hand(ctx, field, true);
+    edit.notes = by_hand(ctx, model, Some(field));
     Ok(edit)
 }
 
@@ -1883,7 +2208,7 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         summary.push_str(&format!(", and {others} {} named after it", if others == 1 { "entry" } else { "entries" }));
     }
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, old, false);
+    edit.notes = by_hand(ctx, old, None);
     Ok(edit)
 }
 
@@ -1958,7 +2283,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
     let key = format!("{model}.{old}");
     docs.rename_terms(&|term| (term == key).then(|| format!("{model}.{new}")));
     let mut edit = docs.finish(ctx, format!("field {model}.{old} to {new}"));
-    edit.notes = by_hand(ctx, old, true);
+    edit.notes = by_hand(ctx, model, Some(old));
     Ok(edit)
 }
 

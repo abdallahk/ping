@@ -290,7 +290,7 @@ run_driver() {
     sed -i 's/->number\b/->reference/g' highlevel/native/send_receipt.php
     "$HL" rename field PageView customer visitor >/dev/null
     rm tests/Feature/HighlevelTest.php tests/Feature/HighlevelPagesTest.php
-    "$HL" apply --allow-breaking | grep -E '^  (rename|change|add|drop|create) ' || true
+    "$HL" apply --allow-breaking --verbose | grep -E '^  (rename|change|add|drop|create) ' || true
     php artisan migrate --force --no-interaction | tail -n 3
     php "$HERE/php/verify.php" renamed
 
@@ -308,7 +308,7 @@ run_driver() {
         exit 1
     fi
     echo "  ok  narrowing a column is refused without --allow-destructive"
-    "$HL" apply --allow-breaking --allow-destructive | grep -E '^  (rename|change|add|drop|create) ' || true
+    "$HL" apply --allow-breaking --allow-destructive --verbose | grep -E '^  (rename|change|add|drop|create) ' || true
     php artisan migrate --force --no-interaction | tail -n 3
     php "$HERE/php/verify.php" changed
     pint_clean "the code after the renames and changes"

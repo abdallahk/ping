@@ -129,6 +129,12 @@ DRAWERS.entity = (d) => {
   const saveField = () => {
     const next = tidy(d.draft);
     if (!next.name) return showError([{ text: 'Give the field a name.' }]);
+    if (d.edit === '+') {
+      // The CLI's own `add field`: the field, in the responses and the
+      // requests as the two ticks say, and the app's storage for a file.
+      const input = { model: d.model, field: JSON.stringify(next), show: exposed && !!d.show, ask: exposed && !!d.ask };
+      return act(tool('add_field', input), () => { d.edit = null; d.draft = null; });
+    }
     const steps = [];
     if (d.edit !== '+' && next.name !== d.edit) {
       steps.push(() => tool('rename', { what: 'field', names: [d.model, d.edit, next.name] }));
@@ -138,23 +144,8 @@ DRAWERS.entity = (d) => {
       if (steps.length > 1) await reload();
       const now = named('model', d.model);
       const entry = copy(now.entry);
-      entry.fields = entry.fields || [];
+      entry.fields = (entry.fields || []).map((f) => (f.name === next.name ? next : f));
       const files = {};
-      if (d.edit === '+') {
-        entry.fields.push(next);
-        if (next.type !== 'has_many') {
-          for (const c of controllersOf(d.model)) {
-            const res = named('resource', c.entry.resource);
-            if (d.show && res) files[res.file] = fileWith(res, { ...res.entry, fields: [...(res.entry.fields || []), next.name] });
-            for (const req of Object.values(c.entry.requests || {})) {
-              const r = named('request', req);
-              if (d.ask && r) files[r.file] = fileWith(r, { ...r.entry, fields: [...(r.entry.fields || []), next.name] });
-            }
-          }
-        }
-      } else {
-        entry.fields = entry.fields.map((f) => (f.name === next.name ? next : f));
-      }
       files[now.file] = fileWith(now, entry);
       if (isFile(next)) withStorage(files);
       return writeFiles(files);
@@ -628,6 +619,8 @@ DRAWERS.review = (d) => {
   const made = !!plan.summary && !stuck.length;
   const files = plan.files || [];
   const changed = files.filter((f) => f.action !== 'unchanged');
+  // The app's own files that apply edits in place, beside what it generates.
+  const own = plan.own_files || [];
   const destructive = (plan.schema || []).some((s) => s.destructive);
   const breaking = (plan.api || []).some((s) => s.breaking);
   const stubs = ((st.status && st.status.native_functions) || []).filter((n) => n.php !== 'written').map((n) => n.name);
@@ -657,6 +650,10 @@ DRAWERS.review = (d) => {
         para([by('create').length && by('create').length + ' new', by('update').length && by('update').length + ' changed', by('delete').length && by('delete').length + ' removed', by('conflict').length && by('conflict').length + ' edited by hand'].filter(Boolean).join(', ') + (changed.length === 1 ? ' file.' : ' files.')),
         h('details', { class: 'more' }, h('summary', {}, 'Show the files'),
           h('ul', { class: 'list files' }, changed.map((f) => h('li', {}, tag(f.action, f.action), code(f.path)))))) : '',
+      own.length ? sec('Files of yours',
+        para('Apply also edits ' + (own.length === 1 ? 'this file' : 'these ' + own.length + ' files') + ' of yours in place, a few lines each.'),
+        h('details', { class: 'more' }, h('summary', {}, 'Show what it changes'),
+          h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
       (destructive || breaking || stubs.length) && !bad.length && changed.length ? sec('Your consent',
         destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
