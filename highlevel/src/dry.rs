@@ -249,11 +249,13 @@ struct Rule {
     max: Option<f64>,
     /// The model and field it must be the only one in, and the record that may keep its own.
     unique: Option<(String, String, Option<u64>)>,
+    /// What its messages call it, where that is not its name with spaces for underscores.
+    label: Option<String>,
 }
 
 impl Rule {
     fn new(name: &str, shown: &str, required: bool, kind: Kind) -> Rule {
-        Rule { name: name.to_string(), shown: shown.to_string(), required, nullable: !required, kind, min: None, max: None, unique: None }
+        Rule { name: name.to_string(), shown: shown.to_string(), required, nullable: !required, kind, min: None, max: None, unique: None, label: None }
     }
 
     fn describe(&self, place: &str) -> Value {
@@ -271,7 +273,9 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
     let mut passed = Map::new();
     let mut errors = Map::new();
     for rule in rules {
-        let attr = rule.name.replace('_', " ");
+        let attr = rule.label.clone().unwrap_or_else(|| rule.name.replace('_', " "));
+        // An item of a list goes by its own name, which a label does not reach.
+        let named = rule.name.replace('_', " ");
         // An empty text is sent as nothing at all, as Laravel's middleware makes it.
         static NOTHING: Value = Value::Null;
         let value = sent.get(&rule.name).map(|v| if matches!(v, Value::String(s) if s.trim().is_empty()) { &NOTHING } else { v });
@@ -354,7 +358,7 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                             }
                             for (n, item) in items.iter().enumerate() {
                                 let at = format!("{}.{n}", rule.name);
-                                let shown = format!("{attr}.{n}");
+                                let shown = format!("{named}.{n}");
                                 match item.as_str() {
                                     None => items_wrong.push((at, format!("The {shown} field must be a string."))),
                                     Some(tag) => {
@@ -384,7 +388,7 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                             }
                         };
                         for (key, v) in pairs {
-                            let shown = format!("{attr}.{key}");
+                            let shown = format!("{named}.{key}");
                             match v {
                                 Value::Null => {}
                                 Value::String(t) if t.chars().count() > 255 => items_wrong.push((format!("{}.{key}", rule.name), format!("The {shown} field must not be greater than 255 characters."))),
@@ -531,6 +535,7 @@ fn field_rule(model: &str, table: &str, field: &FieldInfo, update: Option<u64>) 
         min: bound(&field.min),
         max,
         unique: field.unique.then(|| (model.to_string(), field.name.clone(), update)),
+        label: None,
     })
 }
 

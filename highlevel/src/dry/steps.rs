@@ -769,7 +769,9 @@ impl<'a> Run<'a> {
             return Err(Failure::broken(format!("{model} #{id} is not there to delete")));
         }
         // A record that others point to cannot go: the foreign key holds it.
-        for entity in &self.app.entities {
+        // There is none between two databases: a key into another is only a number.
+        let connection = self.app.entity(model).map(|e| e.connection.as_str());
+        for entity in self.app.entities.iter().filter(|e| connection.is_none_or(|c| e.connection == c)) {
             for field in entity.fields.iter().filter(|f| f.kind == "belongs_to" && f.target.as_deref() == Some(model)) {
                 if let Some(holder) = self.world.rows(&entity.name).iter().find(|row| row.get(&field.name).and_then(Value::as_u64) == Some(id)) {
                     return Err(Failure::broken(format!(

@@ -36,6 +36,17 @@ pub struct Case {
     pub from: From,
     /// Whether an action serves the endpoint, rather than a resource.
     pub action: bool,
+    /// A form sent as `multipart/form-data`, files and all, in place of JSON.
+    pub form: Option<Vec<(String, Part)>>,
+    /// The kind of file the answer is, and the name it is downloaded as.
+    pub file: Option<(String, String)>,
+}
+
+/// A part of a form: a text, or a file by its name and what it holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    Text(String),
+    File(String, Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -243,6 +254,8 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
         pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
         from: From::Sample,
         action: false,
+        form: None,
+        file: None,
     })
 }
 
@@ -268,6 +281,8 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         pretended: Vec::new(),
         from: From::Pages,
         action: false,
+        form: None,
+        file: None,
     };
     let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
     let mut out = Vec::new();
@@ -325,6 +340,299 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         }
     }
     out
+}
+
+/// What each table does beyond reading, asked by the first user it is shown
+/// to: each of its actions on rows chosen, one on every row that matches, a
+/// column changed in place, and what is refused; its rows as a CSV file and
+/// as a workbook; and records made from a CSV file's rows, only checked and
+/// for real. An action is also asked by each other user who opens the page,
+/// whom the policy may let do it to some rows and not to others.
+pub fn table_cases(app: &AppManifest) -> Vec<Case> {
+    use crate::dry::page::{page_data, table_op, PageScenario, Upload};
+    let records = crate::dry::page::test_records(app);
+    let scenario = |page: &str, who: Option<u64>, block: Option<&str>| PageScenario {
+        page: page.to_string(),
+        who: who.map(|id| id.to_string()),
+        records: Some(records.clone()),
+        now: Some(TEST_MOMENT.to_string()),
+        block: block.map(str::to_string),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for page in &app.pages {
+        let Ok(first) = page_data(app, &scenario(&page.name, None, None)) else { continue };
+        let Some(url) = first["url"].as_str().map(str::to_string) else { continue };
+        let users: Vec<(u64, String)> = first["scenario"]["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_u64()?, u["name"].as_str()?.to_string()))).collect();
+        for b in page.server_blocks().into_iter().filter(|b| b["type"] == "table") {
+            let block = b["id"].as_str().unwrap_or_default();
+            let (acts, exports, imports) = (crate::gen::pages::acts(b), crate::gen::pages::exports(b), crate::gen::pages::imports(b));
+            if !(acts || exports || imports) {
+                continue;
+            }
+            // Who opens the page, and the rows of the table each of them is shown.
+            let opened: Vec<(u64, String, Option<Value>)> = users
+                .iter()
+                .filter_map(|(id, name)| {
+                    let seen = page_data(app, &scenario(&page.name, Some(*id), Some(block))).ok().filter(|seen| seen["opens"] == true)?;
+                    let rows = seen["blocks"][block].get("hidden").is_none().then(|| seen["blocks"][block]["data"]["rows"].clone());
+                    Some((*id, name.clone(), rows))
+                })
+                .collect();
+            let Some((who, name, rows)) = opened.iter().find_map(|(id, name, rows)| Some((*id, name.clone(), rows.clone()?))) else { continue };
+            let label = |how: &str, name: &str| format!("page {}, block {block}, {how}, as {name}", page.name);
+            let play = |who: u64, op: &str, sent: &Value, upload: Option<&Upload>| table_op(app, &scenario(&page.name, Some(who), Some(block)), op, sent, upload).ok();
+            let case = |name: String, method: &str, path: String, who: u64, data: Value, form: Option<Vec<(String, Part)>>, played: Value| -> Option<Case> {
+                let file = played["type"].as_str().map(|kind| (kind.to_string(), played["file"].as_str().unwrap_or_default().to_string()));
+                // A workbook is held by its kind and its name: what is in it is the dry run's own to say.
+                let body = if file.as_ref().is_some_and(|(kind, _)| !kind.starts_with("text/")) { Want::Any } else { Want::Body(played["body"].clone()) };
+                Some(Case {
+                    name,
+                    method: method.to_string(),
+                    path,
+                    who: Some(who),
+                    by: By::Web,
+                    data,
+                    status: played["status"].as_u64()?,
+                    body,
+                    records: if method == "GET" { Value::Null } else { played["records"].clone() },
+                    pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
+                    from: From::Pages,
+                    action: false,
+                    form,
+                    file,
+                })
+            };
+            // The rows chosen: the first three the table shows, the last on its page, and one that is not there.
+            let shown: Vec<u64> = rows.as_array().into_iter().flatten().filter_map(|r| r["id"].as_u64()).collect();
+            let mut chosen: Vec<u64> = shown.iter().take(3).copied().collect();
+            if let Some(last) = shown.last().filter(|last| !chosen.contains(last)) {
+                chosen.push(*last);
+            }
+            chosen.push(999);
+
+            if acts {
+                let path = format!("{url}/act/{block}");
+                let mut asked: Vec<(String, u64, String, Value)> = vec![
+                    ("acted on with nothing sent".into(), who, name.clone(), json!({})),
+                    ("acted on by an action it does not have".into(), who, name.clone(), json!({"action": "launch", "ids": chosen})),
+                ];
+                let edits: Vec<&Value> = b["columns"].as_array().into_iter().flatten().filter(|c| c["editable"] == json!(true)).collect();
+                let mut first_action: Option<Value> = None;
+                for a in b["actions"].as_array().into_iter().flatten() {
+                    let key = a["key"].as_str().unwrap_or_default();
+                    let mut sent = json!({"action": key, "ids": chosen});
+                    match a["kind"].as_str().unwrap_or_default() {
+                        "set" => {
+                            let Some(c) = a["field"].as_str().and_then(|f| edits.iter().find(|c| c["field"] == json!(f))) else { continue };
+                            let value = if c["kind"] == "boolean" { json!(true) } else { c["values"].as_array().and_then(|v| v.get(1).or(v.first())).cloned().unwrap_or(Value::Null) };
+                            sent["value"] = value;
+                            asked.push((format!("{key} on rows chosen"), who, name.clone(), sent.clone()));
+                            let mut wrong = sent.clone();
+                            wrong["value"] = json!("nonsense");
+                            asked.push((format!("{key} to a value it does not take"), who, name.clone(), wrong));
+                        }
+                        "endpoint" => {
+                            let fields: Vec<&Value> = a["fields"].as_array().into_iter().flatten().collect();
+                            if !fields.is_empty() {
+                                asked.push((format!("{key} on rows chosen, with nothing to go on"), who, name.clone(), sent.clone()));
+                                let input: Map<String, Value> = fields.iter().filter_map(|f| Some((f["name"].as_str()?.to_string(), action_input(f)))).collect();
+                                sent["input"] = Value::Object(input);
+                            }
+                            asked.push((format!("{key} on rows chosen"), who, name.clone(), sent.clone()));
+                        }
+                        "delete" => asked.push((format!("{key} on rows chosen"), who, name.clone(), sent.clone())),
+                        _ => continue,
+                    }
+                    if first_action.is_none() || (a["kind"] != "delete" && first_action.as_ref().is_some_and(|f| f["action"] == "delete")) {
+                        first_action = Some(sent);
+                    }
+                }
+                if let Some(sent) = first_action {
+                    let key = sent["action"].as_str().unwrap_or_default().to_string();
+                    // On every row that matches: the first view, or else a search, or else all of them.
+                    let query = match b["views"].as_array().and_then(|v| v.first()).and_then(|v| v["key"].as_str()) {
+                        Some(view) => json!({"view": view}),
+                        None => json!({}),
+                    };
+                    let mut all = sent.clone();
+                    all.as_object_mut().map(|o| o.remove("ids"));
+                    all["all"] = json!(true);
+                    all["query"] = query.clone();
+                    let how = match query["view"].as_str() {
+                        Some(view) => format!("{key} on every row in the view {view}"),
+                        None => format!("{key} on every row"),
+                    };
+                    asked.push((how, who, name.clone(), all));
+                    for (other, other_name, _) in opened.iter().filter(|(id, _, _)| *id != who) {
+                        asked.push((format!("{key} on rows chosen"), *other, other_name.clone(), sent.clone()));
+                    }
+                }
+                for (how, by, by_name, sent) in asked {
+                    if let Some(c) = play(by, "act", &sent, None).and_then(|played| case(label(&how, &by_name), "POST", path.clone(), by, sent, None, played)) {
+                        out.push(c);
+                    }
+                }
+            }
+
+            if exports {
+                let keys: Vec<String> = b["export"].as_array().into_iter().flatten().filter_map(|e| e["key"].as_str().map(str::to_string)).collect();
+                let mut asked: Vec<(String, Value)> = vec![
+                    ("exported as a CSV file".into(), json!({"format": "csv"})),
+                    ("exported as an Excel workbook".into(), json!({"format": "xlsx"})),
+                    ("exported in a format it does not write".into(), json!({"format": "pdf"})),
+                ];
+                if keys.len() > 1 {
+                    let two = json!([keys[keys.len() - 1], keys[0]]);
+                    asked.push(("exported as a CSV file, two columns of the rows chosen".into(), json!({"format": "csv", "columns": two, "ids": chosen})));
+                }
+                // As the table is asked: in a view or searched, and sorted another way.
+                let mut ask = Map::new();
+                if let Some(view) = b["views"].as_array().and_then(|v| v.first()).and_then(|v| v["key"].as_str()) {
+                    ask.insert("view".into(), json!(view));
+                }
+                let standard = b["sort"].as_str().unwrap_or_default().trim_start_matches('-').to_string();
+                if let Some(sort) = b["columns"].as_array().into_iter().flatten().filter_map(|c| c["sort"].as_str().and(c["key"].as_str())).find(|k| *k != standard) {
+                    ask.insert("sort".into(), json!(sort));
+                }
+                if !ask.is_empty() {
+                    asked.push(("exported as a CSV file, as the table is asked".into(), json!({"format": "csv", block: ask})));
+                }
+                for (how, sent) in asked {
+                    let query: Vec<String> = sent.as_object().into_iter().flatten().map(|(k, v)| nested(k, v)).collect();
+                    let path = format!("{url}/export/{block}?{}", query.join("&"));
+                    if let Some(c) = play(who, "export", &sent, None).and_then(|played| case(label(&how, &name), "GET", path, who, Value::Null, None, played)) {
+                        out.push(c);
+                    }
+                }
+            }
+
+            if imports {
+                let path = format!("{url}/import/{block}");
+                let fields: Vec<&Value> = b["import"]["fields"].as_array().into_iter().flatten().collect();
+                let file_name = format!("{}.csv", crate::gen::pages::file_name(b, b["model"].as_str().unwrap_or_default()));
+                let mapping: Vec<(String, usize)> = fields.iter().enumerate().filter_map(|(n, f)| Some((f["name"].as_str()?.to_string(), n))).collect();
+                let header: Vec<String> = fields.iter().map(|f| f["label"].as_str().unwrap_or_default().to_string()).chain(["Ignored".to_string()]).collect();
+                let line = |cells: &[String], separator: char| crate::dry::page::csv_line(cells, separator);
+                let row = |variant: usize| -> Vec<String> { fields.iter().map(|f| import_cell(app, f, variant, &records)).chain(["x".to_string()]).collect() };
+                let mut text = String::from("\u{FEFF}");
+                text.push_str(&line(&header, ','));
+                text.push_str(&line(&row(0), ','));
+                text.push_str(&line(&row(1), ','));
+                text.push('\n');
+                text.push_str(&line(&row(2), ','));
+                text.push_str(&line(&row(3), ','));
+                // In Windows' Western encoding, between semicolons, as a spreadsheet saves one in Europe.
+                let mut western = line(&header, ';');
+                western.push_str(&line(&row(4), ';'));
+                let western: Vec<u8> = western.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
+                let required = fields.iter().find(|f| f["required"] == json!(true)).and_then(|f| f["name"].as_str());
+                let mut asked: Vec<(String, Vec<(String, usize)>, bool, Option<Vec<u8>>)> = vec![
+                    ("imported with nothing sent".into(), Vec::new(), false, None),
+                    ("imported from a CSV file, only checked".into(), mapping.clone(), true, Some(text.clone().into_bytes())),
+                    ("imported from a CSV file".into(), mapping.clone(), false, Some(text.clone().into_bytes())),
+                    ("imported from a CSV file in Windows' Western encoding".into(), mapping.clone(), false, Some(western)),
+                    ("imported from a CSV file with nothing under its first row".into(), mapping.clone(), false, Some(line(&header, ',').into_bytes())),
+                ];
+                if let Some(required) = required {
+                    let without: Vec<(String, usize)> = mapping.iter().filter(|(f, _)| f != required).cloned().collect();
+                    asked.push((format!("imported from a CSV file with no column for {required}"), without, false, Some(text.clone().into_bytes())));
+                }
+                if let Some((field, _)) = mapping.first() {
+                    let mut past = mapping.clone();
+                    past[0] = (field.clone(), header.len());
+                    asked.push(("imported from a CSV file, a column past its last".into(), past, false, Some(text.clone().into_bytes())));
+                }
+                for (how, columns, check, content) in asked {
+                    let mut sent = Map::new();
+                    let mut form: Vec<(String, Part)> = Vec::new();
+                    if !columns.is_empty() {
+                        sent.insert("columns".into(), Value::Object(columns.iter().map(|(f, n)| (f.clone(), json!(n.to_string()))).collect()));
+                        form.extend(columns.iter().map(|(f, n)| (format!("columns[{f}]"), Part::Text(n.to_string()))));
+                    }
+                    if check {
+                        sent.insert("check".into(), json!("1"));
+                        form.push(("check".into(), Part::Text("1".into())));
+                    }
+                    let upload = content.map(|content| Upload { name: file_name.clone(), content });
+                    if let Some(file) = &upload {
+                        form.push(("file".into(), Part::File(file.name.clone(), file.content.clone())));
+                    }
+                    let sent = Value::Object(sent);
+                    if let Some(c) = play(who, "import", &sent, upload.as_ref()).and_then(|played| case(label(&how, &name), "POST", path.clone(), who, sent.clone(), Some(form), played)) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What an action's field is given in a case: a plausible value of its kind.
+fn action_input(field: &Value) -> Value {
+    match field["kind"].as_str().unwrap_or_default() {
+        "integer" => json!(2),
+        "decimal" | "money" => json!("19.50"),
+        "boolean" => json!(true),
+        "date" => json!("2026-01-20"),
+        "datetime" => json!("2026-01-20 09:30:00"),
+        "email" => json!("someone@example.com"),
+        "enum" => field["values"].as_array().and_then(|v| v.first()).cloned().unwrap_or(json!("")),
+        _ => json!("Oak shelf"),
+    }
+}
+
+/// A cell of a CSV file to import, for a field: rows that are taken (0, 1
+/// and 3, the last naming a record as the first does, in capitals, and so
+/// a copy of the first), a row that breaks each rule it can (2), and a row
+/// in Windows' Western encoding (4).
+fn import_cell(app: &AppManifest, field: &Value, variant: usize, records: &Value) -> String {
+    let kind = field["kind"].as_str().unwrap_or_default();
+    let values: Vec<&str> = field["values"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let pick = |cells: [&str; 5]| cells[variant.min(4)].to_string();
+    match kind {
+        "belongs_to" => {
+            let target = field["options"].as_str().unwrap_or_default();
+            let rows: Vec<&Value> = records[target].as_array().into_iter().flatten().collect();
+            let column = crate::gen::screens::label_column(app, target).unwrap_or_else(|| "name".into());
+            let named = app.entity(target).and_then(|e| e.fields.iter().find(|f| f.column.as_deref() == Some(column.as_str()))).map(|f| f.name.clone()).unwrap_or(column);
+            let called = |row: Option<&&Value>| row.and_then(|r| r[&named].as_str()).unwrap_or_default().to_string();
+            match variant {
+                0 => called(rows.first()),
+                1 => rows.get(1).and_then(|r| r["id"].as_u64()).map(|id| id.to_string()).unwrap_or_default(),
+                2 => "Nobody".into(),
+                3 => called(rows.first()).to_uppercase(),
+                _ => called(rows.get(2).or(rows.first())).to_lowercase(),
+            }
+        }
+        "enum" => {
+            let worded = |v: &str| {
+                let words = v.replace(['_', '-'], " ");
+                let mut chars = words.chars();
+                chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+            };
+            match variant {
+                0 => worded(values.get(1).or(values.first()).copied().unwrap_or_default()),
+                2 => "lost".into(),
+                _ => values.first().copied().unwrap_or_default().to_string(),
+            }
+        }
+        "email" => pick(["imported.one@example.com", "IMPORTED.TWO@example.com", "not an address", "imported.one@example.com", "cafe@example.com"]),
+        "money" | "decimal" => pick(["1,234.50", "12,5", "abc", "1,234.50", "7"]),
+        "integer" => pick(["3", "1,000", "x", "3", "4"]),
+        "boolean" => pick(["Yes", "0", "maybe", "Yes", "no"]),
+        "date" => pick(["2026-01-10", "2026-01-11", "not a date", "2026-01-10", "2026-01-12"]),
+        "datetime" => pick(["2026-01-10 08:30", "2026-01-11 09:00:00", "soon", "2026-01-10 08:30", "2026-01-12 10:15"]),
+        "tags" => match variant {
+            2 => "unknown".into(),
+            1 => values.last().copied().unwrap_or("one").to_string(),
+            _ => values.iter().take(2).copied().collect::<Vec<_>>().join("; "),
+        },
+        "longtext" => pick(["A note\nover two lines", "A note, with a comma", "Fine", "A note\nover two lines", "Crème brûlée"]),
+        "richtext" => pick(["Plain words", "", "x", "Plain words", "Café"]),
+        _ => pick(["Imported \"one\", with care", "Imported two", "", "Imported \"one\", with care", "Café crème"]),
+    }
 }
 
 /// A query as PHP and the ports read nested ones: `records[filter][status][]=paid`.
@@ -489,7 +797,11 @@ impl Host {
         if case.by == By::Page {
             headers.extend([("X-Inertia", "true"), ("X-Inertia-Version", self.version.as_str()), ("X-Requested-With", "XMLHttpRequest")]);
         }
-        if case.writes() {
+        if let Some(form) = &case.form {
+            let (kind, body) = multipart(form);
+            headers.push(("Content-Type", &kind));
+            send(&self.address, &case.method, &case.path, &headers, Some(&body))
+        } else if case.writes() {
             headers.push(("Content-Type", "application/json"));
             let body = if case.data.is_null() { "{}".to_string() } else { case.data.to_string() };
             send(&self.address, &case.method, &case.path, &headers, Some(body.as_bytes()))
@@ -505,12 +817,41 @@ impl Host {
     }
 }
 
+/// A form as a browser sends one with a file in it: its kind, with the line
+/// between its parts, and its body.
+pub fn multipart(form: &[(String, Part)]) -> (String, Vec<u8>) {
+    let boundary = "----highlevel-conform-7MA4YWxkTrZu0gW";
+    let mut body = Vec::new();
+    for (name, part) in form {
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        match part {
+            Part::Text(text) => {
+                body.extend_from_slice(format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes());
+                body.extend_from_slice(text.as_bytes());
+            }
+            Part::File(file, content) => {
+                body.extend_from_slice(format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{file}\"\r\nContent-Type: text/csv\r\n\r\n").as_bytes());
+                body.extend_from_slice(content);
+            }
+        }
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+/// The name a file is downloaded as, from its `Content-Disposition`.
+fn download_name(disposition: &str) -> Option<String> {
+    disposition.split(';').map(str::trim).find_map(|part| part.strip_prefix("filename=")).map(|name| name.trim_matches('"').to_string())
+}
+
 /// Play every case against the host, and hold each to its dry run. `only`
 /// keeps the cases whose name has it; `aside` says why a case is not played,
 /// where the app does not serve it yet; `told` hears of each case as it ends.
 pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl Fn(&Case) -> Option<String>, mut told: impl FnMut(&Value)) -> Result<Value, String> {
     let mut all = cases(app);
     all.extend(page_cases(app));
+    all.extend(table_cases(app));
     let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     // Why cases were set aside, each reason with how many it kept from being played.
     let mut set_aside: Vec<(String, usize)> = Vec::new();
@@ -551,6 +892,18 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
                         Want::Body(want) => difference(want, &got, "", &mut problems),
                         Want::Empty if !(got.is_null() || empty(&got)) => problems.push(format!("it read {} where the block was to be hidden", short(&got))),
                         Want::Empty | Want::Any => {}
+                    }
+                    // A file: of its kind, and called what it is called.
+                    if let Some((kind, name)) = &case.file {
+                        let plain = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+                        let given = answer.header("content-type").unwrap_or_default();
+                        if plain(&given) != plain(kind) {
+                            problems.push(format!("it sent a file of the kind {given:?} where {kind:?} was expected"));
+                        }
+                        let called = answer.header("content-disposition").and_then(|d| download_name(&d)).unwrap_or_default();
+                        if called != *name {
+                            problems.push(format!("it sent the file as {called:?} where {name:?} was expected"));
+                        }
                     }
                 }
             }
@@ -715,9 +1068,15 @@ fn same_place(path: &str, url: &str) -> bool {
 pub struct Answer {
     pub status: u64,
     pub body: Vec<u8>,
+    pub headers: Vec<(String, String)>,
 }
 
 impl Answer {
+    /// A header of the answer, by its name in any case.
+    pub fn header(&self, name: &str) -> Option<String> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
+    }
+
     pub fn json(&self) -> Value {
         if self.body.iter().all(u8::is_ascii_whitespace) {
             return Value::Null;
@@ -780,7 +1139,7 @@ pub fn send(address: &str, method: &str, path: &str, headers: &[(&str, &str)], b
     } else {
         reader.read_to_end(&mut body).map_err(|e| format!("{method} {path}: {e}"))?;
     }
-    Ok(Answer { status, body })
+    Ok(Answer { status, body, headers })
 }
 
 /// A query string from what a `GET` sends: `status=paid&sort=-total`.
@@ -832,6 +1191,13 @@ pub fn difference(want: &Value, got: &Value, at: &str, out: &mut Vec<String>) {
             }
         }
         _ if fits(want, got) => {}
+        // A file's text: the first line that differs.
+        (Value::String(w), Value::String(g)) if w.contains('\n') || g.contains('\n') => {
+            let (wl, gl): (Vec<&str>, Vec<&str>) = (w.split('\n').collect(), g.split('\n').collect());
+            let n = wl.iter().zip(&gl).position(|(a, b)| a != b).unwrap_or(wl.len().min(gl.len()));
+            let line = |lines: &[&str]| lines.get(n).map(|l| short(&json!(l))).unwrap_or_else(|| "nothing".into());
+            out.push(format!("{}: line {} is {} where {} was expected", if at.is_empty() { "the body" } else { at.trim_start_matches('.') }, n + 1, line(&gl), line(&wl)));
+        }
         _ => out.push(format!("{}: {} where {} was expected", if at.is_empty() { "the body" } else { at.trim_start_matches('.') }, short(got), short(want))),
     }
 }
@@ -904,6 +1270,66 @@ mod tests {
             named(&format!("page Order.list, block records, {how}, as Ada Lovelace (admin)"));
         }
         assert!(pages.iter().all(|c| c.from == From::Pages && !c.writes()));
+    }
+
+    #[test]
+    fn each_table_is_asked_what_it_does_beyond_reading() {
+        let app = shop();
+        let cases = table_cases(&app);
+        if std::env::var("HIGHLEVEL_SHOW_CASES").is_ok() {
+            for c in &cases {
+                eprintln!("{} {} {} -> {}\n  sent {}\n  {:?}\n", c.method, c.path, c.name, c.status, c.data, c.body);
+            }
+        }
+        let named = |name: &str| cases.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        let body = |name: &str| match &named(name).body {
+            Want::Body(body) => body.clone(),
+            other => panic!("{name}: {other:?}"),
+        };
+        assert!(cases.iter().all(|c| c.by == By::Web && c.from == From::Pages));
+
+        // Paying orders: some are, some are refused by the action, and a user who owns none of them is let do none.
+        let paid = body("page Order.list, block records, pay on rows chosen, as Ada Lovelace (admin)");
+        assert_eq!(paid["done"].as_u64().unwrap() + paid["failed"].as_u64().unwrap(), 4, "{paid}");
+        assert!(paid["reasons"].as_array().unwrap().iter().any(|r| r.as_str().unwrap().ends_with("is not a draft.")), "{paid}");
+        let theirs = body("page Order.list, block records, pay on rows chosen, as Grace Hopper (staff)");
+        assert!(theirs["skipped"].as_u64().unwrap() > 0, "{theirs}");
+        assert_eq!(named("page Order.list, block records, acted on by an action it does not have, as Ada Lovelace (admin)").status, 404);
+        let unsent = named("page Order.list, block records, add_item on rows chosen, with nothing to go on, as Ada Lovelace (admin)");
+        assert_eq!(unsent.status, 422);
+        assert_eq!(body(&unsent.name)["errors"]["input.unit_price"], json!(["The input.unit price field is required."]));
+        assert_eq!(body("page Order.list, block records, set:status to a value it does not take, as Ada Lovelace (admin)")["errors"]["value"], json!(["The selected value is invalid."]));
+        // A customer that orders point to stays: the database refuses.
+        assert_eq!(body("page Customer.list, block records, delete on every row, as Ada Lovelace (admin)")["reasons"], json!(["The database would not allow it."]));
+
+        // A CSV file starts with the mark of UTF-8, names its columns, and words its values as the table does.
+        let csv = named("page Order.list, block records, exported as a CSV file, as Ada Lovelace (admin)");
+        assert_eq!(csv.file, Some(("text/csv; charset=UTF-8".into(), "orders-2026-01-15.csv".into())));
+        let text = body(&csv.name);
+        let text = text.as_str().unwrap();
+        assert!(text.starts_with("\u{FEFF}Number,\"Customer email\",Status,Customer,Total,Note,Placed\n"), "{text}");
+        let orders = crate::dry::page::test_records(&app)["Order"].as_array().map_or(0, Vec::len);
+        assert_eq!(text.lines().count(), 1 + orders);
+        let workbook = named("page Order.list, block records, exported as an Excel workbook, as Ada Lovelace (admin)");
+        assert_eq!((workbook.status, &workbook.body), (200, &Want::Any));
+        assert_eq!(named("page Order.list, block records, exported in a format it does not write, as Ada Lovelace (admin)").status, 422);
+
+        // Rows are made, or left out with what is wrong with each, by their number in the file.
+        let checked = body("page Order.list, block records, imported from a CSV file, only checked, as Ada Lovelace (admin)");
+        assert_eq!((checked["rows"].as_u64(), checked["made"].as_u64(), checked["ready"].as_u64()), (Some(4), Some(0), Some(3)), "{checked}");
+        assert_eq!(checked["failures"][0]["row"], json!(5), "{checked}");
+        let errors = checked["failures"][0]["errors"].as_array().unwrap();
+        assert!(errors.contains(&json!("No customer is called “Nobody”.")), "{errors:?}");
+        assert!(errors.contains(&json!("The number field is required.")), "{errors:?}");
+        let made = named("page Order.list, block records, imported from a CSV file, as Ada Lovelace (admin)");
+        let imported = body(&made.name);
+        // The copy of the first row is a number taken by then.
+        assert_eq!((imported["made"].as_u64(), imported["failed"].as_u64()), (Some(2), Some(2)), "{imported}");
+        assert_eq!(made.records["Order"].as_array().unwrap().len(), orders + 2);
+        assert!(made.form.as_ref().is_some_and(|f| f.iter().any(|(k, p)| k == "file" && matches!(p, Part::File(name, _) if name == "orders.csv"))));
+        let western = named("page Customer.list, block records, imported from a CSV file in Windows' Western encoding, as Ada Lovelace (admin)");
+        assert!(western.records["Customer"].as_array().unwrap().iter().any(|c| c["name"] == json!("Café crème")), "{:?}", western.body);
+        assert_eq!(body("page Order.list, block records, imported from a CSV file with no column for number, as Ada Lovelace (admin)")["errors"]["columns"], json!(["Every row needs Number: choose the column each is in."]));
     }
 
     #[test]
