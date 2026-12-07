@@ -276,7 +276,8 @@ final class Blocks
             $named = $model === null ? [] : $model::query()->whereKey($keys)->pluck($label, (new $model)->getKeyName())->all();
             $names = array_map(fn ($key) => (string) ($named[$key] ?? "#{$key}"), $keys);
         }
-        $out = array_map(fn ($key) => $found[$key] ?? ($how === null || $how === 'sum' ? 0 : null), $keys);
+        // A count or a sum of nothing is 0; an average, a least or a most of nothing is nothing.
+        $out = array_map(fn ($key) => $found[$key] ?? (in_array($how, ['count', 'sum'], true) ? 0 : null), $keys);
 
         return [
             'keys' => array_map('strval', $keys),
