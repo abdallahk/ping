@@ -199,6 +199,14 @@ pub fn record_page(app: &AppManifest, model: &str) -> Option<String> {
     screens(app, ui).into_iter().find(|s| s.c.entity == model && s.has_record_page()).map(|s| s.route("show"))
 }
 
+/// Where a record's page is, before its id: `/orders/`, when the app has
+/// pages and that record has one.
+pub fn record_path(app: &AppManifest, model: &str) -> Option<String> {
+    let ui = app.ui.as_ref()?;
+    let base = ui.prefix.as_deref().map(|p| format!("/{p}")).unwrap_or_default();
+    screens(app, ui).into_iter().find(|s| s.c.entity == model && s.has_record_page()).map(|s| format!("{base}/{}/", s.segment))
+}
+
 /// Whether the header has a bell: the app has pages, and keeps notifications
 /// for its users to read there.
 pub fn has_bell(app: &AppManifest) -> bool {

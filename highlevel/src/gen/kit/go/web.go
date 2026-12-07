@@ -59,6 +59,19 @@ func Broken(r *web.Request, err error) *web.Response {
 	return Message(http.StatusInternalServerError, "Server Error")
 }
 
+// Failure answers the error an action ended with, as Laravel renders it: a
+// `fail` step with its message and its status, a record `find` did not find
+// as one that is not there, anything else as a server error.
+func Failure(r *web.Request, err error) *web.Response {
+	if failed, ok := errors.AsType[*FailedError](err); ok {
+		return Message(failed.Status, failed.Message)
+	}
+	if missing, ok := errors.AsType[*MissingError](err); ok {
+		return Missing(missing.Model, missing.ID)
+	}
+	return Broken(r, err)
+}
+
 // Sent is what a request sends, as Laravel reads it: the query of a read,
 // the JSON body of a write.
 func Sent(r *web.Request) (map[string]any, error) {
@@ -159,6 +172,10 @@ func RenderError(r *web.Request, err error) *web.Response {
 	// A `fail` step answers with its message and its status.
 	if failed, ok := errors.AsType[*FailedError](err); ok {
 		return Message(failed.Status, failed.Message)
+	}
+	// A `find` step that found nothing answers as a record that is not there.
+	if missing, ok := errors.AsType[*MissingError](err); ok {
+		return Missing(missing.Model, missing.ID)
 	}
 	if web.StatusOf(err) == http.StatusNotFound {
 		return Message(http.StatusNotFound, "The route "+strings.TrimPrefix(r.URL.Path, "/")+" could not be found.")

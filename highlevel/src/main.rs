@@ -1887,10 +1887,6 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
             next.push(format!("Set {var} in .env for the `{name}` connection{hint}."));
         }
     }
-    let actions: Vec<String> = l.app.routes.iter().filter(|r| r.action.is_some()).map(|r| format!("{} {}", r.method, r.path)).collect();
-    if !actions.is_empty() {
-        next.push(format!("Endpoints served by actions are not written in Go yet: {}.", actions.join(", ")));
-    }
     if l.app.ui.is_some() {
         next.push("The app's pages are not written in Go yet; its API is.".into());
     }
@@ -2726,8 +2722,6 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
         }
         if case.by != conform::By::Token {
             Some("pages are not written in Go yet.".into())
-        } else if case.action {
-            Some("endpoints served by actions are not written in Go yet.".into())
         } else {
             None
         }

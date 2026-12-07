@@ -641,6 +641,60 @@ func Related[T any](ctx context.Context, id any) (*T, error) {
 	return &record, nil
 }
 
+// FindOrFail is the record with an id, or a MissingError an endpoint answers
+// with 404, as `find` reads one in every language.
+func FindOrFail[T Keyed](ctx context.Context, id any) (*T, error) {
+	// An id is a whole number, sent as a number or as text.
+	key, ok := Number(Stored(id))
+	if ok && key == math.Trunc(key) {
+		record, err := model.Find[T](ctx, int64(key))
+		if err == nil {
+			return &record, nil
+		}
+		if !db.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	var none T
+	return nil, &MissingError{Model: reflect.TypeOf(none).Name(), ID: TextOf(id)}
+}
+
+// MissingError is a record `find` did not find.
+type MissingError struct {
+	Model string
+	ID    string
+}
+
+func (e *MissingError) Error() string { return "No query results for model [" + e.Model + "] " + e.ID }
+
+// FirstOf is the first record a query finds, or nil where it finds none.
+func FirstOf[T any](ctx context.Context, query *model.Builder[T]) (*T, error) {
+	record, err := query.First(ctx)
+	if db.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
+}
+
+// CountOf is how many records a query finds.
+func CountOf[T any](ctx context.Context, query *model.Builder[T]) (int64, error) {
+	n, err := query.Count(ctx)
+	return int64(n), err
+}
+
+// WithoutItems keeps the records whose tags or pairs hold nothing.
+func WithoutItems[T any](query *model.Builder[T], column string) *model.Builder[T] {
+	return query.WhereRaw("(" + column + " is null or json_array_length(" + column + ") = 0)")
+}
+
+// WithItems keeps the records whose tags or pairs hold something.
+func WithItems[T any](query *model.Builder[T], column string) *model.Builder[T] {
+	return query.WhereRaw("json_array_length(" + column + ") > 0")
+}
+
 // KeyOfRecord is a record's id, or nothing for no record.
 func KeyOfRecord[T Keyed](record *T) *int64 {
 	if record == nil {
@@ -648,6 +702,70 @@ func KeyOfRecord[T Keyed](record *T) *int64 {
 	}
 	key := (*record).Key()
 	return &key
+}
+
+// ---------------------------------------------------------------- values as Go holds them
+
+// Stored is a value as a column is given it: a record as its id, a moment
+// as its text, a decimal as its text, a number as a number.
+func Stored(value any) any {
+	v := plain(value)
+	if record, ok := v.(stepRecord); ok {
+		return record.id
+	}
+	return v
+}
+
+// Ptr is a pointer to a value: a field that may be empty, given one.
+func Ptr[T any](value T) *T { return &value }
+
+// TextOrNothing is a value as a text that may be empty: nothing stays nothing.
+func TextOrNothing(value any) *string {
+	if plain(value) == nil {
+		return nil
+	}
+	text := TextOf(value)
+	return &text
+}
+
+// AsDecimal is a value given where a decimal goes, as PHP holds one: the
+// text it is, a number as PHP writes it. A decimal or an amount of money
+// keeps its places.
+func AsDecimal(value any) Decimal {
+	switch v := plain(value).(type) {
+	case nil:
+		return Decimal{}
+	case float64:
+		return Decimal{NumberWritten(v)}
+	case string:
+		if _, ok := numericText(v); ok {
+			return Decimal{strings.TrimSpace(v)}
+		}
+	}
+	return Decimal{}
+}
+
+// AsMoney is a value given where an amount of money goes, as AsDecimal reads it.
+func AsMoney(value any) Money {
+	return Money(AsDecimal(value))
+}
+
+// Items are the values of a list, to go through one by one.
+func Items(value any) []any {
+	switch v := plain(value).(type) {
+	case nil:
+		return nil
+	case []any:
+		return v
+	case Ordered:
+		items := make([]any, len(v))
+		for i, entry := range v {
+			items[i] = entry.Value
+		}
+		return items
+	default:
+		return []any{v}
+	}
 }
 
 // ---------------------------------------------------------------- failing
