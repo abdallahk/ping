@@ -25,6 +25,7 @@ pub mod routes;
 pub mod schedule;
 pub mod services;
 pub mod sheet;
+pub mod steps;
 pub mod tokens;
 pub mod values;
 pub mod web;

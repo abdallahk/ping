@@ -131,6 +131,16 @@ impl<const PLACES: usize> Fixed<PLACES> {
         Self(decimal_text(text, PLACES).unwrap_or_default())
     }
 
+    /// A text that is a number, kept as it is given, as PHP keeps a decimal
+    /// passed or given back: `"1347.50"` stays so at four places; nothing
+    /// where it is not a number.
+    pub fn given(text: &str) -> Self {
+        match decimal_text(text, 0) {
+            Some(_) => Self(text.trim().to_string()),
+            None => Self::NONE,
+        }
+    }
+
     /// Whether there is a number.
     pub fn valid(&self) -> bool {
         !self.0.is_empty()
