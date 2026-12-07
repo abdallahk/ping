@@ -31,7 +31,7 @@ pub fn call(app: &AppManifest, name: &str, args: &[Value], scenario: &Scenario) 
     if let Some(action) = app.action(name) {
         let params: Vec<String> = action.params.iter().map(|p| p.name.clone()).collect();
         let data = named(&params, args, &scenario.data, name)?;
-        let played = Scenario { entry: vec!["action".into(), name.into()], data: Some(Value::Object(data)), who: scenario.who.clone(), records: scenario.records.clone(), pretend: scenario.pretend.clone(), now: scenario.now.clone() };
+        let played = Scenario { entry: vec!["action".into(), name.into()], data: Some(Value::Object(data)), who: scenario.who.clone(), records: scenario.records.clone(), pretend: scenario.pretend.clone(), now: scenario.now.clone(), sync_queue: scenario.sync_queue };
         return play(app, &played);
     }
     // What it takes, as a parameter list: a standard function's is written with it, a native one's is declared.
@@ -200,6 +200,7 @@ pub fn played(app: &AppManifest, action: &str, case: &TestCase) -> Result<Value,
         records: case.records.clone().map(Value::Object),
         pretend: case.pretend.clone().map(Value::Object),
         now: Some(case.now.clone().unwrap_or_else(|| TEST_MOMENT.to_string())),
+        sync_queue: false,
     };
     play(app, &scenario)
 }

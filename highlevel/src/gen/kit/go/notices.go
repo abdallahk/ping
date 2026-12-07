@@ -55,16 +55,50 @@ var Notices = notification.NewChannel("database", Notifiable.Notified, func(ctx 
 })
 
 // Letter is the email of a notification, as Laravel's MailMessage lays one
-// out: a greeting, its lines, a link to follow, and a sign-off.
+// out: a greeting, its lines, a link to follow, and a sign-off. Each line is
+// kept as MailMessage keeps it: its own lines joined by a space, trimmed.
+// What it says goes with it, for a test to read back.
 func Letter(subject string, lines []string, action, url string) mail.Message {
+	said := Wrote{Lines: make([]string, 0, len(lines))}
 	var body strings.Builder
 	body.WriteString("Hello!\n\n")
 	for _, line := range lines {
+		line = mailLine(line)
+		said.Lines = append(said.Lines, line)
 		body.WriteString(line + "\n\n")
 	}
 	if url != "" {
+		said.Action = &MailAction{Text: action, URL: url}
 		body.WriteString(action + ": " + url + "\n\n")
 	}
 	body.WriteString("Regards")
-	return mail.Message{Subject: subject, Text: body.String()}
+	return mail.Message{Subject: subject, Text: body.String(), Options: []mail.TransportOption{said}}
+}
+
+// Wrote is what a notification's email says, line by line, and the link it
+// gives, as Laravel's MailMessage keeps them. It goes with the email for a
+// test to read back; no mailer reads it.
+type Wrote struct {
+	Lines  []string    `json:"lines"`
+	Action *MailAction `json:"action"`
+}
+
+// MailAction is the link an email gives: its text, and where it leads.
+type MailAction struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+
+// TransportOption names what an email carries beside it.
+func (Wrote) TransportOption() string { return "highlevel.wrote" }
+
+// mailLine is a line as MailMessage keeps it: its own lines joined by a
+// space, each trimmed as PHP's trim trims.
+func mailLine(line string) string {
+	const space = " \t\n\r\x00\x0B"
+	parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(line, "\r\n", "\n"), "\r", "\n"), "\n")
+	for i, part := range parts {
+		parts[i] = strings.Trim(part, space)
+	}
+	return strings.Trim(strings.Join(parts, " "), space)
 }

@@ -74,10 +74,18 @@ struct Queued {
     delay: Option<u64>,
 }
 
+/// A notification for one recipient: what the report says of it, the mail
+/// it sends and the row it keeps, each once it is sent.
+struct Told {
+    entry: Value,
+    mail: Option<Value>,
+    kept: Option<Row>,
+}
+
 /// What waits for the writes to be kept.
 enum Held {
     Job(Queued),
-    Told(Value, String),
+    Told(Told, String),
     /// A write announced inside a transaction: its model, its id, which write, and where.
     Announced(String, u64, String, String),
 }
@@ -97,6 +105,15 @@ pub struct Run<'a> {
     pub logs: Vec<Value>,
     pub other: Vec<Value>,
     pub pretended: Vec<Value>,
+    /// Jobs handed to the queue run as they are handed over, as on Laravel's
+    /// `sync` connection, which the conformance host runs the app on.
+    pub sync_queue: bool,
+    /// What the work set off, as the conformance suite holds it: each mail
+    /// sent (or the place where a native function that sends mail of its own
+    /// ran), each job as it starts, and each event as it is announced.
+    pub mail: Vec<Value>,
+    pub started: Vec<Value>,
+    pub announced: Vec<Value>,
     tx: usize,
     snapshot: Option<World>,
     writes_mark: usize,
@@ -235,6 +252,19 @@ fn plain(v: &V) -> Value {
     }
 }
 
+/// A line of a notification's email, as Laravel's `MailMessage::line` keeps
+/// it: its own lines joined by a space, each trimmed as PHP's `trim` trims.
+fn mail_line(line: &str) -> String {
+    let trim = |text: &str| text.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B']).to_string();
+    let parts: Vec<String> = line.split("\r\n").flat_map(|part| part.split(['\r', '\n'])).map(trim).collect();
+    trim(&parts.join(" "))
+}
+
+/// The lines of a plain email's text, as it is sent.
+fn text_lines(text: &str) -> Vec<String> {
+    text.split('\n').map(str::to_string).collect()
+}
+
 impl<'a> Run<'a> {
     pub fn new(app: &'a AppManifest, world: World, now: i64, caller: Option<u64>, pretend: Map<String, Value>) -> Run<'a> {
         Run {
@@ -250,6 +280,10 @@ impl<'a> Run<'a> {
             logs: Vec::new(),
             other: Vec::new(),
             pretended: Vec::new(),
+            sync_queue: false,
+            mail: Vec::new(),
+            started: Vec::new(),
+            announced: Vec::new(),
             tx: 0,
             snapshot: None,
             writes_mark: 0,
@@ -466,6 +500,10 @@ impl<'a> Run<'a> {
         let Some(native) = app.service(name) else { return Err(Failure::broken(format!("there is no function `{name}`"))) };
         let shown: Vec<String> = args.iter().map(|arg| self.show(arg)).collect();
         self.other.push(json!({ "function": native.name, "args": shown, "at": at, "native": true }));
+        // What mail it sends is its own: the suite takes whatever the app sent while it ran.
+        if native.uses.iter().any(|uses| uses == "mail") {
+            self.mail.push(json!({ "native": native.name }));
+        }
         let fallback = native.returns.as_ref().map(|ty| self.plausible(ty)).unwrap_or(Value::Null);
         Ok(self.stand_in(&native.name, native.returns.as_ref(), fallback, "It is written by hand in PHP, which a dry run does not run."))
     }
@@ -574,6 +612,7 @@ impl<'a> Run<'a> {
             "mail.send" => {
                 // Sent straight away: it does not wait for the writes to be kept.
                 self.told.push(json!({ "mail": true, "to": text(0), "via": ["mail"], "subject": text(1), "lines": [text(2)], "state": "sent", "at": at }));
+                self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null }));
                 V::nothing()
             }
             "cache.get" | "http.get" | "http.post" | "storage.get" | "storage.exists" => {
@@ -808,6 +847,7 @@ impl<'a> Run<'a> {
     fn announced(&mut self, model: &str, id: u64, moment: &str, at: &str, when: &str) -> Res<()> {
         let app = self.app;
         let Some(event) = app.observer_of(model).and_then(|o| o.announces.get(moment)) else { return Ok(()) };
+        self.announced.push(json!({ "event": event, "record": id }));
         let key = format!("{at}>{event}");
         self.say(&key, "done", json!({ "kind": "event", "step": format!("{model} {moment}"), "result": format!("{when}{model} #{id}") }));
         let pre = format!("{key}>");
@@ -818,7 +858,7 @@ impl<'a> Run<'a> {
             } else {
                 // A listener hands its job over at once: it does not wait for the writes to be kept.
                 self.say(&format!("{pre}{}", listener.job), "queued", json!({ "kind": "job", "result": "handed to the queue" }));
-                self.queue.push_back(Queued { job: listener.job.clone(), args, pre: pre.clone(), delay: None });
+                self.hand_over(Queued { job: listener.job.clone(), args, pre: pre.clone(), delay: None });
             }
         }
         Ok(())
@@ -846,16 +886,78 @@ impl<'a> Run<'a> {
                 Held::Announced(model, id, moment, at) => self.announced(&model, id, &moment, &at, "the writes are kept: ")?,
                 Held::Job(queued) => {
                     self.say(&format!("{}{}", queued.pre, queued.job), "queued", json!({ "kind": "job", "result": "the writes are kept: handed to the queue" }));
-                    self.queue.push_back(queued);
+                    self.hand_over(queued);
                 }
-                Held::Told(mut entry, key) => {
-                    entry["state"] = json!("sent");
-                    self.told.push(entry);
-                    self.say(&key, "sent", json!({ "kind": "notification", "result": "the writes are kept: sent" }));
-                }
+                Held::Told(told, key) => self.tell(told, &key, "the writes are kept: sent"),
             }
         }
         Ok(())
+    }
+
+    /// A notification sent to one recipient: told, its mail sent and its row kept.
+    fn tell(&mut self, told: Told, key: &str, result: &str) {
+        let Told { mut entry, mail, kept } = told;
+        entry["state"] = json!("sent");
+        self.told.push(entry);
+        self.mail.extend(mail);
+        if let Some(row) = kept {
+            self.world.insert(super::bell::STORED, row);
+        }
+        self.say(key, "sent", json!({ "kind": "notification", "result": result }));
+    }
+
+    /// The address a record is sent mail at: its email, as Laravel's
+    /// `Notifiable` reads it.
+    fn address_of(&self, recipient: &V) -> Option<String> {
+        let V::Rec(model, id) = recipient else { return None };
+        self.world.get(model, *id)?.get("email")?.as_str().filter(|email| !email.is_empty()).map(str::to_string)
+    }
+
+    /// What the bell in the app's header lists of a stored notification, as
+    /// the PHP notification's `toArray` gives it: its title, its line, where
+    /// it leads (the page of the first record it is given, where none is
+    /// said) and its tone.
+    fn notice(&self, note: &crate::app::NotificationInfo, notice: &crate::app::NoticeInfo, vars: &Vars) -> Value {
+        let mut out = Map::new();
+        out.insert("title".into(), json!(self.text(&notice.title, vars)));
+        if !notice.body.is_empty() {
+            out.insert("body".into(), json!(self.text(&notice.body, vars)));
+        }
+        if !notice.url.is_empty() {
+            out.insert("url".into(), json!(self.text(&notice.url, vars)));
+        } else if let Some((param, path)) = note.params.iter().filter(|p| !p.optional && !p.list).find_map(|p| crate::gen::screens::record_path(self.app, &p.kind).map(|path| (&p.name, path))) {
+            if let Some(V::Rec(_, id)) = vars.get(param) {
+                out.insert("url".into(), json!(format!("{path}{id}")));
+            }
+        }
+        if let Some(tone) = &notice.tone {
+            out.insert("tone".into(), json!(tone));
+        }
+        Value::Object(out)
+    }
+
+    /// The row Laravel's database channel keeps for a notification to a
+    /// record: a new id, the classes PHP names the notification and its
+    /// recipient by, what it holds, unread, made now.
+    fn kept_row(&self, note: &crate::app::NotificationInfo, recipient: &V, data: Map<String, Value>) -> Option<Row> {
+        let V::Rec(model, id) = recipient else { return None };
+        let now = date_text(self.now);
+        let row = json!({
+            "id": super::UUID,
+            "type": crate::gen::php::notification_class_name(note),
+            "notifiable_type": crate::gen::php::model_class(self.app, model),
+            "notifiable_id": id,
+            "data": data,
+            "read_at": null,
+            "created_at": now,
+            "updated_at": now,
+        });
+        row.as_object().cloned()
+    }
+
+    /// What the work set off, as the conformance suite holds it.
+    pub fn set_off(&self) -> Value {
+        json!({ "mail": self.mail, "jobs": self.started, "events": self.announced })
     }
 
     fn rollback(&mut self) {
@@ -876,7 +978,7 @@ impl<'a> Run<'a> {
                     self.jobs.push(json!({ "job": queued.job, "state": "dropped", "message": "The writes were undone, so it was never started.", "at": key }));
                     self.say(&key, "dropped", json!({ "kind": "job", "result": "never started: the writes were undone" }));
                 }
-                Held::Told(mut entry, key) => {
+                Held::Told(Told { mut entry, .. }, key) => {
                     entry["state"] = json!("dropped");
                     self.told.push(entry);
                     self.say(&key, "dropped", json!({ "kind": "notification", "result": "never sent: the writes were undone" }));
@@ -1139,7 +1241,7 @@ impl<'a> Run<'a> {
                         self.held.push(Held::Job(queued));
                     } else {
                         done(self, "handed to the queue".to_string());
-                        self.queue.push_back(queued);
+                        self.hand_over(queued);
                     }
                 }
             }
@@ -1170,30 +1272,42 @@ impl<'a> Run<'a> {
                         "queued": note.queued,
                         "at": key,
                     });
+                    let mut mail = None;
                     if note.via.iter().any(|via| via == "mail") {
-                        entry["subject"] = json!(self.text(&note.subject, &inner));
-                        entry["lines"] = json!(note.lines.iter().map(|line| self.text(line, &inner)).collect::<Vec<_>>());
-                        if let Some(link) = &note.action {
-                            entry["action"] = json!({ "text": self.text(&link.text, &inner), "url": self.text(&link.url, &inner) });
+                        let subject = self.text(&note.subject, &inner);
+                        let lines: Vec<String> = note.lines.iter().map(|line| self.text(line, &inner)).collect();
+                        let action = note.action.as_ref().map(|link| json!({ "text": self.text(&link.text, &inner), "url": self.text(&link.url, &inner) }));
+                        entry["subject"] = json!(subject);
+                        entry["lines"] = json!(lines);
+                        if let Some(action) = &action {
+                            entry["action"] = action.clone();
                         }
+                        // To the address the recipient is reached at, as Laravel's `routeNotificationForMail`
+                        // finds it (with none, no mail is sent), each line as `MailMessage::line` keeps it.
+                        let lines: Vec<String> = lines.iter().map(|line| mail_line(line)).collect();
+                        mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action }));
                     }
+                    let mut kept = None;
                     if note.via.iter().any(|via| via == "database") {
                         let mut data = Map::new();
                         for set in &note.data {
                             let value = self.eval(&set.value, &inner, at)?;
                             data.insert(set.field.clone(), plain(&value));
                         }
-                        entry["data"] = Value::Object(data);
+                        if let Some(notice) = &note.notice {
+                            data.insert("notice".into(), self.notice(note, notice, &inner));
+                        }
+                        entry["data"] = Value::Object(data.clone());
+                        kept = self.kept_row(note, &recipient, data);
                     }
                     names.push(self.name_of(&recipient));
+                    let told = Told { entry, mail, kept };
                     // A message waits for the writes to be kept, so that nothing is said about what is then undone.
                     let waits = if note.queued { self.tx > 0 } else { frame.held };
                     if waits {
-                        self.held.push(Held::Told(entry, key.clone()));
+                        self.held.push(Held::Told(told, key.clone()));
                     } else {
-                        entry["state"] = json!("sent");
-                        self.told.push(entry);
-                        self.say(&key, "sent", json!({ "kind": "notification", "result": "sent" }));
+                        self.tell(told, &key, "sent");
                     }
                 }
                 let waits = if note.queued { self.tx > 0 } else { frame.held };
@@ -1225,6 +1339,7 @@ impl<'a> Run<'a> {
         let Some(job) = app.job(name) else { return Err(Failure::broken(format!("there is no job `{name}`"))) };
         let key = format!("{pre}{name}");
         let given: Vec<String> = args.iter().map(|arg| self.show(arg)).collect();
+        self.started.push(json!({ "job": name, "args": args.iter().map(plain).collect::<Vec<_>>(), "queued": how != "in place" }));
         let out = self.frame_as("job", name, &job.steps, &job.params, args, job.transaction, pre, how);
         let mut entry = json!({ "job": name, "how": how, "given": given, "at": key, "state": "done" });
         if let Err(failure) = &out {
@@ -1240,7 +1355,17 @@ impl<'a> Run<'a> {
 
     /// Hand a job to the queue.
     pub fn enqueue(&mut self, job: &str, args: Vec<V>, pre: &str) {
-        self.queue.push_back(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None });
+        self.hand_over(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None });
+    }
+
+    /// Give a job to the queue. A queue that runs what it is given at once
+    /// (Laravel's `sync`, as the conformance hosts run) runs it there and then.
+    fn hand_over(&mut self, queued: Queued) {
+        if self.sync_queue {
+            self.run_queued(queued);
+        } else {
+            self.queue.push_back(queued);
+        }
     }
 
     /// Run what was handed to the queue, in the order it was handed over.
@@ -1248,26 +1373,32 @@ impl<'a> Run<'a> {
     pub fn drain(&mut self) {
         let mut ran = 0;
         while let Some(queued) = self.queue.pop_front() {
-            let key = format!("{}{}", queued.pre, queued.job);
             ran += 1;
             if ran > MAX_QUEUED {
+                let key = format!("{}{}", queued.pre, queued.job);
                 self.jobs.push(json!({ "job": queued.job, "state": "left", "message": format!("More than {MAX_QUEUED} jobs were queued; the rest are not played."), "at": key }));
                 self.queue.clear();
                 break;
             }
-            // A queued job is given its records by id, and looks them up again when it starts.
-            let gone = queued.args.iter().find(|arg| matches!(arg, V::Rec(model, id) if self.world.get(model, *id).is_none())).cloned();
-            if let Some(gone) = gone {
-                let message = format!("{} is gone by the time the job starts, so it fails before its first step", show(&gone));
-                self.say(&key, "failed", json!({ "kind": "job", "step": queued.job, "result": message }));
-                self.jobs.push(json!({ "job": queued.job, "how": "on a queue worker", "state": "failed", "message": message, "at": key }));
-                continue;
-            }
-            let how = match queued.delay {
-                Some(seconds) => format!("on a queue worker, {seconds} s later"),
-                None => "on a queue worker".to_string(),
-            };
-            let _ = self.job(&queued.job, queued.args, &queued.pre, &how);
+            self.run_queued(queued);
         }
+    }
+
+    /// Run a job a queue worker took.
+    fn run_queued(&mut self, queued: Queued) {
+        let key = format!("{}{}", queued.pre, queued.job);
+        // A queued job is given its records by id, and looks them up again when it starts.
+        let gone = queued.args.iter().find(|arg| matches!(arg, V::Rec(model, id) if self.world.get(model, *id).is_none())).cloned();
+        if let Some(gone) = gone {
+            let message = format!("{} is gone by the time the job starts, so it fails before its first step", show(&gone));
+            self.say(&key, "failed", json!({ "kind": "job", "step": queued.job, "result": message }));
+            self.jobs.push(json!({ "job": queued.job, "how": "on a queue worker", "state": "failed", "message": message, "at": key }));
+            return;
+        }
+        let how = match queued.delay {
+            Some(seconds) => format!("on a queue worker, {seconds} s later"),
+            None => "on a queue worker".to_string(),
+        };
+        let _ = self.job(&queued.job, queued.args, &queued.pre, &how);
     }
 }

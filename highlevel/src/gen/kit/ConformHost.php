@@ -9,6 +9,10 @@
  *                               hold the clock, and give each user a token
  *                               and the version of the app's assets
  *   POST /__highlevel/records   the rows of the given tables
+ *   POST /__highlevel/told      what the app set off since it started again
+ *                               or was last asked: the mail it sent, the
+ *                               jobs of its own it started and the events of
+ *                               its own it announced, each in order
  *   X-Highlevel-As: <id>        act as that user on the web pages
  *
  *   php -S 127.0.0.1:8765 -t public tests/Highlevel/host.php
@@ -18,12 +22,16 @@ use App\Http\Middleware\HandleInertiaRequests;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Http\Request;
+use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use {{user}};
@@ -42,6 +50,7 @@ if (! is_dir($dir)) {
     mkdir($dir, 0777, true);
 }
 $state = $dir.'/state.json';
+$told = $dir.'/told.jsonl';
 $connections = array_values(array_filter(explode(',', (string) getenv('HIGHLEVEL_CONNECTIONS'))));
 
 $app->afterBootstrapping(LoadConfiguration::class, function ($app) use ($dir, $connections): void {
@@ -65,14 +74,20 @@ ValidateCsrfToken::except(['*']);
 $held = is_file($state) ? (array) json_decode((string) file_get_contents($state), true) : [];
 hold($held['now'] ?? null);
 
+// The app's own events and jobs, by their classes, as the dry run names them.
+$events = {{events}};
+$jobs = {{jobs}};
+overhear($told, $events, $jobs);
+
 $request = Request::capture();
 $app->instance('request', $request);
 
 if (str_starts_with($path, '/__highlevel/')) {
     $asked = $request->json()->all();
     $answer = match ($path) {
-        '/__highlevel/start' => start($asked, $connections, $state),
+        '/__highlevel/start' => start($asked, $connections, $state, $told),
         '/__highlevel/records' => records($asked),
+        '/__highlevel/told' => told($told),
         default => null,
     };
     http_response_code($answer === null ? 404 : 200);
@@ -107,7 +122,7 @@ function hold(?string $now): void
  * @param  list<string>  $connections
  * @return array<string, mixed>
  */
-function start(array $asked, array $connections, string $state): array
+function start(array $asked, array $connections, string $state, string $told): array
 {
     $now = is_string($asked['now'] ?? null) ? $asked['now'] : null;
     file_put_contents($state, json_encode(['now' => $now]));
@@ -158,7 +173,84 @@ function start(array $asked, array $connections, string $state): array
     // The version a page is asked for at, as Inertia asks once the app is loaded.
     $version = class_exists(HandleInertiaRequests::class) ? (string) app(HandleInertiaRequests::class)->version(request()) : '';
 
+    // Nothing is set off yet: what starting again sets off is not the app's.
+    file_put_contents($told, '');
+
     return ['tokens' => $tokens, 'version' => $version];
+}
+
+/**
+ * Listen for what the app sets off, and write it down as it happens: each
+ * mail sent, each job of the app's started (on the queue, or run where it
+ * was started), and each event of the app's announced, heard before the
+ * app's own listeners hear it.
+ *
+ * @param  array<string, string>  $events
+ * @param  array<string, string>  $jobs
+ */
+function overhear(string $told, array $events, array $jobs): void
+{
+    $write = fn (string $kind, array $entry) => file_put_contents($told, json_encode([$kind, $entry])."\n", FILE_APPEND);
+
+    $listeners = Event::getRawListeners();
+    foreach ($events as $class => $name) {
+        Event::forget($class);
+        Event::listen($class, fn ($event) => $write('events', ['event' => $name, 'record' => $event->record->getKey()]));
+        foreach ($listeners[$class] ?? [] as $listener) {
+            Event::listen($class, $listener);
+        }
+    }
+
+    // A job is given to the sync queue whether it is dispatched or run in
+    // place: run in place, it is given on the `sync` connection by name.
+    Event::listen(JobProcessing::class, function (JobProcessing $event) use ($write, $jobs): void {
+        $data = $event->job->payload()['data'] ?? [];
+        $name = $jobs[$data['commandName'] ?? ''] ?? null;
+        if ($name === null) {
+            return;
+        }
+        $command = unserialize($data['command']);
+        $args = [];
+        foreach ((new ReflectionClass($command))->getConstructor()?->getParameters() ?? [] as $parameter) {
+            $value = $command->{$parameter->getName()};
+            $args[] = $value instanceof Model ? $value->getKey() : $value;
+        }
+        $write('jobs', ['job' => $name, 'args' => $args, 'queued' => $command->connection === null]);
+    });
+
+    // A notification's email, as its MailMessage says it; any other, by its text.
+    Event::listen(MessageSent::class, function (MessageSent $event) use ($write): void {
+        $email = $event->message;
+        $said = $event->data;
+        $to = array_map(fn ($address) => $address->getAddress(), $email->getTo());
+        if (isset($said['introLines'], $said['outroLines'])) {
+            $lines = array_merge($said['introLines'], $said['outroLines']);
+            $action = isset($said['actionText']) ? ['text' => $said['actionText'], 'url' => $said['actionUrl']] : null;
+        } else {
+            $lines = explode("\n", (string) $email->getTextBody());
+            $action = null;
+        }
+        $write('mail', ['to' => $to, 'subject' => $email->getSubject(), 'lines' => $lines, 'action' => $action]);
+    });
+}
+
+/**
+ * What the app set off since it started again or was last asked, kind by
+ * kind, each in the order it happened; then forgotten.
+ *
+ * @return array<string, list<mixed>>
+ */
+function told(string $told): array
+{
+    $out = ['mail' => [], 'jobs' => [], 'events' => []];
+    $lines = is_file($told) ? file($told, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [];
+    foreach ($lines ?: [] as $line) {
+        [$kind, $entry] = json_decode($line, true);
+        $out[$kind][] = $entry;
+    }
+    file_put_contents($told, '');
+
+    return $out;
 }
 
 /**

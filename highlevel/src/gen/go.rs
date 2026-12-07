@@ -1518,6 +1518,36 @@ fn logic_package(app: &AppManifest) -> GenFile {
     GenFile::new("logic/logic_gen.go", content)
 }
 
+/// The app's own events and jobs, as the conformance host hears of them, by
+/// the names the entries give them.
+fn host_names(app: &AppManifest) -> GenFile {
+    let mut imports = vec![];
+    if !app.events.is_empty() {
+        imports.push("\t\"context\"\n\n".to_string());
+    }
+    imports.push("\tlaravel \"go.laravel.com\"\n".to_string());
+    if !app.events.is_empty() || !app.jobs.is_empty() {
+        imports.push("\n\t\"app/logic\"\n".to_string());
+    }
+    let heard: String = app
+        .events
+        .iter()
+        .map(|e| {
+            let ty = event_type(&e.name);
+            let name = &e.name;
+            format!("\t\tlaravel.Listen(func(_ context.Context, e logic.{ty}) error {{\n\t\t\treturn t.announced(\"{name}\", e.Record.ID)\n\t\t}}),\n")
+        })
+        .collect();
+    let heard = if heard.is_empty() { "\treturn nil\n".to_string() } else { format!("\treturn []laravel.Listener{{\n{heard}\t}}\n") };
+    let cases: String = app.jobs.iter().map(|j| format!("\tcase logic.{ty}, *logic.{ty}:\n\t\treturn \"{}\", true\n", j.name, ty = job_type(&j.name))).collect();
+    let named = if cases.is_empty() { String::new() } else { format!("\tswitch job.(type) {{\n{cases}\t}}\n") };
+    let content = format!(
+        "{HEADER}//go:build conformance\n\npackage highlevel\n\nimport (\n{})\n\n// heard hears each event of the app's as it is announced.\nfunc heard(t *told) []laravel.Listener {{\n{heard}}}\n\n// jobName is the name the entries give a job of the app's.\nfunc jobName(job any) (string, bool) {{\n{named}\treturn \"\", false\n}}\n",
+        imports.concat(),
+    );
+    GenFile::new("tests/highlevel/names_test.go", content)
+}
+
 /// An event's Go type: `OrderCreatedEvent`.
 fn event_type(name: &str) -> String {
     if name.ends_with("Event") {
@@ -1765,6 +1795,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let mut out: Vec<GenFile> = BRIDGES.iter().map(|(name, text)| GenFile::new(format!("internal/highlevel/{name}"), *text)).collect();
     // The host `highlevel conform` plays the app on, built only with `-tags conformance`.
     out.push(GenFile::new("tests/highlevel/host_test.go", include_str!("kit/go/host_test.go")));
+    out.push(host_names(app));
     for e in &app.entities {
         out.push(model(app, e).of("models", &e.name));
         out.push(model_own(e).of("models", &e.name));

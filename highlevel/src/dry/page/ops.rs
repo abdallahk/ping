@@ -29,7 +29,7 @@ const REFUSED: &str = "The database would not allow it.";
 /// scenario's user asks it of the scenario's block. `sent` is the body of an
 /// `act` or an `import`, or the query of an `export`.
 ///
-/// Gives `{status, body, type, file, records, pretended, scenario}`: the
+/// Gives `{status, body, type, file, records, pretended, set_off, scenario}`: the
 /// body is JSON, or the text of a CSV file; `type` and `file` are the kind
 /// and the name of a file sent back.
 pub fn table_op(app: &AppManifest, scenario: &PageScenario, op: &str, sent: &Value, upload: Option<&Upload>) -> Result<Value, String> {
@@ -76,6 +76,7 @@ pub fn table_op(app: &AppManifest, scenario: &PageScenario, op: &str, sent: &Val
         "file": name,
         "records": run.world.to_json(),
         "pretended": run.pretended,
+        "set_off": run.set_off(),
         "scenario": { "users": users },
     }))
 }

@@ -3,19 +3,41 @@
 
 //! The conformance host: the app as `highlevel conform` plays it, served
 //! from inside `cargo test`, the one place the app's clock can be held. The
-//! app is served as it is; this test only adds what a run needs, every
-//! database it uses is a file of the run's own, its jobs run in place and
-//! the mail it sends is kept in memory, as PHP's host runs and keeps them:
+//! app is served as it is; this test only adds what a run needs, and every
+//! database it uses is a file of the run's own:
 //!
 //! ```text
 //! POST /__highlevel/start     empty every table, put the given rows in,
 //!                             hold the clock, and give each user a token
 //!                             and the version of the app's assets
 //! POST /__highlevel/records   the rows of the given tables
+//! POST /__highlevel/told      what the app set off since it started again
+//!                             or was last asked: the mail it sent, the
+//!                             jobs of its own it started and the events of
+//!                             its own it announced, each in order
 //! X-Highlevel-As: <id>        act as that user on the web pages
 //!
 //! PORT=8765 cargo test --test highlevel -- --ignored --exact serve --nocapture
 //! ```
+//!
+//! The host is the app's mailer, and keeps each email it is given. A
+//! notification's email carries what it says as the transport option
+//! `highlevel.wrote`, `{"lines": [...], "action": {"text", "url"} or null}`,
+//! each line as Laravel's `MailMessage::line` keeps it; any other email is
+//! read from its text, a line at each line end, with no action.
+//!
+//! Jobs and events are the app's to tell: where `HIGHLEVEL_TOLD` names a
+//! file, the app adds a line of JSON to it for each, as it happens:
+//!
+//! ```text
+//! ["jobs", {"job": "SendReceipt", "args": [1], "queued": true}]
+//! ["events", {"event": "OrderCreated", "record": 4}]
+//! ```
+//!
+//! A job is told as it starts, before its first step: its name, what it is
+//! given (a record by its id), and whether it was handed to the queue (even
+//! the `sync` one) or run in place. An event is told as it is announced,
+//! before any of its listeners run: its name, and its record's id.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,15 +55,21 @@ use laravel::db::{self, AnyConnection, Values};
 use laravel::http::middleware::LimitBody;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response};
 use laravel::inertia::Middleware as _;
-use laravel::mail::{Email, SentMessage, Transport};
+use laravel::mail::{Email, SentMessage, Transport, TransportOption};
 use laravel::model::Model;
 use laravel::testing::MakesConsoleRequests;
 use serde_json::{Map, Value, json};
 
 const START: &str = "/__highlevel/start";
 const RECORDS: &str = "/__highlevel/records";
+const TOLD: &str = "/__highlevel/told";
 /// The header a web page is asked for with, to be asked for as that user.
 const AS: &str = "x-highlevel-as";
+/// The mailer the host is, which keeps what the app sends.
+const MAILER: &str = "highlevel";
+
+/// The mail the app sent since the run last asked.
+static MAIL: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
 /// The app as it serves, its clock held from here, and the named
 /// connections, each on a database file of the run's own.
@@ -93,7 +121,7 @@ fn serve() {
         ("INERTIA_SSR", "false"),
         ("LOG_CHANNEL", "stderr"),
         ("LOG_LEVEL", "error"),
-        ("MAIL_MAILER", "array"),
+        ("MAIL_MAILER", "log"),
         ("OTEL_SDK_DISABLED", "true"),
         ("QUEUE_CONNECTION", "sync"),
         ("SEARCH_ENGINE", "database"),
@@ -121,12 +149,14 @@ fn serve() {
                 let name = name.unwrap_or_else(|| config.database.default.clone());
                 point(&mut config.database, &name, url);
             }
-            config.mail.add_mailer("array", MailerConfig::custom("array"));
+            config.mail.add_mailer(MAILER, MailerConfig::custom(MAILER));
+            config.mail.default = MAILER.into();
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
                 route.post(START, start).middleware(LimitBody::none());
                 route.post(RECORDS, records).middleware(LimitBody::none());
+                route.post(TOLD, told);
             });
         })
         .with_middleware(|middleware, _| {
@@ -137,7 +167,7 @@ fn serve() {
         })
         .with_services(|services| {
             services.instance(ActingAs);
-            services.mail().extend("array", |_, _| async { Ok(Kept) });
+            services.mail().extend(MAILER, async |_, _| Ok(Kept));
         })
         .create();
 
@@ -164,25 +194,6 @@ fn serve() {
             .await
             .expect("the app could not be served");
     });
-}
-
-/// The mail the app sends in a run, kept in memory as PHP's `array` mailer
-/// keeps it.
-static MAIL: std::sync::Mutex<Vec<Email>> = std::sync::Mutex::new(Vec::new());
-
-fn kept_mail() -> std::sync::MutexGuard<'static, Vec<Email>> {
-    MAIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// The `array` mailer: it keeps each email instead of sending it.
-struct Kept;
-
-impl Transport for Kept {
-    async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
-        let mut kept = kept_mail();
-        kept.push(email.clone());
-        Ok(SentMessage::new(format!("kept-{}", kept.len())))
-    }
 }
 
 /// Where a connection's database is kept for the run.
@@ -276,6 +287,62 @@ async fn records(mut request: Request) -> Response {
     }
 }
 
+async fn told(_request: Request) -> Response {
+    answer(200, &taken())
+}
+
+/// What the app set off since it started again or was last asked, kind by
+/// kind, each in the order it happened; then forgotten.
+fn taken() -> Value {
+    let mail = std::mem::take(&mut *MAIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let mut out = json!({ "mail": mail, "jobs": [], "events": [] });
+    let Some(file) = std::env::var_os("HIGHLEVEL_TOLD").filter(|file| !file.is_empty()) else {
+        return out;
+    };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let _ = std::fs::write(&file, "");
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(Value::Array(told)) = serde_json::from_str::<Value>(line) else {
+            eprintln!("{TOLD}: {line:?} is not what the app set off");
+            continue;
+        };
+        if let [Value::String(kind), entry] = told.as_slice()
+            && let Some(list) = out.get_mut(kind.as_str()).and_then(Value::as_array_mut)
+        {
+            list.push(entry.clone());
+        }
+    }
+    out
+}
+
+/// The app's mailer for the run: each email kept for `/__highlevel/told`,
+/// to whom, about what, and what it says, rather than sent.
+struct Kept;
+
+impl Transport for Kept {
+    async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
+        let to: Vec<&str> = email.to().iter().map(|address| address.email()).collect();
+        let text: Vec<&str> = email.text().unwrap_or_default().split('\n').collect();
+        let (lines, action) = match email.option::<Wrote>()? {
+            Some(Wrote(wrote)) => (wrote["lines"].clone(), wrote["action"].clone()),
+            None => (json!(text), Value::Null),
+        };
+        let kept = json!({ "to": to, "subject": email.subject(), "lines": lines, "action": action });
+        let mut mail = MAIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        mail.push(kept);
+        Ok(SentMessage::default())
+    }
+}
+
+/// What a notification's email says, as it carries it: its lines and its
+/// action.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Wrote(Value);
+
+impl TransportOption for Wrote {
+    const NAME: &'static str = "highlevel.wrote";
+}
+
 /// What a run asks of the host, as it sent it.
 async fn asked(request: &mut Request) -> Result<Value, Response> {
     let refused = |error: String| answer(400, &json!({ "message": error }));
@@ -325,7 +392,6 @@ async fn started(asked: &Value) -> laravel::Result<Value> {
     // What the app keeps in its cache, such as how often an address has
     // tried to sign in, starts empty, as PHP's does for every request.
     laravel::cache::flush().await?;
-    kept_mail().clear();
     if asked["fresh"].as_bool().unwrap_or(false) {
         for name in &run.connections {
             drop_tables(&db::connection(name)?).await?;
@@ -383,6 +449,8 @@ async fn started(asked: &Value) -> laravel::Result<Value> {
             tokens.insert(id.to_string(), json!(issue_token(id, "conform").await?));
         }
     }
+    // Nothing is set off yet: what starting again sets off is not the app's.
+    taken();
     Ok(json!({ "tokens": tokens, "version": version() }))
 }
 
