@@ -303,6 +303,32 @@ func Connect(cfg *config.Config, env *config.Env, name, variable, fallback strin
 	cfg.Database.Connections[name] = config.Connection{URL: url, TimePrecision: time.Second}
 }
 
+// Transaction runs fn in a transaction on ctx's connection, as Laravel's
+// DB::transaction does: it commits when fn gives back nil and rolls back when
+// fn fails or panics. Work that waits for the commit, such as a job on the
+// sync queue, runs once it is made; when that work fails, the writes stay
+// kept and its error is the transaction's, as the exception it throws is
+// DB::transaction's. (db.Transaction reports that error and gives back nil.)
+func Transaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	tx, err := db.From(ctx).Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			_ = tx.Rollback(ctx)
+			panic(recovered)
+		}
+	}()
+	if err := fn(tx.Context(ctx)); err != nil {
+		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // Plain is a value as the database is given one: a number sent as text in
 // JSON as a number, a whole one as an integer.
 func Plain(value any) any {

@@ -324,7 +324,7 @@ An action is a piece of work with a name. A step calls it like a function (`{"ca
 - Inside the transaction, a job a step starts and a notification it sends wait for the commit. Nothing is said about what is then undone.
 - An action cannot call itself, directly or through another action.
 
-In Go, an action is a function of the package `logic`, with the context first: `logic.PayOrder(ctx, order) (*models.Order, error)`. A `fail` step gives back an error an endpoint answers with its status and message, and a transaction is `db.Transaction`. Jobs (`logic.SendReceiptJob`), notifications (`logic.OrderShippedNotification`), events (`logic.OrderCreatedEvent`), observers, listeners, commands and the schedule are in the same package, as they call, start and send one another.
+In Go, an action is a function of the package `logic`, with the context first: `logic.PayOrder(ctx, order) (*models.Order, error)`. A `fail` step gives back an error an endpoint answers with its status and message, and a transaction is the kit's `highlevel.Transaction`, which answers as `DB::transaction` does when work that waits for the commit fails: the writes stay kept and that work's error is the action's, where `db.Transaction` only reports it. Jobs (`logic.SendReceiptJob`), notifications (`logic.OrderShippedNotification`), events (`logic.OrderCreatedEvent`), observers, listeners, commands and the schedule are in the same package, as they call, start and send one another.
 
 ## notification
 

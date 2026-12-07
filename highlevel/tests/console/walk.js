@@ -786,6 +786,31 @@ async function main() {
   check('and nothing is left pending', (await page.innerText('.top-end .btn >> nth=0')).trim() === 'Applied');
   check('the pages’ stylesheet lays the tokens over the kit’s', fs.readFileSync(path.join(shop, 'resources', 'css', 'highlevel.css'), 'utf8').includes('--primary: hsl(263.4 70% 50.4%);'));
 
+  // Once applied, a field the database could not take is refused as it is
+  // made, with the reason the plan would give...
+  await page.click('#lane-Customer .frame >> nth=0');
+  await press('+ Field');
+  await page.fill('.field-form input >> nth=0', 'nickname');
+  await press('Add field');
+  await page.waitForSelector('.refused');
+  check('a required field with no default is refused once the table exists', (await page.innerText('.refused')).includes('required but has no default')
+    && !entry(shop, 'domains/sales/models/Customer.json').fields.some((f) => f.name === 'nickname'));
+  await press('Cancel');
+  // ...and one written by hand is a problem, never "Applied".
+  const customer = path.join(shop, 'highlevel', 'domains', 'sales', 'models', 'Customer.json');
+  const asItWas = fs.readFileSync(customer, 'utf8');
+  const edited = JSON.parse(asItWas);
+  edited.fields.push({ name: 'nickname', type: 'text' });
+  fs.writeFileSync(customer, JSON.stringify(edited, null, 2) + '\n');
+  await page.waitForSelector('.top-end .btn:text-is("Cannot apply")');
+  check('one written by hand is shown as the problem it is', (await page.innerText('.top-mid .pill >> nth=0')).includes('required but has no default'));
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review');
+  await shot('review-refused');
+  check('and the review never says everything is applied', !(await page.innerText('.drawer-review')).includes('Everything is applied'));
+  fs.writeFileSync(customer, asItWas);
+  await page.waitForSelector('.top-end .btn:text-is("Applied")');
+
   // The agent: Claude Code, with Highlevel's operations as its tools.
   await page.click('.agent-btn');
   await page.waitForSelector('.agent-input');

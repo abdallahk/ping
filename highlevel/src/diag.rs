@@ -46,14 +46,23 @@ impl Diagnostic {
     }
 }
 
+/// Where a problem is: the file, its line when it is known, and the place
+/// inside the entry. A file that does not exist yet is not named.
+pub fn place(span: &Span) -> String {
+    let file = match span.line {
+        0 => span.file.clone(),
+        line => format!("{}:{}:{}", span.file, line, span.col),
+    };
+    match (file.is_empty(), span.at.is_empty()) {
+        (_, true) => file,
+        (true, false) => span.at.clone(),
+        (false, false) => format!("{file}: {}", span.at),
+    }
+}
+
 pub fn render(d: &Diagnostic) -> String {
     let mut out = format!("error[{}]: {}\n", d.code, d.message);
-    let place = match (d.span.line, d.span.at.is_empty()) {
-        (0, true) => d.span.file.clone(),
-        (0, false) => format!("{}: {}", d.span.file, d.span.at),
-        (line, _) => format!("{}:{}:{}", d.span.file, line, d.span.col),
-    };
-    out.push_str(&format!("  --> {place}\n"));
+    out.push_str(&format!("  --> {}\n", place(&d.span)));
     if let Some(help) = &d.help {
         out.push_str(&format!("  = help: {help}\n"));
     }

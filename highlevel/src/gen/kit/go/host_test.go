@@ -87,6 +87,8 @@ func TestServe(t *testing.T) {
 	env := map[string]string{
 		"APP_ENV":              "testing",
 		"APP_DEBUG":            "false",
+		"APP_NAME":             "Laravel",
+		"APP_URL":              "http://localhost",
 		"BCRYPT_ROUNDS":        "4",
 		"BROADCAST_CONNECTION": "discard",
 		"CACHE_STORE":          "memory",
@@ -488,14 +490,19 @@ func (t *told) announced(event string, record any) error {
 }
 
 // Send keeps an email: to whom, about what, and what it says, line by line,
-// with the link it gives. A notification's email carries what it says, as
-// Laravel's MailMessage keeps it; any other is read from its text.
+// with the link it gives, and whole, its text and its HTML. A notification's
+// email carries what it says, as Laravel's MailMessage keeps it; any other is
+// read from its text.
 func (t *told) Send(_ context.Context, email *mail.Email) error {
 	to := []string{}
 	for _, address := range email.To {
 		to = append(to, address.Email)
 	}
-	entry := map[string]any{"to": to, "subject": email.Subject, "lines": strings.Split(email.Text, "\n"), "action": nil}
+	var html any
+	if email.HTML != "" {
+		html = email.HTML
+	}
+	entry := map[string]any{"to": to, "subject": email.Subject, "lines": strings.Split(email.Text, "\n"), "action": nil, "text": email.Text, "html": html}
 	said, ok, err := email.Option[highlevel.Wrote]()
 	if err != nil {
 		return err

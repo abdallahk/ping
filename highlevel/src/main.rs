@@ -713,7 +713,7 @@ enum Add {
         /// Fields to expose (default: id and every stored field)
         #[arg(long, value_delimiter = ',')]
         fields: Vec<String>,
-        /// Operations to expose (default: list, show, create, update, delete)
+        /// Operations to expose (default: list, show, create, update, delete). Each needs a rule in the model's policy: `add policy Order delete=role:admin`
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         /// Fields clients may filter by
@@ -1557,9 +1557,10 @@ fn load(explicit: Option<&Path>) -> Result<Loaded, String> {
     let files = project.sources()?;
     let (mut source, mut diags) = source::load(&files);
     source.assets = source::Assets::read(&project.root, &source);
-    // The checks assume every file could be read, so they run only when it could.
-    if diags.is_empty() {
-        diags = check::check(&source);
+    // The checks assume every entry could be read, so they run only when it
+    // could; a key that was left out of one does not stop them.
+    if source::all_read(&diags) {
+        diags.extend(check::check(&source));
     }
     // Invalid entries have no manifest; commands stop at the diagnostics.
     let app = if diags.is_empty() { app::from_source(&source)? } else { AppManifest::default() };
@@ -1583,13 +1584,18 @@ fn fail(cli: &Cli, message: &str) -> u8 {
 }
 
 fn diag_json(d: &Diagnostic) -> serde_json::Value {
-    json!({
+    let mut out = json!({
         "code": d.code,
         "message": d.message,
         "file": d.span.file,
         "at": d.span.at,
         "help": d.help,
-    })
+    });
+    if d.span.line > 0 {
+        out["line"] = json!(d.span.line);
+        out["col"] = json!(d.span.col);
+    }
+    out
 }
 
 fn print_diags(diags: &[Diagnostic]) {
@@ -1602,14 +1608,25 @@ fn print_diags(diags: &[Diagnostic]) {
 
 /// Stop with the diagnostics if the entries are invalid.
 fn valid(cli: &Cli, l: &Loaded) -> Result<(), u8> {
-    if l.diags.is_empty() {
+    stop_at(cli, &l.diags)
+}
+
+/// Stop with the diagnostics if the entries are invalid, or if `plan` would
+/// refuse them: a valid app is one that can be planned.
+fn plannable(cli: &Cli, l: &Loaded) -> Result<(), u8> {
+    valid(cli, l)?;
+    stop_at(cli, &l.project.plan_problems(&l.source, &l.app))
+}
+
+fn stop_at(cli: &Cli, diags: &[Diagnostic]) -> Result<(), u8> {
+    if diags.is_empty() {
         return Ok(());
     }
     if cli.json {
-        let list: Vec<_> = l.diags.iter().map(diag_json).collect();
+        let list: Vec<_> = diags.iter().map(diag_json).collect();
         println!("{}", json!({ "ok": false, "diagnostics": list }));
     } else {
-        print_diags(&l.diags);
+        print_diags(diags);
     }
     Err(FAILED)
 }
@@ -1728,8 +1745,8 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
     }
     println!("\nNext: describe something, then generate it.");
     println!("  highlevel add model Order total:money status:enum(draft,paid)=draft");
-    println!("  highlevel add policy Order list,show,create,update=authenticated");
-    println!("  highlevel add resource Order --only list,show,create,update");
+    println!("  highlevel add policy Order list,show,create,update=authenticated delete=role:admin");
+    println!("  highlevel add resource Order");
     println!("  highlevel add ui                 the app's own pages, on the kit");
     println!("  highlevel plan");
     println!("  highlevel apply");
@@ -1806,7 +1823,7 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
 // ------------------------------------------------------------ check
 
 fn check_cmd(cli: &Cli, l: &Loaded) -> u8 {
-    if let Err(code) = valid(cli, l) {
+    if let Err(code) = plannable(cli, l) {
         return code;
     }
     let a = &l.app;
@@ -1937,7 +1954,7 @@ fn print_plan(l: &Loaded, plan: &Plan) {
 }
 
 fn make_plan(cli: &Cli, l: &Loaded, target: &Target, force: bool) -> Result<Plan, u8> {
-    valid(cli, l)?;
+    plannable(cli, l)?;
     let lang = lang_for(l, target).map_err(|e| fail(cli, &e))?;
     l.project.plan(&l.app, &lang, force).map_err(|errors| {
         if cli.json {
@@ -2192,7 +2209,7 @@ struct Consent {
 
 fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     let Consent { destructive, stubs, breaking, force, no_app } = consent;
-    if let Err(code) = valid(cli, l) {
+    if let Err(code) = plannable(cli, l) {
         return code;
     }
     let lang = match lang_for(l, target) {
@@ -2445,9 +2462,62 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
 
 // ------------------------------------------------------------ status
 
+/// What `status` can still say while the entries are invalid: their
+/// problems, what was generated, and the files edited by hand.
+fn status_of_invalid(cli: &Cli, l: &Loaded) -> u8 {
+    let p = &l.project;
+    let manifest = p.manifest().unwrap_or_default();
+    let escaped = p.escaped().unwrap_or_default();
+    let folder = p.root.canonicalize().ok().and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()));
+    let name = l.source.app.as_ref().map(|a| a.name.clone()).or(folder).unwrap_or_else(|| "app".into());
+    let unread: std::collections::BTreeSet<&str> =
+        l.diags.iter().filter(|d| d.code == "json").map(|d| d.span.file.as_str()).collect();
+    if cli.json {
+        println!(
+            "{}",
+            json!({
+                "ok": false,
+                "app": name,
+                "version": VERSION,
+                "root": p.root.display().to_string(),
+                "diagnostics": l.diags.iter().map(diag_json).collect::<Vec<_>>(),
+                "entry_files": l.files.len(),
+                "unread_files": unread,
+                "generated_files": manifest.files.len(),
+                "ejected": manifest.ejected.keys().collect::<Vec<_>>(),
+                "laravel": { "app": p.root.join("artisan").exists() },
+                "escaped": escaped,
+                "pending": null,
+                "plan_errors": [],
+            })
+        );
+        return FAILED;
+    }
+    println!("{name} (Highlevel {VERSION})");
+    println!("  folder     {}", p.root.display());
+    let unread_note = if unread.is_empty() { String::new() } else { format!(" ({} could not be read)", unread.len()) };
+    println!("  entries    {}{unread_note}", count(l.files.len(), "file", "files"));
+    println!("  generated  {}", count(manifest.files.len(), "file", "files"));
+    println!("\nProblems");
+    for d in &l.diags {
+        println!("  error: {}", d.message);
+        println!("    --> {}", diag::place(&d.span));
+    }
+    println!("  `highlevel check` says more about each.");
+    if !escaped.is_empty() {
+        println!("\nEscaped (edited by hand since they were generated)");
+        for path in &escaped {
+            println!("  ! {path}");
+        }
+    }
+    println!("\nPending");
+    println!("  Nothing can be planned or applied until the entries are valid.");
+    FAILED
+}
+
 fn status(cli: &Cli, l: &Loaded) -> u8 {
-    if let Err(code) = valid(cli, l) {
-        return code;
+    if !l.diags.is_empty() {
+        return status_of_invalid(cli, l);
     }
     let s = &l.app;
     let p = &l.project;
@@ -2481,7 +2551,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             row
         })
         .collect();
-    let pending = p.plan(&l.app, &targets[0], false).ok();
+    let (pending, unplanned) = pending_plan(l, &targets[0]);
     let escaped = p.escaped().unwrap_or_default();
     let found = doctor::detect(&p.root);
     let pages = l.app.ui.as_ref().map(|ui| {
@@ -2546,6 +2616,8 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "domains": s.domains,
                 "escaped": escaped,
                 "pending": pending.as_ref().map(plan_json),
+                // Why there is no plan, in `plan`'s own words.
+                "plan_errors": unplanned.iter().map(diag_json).collect::<Vec<_>>(),
             })
         );
         return OK;
@@ -2687,9 +2759,32 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             plan.count(Action::Delete),
             plan.count(Action::Conflict)
         ),
-        None => println!("  The plan cannot be made; run `highlevel plan` to see why."),
+        None => print_unplanned(&unplanned),
     }
     OK
+}
+
+/// The plan `status` shows, or why there is none, in `plan`'s own words.
+fn pending_plan(l: &Loaded, lang: &str) -> (Option<Plan>, Vec<Diagnostic>) {
+    let problems = l.project.plan_problems(&l.source, &l.app);
+    if !problems.is_empty() {
+        return (None, problems);
+    }
+    match l.project.plan(&l.app, lang, false) {
+        Ok(plan) => (Some(plan), Vec::new()),
+        Err(errors) => (None, errors.into_iter().map(|e| Diagnostic::new("plan", &diag::Span::default(), e)).collect()),
+    }
+}
+
+/// Under Pending, why nothing can be planned.
+fn print_unplanned(why: &[Diagnostic]) {
+    println!("  The plan cannot be made, so nothing can be applied:");
+    for d in why {
+        println!("  error: {}", d.message);
+        if !d.span.file.is_empty() {
+            println!("    --> {}", diag::place(&d.span));
+        }
+    }
 }
 
 // ------------------------------------------------------------ add
@@ -3072,6 +3167,9 @@ fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
         .envs([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "false"),
+            // The app an email is from, as the dry run names it.
+            ("APP_NAME", "Laravel"),
+            ("APP_URL", "http://localhost"),
             ("QUEUE_CONNECTION", "sync"),
             ("MAIL_MAILER", "array"),
             ("CACHE_STORE", "array"),

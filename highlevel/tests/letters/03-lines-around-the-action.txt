@@ -1,0 +1,23 @@
+Shop: https://shop.test
+
+# Hello!
+
+Hello Ada Lovelace,
+
+We received 12.50 for order A-1001.
+
+It ships tomorrow.
+
+See the order: https://shop.test/orders/1
+
+Thank you for shopping with us.
+
+Write back with any question.
+
+Regards,
+Shop
+
+If you're having trouble clicking the "See the order" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)
+
+© 2026 Shop. All rights reserved.

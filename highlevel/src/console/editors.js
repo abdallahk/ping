@@ -622,7 +622,10 @@ DRAWERS.app = (d) => {
 DRAWERS.review = (d) => {
   const st = S.state;
   const bad = diagnostics();
+  const stuck = unplanned();
   const plan = (st.status && st.status.pending) || {};
+  // Only a plan that was made can say that nothing is left to apply.
+  const made = !!plan.summary && !stuck.length;
   const files = plan.files || [];
   const changed = files.filter((f) => f.action !== 'unchanged');
   const destructive = (plan.schema || []).some((s) => s.destructive);
@@ -644,9 +647,10 @@ DRAWERS.review = (d) => {
     over: live ? 'Running' : 'Review',
     title: live ? 'Applied as you go' : 'Review and apply',
     body: [
-      bad.length ? sec('Problems', para('Nothing is generated until these are fixed.'), Problems(bad.map((x) => ({ text: x.message, at: [x.file, x.at].filter(Boolean).join(' · '), help: x.help })))) : '',
+      bad.length ? sec('Problems', para('Nothing is generated until these are fixed.'), Problems(blockers())) : '',
+      stuck.length ? sec('The plan cannot be made', para('Nothing can be applied until this is fixed.'), Problems(blockers())) : '',
       live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.', changed.length ? ' What is listed below is waiting: usually for your consent.' : ''),
-      !bad.length && !changed.length && para('Everything is applied: the code matches the entries.'),
+      made && !bad.length && !changed.length && para('Everything is applied: the code matches the entries.'),
       (plan.schema || []).length ? sec('Database', lines(plan.schema, 'destructive', 'loses data')) : '',
       (plan.api || []).length ? sec('API', lines(plan.api, 'breaking', 'breaks clients')) : '',
       changed.length ? sec('Code',
@@ -661,7 +665,7 @@ DRAWERS.review = (d) => {
         (d.result.next || []).length ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
         d.result.migrated && para(d.result.migrated.ok ? 'The database was migrated.' : 'The migration failed: ' + d.result.migrated.text)),
     ],
-    foot: !bad.length && changed.length ? button('Apply', async () => {
+    foot: !bad.length && !stuck.length && changed.length ? button('Apply', async () => {
       const flags = Object.fromEntries(Object.entries(d.allow).filter(([, v]) => v));
       let result;
       await act(tool('apply', flags).then((r) => { result = r; return r; }), () => {
