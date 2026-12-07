@@ -74,7 +74,10 @@ pub struct Sent {
 impl Sent {
     /// Values alone, with no files.
     pub fn of(values: Ordered) -> Self {
-        Self { values, files: Vec::new() }
+        Self {
+            values,
+            files: Vec::new(),
+        }
     }
 
     /// The value of a field, nothing where it was not sent.
@@ -98,10 +101,13 @@ impl Sent {
 /// object, or not JSON, is read as nothing sent, as PHP reads it.
 pub fn read_json(body: &[u8]) -> Ordered {
     match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Object(top)) => top.into_iter().map(|(key, value)| {
-            let value = tidy(&key, value);
-            (key, value)
-        }).collect(),
+        Ok(Value::Object(top)) => top
+            .into_iter()
+            .map(|(key, value)| {
+                let value = tidy(&key, value);
+                (key, value)
+            })
+            .collect(),
         _ => Ordered::new(),
     }
 }
@@ -111,8 +117,16 @@ pub fn read_json(body: &[u8]) -> Ordered {
 pub fn tidy(key: &str, value: Value) -> Value {
     match value {
         Value::String(text) => {
-            let text = if NOT_TRIMMED.contains(&key) { text } else { text.trim().to_string() };
-            if text.is_empty() { Value::Null } else { Value::String(text) }
+            let text = if NOT_TRIMMED.contains(&key) {
+                text
+            } else {
+                text.trim().to_string()
+            };
+            if text.is_empty() {
+                Value::Null
+            } else {
+                Value::String(text)
+            }
         }
         Value::Array(list) => Value::Array(list.into_iter().map(|item| tidy("", item)).collect()),
         Value::Object(map) => Value::Object(map.into_iter().map(|(name, item)| (name, tidy("", item))).collect()),
@@ -149,7 +163,9 @@ fn put(into: &mut Ordered, path: &[String], value: Value) {
         into.insert(path[0].clone(), value);
         return;
     }
-    let entry = into.entry(path[0].clone()).or_insert_with(|| Value::Object(Ordered::new()));
+    let entry = into
+        .entry(path[0].clone())
+        .or_insert_with(|| Value::Object(Ordered::new()));
     if !entry.is_object() {
         *entry = Value::Object(Ordered::new());
     }
@@ -177,17 +193,29 @@ mod tests {
 
     #[test]
     fn a_query_is_read_as_php_reads_it() {
-        let read = read_query("status[]=paid&status[]=shipped&records[sort]=-total&records[page]=2&search=+ada+&note=&page=1&page=3");
-        assert_eq!(Value::Object(read.clone()), json!({"status":["paid","shipped"],"records":{"sort":"-total","page":"2"},"search":"ada","note":null,"page":"3"}));
+        let read = read_query(
+            "status[]=paid&status[]=shipped&records[sort]=-total&records[page]=2&search=+ada+&note=&page=1&page=3",
+        );
+        assert_eq!(
+            Value::Object(read.clone()),
+            json!({"status":["paid","shipped"],"records":{"sort":"-total","page":"2"},"search":"ada","note":null,"page":"3"})
+        );
         assert_eq!(read["records"].to_string(), r#"{"sort":"-total","page":"2"}"#);
         let nested = read_query("filter[status][]=paid&filter[status][]=lost&filter[total][min]=5&password=+x+");
-        assert_eq!(Value::Object(nested), json!({"filter":{"status":["paid","lost"],"total":{"min":"5"}},"password":" x "}));
+        assert_eq!(
+            Value::Object(nested),
+            json!({"filter":{"status":["paid","lost"],"total":{"min":"5"}},"password":" x "})
+        );
     }
 
     #[test]
     fn a_json_body_is_read_as_laravel_reads_it() {
-        let read = read_json(br#"{"name":"  Ada ","password":" secret ","tags":[" a ",""],"spec":{"z":" 1 ","a":""},"n":5}"#);
-        assert_eq!(Value::Object(read.clone()), json!({"name":"Ada","password":" secret ","tags":["a",null],"spec":{"z":"1","a":null},"n":5}));
+        let read =
+            read_json(br#"{"name":"  Ada ","password":" secret ","tags":[" a ",""],"spec":{"z":" 1 ","a":""},"n":5}"#);
+        assert_eq!(
+            Value::Object(read.clone()),
+            json!({"name":"Ada","password":" secret ","tags":["a",null],"spec":{"z":"1","a":null},"n":5})
+        );
         assert_eq!(read["spec"].to_string(), r#"{"z":"1","a":null}"#);
         assert!(read_json(b"[1,2]").is_empty());
         assert!(read_json(b"{oops").is_empty());
@@ -196,9 +224,19 @@ mod tests {
 
     #[test]
     fn an_upload_is_told_by_its_name_and_what_it_holds() {
-        let upload = Upload { name: "photo.PDF".into(), content: vec![0; 2048], guessed: "png".into() };
-        assert_eq!((upload.client_extension(), upload.extension(), upload.kilobytes()), ("PDF", "png", 2.0));
-        let sent = Sent { values: Ordered::new(), files: vec![("photo".into(), upload)] };
+        let upload = Upload {
+            name: "photo.PDF".into(),
+            content: vec![0; 2048],
+            guessed: "png".into(),
+        };
+        assert_eq!(
+            (upload.client_extension(), upload.extension(), upload.kilobytes()),
+            ("PDF", "png", 2.0)
+        );
+        let sent = Sent {
+            values: Ordered::new(),
+            files: vec![("photo".into(), upload)],
+        };
         assert!(sent.has("photo") && !sent.has("name"));
     }
 }

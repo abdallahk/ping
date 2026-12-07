@@ -23,7 +23,9 @@ use super::values::json_text;
 pub fn json_response(status: u16, text: String) -> Response {
     let mut response = laravel::axum::http::Response::new(Body::from(text));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     Response::from_http(response)
 }
 
@@ -118,7 +120,13 @@ impl std::error::Error for FailedError {}
 
 /// Stop the work with a message, and the status an endpoint answers with.
 pub fn fail(status: u16, message: impl Into<String>) -> laravel::Error {
-    laravel::Error::new(status, FailedError { status, message: message.into() })
+    laravel::Error::new(
+        status,
+        FailedError {
+            status,
+            message: message.into(),
+        },
+    )
 }
 
 /// A record `find` did not find.
@@ -138,7 +146,13 @@ impl std::error::Error for MissingError {}
 
 /// A record that is not there, answered with 404.
 pub fn not_found(model: impl Into<String>, id: impl Into<String>) -> laravel::Error {
-    laravel::Error::new(404, MissingError { model: model.into(), id: id.into() })
+    laravel::Error::new(
+        404,
+        MissingError {
+            model: model.into(),
+            id: id.into(),
+        },
+    )
 }
 
 /// The errors of the app answered as Laravel answers them, for
@@ -186,7 +200,11 @@ pub fn answer_errors(errors: &mut Errors, debug: bool) {
 /// `/`, and `/` for the root.
 fn route_path(path: &str) -> String {
     let path = path.trim_start_matches('/');
-    if path.is_empty() { "/".to_string() } else { path.to_string() }
+    if path.is_empty() {
+        "/".to_string()
+    } else {
+        path.to_string()
+    }
 }
 
 /// Laravel's words for a method a route does not take.
@@ -234,7 +252,10 @@ impl Middleware for MethodNotAllowed {
         if allowed.is_empty() {
             return Ok(response);
         }
-        Ok(answered_like(&response, message(405, &not_allowed_text(&method, &path, &allowed))))
+        Ok(answered_like(
+            &response,
+            message(405, &not_allowed_text(&method, &path, &allowed)),
+        ))
     }
 }
 
@@ -243,7 +264,12 @@ fn allowed_methods(allow: Option<&HeaderValue>) -> String {
     let Some(allow) = allow.and_then(|allow| allow.to_str().ok()) else {
         return String::new();
     };
-    allow.split(',').map(str::trim).filter(|method| !method.is_empty()).collect::<Vec<_>>().join(", ")
+    allow
+        .split(',')
+        .map(str::trim)
+        .filter(|method| !method.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Refuses more than `max` requests from one address in a window of
@@ -331,12 +357,17 @@ pub async fn sent(request: &mut Request) -> laravel::Result<Sent> {
         read_query(&String::from_utf8_lossy(&body))
     } else if kind == "multipart/form-data" {
         let fields = request.parse::<Ordered>()?;
-        let named = fields.contains_key("_method") || request.header("x-http-method-override").is_some() || asked.contains_key("_method");
+        let named = fields.contains_key("_method")
+            || request.header("x-http-method-override").is_some()
+            || asked.contains_key("_method");
         if request.method() == Method::POST || named {
-            fields.into_iter().map(|(key, value)| {
-                let value = tidy(&key, value);
-                (key, value)
-            }).collect()
+            fields
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = tidy(&key, value);
+                    (key, value)
+                })
+                .collect()
         } else {
             Ordered::new()
         }
@@ -351,9 +382,20 @@ pub async fn sent(request: &mut Request) -> laravel::Result<Sent> {
     Ok(Sent::of(values))
 }
 
-/// A query on a named connection; `""` is the default one.
-pub fn on(query: Builder, connection: &str) -> Builder {
-    if connection.is_empty() { query } else { query.connection(connection) }
+/// A query on a named connection; `""` is the default one. While the app
+/// runs its tests, a named connection given no database of its own is the
+/// test database, so a query on one the app does not define runs there.
+pub fn on<M>(query: Builder<M>, connection: &str) -> Builder<M> {
+    if connection.is_empty() || !has_connection(connection) {
+        query
+    } else {
+        query.connection(connection)
+    }
+}
+
+/// Whether the app defines a database connection by this name.
+pub fn has_connection(name: &str) -> bool {
+    db::manager().connection_names().iter().any(|defined| defined == name)
 }
 
 /// What a check asks of the app's database.
@@ -362,7 +404,10 @@ pub struct Database;
 
 impl Records for Database {
     async fn has(&self, table: &Table, id: i64) -> laravel::Result<bool> {
-        on(db::table(table.name), table.connection).filter(db::col("id").eq(id)).exists().await
+        on(db::table(table.name), table.connection)
+            .filter(db::col("id").eq(id))
+            .exists()
+            .await
     }
 
     async fn taken(&self, table: &Table, column: &str, value: &Value, except: i64) -> laravel::Result<bool> {
@@ -384,7 +429,9 @@ pub fn plain(value: &Value) -> DbValue<'static> {
         Value::Number(n) => match (n.as_i64(), n.as_f64()) {
             (Some(whole), _) => DbValue::BigInteger(Some(whole)),
             #[allow(clippy::cast_possible_truncation)]
-            (None, Some(f)) if f == f.trunc() && f.abs() < 9_007_199_254_740_992.0 => DbValue::BigInteger(Some(f as i64)),
+            (None, Some(f)) if f == f.trunc() && f.abs() < 9_007_199_254_740_992.0 => {
+                DbValue::BigInteger(Some(f as i64))
+            }
             (None, f) => DbValue::Double(f),
         },
         other => DbValue::Text(Some(other.to_string().into())),
@@ -396,14 +443,31 @@ pub fn path_id(text: &str) -> (i64, String) {
     (text.parse().unwrap_or(0), text.to_string())
 }
 
+/// The key of the record a route's `{record}` names, and its text, as the
+/// 404 message gives it; 0 where it names none.
+pub fn path_key(request: &Request) -> (u64, String) {
+    let text = request
+        .current_route()
+        .and_then(|route| route.param("record"))
+        .unwrap_or_default();
+    (text.parse().unwrap_or(0), text.to_string())
+}
+
 /// The size and number of the page a list is asked for, read as Laravel
 /// reads them: 25 a page unless asked, from 1 to 100; page 1 unless asked.
 pub fn page_asked(passed: &Ordered) -> (u64, u64) {
     let whole = |key: &str, otherwise: i64| {
         #[allow(clippy::cast_possible_truncation)]
-        passed.get(key).and_then(number).filter(|n| *n == n.trunc()).map_or(otherwise, |n| n as i64)
+        passed
+            .get(key)
+            .and_then(number)
+            .filter(|n| *n == n.trunc())
+            .map_or(otherwise, |n| n as i64)
     };
-    (whole("per_page", 25).clamp(1, 100).unsigned_abs(), whole("page", 1).max(1).unsigned_abs())
+    (
+        whole("per_page", 25).clamp(1, 100).unsigned_abs(),
+        whole("page", 1).max(1).unsigned_abs(),
+    )
 }
 
 /// The address of a list, as its links name it: the app's own, with the
@@ -422,9 +486,18 @@ mod tests {
     fn a_fail_answers_with_its_status() {
         let error = fail(409, "Order A-1 is not a draft.");
         let failed = error.downcast_ref::<FailedError>().unwrap();
-        assert_eq!((failed.status, failed.message.as_str(), error.status().as_u16()), (409, "Order A-1 is not a draft.", 409));
+        assert_eq!(
+            (failed.status, failed.message.as_str(), error.status().as_u16()),
+            (409, "Order A-1 is not a draft.", 409)
+        );
         let error = not_found("Order", "5");
-        assert_eq!((error.to_string().contains("No query results for model [Order] 5"), error.status().as_u16()), (true, 404));
+        assert_eq!(
+            (
+                error.to_string().contains("No query results for model [Order] 5"),
+                error.status().as_u16()
+            ),
+            (true, 404)
+        );
     }
 
     #[test]
@@ -436,6 +509,9 @@ mod tests {
         assert_eq!(asked(json!({"per_page": "0", "page": "x"})), (1, 1));
         assert_eq!(path_id("12"), (12, "12".to_string()));
         assert_eq!(path_id("abc"), (0, "abc".to_string()));
-        assert_eq!(allowed_methods(Some(&HeaderValue::from_static("GET,HEAD"))), "GET, HEAD");
+        assert_eq!(
+            allowed_methods(Some(&HeaderValue::from_static("GET,HEAD"))),
+            "GET, HEAD"
+        );
     }
 }

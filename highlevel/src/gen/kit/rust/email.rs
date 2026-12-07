@@ -17,7 +17,9 @@ pub fn is_email(text: &str) -> bool {
     };
     let name_letter = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(c) || !c.is_ascii();
     let label_end = |c: char| c.is_ascii_alphanumeric() || !c.is_ascii();
-    let name_ok = name.split('.').all(|part| !part.is_empty() && part.chars().all(name_letter));
+    let name_ok = name
+        .split('.')
+        .all(|part| !part.is_empty() && part.chars().all(name_letter));
     let host_ok = host.split('.').all(|label| {
         let (Some(first), Some(last)) = (label.chars().next(), label.chars().last()) else {
             return false;
@@ -34,7 +36,14 @@ mod tests {
     #[test]
     fn an_email_address_is_taken_as_every_language_takes_it() {
         let label = |n: usize| format!("x@{}.com", "a".repeat(n));
-        for text in ["ada@example.com", "ada@localhost", "a.b+c@x-y.example.org", "zoë@exämple.com", "o'brien@example.ie", &label(63)] {
+        for text in [
+            "ada@example.com",
+            "ada@localhost",
+            "a.b+c@x-y.example.org",
+            "zoë@exämple.com",
+            "o'brien@example.ie",
+            &label(63),
+        ] {
             assert!(is_email(text), "{text:?} is refused");
         }
         let no = [

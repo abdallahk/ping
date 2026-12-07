@@ -79,23 +79,69 @@ pub fn paginate<T>(path: &str, raw_query: &str, current: u64, per_page: u64, tot
     let per_page = per_page.max(1);
     let last = total.div_ceil(per_page).max(1);
     let link = |page: u64| format!("{path}?{}", link_query(raw_query, page.max(1)));
-    let (prev, prev_page) = if current > 1 { (Some(link(current - 1)), Some(current - 1)) } else { (None, None) };
-    let (next, next_page) = if current < last { (Some(link(current + 1)), Some(current + 1)) } else { (None, None) };
-    let mut bar = vec![PageLink { url: prev.clone(), label: "&laquo; Previous".to_string(), page: prev_page, ..PageLink::default() }];
+    let (prev, prev_page) = if current > 1 {
+        (Some(link(current - 1)), Some(current - 1))
+    } else {
+        (None, None)
+    };
+    let (next, next_page) = if current < last {
+        (Some(link(current + 1)), Some(current + 1))
+    } else {
+        (None, None)
+    };
+    let mut bar = vec![PageLink {
+        url: prev.clone(),
+        label: "&laquo; Previous".to_string(),
+        page: prev_page,
+        ..PageLink::default()
+    }];
     for page in window(current, last) {
         if page == 0 {
-            bar.push(PageLink { label: "...".to_string(), gap: true, ..PageLink::default() });
+            bar.push(PageLink {
+                label: "...".to_string(),
+                gap: true,
+                ..PageLink::default()
+            });
             continue;
         }
-        bar.push(PageLink { url: Some(link(page)), label: page.to_string(), page: Some(page), active: page == current, gap: false });
+        bar.push(PageLink {
+            url: Some(link(page)),
+            label: page.to_string(),
+            page: Some(page),
+            active: page == current,
+            gap: false,
+        });
     }
-    bar.push(PageLink { url: next.clone(), label: "Next &raquo;".to_string(), page: next_page, ..PageLink::default() });
+    bar.push(PageLink {
+        url: next.clone(),
+        label: "Next &raquo;".to_string(),
+        page: next_page,
+        ..PageLink::default()
+    });
     let start = current.saturating_sub(1) * per_page;
-    let (from, to) = if data.is_empty() { (None, None) } else { (Some(start + 1), Some(start + data.len() as u64)) };
+    let (from, to) = if data.is_empty() {
+        (None, None)
+    } else {
+        (Some(start + 1), Some(start + data.len() as u64))
+    };
     Page {
         data,
-        links: Links { first: link(1), last: link(last), prev, next },
-        meta: Meta { current_page: current, from, last_page: last, links: bar, path: path.to_string(), per_page, to, total },
+        links: Links {
+            first: link(1),
+            last: link(last),
+            prev,
+            next,
+        },
+        meta: Meta {
+            current_page: current,
+            from,
+            last_page: last,
+            links: bar,
+            path: path.to_string(),
+            per_page,
+            to,
+            total,
+        },
     }
 }
 
@@ -255,7 +301,11 @@ mod tests {
     #[test]
     fn a_page_bar_is_laid_out_as_laravel_lays_it_out() {
         let shown = |current: u64, last: u64| {
-            window(current, last).iter().map(|&page| if page == 0 { "…".to_string() } else { page.to_string() }).collect::<Vec<_>>().join(" ")
+            window(current, last)
+                .iter()
+                .map(|&page| if page == 0 { "…".to_string() } else { page.to_string() })
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         let cases = [
             ((1, 1), "1"),
@@ -272,7 +322,8 @@ mod tests {
 
     #[test]
     fn a_link_keeps_what_was_asked_then_the_page() {
-        let raw = "search=+ada+&page=3&status[]=paid&status[]=shipped&records%5Bsort%5D=-total&note=&per_page=2&x%20y=a%26b";
+        let raw =
+            "search=+ada+&page=3&status[]=paid&status[]=shipped&records%5Bsort%5D=-total&note=&per_page=2&x%20y=a%26b";
         let want = "search=ada&status%5B0%5D=paid&status%5B1%5D=shipped&records%5Bsort%5D=-total&per_page=2&x%20y=a%26b&page=2";
         assert_eq!(link_query(raw, 2), want);
         let page = paginate("/api/v1/orders", "", 2, 2, 3, vec![3]);

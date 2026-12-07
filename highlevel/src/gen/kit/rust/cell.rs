@@ -149,8 +149,12 @@ fn mysql_cell(row: &AnyRow, native: &laravel::db::sqlx::mysql::MySqlRow, index: 
     let kind = raw.type_info().name().to_string();
     let base = kind.split(' ').next().unwrap_or_default();
     Ok(match base {
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" | "YEAR" if kind.contains("UNSIGNED") => Value::from(u64::decode(row, index)?),
-        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" | "YEAR" => Value::from(i64::decode(row, index)?),
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" | "YEAR" if kind.contains("UNSIGNED") => {
+            Value::from(u64::decode(row, index)?)
+        }
+        "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "BOOLEAN" | "YEAR" => {
+            Value::from(i64::decode(row, index)?)
+        }
         "FLOAT" | "DOUBLE" => float(f64::decode(row, index)?),
         "DECIMAL" => Value::String(laravel::numeric::Decimal::decode(row, index)?.to_string()),
         "DATETIME" | "TIMESTAMP" => Value::String(datetime_text(civil::DateTime::decode(row, index)?)),
@@ -192,5 +196,7 @@ fn any_cell(row: &AnyRow, index: usize) -> laravel::Result<Value> {
     if let Ok(json) = Value::decode(row, index) {
         return Ok(Value::String(json.to_string()));
     }
-    Ok(Value::String(String::from_utf8_lossy(&Vec::<u8>::decode(row, index)?).into_owned()))
+    Ok(Value::String(
+        String::from_utf8_lossy(&Vec::<u8>::decode(row, index)?).into_owned(),
+    ))
 }

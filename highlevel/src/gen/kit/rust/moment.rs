@@ -112,7 +112,11 @@ pub fn stored_text(at: Timestamp) -> String {
 /// A moment as whole seconds since 1970 and the nanoseconds past them.
 fn split(at: Timestamp) -> (i64, i32) {
     let (seconds, nanos) = (at.as_second(), at.subsec_nanosecond());
-    if nanos < 0 { (seconds - 1, nanos + 1_000_000_000) } else { (seconds, nanos) }
+    if nanos < 0 {
+        (seconds - 1, nanos + 1_000_000_000)
+    } else {
+        (seconds, nanos)
+    }
 }
 
 /// Whether a year has a 29th of February.
@@ -164,7 +168,12 @@ fn civil_of(seconds: i64) -> (i64, i64, i64, i64, i64, i64) {
 /// The day a moment falls on, in UTC.
 fn date_of(at: Timestamp) -> Option<civil::Date> {
     let (year, month, day, ..) = civil_of(split(at).0);
-    civil::Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
+    civil::Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()
 }
 
 /// A moment kept in a column and sent as Laravel sends one. The empty moment
@@ -453,7 +462,10 @@ mod tests {
         let day = serde_json::to_string(&day_of(at("2026-03-01T23:00:00Z"))).unwrap();
         let moment = serde_json::to_string(&Moment::of(at("2026-03-01T23:00:00+01:00"))).unwrap();
         let none = serde_json::to_string(&Moment::NONE).unwrap();
-        assert_eq!((day.as_str(), moment.as_str(), none.as_str()), ("\"2026-03-01\"", "\"2026-03-01T22:00:00.000000Z\"", "null"));
+        assert_eq!(
+            (day.as_str(), moment.as_str(), none.as_str()),
+            ("\"2026-03-01\"", "\"2026-03-01T22:00:00.000000Z\"", "null")
+        );
         let kept = Moment::of(at("2026-01-15 09:00:00"));
         assert_eq!(kept.text().as_deref(), Some("2026-01-15T09:00:00.000000Z"));
         assert_eq!(kept.stored().as_deref(), Some("2026-01-15 09:00:00"));

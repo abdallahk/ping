@@ -113,7 +113,7 @@ pub(super) fn ability(entity: &str, op: &str) -> String {
 }
 
 /// Whether an operation is on one record: it is given the record to decide.
-fn on_record(app: &AppManifest, entity: &str, op: &str) -> bool {
+pub(super) fn on_record(app: &AppManifest, entity: &str, op: &str) -> bool {
     match op {
         "show" | "update" | "delete" => true,
         "list" | "create" => false,
@@ -638,18 +638,19 @@ pub(super) fn lower_first(name: &str) -> String {
 // ---------------------------------------------------------------- checks
 
 /// A Go rule: `highlevel.Rule{Name: "total", Kind: highlevel.KindNumeric, ...}`.
+/// The Rust emitter writes the same rules in Rust.
 pub(super) struct GoRule {
-    name: String,
-    kind: String,
-    required: bool,
-    nullable: bool,
-    most: usize,
-    values: Vec<String>,
-    min: Option<f64>,
-    max: Option<f64>,
-    within: Option<(String, String)>,
-    unique: Option<(String, String, String)>,
-    accept: Vec<String>,
+    pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) required: bool,
+    pub(super) nullable: bool,
+    pub(super) most: usize,
+    pub(super) values: Vec<String>,
+    pub(super) min: Option<f64>,
+    pub(super) max: Option<f64>,
+    pub(super) within: Option<(String, String)>,
+    pub(super) unique: Option<(String, String, String)>,
+    pub(super) accept: Vec<String>,
 }
 
 impl GoRule {
@@ -753,7 +754,7 @@ pub(super) fn field_rule(app: &AppManifest, e: &EntityInfo, f: &FieldInfo, updat
 }
 
 /// The rules a list's query is held to: its filters, its sort, a search and the page.
-fn list_rules(app: &AppManifest, route: &Route) -> Vec<GoRule> {
+pub(super) fn list_rules(app: &AppManifest, route: &Route) -> Vec<GoRule> {
     let entity = app.entity(&route.entity);
     let mut rules = Vec::new();
     for name in &route.filters {

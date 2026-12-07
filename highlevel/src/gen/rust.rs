@@ -279,18 +279,17 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     let content = match connection {
         // The port runs a migration on the default connection, in a
         // transaction of its own; a named connection's tables are made in
-        // one of that connection's.
-        Some(c) => {
-            let inner: String = body.lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("        {l}\n") }).collect();
-            format!(
-                "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse laravel::db::{{self, AnyTransaction{}}};\n\n/// Batch {batch} of the app's schema. It runs on the `{c}` connection, in a\n/// transaction of its own.\npub async fn migrate(_default: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n    db::connection({})?\n        .transaction(async |tx| {{\n{inner}            Ok(())\n        }})\n        .await\n}}\n",
-                if uses_db { ", col, values" } else { "" },
-                lit(c),
-            )
-        }
+        // one of that connection's. While the app runs its tests, a named
+        // connection given no database of its own is the test database
+        // (`boot.rs`), so the batch runs on the migration's transaction.
+        Some(c) => format!(
+            "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse laravel::db::{{self, AnyTransaction{}}};\n\n/// Batch {batch} of the app's schema. It runs on the `{c}` connection, in a\n/// transaction of its own; while the app runs its tests, on the test\n/// database, unless the connection is given one of its own.\npub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n    if !crate::highlevel::has_connection({name}) {{\n        return batch(tx).await;\n    }}\n    let connection = db::connection({name})?;\n    connection.transaction(async |tx| batch(tx).await).await\n}}\n\nasync fn batch(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
+            if uses_db { ", col, values" } else { "" },
+            name = lit(c),
+        ),
         None => format!(
             "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\n{}\n/// Batch {batch} of the app's schema.\npub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
-            if uses_db { "use laravel::db::{self, col, values, AnyTransaction};\n" } else { "use laravel::db::AnyTransaction;\n" },
+            if uses_db { "use laravel::db::{self, AnyTransaction, col, values};\n" } else { "use laravel::db::AnyTransaction;\n" },
         ),
     };
     GenFile { path: format!("database/migrations/{name}.rs"), content, frozen: true, owned: false, from: None }
@@ -361,7 +360,7 @@ mod tests {
         let to = Column { default: Some(schema::Value::Str("draft".into())), ..col("status", "text") };
         let files = migrations(&[Change::ChangeColumn { table: "orders".into(), connection: None, from, to }], 2);
         let text = &files[0].content;
-        assert!(text.contains("use laravel::db::{self, col, values, AnyTransaction};"), "{text}");
+        assert!(text.contains("use laravel::db::{self, AnyTransaction, col, values};"), "{text}");
         assert!(text.contains("    db::table(\"orders\")\n        .filter(col(\"status\").is_null())\n        .update(values! { \"status\": \"draft\" })\n        .await?;\n"), "{text}");
         assert!(text.contains("table.string(\"status\").default(\"draft\").change();"), "{text}");
     }
@@ -374,7 +373,8 @@ mod tests {
         let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, ["database/migrations/2026_01_01_000003_highlevel_batch_3.rs", "database/migrations/2026_01_01_000003_highlevel_batch_3_analytics.rs"]);
         let named = &files[1].content;
-        assert!(named.contains("    db::connection(\"analytics\")?\n        .transaction(async |tx| {\n            tx.schema()\n                .create(\"page_views\", |table| {"), "{named}");
+        assert!(named.contains("    if !crate::highlevel::has_connection(\"analytics\") {\n        return batch(tx).await;\n    }\n    let connection = db::connection(\"analytics\")?;\n    connection.transaction(async |tx| batch(tx).await).await\n}\n"), "{named}");
+        assert!(named.contains("async fn batch(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {\n    tx.schema()\n        .create(\"page_views\", |table| {"), "{named}");
         assert!(named.contains("table.big_integer(\"user_id\").unsigned().index();"), "{named}");
         assert!(files[0].content.contains(".alter(\"orders\", |table| {\n            table.drop_column(\"note\");\n        })"), "{}", files[0].content);
     }
