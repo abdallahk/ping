@@ -14,11 +14,12 @@
 //! by, on the port's schema builder. `wire` then makes the few one-line
 //! edits to the kit's own files that declare it all.
 //!
-//! The app's actions are written from their steps in `src/logic/`
-//! (`rust_steps`), and the endpoints a controller serves with one call them.
-//! Not written yet: queuing the jobs they dispatch, sending the
-//! notifications they send, and the app's events, listeners, commands and
-//! schedules.
+//! The app's logic is written in `src/logic/` (`rust_steps`): its actions,
+//! from their steps, which the endpoints a controller serves with one call;
+//! and what it does in the background, on laravel-rust's own: its jobs on
+//! the queue, its notifications, its events with the observers that
+//! announce them and the listeners that answer them, its commands and its
+//! schedule.
 
 use super::rust_kit::{BRIDGES, HOST};
 use super::GenFile;
@@ -171,8 +172,8 @@ pub fn wire(project: &Project, app: &AppManifest) -> Result<Vec<String>, String>
     edit("src/lib.rs", "Declared the modules Highlevel writes the app's Rust in", &|text| {
         let text = with_module(text, "pub mod highlevel;").unwrap_or_else(|| text.to_string());
         let text = with_module(&text, "pub mod policies;").unwrap_or(text);
-        // The logic, where the app has actions or jobs to write in it.
-        if app.actions.is_empty() && app.jobs.is_empty() {
+        // The logic, where the app has actions, or work in the background, to write in it.
+        if !super::rust_steps::has_logic(app) {
             return Ok(Some(text));
         }
         Ok(Some(with_module(&text, "pub mod logic;").unwrap_or(text)))

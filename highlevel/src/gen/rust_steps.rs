@@ -649,7 +649,6 @@ impl<'a> Writer<'a> {
                 let plain = w.step("stored");
                 let closure = R::Closure("|m|".into(), Box::new(R::call(plain, vec![R::atom(format!("&m.{field}"))])));
                 let read = base.r.clone().method("as_ref", vec![]).method("map", vec![closure]).method("unwrap_or_default", vec![]);
-                w.uses("serde_json", "Value");
                 Expr::made(read, Ty::Any)
             } else {
                 Expr::new(base.r.clone().field(field), ty, Hold::Place)
@@ -1638,10 +1637,14 @@ impl<'a> Writer<'a> {
                 let value = R::Struct(job_type(job), fields);
                 let mode = run.clone().unwrap_or_else(|| target.run.clone());
                 let dispatch = if mode == "sync" {
-                    value.method("dispatch_sync", vec![])
+                    // Run where it is started, and told so.
+                    R::call(self.kit("in_place"), vec![value.method("dispatch_sync", vec![])])
                 } else {
                     match delay.filter(|seconds| *seconds > 0) {
-                        Some(seconds) => value.method("dispatch_later", vec![R::atom(seconds.to_string())]),
+                        Some(seconds) => {
+                            self.uses("laravel::time", "ToSpan");
+                            value.method("dispatch", vec![]).method("delay", vec![R::atom(format!("{seconds}.seconds()"))])
+                        }
                         None => value.method("dispatch", vec![]),
                     }
                 };
@@ -1958,62 +1961,484 @@ fn action_file(app: &AppManifest, a: &crate::app::ActionInfo) -> GenFile {
     GenFile::new(format!("src/logic/{}.rs", snake(&a.name)), content)
 }
 
-/// A job's struct and its steps. It is not queued in Rust yet: a job
-/// dispatched is noted once the work is kept, and one that runs at once runs.
+/// A job: its struct, which a step fills in and dispatches, and its steps
+/// as `handle`, on laravel-rust's queue. A record it holds goes on the
+/// queue by its key and is read again when it runs; one that is gone by
+/// then fails the job, as PHP's does.
 fn job_file(app: &AppManifest, j: &crate::app::JobInfo) -> GenFile {
     let mut w = Writer::new(app, &j.name, None, &j.steps, 2);
     let name = job_type(&j.name);
     let mut fields = String::new();
+    let mut records = false;
     for p in &j.params {
         let ty = Ty::of(&p.ty());
         w.types(&ty);
+        records |= matches!(ty, Ty::Record(_) | Ty::MaybeRecord(_) | Ty::Records(_));
         let field = local(&p.name);
         fields.push_str(&format!("    pub {field}: {},\n", ty.rust()));
         w.bind(&p.name, R::atom(format!("self.{field}")), ty, Hold::Place);
     }
     let mutable = !w.changed.is_empty();
     let body = w.body(&j.steps, j.transaction);
-    w.uses("laravel", "db");
-    w.uses("crate::highlevel::steps", "log");
-    let doc = comment(&about(app, &j.name, format!("The job `{}`, written from its steps in highlevel/.", j.name)), "", "/// ");
+    // As it starts, it tells what it is given, a record by its id.
+    let given: Vec<R> = j
+        .params
+        .iter()
+        .map(|p| {
+            let field = local(&p.name);
+            let held = R::atom(format!("self.{field}"));
+            match Ty::of(&p.ty()) {
+                Ty::Record(_) => R::Field(Box::new(held), "id".into()),
+                Ty::MaybeRecord(_) => held
+                    .method("as_ref", vec![])
+                    .method("map", vec![R::Closure(format!("|{field}|"), Box::new(R::atom(format!("{field}.id"))))]),
+                ty => json_value(&Expr::new(held, ty, Hold::Place)),
+            }
+        })
+        .collect();
+    w.uses("serde_json", "json");
+    let started = R::call(w.kit("job_started"), vec![R::text(&j.name), R::Macro("json".into(), vec![R::Array(given)])]);
+    let body = format!("{}{body}", statement(&started, ";", 8));
+    w.uses("laravel::queue", "Queueable");
+    w.uses("laravel::queue", "job");
+    let mut options = vec![format!("name = {}", lit(&j.name))];
+    if let Some(queue) = &j.queue {
+        options.push(format!("queue = {}", lit(queue)));
+    }
+    options.push(format!("tries = {}", j.retries + 1));
+    if let Some(seconds) = j.timeout {
+        options.push(format!("timeout = {seconds}.seconds()"));
+    }
+    if records {
+        options.push("fail_when_missing_models".into());
+    }
+    let started = if j.run == "sync" { "in place" } else { "on the queue" };
+    let mut doc = comment(&about(app, &j.name, format!("The job `{}`, written from its steps in highlevel/.", j.name)), "", "/// ");
+    doc.push_str("///\n");
+    doc.push_str(&comment(
+        &format!("`dispatch` hands it to the queue's workers, and `dispatch_sync` runs it in place; it is started {started} unless a step says otherwise."),
+        "",
+        "/// ",
+    ));
+    let tries = if j.retries == 0 { "once".to_string() } else { format!("{} times", j.retries + 1) };
+    let timeout = j.timeout.map(|s| format!(", for at most {s} seconds a try")).unwrap_or_default();
+    let missing = if records { " A record it holds that is gone when it runs fails it." } else { "" };
+    let how = comment(&format!("How the queue runs it: tried {tries}{timeout}, by the name it has in highlevel/.{missing}"), "", "/// ");
     let struct_text = if fields.is_empty() { format!("pub struct {name};\n") } else { format!("pub struct {name} {{\n{fields}}}\n") };
-    let said = format!("{} is not queued: Rust does not queue jobs yet.", j.name);
+    let attribute = format!("#[job({})]\n", options.join(", "));
+    let attribute = if attribute.len() <= 121 { attribute } else { format!("#[job(\n{})]\n", options.iter().map(|o| format!("    {o},\n")).collect::<String>()) };
     let rest = format!(
-        "\n{doc}{struct_text}\nimpl {name} {{\n    /// Runs the job's steps.\n    pub async fn handle(&{}self) -> laravel::Result<()> {{\n{body}    }}\n\n    /// Queues the job once the work it is dispatched from is kept. Rust does not queue jobs yet: that it was\n    /// dispatched is noted in the log.\n    pub async fn dispatch(self) -> laravel::Result<()> {{\n        db::after_commit(move || async move {{\n            log(\"warning\", {});\n            Ok(())\n        }})\n        .await\n    }}\n\n    /// Runs the job at once, as a job that runs `sync` does.\n    pub async fn dispatch_sync({}self) -> laravel::Result<()> {{\n        self.handle().await\n    }}\n}}\n",
-        if mutable { "mut " } else { "" },
-        lit(&said),
+        "\n{doc}#[derive(Queueable)]\n{struct_text}\n{how}{attribute}impl {name} {{\n    async fn handle({}self) -> laravel::Result<()> {{\n{body}    }}\n}}\n",
         if mutable { "mut " } else { "" },
     );
     let content = file(&w, &format!("The job `{}`.", j.name), &rest);
     GenFile::new(format!("src/logic/{}.rs", snake(&name)), content)
 }
 
-/// A notification's struct, which an action fills in and sends. Rust does
-/// not send notifications yet: one sent is noted once the work is kept.
+/// Whether a text reads a name: `{recipient.name}`.
+fn text_reads(parts: &[Part], name: &str) -> bool {
+    parts.iter().any(|p| matches!(p, Part::Ref(path) if path.split('.').next() == Some(name)))
+}
+
+/// Whether a value reads a name.
+fn arg_reads(arg: &Arg, name: &str) -> bool {
+    match arg {
+        Arg::Ref(path) => path.split('.').next() == Some(name),
+        Arg::Value(_) => false,
+        Arg::Call(call) => call.args.iter().any(|a| arg_reads(a, name)),
+        Arg::Text(parts) => text_reads(parts, name),
+    }
+}
+
+/// A text given to what takes one as its own: written out as it is, or a
+/// value of its own.
+fn text_given(e: &Expr) -> R {
+    if e.word().is_some() {
+        e.r.clone()
+    } else {
+        e.owned()
+    }
+}
+
+/// A value of a notification's data as `json!` reads it: a record as
+/// Laravel answers with one, the others as they are.
+fn json_value(e: &Expr) -> R {
+    match &e.ty {
+        Ty::Record(_) => e.r.clone().method("record", vec![]),
+        Ty::MaybeRecord(model) => e.r.clone().method("as_ref", vec![]).method("map", vec![R::atom(format!("{model}::record"))]),
+        Ty::Records(model) => e
+            .r
+            .clone()
+            .method("iter", vec![])
+            .method("map", vec![R::atom(format!("{model}::record"))])
+            .method("collect::<Vec<_>>", vec![]),
+        _ => e.r.clone(),
+    }
+}
+
+/// An entry of `json!({...})` at an indent: on its line where it fits,
+/// bound to a name of its own first where it does not.
+fn json_entry(w: &mut Writer, key: &str, value: R, indent: usize, lets: &mut String) -> String {
+    let pad = " ".repeat(indent);
+    let flat = value.flat();
+    if !flat.contains('\n') && indent + key.len() + 5 + flat.len() <= 120 {
+        return format!("{pad}{}: {flat},\n", lit(key));
+    }
+    let name = w.fresh(key);
+    lets.push_str(&assigned(&format!("let {name} ="), &value, ";", w.indent()));
+    format!("{pad}{}: {name},\n", lit(key))
+}
+
+/// A notification: the struct an action fills in and sends, which reads
+/// what it says once the work it is sent from is kept, as PHP does, and
+/// the messages it sends on laravel-rust's notifications: an email as
+/// Laravel's MailMessage lays one out (the kit's `Letter`), and a notice
+/// kept for the bell in Laravel's `notifications` table (`Notices`).
 fn notification_file(app: &AppManifest, n: &crate::app::NotificationInfo) -> GenFile {
-    let mut w = Writer::new(app, &n.name, None, &[], 0);
+    let mut w = Writer::new(app, &n.name, None, &[], 2);
     let name = notification_type(&n.name);
+    let messages_type = format!("{}Messages", n.name.strip_suffix("Notification").unwrap_or(&n.name));
     let mut fields = String::new();
     for p in &n.params {
         let ty = Ty::of(&p.ty());
         w.types(&ty);
-        fields.push_str(&format!("    pub {}: {},\n", local(&p.name), ty.rust()));
+        let field = local(&p.name);
+        fields.push_str(&format!("    pub {field}: {},\n", ty.rust()));
+        w.bind(&p.name, R::atom(format!("self.{field}")), ty, Hold::Place);
     }
-    w.uses("laravel", "db");
-    w.uses("crate::highlevel::steps", "log");
-    w.uses("crate::highlevel::steps", "Plain");
-    w.uses("crate::highlevel::steps", "text_of");
+    let model = n.to.clone();
+    w.model(&model);
+    w.bind("recipient", R::atom("recipient"), Ty::Record(model.clone()), Hold::Lent);
+    let whom = snake(&model).replace('_', " ");
+    let mail = n.via.iter().any(|v| v == "mail") && super::rust_api::emailed(app, &model);
+    let database = n.via.iter().any(|v| v == "database");
+
+    // What it says, read once it is sent.
+    let mut body = String::new();
+    let mut kept: Vec<(&str, &str, &str)> = Vec::new();
+    if mail {
+        let subject = w.text(&n.subject);
+        let mut letter = R::call(w.kit("Letter") + "::new", vec![text_given(&subject)]);
+        for line in &n.lines {
+            let line = w.text(line);
+            letter = letter.method("line", vec![text_given(&line)]);
+        }
+        if let Some(link) = &n.action {
+            let (text, url) = (w.text(&link.text), w.text(&link.url));
+            letter = letter.method("action", vec![text_given(&text), text_given(&url)]);
+        }
+        body.push_str(&std::mem::take(&mut w.before));
+        body.push_str(&assigned("let letter =", &letter, ";", w.indent()));
+        kept.push(("letter", "Letter", "an email"));
+    }
+    if database {
+        let mut lets = String::new();
+        let mut entries = String::new();
+        for set in &n.data {
+            let value = w.expr(&set.value);
+            entries.push_str(&json_entry(&mut w, &set.field, json_value(&value), 16, &mut lets));
+        }
+        if let Some(notice) = &n.notice {
+            let mut keys = String::new();
+            let title = w.text(&notice.title);
+            keys.push_str(&json_entry(&mut w, "title", title.r, 20, &mut lets));
+            if !notice.body.is_empty() {
+                let text = w.text(&notice.body);
+                keys.push_str(&json_entry(&mut w, "body", text.r, 20, &mut lets));
+            }
+            let url = if !notice.url.is_empty() {
+                Some(notice.url.clone())
+            } else {
+                // The page of the record it is about, as a path: the bell is on the same site.
+                n.params
+                    .iter()
+                    .filter(|p| !p.optional && !p.list)
+                    .find_map(|p| super::screens::record_path(app, &p.kind).map(|path| vec![Part::Lit(path), Part::Ref(format!("{}.id", p.name))]))
+            };
+            if let Some(url) = url {
+                let url = w.text(&url);
+                keys.push_str(&json_entry(&mut w, "url", url.r, 20, &mut lets));
+            }
+            if let Some(tone) = &notice.tone {
+                keys.push_str(&format!("{}\"tone\": {},\n", " ".repeat(20), lit(tone)));
+            }
+            entries.push_str(&format!("                // What the bell in the app's header shows.\n                \"notice\": {{\n{keys}                }},\n"));
+        }
+        w.uses("serde_json", "json");
+        body.push_str(&std::mem::take(&mut w.before));
+        body.push_str(&lets);
+        let class = super::php::notification_class_name(n);
+        let notice = w.kit("Notice");
+        body.push_str(&format!("        let notice = {notice}::new(\n            {},\n            json!({{\n{entries}            }}),\n        );\n", lit(&class)));
+        kept.push(("notice", "Notice", "a notice kept for the bell"));
+    }
+    let said: Vec<&str> = kept.iter().map(|(_, _, said)| *said).collect();
+    let said = said.join(" and ");
+
     let method = if n.queued { "queue" } else { "send" };
-    let doc = comment(&about(app, &n.name, format!("The notification `{}`.", n.name)), "", "/// ");
+    let mut doc = comment(&about(app, &n.name, format!("The notification `{}`, sent to {} {whom}.", n.name, super::rust_api::article(&whom))), "", "/// ");
+    doc.push_str("///\n/// What it says is read when it is sent, once the work it is sent from is kept.\n");
     let struct_text = if fields.is_empty() { format!("pub struct {name};\n") } else { format!("pub struct {name} {{\n{fields}}}\n") };
-    let said = format!("{} for {{}} is not sent: Rust does not send notifications yet.", n.name);
-    let said = R::Macro("format".into(), vec![R::atom(lit(&said)), R::call("text_of", vec![R::atom("to")])]);
-    let said = assigned("let said =", &said, ";", 8);
-    let rest = format!(
-        "\n{doc}{struct_text}\nimpl {name} {{\n    /// Tells whom it is for once the work it is sent from is kept. Rust does not send notifications yet: that\n    /// it was sent is noted in the log.\n    pub async fn {method}(self, to: &(impl Plain + ?Sized)) -> laravel::Result<()> {{\n{said}        db::after_commit(move || async move {{\n            log(\"warning\", &said);\n            Ok(())\n        }})\n        .await\n    }}\n}}\n",
-    );
+    let sending = if n.queued { "Queues it for" } else { "Sends it to" };
+    let rest = if kept.is_empty() {
+        // Nothing it says reaches the recipient: there is no channel to send it on.
+        format!(
+            "\n{doc}{struct_text}\nimpl {name} {{\n{}    pub async fn {method}(self, to: &{model}) -> laravel::Result<()> {{\n        let _ = (self, to);\n        Ok(())\n    }}\n}}\n",
+            comment(&format!("{sending} {} {whom}: {} {whom} is not emailed, and it is not kept, so nothing is sent.", super::rust_api::article(&whom), super::rust_api::article(&whom)), "    ", "/// "),
+        )
+    } else {
+        w.uses("laravel", "db");
+        w.uses("laravel", "notification");
+        let reads = text_reads(&n.subject, "recipient")
+            || n.lines.iter().any(|l| text_reads(l, "recipient"))
+            || n.action.as_ref().is_some_and(|a| text_reads(&a.text, "recipient") || text_reads(&a.url, "recipient"))
+            || n.data.iter().any(|s| arg_reads(&s.value, "recipient"))
+            || n.notice.as_ref().is_some_and(|x| text_reads(&x.title, "recipient") || text_reads(&x.body, "recipient") || text_reads(&x.url, "recipient"));
+        let recipient = if reads { "recipient" } else { "_recipient" };
+        let made: Vec<&str> = kept.iter().map(|(field, ..)| *field).collect();
+        let made = if made.len() == 1 { made[0].to_string() } else { made.join(", ") };
+        let struct_fields: String = kept.iter().map(|(field, ty, _)| format!("    {field}: {ty},\n")).collect();
+        let mut channels = String::new();
+        for (field, ty, _) in &kept {
+            if !channels.is_empty() {
+                channels.push('\n');
+            }
+            match *field {
+                "letter" => channels.push_str(&format!("    fn mail(&self, _: &{model}) -> {ty} {{\n        self.letter.clone()\n    }}\n")),
+                _ => {
+                    w.kit("Notices");
+                    channels.push_str(&format!("    #[via(Notices)]\n    fn database(&self, _: &{model}) -> {ty} {{\n        self.notice.clone()\n    }}\n"));
+                }
+            }
+        }
+        let a = super::rust_api::article(&whom);
+        format!(
+            "\n{doc}{struct_text}\nimpl {name} {{\n{}    pub async fn {method}(self, to: &{model}) -> laravel::Result<()> {{\n        let to = to.clone();\n        db::after_commit(move || async move {{\n            let messages = self.messages(&to).await?;\n            notification::to(&to).{method}(messages).await\n        }})\n        .await\n    }}\n\n    /// What {a} {whom} is sent, as it reads now.\n    async fn messages(&self, {recipient}: &{model}) -> laravel::Result<{messages_type}> {{\n{body}        Ok({messages_type} {{ {made} }})\n    }}\n}}\n\n/// `{}` as {a} {whom} is sent it: {said}.\npub struct {messages_type} {{\n{struct_fields}}}\n\n#[notification]\nimpl {messages_type} {{\n{channels}}}\n",
+            comment(&format!("{sending} {a} {whom} once the work it is sent from is kept: {said}."), "    ", "/// "),
+            n.name,
+        )
+    };
     let content = file(&w, &format!("The notification `{}`.", n.name), &rest);
     GenFile::new(format!("src/logic/{}.rs", snake(&name)), content)
+}
+
+/// An event's Rust type: `OrderCreatedEvent`.
+fn event_type(name: &str) -> String {
+    if name.ends_with("Event") {
+        name.to_string()
+    } else {
+        format!("{name}Event")
+    }
+}
+
+/// An event, announced with `dispatch` on laravel-rust's events: the record
+/// it is about.
+fn event_file(app: &AppManifest, e: &crate::app::EventInfo) -> GenFile {
+    let ty = event_type(&e.name);
+    let one = super::rust_api::lower(&e.entity);
+    let a = super::rust_api::article(&one);
+    let mut w = Writer::new(app, &e.name, None, &[], 0);
+    w.uses("laravel::event", "Event");
+    w.model(&e.entity);
+    let rest = format!(
+        "\n/// Announced when {a} {one} is {}, once the write is kept.\n#[derive(Event)]\npub struct {ty} {{\n    pub record: {},\n}}\n",
+        e.on, e.entity,
+    );
+    let content = file(&w, &format!("The event `{}`.", e.name), &rest);
+    GenFile::new(format!("src/logic/{}.rs", snake(&ty)), content)
+}
+
+/// An observer's listener for a moment of a model: `order_observer_created`.
+fn observer_fn(o: &crate::app::ObserverInfo, moment: &str) -> String {
+    format!("{}_{moment}", snake(&o.name))
+}
+
+/// An observer: a listener of laravel-rust's model events for each moment
+/// something listens to, which announces the app's event. A model event
+/// waits for the transaction it is written in, as PHP's observer does with
+/// `ShouldHandleEventsAfterCommit`.
+fn observer_file(app: &AppManifest, o: &crate::app::ObserverInfo) -> (GenFile, Vec<String>) {
+    let one = super::rust_api::lower(&o.entity);
+    let a = super::rust_api::article(&one);
+    let mut w = Writer::new(app, &o.name, None, &[], 0);
+    w.uses("laravel::event", "Event");
+    w.uses("laravel::event", "listener");
+    w.model(&o.entity);
+    let mut funcs = String::new();
+    let mut names = Vec::new();
+    for (moment, name) in &o.announces {
+        if app.event(name).is_none() {
+            continue;
+        }
+        let kind = crate::names::studly(moment);
+        let ty = event_type(name);
+        w.uses("laravel::model", &kind);
+        w.uses("super", &ty);
+        let func = observer_fn(o, moment);
+        let told = R::call(w.kit("event_announced"), vec![R::text(name), R::atom("event.model.id")]);
+        funcs.push_str(&format!(
+            "\n/// Announces `{name}` when {a} {one} is {moment}.\n#[listener]\npub async fn {func}(event: Event<{kind}<{}>>) -> laravel::Result<()> {{\n{}{}}}\n",
+            o.entity,
+            statement(&told, ";", 4),
+            statement(&R::Await(Box::new(R::Struct(ty, vec![("record".into(), R::atom("event.model.clone()"))]).method("dispatch", vec![]))), "", 4),
+        ));
+        names.push(func);
+    }
+    let about = format!(
+        "The observer `{}`: it announces writes to {one} records. A write inside a transaction is announced once the writes are kept, and not at all if they are undone, as in every language Highlevel writes.",
+        o.name
+    );
+    let content = file(&w, &about, &funcs);
+    (GenFile::new(format!("src/logic/{}.rs", snake(&o.name)), content), names)
+}
+
+/// A job as something that starts it gives it the record an event is
+/// about: as its first value, the others as they start.
+fn job_given(app: &AppManifest, job: &crate::app::JobInfo, entity: &str, record: R) -> R {
+    let ty = job_type(&job.name);
+    if job.params.is_empty() {
+        return R::atom(ty);
+    }
+    let mut w = Writer::new(app, &job.name, None, &[], 0);
+    let fields = job
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let target = Ty::of(&p.ty());
+            let value = if i == 0 {
+                let given = Expr::new(record.clone(), Ty::Record(entity.to_string()), Hold::Place);
+                w.convert(given, &target, Mode::Pass)
+            } else {
+                w.convert(Expr::nothing(), &target, Mode::Pass)
+            };
+            (local(&p.name), value)
+        })
+        .collect();
+    R::Struct(ty, fields)
+}
+
+/// A listener: a function laravel-rust's events call with the event it
+/// listens to, which starts its job for the record. It runs once the work
+/// the event is announced from is kept.
+fn listener_file(app: &AppManifest, l: &crate::app::ListenerInfo) -> GenFile {
+    let ty = event_type(&l.event);
+    let mut w = Writer::new(app, &l.name, None, &[], 0);
+    w.uses("laravel::event", "Event");
+    w.uses("laravel::event", "listener");
+    w.uses("super", &ty);
+    let entity = app.event(&l.event).map(|e| e.entity.clone()).unwrap_or_default();
+    let func = snake(&l.name);
+    let (body, how) = match app.job(&l.job) {
+        Some(job) => {
+            w.uses("super", &job_type(&job.name));
+            let value = job_given(app, job, &entity, R::atom("event.record"));
+            if l.run == "sync" {
+                let ran = R::call(w.kit("in_place"), vec![value.method("dispatch_sync", vec![])]);
+                (statement(&R::Await(Box::new(ran)), "", 4), "runs")
+            } else {
+                let mut body = statement(&value.method("dispatch", vec![]).awaited(), ";", 4);
+                body.push_str("    Ok(())\n");
+                (body, "starts")
+            }
+        }
+        None => ("    Ok(())\n".to_string(), "starts"),
+    };
+    let rest = format!(
+        "\n/// `{}` {how} `{}` for the record `{ty}` announces.\n#[listener]\npub async fn {func}(event: Event<{ty}>) -> laravel::Result<()> {{\n{body}}}\n",
+        l.name,
+        job_type(&l.job),
+    );
+    let content = file(&w, &format!("The listener `{}`.", l.name), &rest);
+    GenFile::new(format!("src/logic/{func}.rs"), content)
+}
+
+/// A command: `job:prune-drafts` runs its job here, or with `--queue` hands
+/// it to the queue's workers, as PHP's artisan command does.
+fn command_file(app: &AppManifest, c: &crate::app::CommandInfo) -> GenFile {
+    let mut w = Writer::new(app, &c.name, None, &[], 0);
+    w.uses("laravel::console", "Console");
+    w.uses("laravel::console", "command");
+    let func = snake(&c.name);
+    let ty = job_type(&c.job);
+    let body = match app.job(&c.job) {
+        Some(job) if job.params.is_empty() => {
+            w.uses("super", &ty);
+            let in_place = w.kit("in_place");
+            format!(
+                "    if queue {{\n        {ty}.dispatch().await?;\n        console.line({});\n        return Ok(());\n    }}\n    {in_place}({ty}.dispatch_sync()).await?;\n    console.line({});\n    Ok(())\n",
+                lit(&format!("{} was handed to the queue.", c.job)),
+                lit(&format!("{} ran.", c.job)),
+            )
+        }
+        // A job that is given values is not started from a command.
+        _ => "    let _ = (queue, console);\n    Ok(())\n".to_string(),
+    };
+    let rest = format!(
+        "\n/// Run the {} job\n#[command({})]\npub async fn {func}(\n    /// Hand the job to the queue workers instead of running it here\n    #[arg(long)]\n    queue: bool,\n    console: &mut Console,\n) -> laravel::Result<()> {{\n{body}}}\n",
+        c.job,
+        lit(&c.signature),
+    );
+    let content = file(&w, &format!("The command `{}`, which runs the job `{}`.", c.signature, c.job), &rest);
+    GenFile::new(format!("src/logic/{func}.rs"), content)
+}
+
+/// When the app's jobs run on their own, on laravel-rust's scheduler, each
+/// task named as PHP names it. The scheduler keeps UTC; a task kept in
+/// another zone is scheduled at the UTC hours it can fall on and asks each
+/// of them whether it is due on that zone's clock, so a change of the
+/// clocks moves it as it moves PHP's.
+fn schedule_file(app: &AppManifest) -> GenFile {
+    let mut w = Writer::new(app, "schedule", None, &[], 0);
+    w.uses("laravel::schedule", "self");
+    w.uses("laravel::schedule", "Schedule");
+    let mut body = String::new();
+    for (i, s) in app.schedules.iter().enumerate() {
+        let Some(job) = app.job(&s.job) else { continue };
+        if s.paused {
+            body.push_str(&format!("    // paused: {} -> job {}\n", s.when, s.job));
+            continue;
+        }
+        let ty = job_type(&job.name);
+        let zone = if s.timezone == "UTC" { String::new() } else { format!(", in {}", s.timezone) };
+        if !job.params.is_empty() {
+            body.push_str(&format!("    // {}{zone}: the job {} is given values a schedule does not give\n", s.when, s.job));
+            continue;
+        }
+        w.uses("super", &ty);
+        let start = if s.run == "sync" {
+            let ran = R::call(w.kit("in_place"), vec![R::atom(&ty).method("dispatch_sync", vec![])]);
+            R::atom("schedule").method("call", vec![R::Closure("||".into(), Box::new(ran))])
+        } else {
+            R::atom("schedule").method("job", vec![R::atom(&ty)])
+        };
+        let mut task = start.method("name", vec![R::text(&format!("highlevel:{}:{}", job.name, i + 1))]);
+        if s.timezone == "UTC" {
+            task = task.method("cron", vec![R::text(&s.cron)]);
+        } else {
+            let (cron_utc, cron_in) = (w.kit("cron_utc"), w.kit("cron_in"));
+            let (cron, zone) = (R::text(&s.cron), R::text(&s.timezone));
+            task = task
+                .method("cron", vec![R::call(cron_utc, vec![cron.clone(), zone.clone()])])
+                .method("when", vec![R::call(cron_in, vec![cron, zone])]);
+        }
+        if s.overlap == "skip" {
+            task = task.method("without_overlapping", vec![]);
+        }
+        if s.servers == "one" {
+            task = task.method("on_one_runner", vec![]);
+        }
+        if !body.is_empty() {
+            body.push('\n');
+        }
+        body.push_str(&format!("    // {}{zone}\n", s.when));
+        body.push_str(&statement(&task, ";", 4));
+    }
+    let rest = format!(
+        "\n/// When the app's jobs run on their own, as its entries say.\n#[schedule::tasks]\nfn schedule(schedule: &mut Schedule) {{\n{body}}}\n"
+    );
+    let content = file(&w, "The app's schedule.", &rest);
+    GenFile::new("src/logic/schedule.rs", content)
 }
 
 /// The native functions, written by hand in highlevel/native/, as modules of the logic.
@@ -2034,9 +2459,14 @@ fn native_file(app: &AppManifest) -> GenFile {
 }
 
 /// The module of the logic: its files, and the models as the steps read them.
-fn logic_module(app: &AppManifest, files: &[(String, String)]) -> GenFile {
+fn logic_module(app: &AppManifest, files: &[(String, Vec<String>)]) -> GenFile {
     let mut text = format!(
-        "{HEADER}//! The app's logic, written from its entries: the actions its endpoints are served by, the jobs they dispatch\n//! and the notifications they send.\n\n"
+        "{HEADER}{}\n",
+        comment(
+            "The app's logic, written from its entries: the actions its endpoints are served by, the jobs they dispatch and the notifications they send, the events the app announces and what listens to them, its commands and its schedule.",
+            "",
+            "//! "
+        )
     );
     let mut modules: Vec<(String, String)> = files.iter().map(|(module, _)| (module.clone(), format!("mod {module};\n"))).collect();
     if !app.services.is_empty() {
@@ -2047,7 +2477,14 @@ fn logic_module(app: &AppManifest, files: &[(String, String)]) -> GenFile {
         text.push_str(&line);
     }
     text.push('\n');
-    let mut exports: Vec<String> = files.iter().map(|(module, item)| format!("pub use {module}::{item};\n")).collect();
+    let mut exports: Vec<String> = files
+        .iter()
+        .filter(|(_, items)| !items.is_empty())
+        .map(|(module, items)| match items.as_slice() {
+            [item] => format!("pub use {module}::{item};\n"),
+            _ => format!("pub use {module}::{{{}}};\n", items.join(", ")),
+        })
+        .collect();
     exports.sort();
     for line in exports {
         text.push_str(&line);
@@ -2062,7 +2499,7 @@ fn logic_module(app: &AppManifest, files: &[(String, String)]) -> GenFile {
         text.push_str(&format!(
             "\n/// {a} {model} is read by the steps as the record it is.\nimpl Plain for {model} {{\n    fn plain(&self) -> Held {{\n        Held::Record({}, self.id)\n    }}\n}}\n",
             lit(model),
-            a = if model.starts_with(['A', 'E', 'I', 'O', 'U']) { "An" } else { "A" },
+            a = if super::rust_api::article(&super::rust_api::lower(model)) == "an" { "An" } else { "A" },
         ));
     }
     GenFile::new("src/logic/mod.rs", text)
@@ -2116,26 +2553,62 @@ pub fn native_stub(n: &ServiceInfo) -> String {
     )
 }
 
-/// The app's logic: an action a file, a job and a notification a file
-/// each, the native functions, and the module that holds them. None for an
-/// app with no actions.
+/// Whether the app has logic to write: actions, or what it does in the background.
+pub(super) fn has_logic(app: &AppManifest) -> bool {
+    !(app.actions.is_empty()
+        && app.jobs.is_empty()
+        && app.notifications.is_empty()
+        && app.events.is_empty()
+        && app.listeners.is_empty()
+        && app.commands.is_empty()
+        && app.schedules.is_empty())
+}
+
+/// The app's logic: an action a file, a job, a notification, an event, an
+/// observer, a listener and a command a file each, its schedule, the native
+/// functions, and the module that holds them. None for an app with none.
 pub(super) fn generate(app: &AppManifest) -> Vec<GenFile> {
-    if app.actions.is_empty() && app.jobs.is_empty() {
+    if !has_logic(app) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut files = Vec::new();
+    let mut files: Vec<(String, Vec<String>)> = Vec::new();
     for a in &app.actions {
         out.push(action_file(app, a).of("actions", &a.name));
-        files.push((snake(&a.name), action_fn(&a.name)));
+        files.push((snake(&a.name), vec![action_fn(&a.name)]));
     }
     for j in &app.jobs {
         out.push(job_file(app, j).of("jobs", &j.name));
-        files.push((snake(&job_type(&j.name)), job_type(&j.name)));
+        files.push((snake(&job_type(&j.name)), vec![job_type(&j.name)]));
     }
     for n in &app.notifications {
         out.push(notification_file(app, n).of("notifications", &n.name));
-        files.push((snake(&notification_type(&n.name)), notification_type(&n.name)));
+        let ty = notification_type(&n.name);
+        let messages = format!("{}Messages", n.name.strip_suffix("Notification").unwrap_or(&n.name));
+        let sent = n.via.iter().any(|v| v == "database") || (n.via.iter().any(|v| v == "mail") && super::rust_api::emailed(app, &n.to));
+        files.push((snake(&ty), if sent { vec![messages, ty] } else { vec![ty] }));
+    }
+    for e in &app.events {
+        out.push(event_file(app, e).of("events", &e.name));
+        files.push((snake(&event_type(&e.name)), vec![event_type(&e.name)]));
+    }
+    for o in &app.observers {
+        let (file, names) = observer_file(app, o);
+        out.push(file);
+        files.push((snake(&o.name), names));
+    }
+    for l in &app.listeners {
+        out.push(listener_file(app, l).of("listeners", &l.name));
+        files.push((snake(&l.name), vec![snake(&l.name)]));
+    }
+    // A command is run by its name, and `#[command]` names a type after its function: it is not exported.
+    for c in &app.commands {
+        out.push(command_file(app, c).of("commands", &c.name));
+        files.push((snake(&c.name), Vec::new()));
+    }
+    if !app.schedules.is_empty() {
+        out.push(schedule_file(app));
+        files.push(("schedule".into(), Vec::new()));
     }
     files.sort();
     if !app.services.is_empty() {

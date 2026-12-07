@@ -1989,20 +1989,6 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
     if !plan.changes.is_empty() {
         next.push("Run `cargo run -- migrate` to apply the schema changes.".into());
     }
-    // The actions are served; what they announce once their work is kept is not done in Rust yet.
-    let mut later: Vec<&str> = Vec::new();
-    if !l.app.jobs.is_empty() {
-        later.push("a job dispatched is noted in the log, not queued (one that runs `sync` runs)");
-    }
-    if !l.app.notifications.is_empty() {
-        later.push("a notification is noted in the log, not sent");
-    }
-    if !l.app.events.is_empty() || !l.app.listeners.is_empty() || !l.app.commands.is_empty() || !l.app.schedules.is_empty() {
-        later.push("events, listeners, commands and schedules are not written");
-    }
-    if !later.is_empty() {
-        next.push(format!("Not done in Rust yet: {}.", later.join("; ")));
-    }
     if !l.app.routes.is_empty() {
         next.push("Run `highlevel conform --lang rust` to hold the Rust app to the dry runs, as the PHP app is held.".into());
     }

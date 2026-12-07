@@ -7,9 +7,10 @@
 //! wrote them.
 
 use laravel::db::{self, Values};
-use laravel::mail::{Mailable, Message};
+use laravel::mail::{Mailable, Message, TransportOption};
 use laravel::notification;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::input::Ordered;
 use super::moment::Moment;
@@ -49,8 +50,14 @@ pub struct Notice {
 }
 
 impl Notice {
-    /// A notification of a class, as Laravel names it, holding `data`.
-    pub fn new(class: impl Into<String>, data: Ordered) -> Self {
+    /// A notification of a class, as Laravel names it, holding `data`: an
+    /// object, `json!({"order_id": order.id})`, its keys in the order given.
+    /// What is not an object holds nothing.
+    pub fn new(class: impl Into<String>, data: impl Into<Value>) -> Self {
+        let data = match data.into() {
+            Value::Object(data) => data,
+            _ => Ordered::new(),
+        };
         Self {
             r#type: class.into(),
             data,
@@ -101,7 +108,8 @@ pub(super) fn now_kept() -> Moment {
 
 /// The email of a notification, as Laravel's MailMessage lays one out: a
 /// greeting, its lines, a link to follow, and a sign-off. It is sent as text,
-/// and as HTML in the same words.
+/// and as HTML in the same words. What it says goes with it, for a test to
+/// read back (`Wrote`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Letter {
     pub subject: String,
@@ -112,20 +120,30 @@ pub struct Letter {
 }
 
 impl Letter {
-    /// A letter of a subject and its lines, with a link to follow where `url`
-    /// is not empty.
-    pub fn new(
-        subject: impl Into<String>,
-        lines: Vec<String>,
-        action: impl Into<String>,
-        url: impl Into<String>,
-    ) -> Self {
+    /// A letter of a subject, its lines and link given as Laravel's
+    /// MailMessage is given them:
+    /// `Letter::new("Paid").line("Thank you.").action("See the order", url)`.
+    pub fn new(subject: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),
-            lines,
-            action: action.into(),
-            url: url.into(),
+            ..Self::default()
         }
+    }
+
+    /// A line of the letter, a paragraph of its own, after those before it,
+    /// kept as MailMessage keeps it: its own lines joined by a space, trimmed.
+    #[must_use]
+    pub fn line(mut self, line: impl Into<String>) -> Self {
+        self.lines.push(mail_line(&line.into()));
+        self
+    }
+
+    /// The link to follow, below the lines; shown where `url` is not empty.
+    #[must_use]
+    pub fn action(mut self, text: impl Into<String>, url: impl Into<String>) -> Self {
+        self.action = text.into();
+        self.url = url.into();
+        self
     }
 
     /// The letter as text.
@@ -162,6 +180,17 @@ impl Letter {
             escaped(&self.subject)
         )
     }
+
+    /// What the letter says, line by line, and the link it gives.
+    pub fn wrote(&self) -> Wrote {
+        Wrote {
+            lines: self.lines.clone(),
+            action: (!self.url.is_empty()).then(|| MailAction {
+                text: self.action.clone(),
+                url: self.url.clone(),
+            }),
+        }
+    }
 }
 
 /// How the letter's page is set.
@@ -177,8 +206,38 @@ impl Mailable for Letter {
         Ok(Message::new()
             .subject(self.subject.clone())
             .html(self.html())
-            .text(self.text()))
+            .text(self.text())
+            .with(self.wrote()))
     }
+}
+
+/// What a notification's email says, line by line, and the link it gives,
+/// as Laravel's MailMessage keeps them. It goes with the email for a test to
+/// read back; no mailer reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wrote {
+    pub lines: Vec<String>,
+    pub action: Option<MailAction>,
+}
+
+/// The link an email gives: its text, and where it leads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailAction {
+    pub text: String,
+    pub url: String,
+}
+
+impl TransportOption for Wrote {
+    const NAME: &'static str = "highlevel.wrote";
+}
+
+/// A line as MailMessage keeps it: its own lines joined by a space, each
+/// trimmed as PHP's `trim` trims.
+fn mail_line(line: &str) -> String {
+    const SPACE: &[char] = &[' ', '\t', '\n', '\r', '\0', '\x0B'];
+    let line = line.replace("\r\n", "\n").replace('\r', "\n");
+    let parts: Vec<&str> = line.split('\n').map(|part| part.trim_matches(SPACE)).collect();
+    parts.join(" ").trim_matches(SPACE).to_string()
 }
 
 /// A text as HTML shows it, as Blade's `{{ }}` escapes one.
@@ -203,13 +262,16 @@ mod tests {
 
     #[test]
     fn a_letter_is_laid_out_as_a_mail_message() {
-        let lines = vec!["Order A-1 is on its way.".to_string(), "Thank you.".to_string()];
-        let letter = Letter::new("Order A-1 has shipped", lines.clone(), "", "");
+        let letter = Letter::new("Order A-1 has shipped")
+            .line("Order A-1 is on its way.")
+            .line("Thank you.");
         assert_eq!(
             letter.text(),
             "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nRegards"
         );
-        let linked = Letter::new("Paid", lines, "See the order", "https://shop.test/orders/1?a=1&b=2");
+        let linked = letter
+            .clone()
+            .action("See the order", "https://shop.test/orders/1?a=1&b=2");
         assert_eq!(
             linked.text(),
             "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nSee the order: https://shop.test/orders/1?a=1&b=2\n\nRegards"
@@ -228,7 +290,41 @@ mod tests {
             escaped("<b>\"Q&A\"</b> it's"),
             "&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt; it&#039;s"
         );
-        assert_eq!(Letter::new("x", Vec::new(), "Go", "").text(), "Hello!\n\nRegards");
+        assert_eq!(Letter::new("x").action("Go", "").text(), "Hello!\n\nRegards");
+    }
+
+    #[test]
+    fn a_letter_keeps_its_lines_as_mail_message_keeps_them_and_carries_them() {
+        // What PHP's MailMessage keeps of the same lines and link.
+        let letter = Letter::new("Order A-1 has shipped")
+            .line("  Order A-1\n  is on its way.  ")
+            .line("a\r\nb\rc")
+            .line("\t x \0")
+            .line("  \n  ")
+            .action("See the order", "https://shop.test/orders/1");
+        let wrote = Wrote {
+            lines: vec![
+                "Order A-1 is on its way.".into(),
+                "a b c".into(),
+                "x".into(),
+                String::new(),
+            ],
+            action: Some(MailAction {
+                text: "See the order".into(),
+                url: "https://shop.test/orders/1".into(),
+            }),
+        };
+        assert_eq!(letter.wrote(), wrote);
+        assert!(
+            letter
+                .text()
+                .starts_with("Hello!\n\nOrder A-1 is on its way.\n\na b c\n\nx\n\n")
+        );
+        assert_eq!(
+            serde_json::to_value(Letter::new("x").line("Paid.").action("Go", "").wrote()).unwrap(),
+            serde_json::json!({"lines": ["Paid."], "action": null})
+        );
+        assert_eq!(<Wrote as TransportOption>::NAME, "highlevel.wrote");
     }
 
     #[test]
@@ -248,5 +344,13 @@ mod tests {
             r#"{"type":"App\\Notifications\\OrderShipped","data":{"order_id":5,"number":"A-1"}}"#
         );
         assert_eq!(serde_json::from_str::<Notice>(&text).unwrap(), notice);
+        // Made from JSON, its keys keep the order they are given in, as PHP's array keeps them.
+        let made = Notice::new(
+            "App\\Notifications\\OrderShipped",
+            serde_json::json!({"order_id": 5, "number": "A-1"}),
+        );
+        assert_eq!(made, notice);
+        assert_eq!(made.data.keys().collect::<Vec<_>>(), ["order_id", "number"]);
+        assert!(Notice::new("App\\Notifications\\OrderShipped", "A-1").data.is_empty());
     }
 }

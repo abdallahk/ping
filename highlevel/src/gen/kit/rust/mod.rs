@@ -32,6 +32,7 @@ pub mod steps;
 pub mod table;
 pub mod table_act;
 pub mod tokens;
+pub mod told;
 pub mod values;
 pub mod web;
 
@@ -55,7 +56,7 @@ pub use self::files::{
 pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_form, read_json, read_query, tidy};
 pub use self::list::{searched, sorted};
 pub use self::moment::{Day, Moment, day_of, moment_text, read_moment, stored_text};
-pub use self::notices::{Letter, Notice, Notices, Notifiable, Recipient, keep_notice};
+pub use self::notices::{Letter, MailAction, Notice, Notices, Notifiable, Recipient, Wrote, keep_notice};
 pub use self::pages::{
     Asked, Links, Meta, Page, PageLink, asked_in_order, link_query, paginate, raw_url_encode, window,
 };
@@ -82,6 +83,7 @@ pub use self::tokens::{
     PersonalAccessToken, TOKEN_OWNER, Tokens, current_token, end_token, issue_token, new_token_text, plain_token,
     split_token, token_hash, token_matches, token_user,
 };
+pub use self::told::{event_announced, in_place, job_started};
 pub use self::values::{
     Pairs, Tags, boolean, boolean_or_nil, day_from, given, integer, integer_or_nil, json_text, key, key_or_nil,
     moment_from, object, stamp, text, text_or_nil,
