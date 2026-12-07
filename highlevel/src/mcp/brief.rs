@@ -41,6 +41,16 @@ pub fn shape(tool: &str, input: &Map<String, Value>, mut data: Value) -> Value {
             if left {
                 more.push("the records before and after (effects.writes says what changed)".into());
             }
+            // A mail's HTML is the layout around its text: kilobytes, said already by `text`.
+            let mut html = false;
+            for mail in data["set_off"]["mail"].as_array_mut().into_iter().flatten() {
+                if let Some(mail) = mail.as_object_mut() {
+                    html |= mail.shift_remove("html").is_some_and(|h| !h.is_null());
+                }
+            }
+            if html {
+                more.push("each mail's HTML (its `text` says the same)".into());
+            }
         }
         "openapi" => {
             data = openapi(&data);
@@ -507,10 +517,12 @@ mod tests {
             "effects": {"writes": [{"what": "updated", "model": "Order", "id": 1}], "told": [], "jobs": [{"job": "SendReceipt"}]},
             "pretended": [{"function": "send_receipt"}],
             "records": {"Order": [{"id": 1}]},
+            "set_off": {"mail": [{"to": ["ada@example.com"], "subject": "Paid", "text": "Hi Ada.", "html": "<html>…</html>"}]},
         });
         let shaped = shape("try", &Map::new(), data);
         assert!(shaped["records"].is_null() && shaped["scenario"]["records"].is_null() && shaped["scenario"]["users"].is_null());
-        assert!(shaped["more"].as_str().unwrap().contains("verbose: true"));
+        assert!(shaped["set_off"]["mail"][0].get("html").is_none() && shaped["set_off"]["mail"][0]["text"] == "Hi Ada.");
+        assert!(shaped["more"].as_str().unwrap().contains("each mail's HTML") && shaped["more"].as_str().unwrap().contains("verbose: true"));
         let text = headline("try", true, &shaped);
         assert_eq!(text.lines().next().unwrap(), "200 POST /api/v1/orders/1/pay as Ada");
         assert!(text.contains("Would have: updated Order #1; job SendReceipt."), "{text}");
