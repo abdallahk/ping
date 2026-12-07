@@ -767,7 +767,11 @@ pub(super) fn list_rules(app: &AppManifest, route: &Route) -> Vec<GoRule> {
             }
             "integer" | "belongs_to" => rule.kind = "Integer".into(),
             "decimal" | "money" => rule.kind = "Numeric".into(),
-            "boolean" => rule.kind = "Boolean".into(),
+            // PHP holds a boolean filter to `in:0,1,true,false`, the words among them.
+            "boolean" => {
+                rule.kind = "OneOf".into();
+                rule.values = ["0", "1", "true", "false"].map(String::from).to_vec();
+            }
             "date" | "datetime" => rule.kind = "Date".into(),
             _ => {}
         }

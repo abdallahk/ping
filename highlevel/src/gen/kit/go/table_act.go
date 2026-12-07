@@ -118,7 +118,7 @@ func Act[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], sp
 		wrong.add("action", "The action field must be a string.")
 	}
 	ids := checkKeys(sent, wrong)
-	if all, said := sent["all"]; said && all != nil && !isBoolean(all) {
+	if all, said := sent["all"]; said && !laravelBoolean(all) {
 		wrong.add("all", "The all field must be true or false.")
 	}
 	if given, said := sent["query"]; said && !isArray(given) {
@@ -259,17 +259,6 @@ func isArray(value any) bool {
 		return true
 	}
 	return false
-}
-
-func isBoolean(value any) bool {
-	switch v := value.(type) {
-	case bool:
-		return true
-	case string:
-		return v == "0" || v == "1" || v == "true" || v == "false"
-	}
-	n, ok := Number(value)
-	return ok && (n == 0 || n == 1)
 }
 
 // mapOf is a value that is a map or a list, else nothing.
@@ -643,7 +632,7 @@ func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) 
 			columns = append(columns, Entry{entry.Key, int(n)})
 		}
 	}
-	if check, said := sent["check"]; said && check != nil && !isBoolean(check) {
+	if check, said := sent["check"]; said && !laravelBoolean(check) {
 		wrong.add("check", "The check field must be true or false.")
 	}
 	if !wrong.Empty() {

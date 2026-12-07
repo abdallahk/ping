@@ -54,9 +54,9 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     // The host `highlevel conform --lang rust` plays the app on: the test target `highlevel`.
     out.push(GenFile::new("tests/highlevel/main.rs", HOST));
     out.push(GenFile::new("rust-toolchain.toml", TOOLCHAIN));
-    // The table the steps' `str.slug` reads letters to ASCII by.
-    out.push(GenFile::new(format!("{BRIDGE_DIR}/ascii.tsv"), include_str!("kit/ascii.tsv")));
     out.extend(super::rust_api::generate(app));
+    // The pages' handlers, block endpoints and routes.
+    out.extend(super::rust_pages::generate(app));
     out.extend(super::rust_steps::generate(app));
     // The pages' front end; its module is the bridges' own, written above.
     out.extend(super::rust_front::generate(app).into_iter().filter(|f| f.path != super::rust_front::MODULE));
@@ -192,6 +192,10 @@ pub fn wire(project: &Project, app: &AppManifest) -> Result<Vec<String>, String>
     edit("src/routes/mod.rs", "Declared the routes of the app's APIs", &|text| Ok(with_module(text, "pub mod highlevel;")))?;
     if !app.apis.is_empty() {
         edit("src/http/handlers/mod.rs", "Declared the handlers of the app's APIs", &|text| Ok(with_module(text, "pub mod api;")))?;
+    }
+    if app.ui.is_some() {
+        edit("src/routes/mod.rs", "Declared the routes of the app's pages", &|text| Ok(with_module(text, "pub mod highlevel_web;")))?;
+        edit("src/http/handlers/mod.rs", "Declared the handlers of the app's pages", &|text| Ok(with_module(text, "pub mod web;")))?;
     }
     edit("src/app.rs", "Passed the kit's application through what the app's entries add to it", &|text| {
         if text.contains("with_highlevel(") {

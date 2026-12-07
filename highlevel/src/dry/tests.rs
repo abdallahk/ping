@@ -381,3 +381,14 @@ fn a_test_with_no_moment_is_played_at_the_same_one_every_time() {
     assert_eq!(played["scenario"]["now"], fns::TEST_MOMENT);
     assert_eq!(fns::sample_records(&app)["User"], played["scenario"]["records"]["User"]);
 }
+
+#[test]
+fn a_yes_or_no_is_held_to_laravels_boolean() {
+    // As Laravel's `boolean` takes each: in_array($value, [true, false, 0, 1, '0', '1'], true).
+    for value in [json!(true), json!(false), json!(1), json!(0), json!("1"), json!("0")] {
+        assert!(crate::dry::laravel_boolean(&value), "{value}");
+    }
+    for value in [json!("true"), json!("false"), json!("on"), json!("1.0"), json!(1.0), json!(2), json!(" 1"), json!(null), json!("")] {
+        assert!(!crate::dry::laravel_boolean(&value), "{value}");
+    }
+}

@@ -42,12 +42,12 @@ func mine(to Recipient) *db.Query {
 // `?unread=1` for the unread ones only, `?cursor=` for the page after one.
 func BellList(r *web.Request, to Recipient) *web.Response {
 	asked := ReadQuery(r.URL.RawQuery)
-	passed, wrong := Check(r, Database{}, []Rule{{Name: "unread", Kind: KindBoolean}}, asked)
-	if wrong != nil {
-		return Refuse(wrong)
+	said, only := asked["unread"]
+	if only && !laravelBoolean(said) {
+		return Refuse(notBoolean("unread"))
 	}
 	query := mine(to).OrderByDesc("created_at").OrderByDesc("id")
-	if passed["unread"] != nil && Bool(passed["unread"]) {
+	if only && Bool(said) {
 		query = query.WhereNull("read_at")
 	}
 	if at, id, ok := readCursor(phpText(asked["cursor"])); ok {
@@ -87,6 +87,9 @@ func BellMark(r *web.Request, to Recipient, id string) *web.Response {
 		return Broken(r, err)
 	}
 	passed, wrong := Check(r, Database{}, []Rule{{Name: "read", Kind: KindBoolean, Required: true}}, sent)
+	if wrong == nil && !laravelBoolean(passed["read"]) {
+		wrong = notBoolean("read")
+	}
 	if wrong != nil {
 		return Refuse(wrong)
 	}
@@ -197,6 +200,13 @@ func item(row kept) Ordered {
 		{"read", row.ReadAt != nil},
 		{"at", at},
 	}
+}
+
+// notBoolean is a field refused by Laravel's `boolean` rule.
+func notBoolean(field string) *Invalid {
+	wrong := &Invalid{}
+	wrong.Add(field, "The "+field+" field must be true or false.")
+	return wrong
 }
 
 // filled is a text with something in it, else nothing.

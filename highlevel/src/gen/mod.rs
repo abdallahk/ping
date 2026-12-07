@@ -19,6 +19,7 @@ mod rust_api;
 mod rust_expr;
 mod rust_steps;
 mod rust_kit;
+mod rust_pages;
 pub mod rust_front;
 pub mod screens;
 

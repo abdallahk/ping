@@ -29,7 +29,9 @@ pub enum Kind {
     Numeric,
     /// An email address of at most 255 characters.
     Email,
-    /// True or false, 1 or 0, "1" or "0", "true" or "false".
+    /// Laravel's `boolean`: true or false, or 1 or 0 as a whole number or as
+    /// text. The words "true" and "false" are refused; a list's filter, which
+    /// takes them, is held by `OneOf`.
     Boolean,
     /// A day or a moment, as [`read_moment`] reads one.
     Date,
@@ -347,10 +349,7 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                     _ => said.push(format!("The {attr} field must be a valid email address.")),
                 },
                 Kind::Boolean => {
-                    let is_bool = json.is_some_and(Value::is_boolean);
-                    let zero_or_one = number.is_some_and(|n| n == 0.0 || n == 1.0);
-                    let word = text.is_some_and(|text| text == "true" || text == "false");
-                    if !is_bool && !zero_or_one && !word {
+                    if !json.is_some_and(laravel_boolean) {
                         said.push(format!("The {attr} field must be true or false."));
                     }
                 }
@@ -513,6 +512,18 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
         return Ok((passed, None));
     }
     Ok((passed, Some(wrong)))
+}
+
+/// A value Laravel's `boolean` rule takes: true or false, and 1 or 0 as a
+/// whole number or as text, nothing else. `1.0`, " 1", "01", "true" and "on"
+/// are refused, as PHP refuses them.
+pub fn laravel_boolean(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::Number(n) => matches!(n.as_i64(), Some(0 | 1)),
+        Value::String(text) => text == "0" || text == "1",
+        _ => false,
+    }
 }
 
 /// A value read as a number, as PHP's `is_numeric` reads one: a number, or a
@@ -688,6 +699,60 @@ mod tests {
             r#"{"message":"The email has already been taken.","errors":{"email":["The email has already been taken."]}}"#
         );
         assert_eq!(passed.get("specs").unwrap().to_string(), r#"{"z":"1","a":null}"#);
+    }
+
+    #[test]
+    fn a_yes_or_no_is_laravels_boolean() {
+        use serde_json::json;
+        // As Laravel's `boolean` takes each: in_array($value, [true, false, 0, 1, '0', '1'], true).
+        let takes = [json!(true), json!(false), json!(1), json!(0), json!("1"), json!("0")];
+        let refuses = [
+            json!("true"),
+            json!("false"),
+            json!("on"),
+            json!("1.0"),
+            json!(1.0),
+            json!(2),
+            json!(" 1"),
+            json!(null),
+        ];
+        assert!(takes.iter().all(laravel_boolean));
+        assert!(!refuses.iter().any(laravel_boolean));
+
+        // A field held to `boolean` refuses the words, which a list's filter,
+        // held to `in:0,1,true,false`, takes; each says so as PHP does.
+        let field = [Rule::new("paid", Kind::Boolean)];
+        let filter = [Rule {
+            values: &["0", "1", "true", "false"],
+            ..Rule::new("paid", Kind::OneOf)
+        }];
+        let not_boolean = Some("The paid field must be true or false.");
+        for (rules, sent, said) in [
+            (&field, r#""true""#, not_boolean),
+            (&field, "1.0", not_boolean),
+            (&field, r#""on""#, not_boolean),
+            (&field, r#""1""#, None),
+            (&field, "0", None),
+            (&field, "false", None),
+            (&filter, r#""true""#, None),
+            (&filter, r#""0""#, None),
+            (&filter, r#""yes""#, Some("The selected paid is invalid.")),
+        ] {
+            let body = format!(r#"{{"paid":{sent}}}"#);
+            let (_, wrong) = block_on(check(
+                &NoRecords { taken: false },
+                rules,
+                &Sent::of(read_json(body.as_bytes())),
+            ))
+            .unwrap();
+            let message = wrong.map(|wrong| {
+                serde_json::to_value(&wrong).unwrap()["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            });
+            assert_eq!(message.as_deref(), said, "paid {sent}");
+        }
     }
 
     #[test]

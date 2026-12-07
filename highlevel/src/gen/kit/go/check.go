@@ -26,7 +26,9 @@ const (
 	KindNumeric
 	// KindEmail is an email address of at most 255 characters.
 	KindEmail
-	// KindBoolean is true or false, 1 or 0, "1" or "0", "true" or "false".
+	// KindBoolean is Laravel's `boolean`: true or false, or 1 or 0 as a whole
+	// number or as text. The words "true" and "false" are refused, as a list's
+	// filter, which takes them, is held by KindOneOf.
 	KindBoolean
 	// KindDate is a day or a moment, as ReadMoment reads one.
 	KindDate
@@ -213,8 +215,7 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 					said = append(said, "The "+attr+" field must not be greater than 255 characters.")
 				}
 			case KindBoolean:
-				_, isBool := value.(bool)
-				if !isBool && !(isNumber && (number == 0 || number == 1)) && !(isText && (text == "true" || text == "false")) {
+				if !laravelBoolean(value) {
 					said = append(said, "The "+attr+" field must be true or false.")
 				}
 			case KindDate:
@@ -394,6 +395,25 @@ func Number(value any) (float64, bool) {
 		return f, err == nil
 	}
 	return 0, false
+}
+
+// laravelBoolean is a value Laravel's `boolean` rule takes: true or false,
+// and 1 or 0 as a whole number or as text, nothing else. `1.0`, " 1", "01",
+// "true" and "on" are refused, as PHP refuses them.
+func laravelBoolean(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return true
+	case string:
+		return v == "0" || v == "1"
+	case json.Number:
+		return v == "0" || v == "1"
+	case int:
+		return v == 0 || v == 1
+	case int64:
+		return v == 0 || v == 1
+	}
+	return false
 }
 
 // NumberText is a number as PHP writes one: `8`, `2.5`.

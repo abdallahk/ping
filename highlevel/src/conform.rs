@@ -4,7 +4,9 @@
 //! held to what the dry run answers and keeps.
 
 use crate::app::AppManifest;
+use crate::dry::bell::{self, STORED};
 use crate::dry::{play, Scenario, TEST_MOMENT, TOKEN};
+use crate::gen::screens::has_bell;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -264,6 +266,16 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
 /// what it reads.
 pub fn page_cases(app: &AppManifest) -> Vec<Case> {
     let records = crate::dry::page::test_records(app);
+    // With a bell, every page is given where the user's notifications are and how many are unread.
+    let kept: Vec<Value> = page_records(app)[STORED].as_array().cloned().unwrap_or_default();
+    // Its link is a path, as `route(…, [], false)` writes it: an address in full does not fit.
+    let shared = |who: u64| {
+        has_bell(app).then(|| {
+            let mut shared = bell::shared(&kept, Some(who), &bell::url(app));
+            shared["url"] = path_as_is(&bell::url(app));
+            shared
+        })
+    };
     let read = |page: &str, who: Option<String>| {
         let scenario = crate::dry::page::PageScenario { page: page.to_string(), who, records: Some(records.clone()), now: Some(TEST_MOMENT.to_string()), ..Default::default() };
         crate::dry::page::page_data(app, &scenario)
@@ -308,7 +320,10 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
             }
             let mut drawn = json!({"component": component});
             if !seen["record"].is_null() {
-                drawn["props"] = json!({"record": seen["record"]});
+                drawn["props"]["record"] = seen["record"].clone();
+            }
+            if let Some(notifications) = shared(id) {
+                drawn["props"]["notifications"] = notifications;
             }
             out.push(get(label(""), &url, Some(id), By::Page, 200, Want::Body(drawn)));
             for (block, read) in seen["blocks"].as_object().into_iter().flatten() {
@@ -569,6 +584,139 @@ pub fn table_cases(app: &AppManifest) -> Vec<Case> {
     out
 }
 
+/// The records a page's case starts from: those the pages' tests start
+/// from, and, where the app has a bell, the notifications kept for it.
+pub fn page_records(app: &AppManifest) -> Value {
+    let mut records = crate::dry::page::test_records(app);
+    if has_bell(app) {
+        let now = bell::moment(TEST_MOMENT);
+        records[STORED] = Value::Array(bell::sample(app, &records, now));
+    }
+    records
+}
+
+/// The bell in the header, where the app has one, asked as the browser asks
+/// it, from the notifications the pages' cases start with: the list, as a
+/// guest and as each user (more than a page of them, none at all), its
+/// unread ones, its second page, and an `unread` that is not a yes or no;
+/// all marked read, as a guest and as each user; one marked read, unread
+/// again, read when it is already, with nothing sent, as a guest, as a user
+/// whose it is not, and one that is not there; and one deleted, as its user,
+/// as a guest, as a user whose it is not, one kept for a record of another
+/// kind with the user's id, and one that is not there. After a write, the
+/// notifications kept are held to the dry run's with the other records.
+pub fn bell_cases(app: &AppManifest) -> Vec<Case> {
+    if !has_bell(app) {
+        return Vec::new();
+    }
+    let records = page_records(app);
+    let now = bell::moment(TEST_MOMENT);
+    let kept: Vec<Value> = records[STORED].as_array().cloned().unwrap_or_default();
+    let users = bell::users(&records);
+    let (Some((first, first_name)), Some((second, second_name))) = (users.first().cloned(), users.get(1).cloned()) else { return Vec::new() };
+    let url = bell::url(app);
+    let case = |name: String, method: &str, path: &str, who: Option<u64>, data: Value, (status, body): (u16, Value), after: Option<Vec<Value>>| {
+        let records = match after {
+            Some(rows) => {
+                let mut after = records.clone();
+                after[STORED] = Value::Array(bell::sorted(rows));
+                after
+            }
+            None if method != "GET" => records.clone(),
+            None => Value::Null,
+        };
+        Case {
+            name,
+            method: method.to_string(),
+            path: path.to_string(),
+            who,
+            by: By::Web,
+            data,
+            status: u64::from(status),
+            body: Want::Body(body),
+            records,
+            pretended: Vec::new(),
+            from: From::Pages,
+            action: false,
+            form: None,
+            file: None,
+        }
+    };
+    let unauthenticated = || (401, json!({"message": "Unauthenticated."}));
+    let mut out = Vec::new();
+
+    // The list.
+    out.push(case(format!("GET {url} as a guest"), "GET", &url, None, Value::Null, unauthenticated(), None));
+    for (id, name) in &users {
+        out.push(case(format!("GET {url} as {name}"), "GET", &url, Some(*id), Value::Null, bell::list(&kept, *id, &json!({})), None));
+    }
+    let first_page = bell::list(&kept, first, &json!({}));
+    let asks = [
+        ("the unread ones", json!({"unread": "1"})),
+        ("the second page", json!({"cursor": first_page.1["next"]})),
+        ("unread as true, which is not a yes or no to Laravel", json!({"unread": "true"})),
+    ];
+    for (how, ask) in asks {
+        let answer = bell::list(&kept, first, &ask);
+        out.push(case(format!("GET {url}, {how}, as {first_name}"), "GET", &url, Some(first), ask, answer, None));
+    }
+
+    // All marked read.
+    out.push(case(format!("PATCH {url} as a guest"), "PATCH", &url, None, json!({}), unauthenticated(), None));
+    for (id, name) in &users {
+        let mut rows = kept.clone();
+        let answer = bell::read_all(&mut rows, *id, now);
+        out.push(case(format!("PATCH {url} as {name}"), "PATCH", &url, Some(*id), json!({}), answer, Some(rows)));
+    }
+
+    // One of the first user's: the first listed that is unread, and the first that is read.
+    let listed: Vec<&Value> = first_page.1["items"].as_array().into_iter().flatten().collect();
+    let find = |read: bool| listed.iter().find(|i| i["read"] == read).and_then(|i| i["id"].as_str()).unwrap_or_default().to_string();
+    let (unread, read) = (find(false), find(true));
+    let missing = "00000000-0000-4000-8000-000000000000";
+    let one = |id: &str| format!("{url}/{id}");
+    let mark = |who: u64, id: &str, sent: Value| {
+        let mut rows = kept.clone();
+        let answer = bell::mark(&mut rows, who, id, &sent, now);
+        (sent, answer, rows)
+    };
+    let marks = [
+        (format!("PATCH {}, read, as a guest", one(&unread)), None, unread.clone(), json!({"read": true})),
+        (format!("PATCH {}, read, as {first_name}", one(&unread)), Some(first), unread.clone(), json!({"read": true})),
+        (format!("PATCH {}, unread again, sent as \"0\", as {first_name}", one(&read)), Some(first), read.clone(), json!({"read": "0"})),
+        (format!("PATCH {}, read when it is read already, sent as 1, as {first_name}", one(&read)), Some(first), read.clone(), json!({"read": 1})),
+        (format!("PATCH {} with nothing sent, as {first_name}", one(&unread)), Some(first), unread.clone(), json!({})),
+        (format!("PATCH {}, read, as {second_name}, whose it is not", one(&unread)), Some(second), unread.clone(), json!({"read": true})),
+        (format!("PATCH {}, which is not there", one(missing)), Some(first), missing.to_string(), json!({"read": true})),
+    ];
+    for (name, who, id, sent) in marks {
+        let (sent, answer, rows) = match who {
+            Some(who) => mark(who, &id, sent),
+            None => (sent, unauthenticated(), kept.clone()),
+        };
+        out.push(case(name, "PATCH", &one(&id), who, sent, answer, Some(rows)));
+    }
+
+    // One deleted; and one kept for a record of another kind with the first user's id, which is no user's.
+    let other = kept.iter().find(|r| r["notifiable_type"] != bell::USER_TYPE).and_then(|r| r["id"].as_str()).unwrap_or(missing).to_string();
+    let forgets = [
+        (format!("DELETE {} as a guest", one(&unread)), None, unread.clone()),
+        (format!("DELETE {} as {first_name}", one(&unread)), Some(first), unread.clone()),
+        (format!("DELETE {} as {second_name}, whose it is not", one(&unread)), Some(second), unread.clone()),
+        (format!("DELETE {}, kept for a record of another kind with the id of {first_name}", one(&other)), Some(first), other.clone()),
+        (format!("DELETE {}, which is not there", one(missing)), Some(first), missing.to_string()),
+    ];
+    for (name, who, id) in forgets {
+        let mut rows = kept.clone();
+        let answer = match who {
+            Some(who) => bell::forget(&mut rows, who, &id),
+            None => unauthenticated(),
+        };
+        out.push(case(name, "DELETE", &one(&id), who, Value::Null, answer, Some(rows)));
+    }
+    out
+}
+
 /// What an action's field is given in a case: a plausible value of its kind.
 fn action_input(field: &Value) -> Value {
     match field["kind"].as_str().unwrap_or_default() {
@@ -674,15 +822,23 @@ pub fn tables(app: &AppManifest, records: &Value) -> Value {
     )
 }
 
-/// Every model's table and the connection it is on: users first.
+/// Every model's table and the connection it is on: users first; and last,
+/// where the app has a bell, the notifications Laravel keeps for it.
 fn places(app: &AppManifest) -> Vec<(String, Option<String>, String)> {
     let mut out = vec![(USERS.to_string(), None, "users".to_string())];
     out.extend(app.entities.iter().map(|e| (e.name.clone(), e.named_connection().map(str::to_string), e.table.clone())));
+    if has_bell(app) {
+        out.push((STORED.to_string(), None, bell::TABLE.to_string()));
+    }
     out
 }
 
-/// A record of the dry run as its row: each field under its column.
+/// A record of the dry run as its row: each field under its column. A
+/// notification kept is its row already.
 fn columns(app: &AppManifest, model: &str, row: &Map<String, Value>, starting: bool) -> Map<String, Value> {
+    if model == STORED {
+        return row.clone();
+    }
     let mut out = Map::new();
     let get = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
     match app.entity(model) {
@@ -868,6 +1024,7 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     let mut all = cases(app);
     all.extend(page_cases(app));
     all.extend(table_cases(app));
+    all.extend(bell_cases(app));
     let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     // Why cases were set aside, each reason with how many it kept from being played.
     let mut set_aside: Vec<(String, usize)> = Vec::new();
@@ -891,7 +1048,7 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
         if started != Some(case.from) || changed {
             let records = match case.from {
                 From::Sample => crate::dry::sample_records(app),
-                From::Pages => crate::dry::page::test_records(app),
+                From::Pages => page_records(app),
             };
             host.start(app, &records, started.is_none())?;
             started = Some(case.from);
@@ -929,6 +1086,10 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
             changed = true;
             let kept = host.records(app)?;
             for (model, _, _) in places(app) {
+                // The notifications kept are held where a case says what they are: the bell's own cases.
+                if model == STORED && case.records.get(STORED).is_none() {
+                    continue;
+                }
                 let want: Vec<Value> = case.records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, false))).collect();
                 let got = kept.get(&model).and_then(Value::as_array).cloned().unwrap_or_default();
                 if want.len() != got.len() {
@@ -979,10 +1140,21 @@ pub fn render(report: &Value) -> String {
 
 // ---------------------------------------------------------------- holding
 
+/// What a path a case wants as it is starts with: see [`path_as_is`].
+const AS_IS: &str = "dry-run-path:";
+
+/// A path a case wants as it is, where `fits` would take an address in full
+/// for it: the bell's link, which pages are given as `route(…, [], false)`
+/// writes it, `/_notifications`.
+pub fn path_as_is(path: &str) -> Value {
+    Value::String(format!("{AS_IS}{path}"))
+}
+
 /// Whether what the app gave fits what the dry run gives: the same, but a
-/// moment written either way, an address in full or signed for a while, and
-/// a relation by its key where the dry run names the relation. What the
-/// dry run leaves out of a record is not held.
+/// moment written either way, an address in full (unless the path is wanted
+/// as it is) or signed for a while, and a relation by its key where the dry
+/// run names the relation. What the dry run leaves out of a record is not
+/// held.
 pub fn fits(want: &Value, got: &Value) -> bool {
     match (want, got) {
         (Value::Object(want), _) if !want.is_empty() => {
@@ -994,6 +1166,7 @@ pub fn fits(want: &Value, got: &Value) -> bool {
         }
         (Value::Array(want), Value::Array(got)) => want.len() == got.len() && want.iter().zip(got).all(|(w, g)| fits(w, g)),
         (Value::String(want), Value::String(got)) if want == TOKEN => token(got),
+        (Value::String(want), Value::String(got)) if want.starts_with(AS_IS) => want[AS_IS.len()..] == *got,
         (Value::String(want), Value::String(got)) => want == got || same_moment(want, got) || same_place(want, got),
         (Value::Number(_), _) | (_, Value::Number(_)) => match (number(want), number(got)) {
             (Some(w), Some(g)) => (w - g).abs() < 1e-9,
@@ -1207,6 +1380,9 @@ pub fn difference(want: &Value, got: &Value, at: &str, out: &mut Vec<String>) {
             }
         }
         _ if fits(want, got) => {}
+        (Value::String(w), _) if w.starts_with(AS_IS) => {
+            out.push(format!("{}: {} where the path {} was expected", if at.is_empty() { "the body" } else { at.trim_start_matches('.') }, short(got), short(&json!(w[AS_IS.len()..]))));
+        }
         // A file's text: the first line that differs.
         (Value::String(w), Value::String(g)) if w.contains('\n') || g.contains('\n') => {
             let (wl, gl): (Vec<&str>, Vec<&str>) = (w.split('\n').collect(), g.split('\n').collect());
@@ -1261,7 +1437,9 @@ mod tests {
         assert_eq!((guest.path.as_str(), guest.status), ("/orders", 401));
         let drawn = named("page Order.list as Ada Lovelace (admin)");
         assert_eq!((drawn.by, drawn.status), (By::Page, 200));
-        assert_eq!(drawn.body, Want::Body(json!({"component": "highlevel/orders/index"})));
+        // With the bell's link, as a path, and how many of the user's notifications are unread.
+        let bell = json!({"url": path_as_is("/_notifications"), "unread": 15});
+        assert_eq!(drawn.body, Want::Body(json!({"component": "highlevel/orders/index", "props": {"notifications": bell}})));
         let read = named("page Order.list, block records, as Ada Lovelace (admin)");
         assert_eq!((read.path.as_str(), read.by), ("/orders/data/records", By::Web));
         assert!(matches!(&read.body, Want::Body(data) if data["total"].is_u64()));
@@ -1346,6 +1524,70 @@ mod tests {
         let western = named("page Customer.list, block records, imported from a CSV file in Windows' Western encoding, as Ada Lovelace (admin)");
         assert!(western.records["Customer"].as_array().unwrap().iter().any(|c| c["name"] == json!("Café crème")), "{:?}", western.body);
         assert_eq!(body("page Order.list, block records, imported from a CSV file with no column for number, as Ada Lovelace (admin)")["errors"]["columns"], json!(["Every row needs Number: choose the column each is in."]));
+    }
+
+    #[test]
+    fn the_bell_is_asked_as_the_browser_asks_it() {
+        let app = shop();
+        let cases = bell_cases(&app);
+        if std::env::var("HIGHLEVEL_SHOW_CASES").is_ok() {
+            for c in &cases {
+                eprintln!("{} {} {} -> {}\n  sent {}\n  {:?}\n", c.method, c.path, c.name, c.status, c.data, c.body);
+            }
+        }
+        assert_eq!(cases.len(), 23);
+        assert!(cases.iter().all(|c| c.by == By::Web && c.from == From::Pages && c.path.starts_with("/_notifications")));
+        let named = |name: &str| cases.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        let body = |case: &Case| match &case.body {
+            Want::Body(body) => body.clone(),
+            other => panic!("{}: {other:?}", case.name),
+        };
+        let kept = |case: &Case| case.records[STORED].as_array().cloned().unwrap_or_default();
+        let start = page_records(&app)[STORED].as_array().cloned().unwrap();
+
+        // A guest is turned away; a user reads their own, more than a page of them, or none.
+        assert_eq!((named("GET /_notifications as a guest").status, body(named("GET /_notifications as a guest"))), (401, json!({"message": "Unauthenticated."})));
+        let ada = body(named("GET /_notifications as Ada Lovelace (admin)"));
+        assert_eq!((ada["items"].as_array().map(Vec::len), ada["unread"].as_u64()), (Some(20), Some(15)), "{ada}");
+        assert_eq!(body(named("GET /_notifications as Alan Turing")), json!({"items": [], "next": null, "unread": 0}));
+        let second = named("GET /_notifications, the second page, as Ada Lovelace (admin)");
+        assert_eq!(second.data["cursor"], ada["next"]);
+        assert_eq!(body(second)["items"].as_array().map(Vec::len), Some(3));
+        assert_eq!(named("GET /_notifications, unread as true, which is not a yes or no to Laravel, as Ada Lovelace (admin)").status, 422);
+        assert!(cases.iter().filter(|c| !c.writes()).all(|c| c.records.is_null()));
+
+        // A write is held to the notifications kept after it: each read, one fewer, or as they were.
+        let all_read = named("PATCH /_notifications as Ada Lovelace (admin)");
+        assert_eq!(body(all_read), json!({"unread": 0}));
+        assert!(kept(all_read).iter().filter(|r| r["notifiable_id"] == 1 && r["notifiable_type"] == bell::USER_TYPE).all(|r| r["read_at"].is_string()));
+        let gone = cases.iter().find(|c| c.method == "DELETE" && c.name.ends_with(" as Ada Lovelace (admin)")).unwrap();
+        assert_eq!((gone.status, kept(gone).len()), (200, start.len() - 1));
+        for c in cases.iter().filter(|c| c.writes() && c.status != 200) {
+            assert_eq!(kept(c), start, "{}", c.name);
+        }
+        let theirs = cases.iter().find(|c| c.method == "DELETE" && c.name.ends_with("whose it is not")).unwrap();
+        let id = theirs.path.rsplit('/').next().unwrap();
+        assert_eq!((theirs.status, body(theirs)), (404, json!({"message": format!("No query results for model [DatabaseNotification] {id}")})));
+        let nothing = cases.iter().find(|c| c.name.starts_with("PATCH") && c.name.contains("with nothing sent")).unwrap();
+        assert_eq!(body(nothing)["errors"], json!({"read": ["The read field is required."]}));
+
+        // The host is given the notifications as rows of their own table, after every model's.
+        let tables = tables(&app, &page_records(&app));
+        let last = tables.as_array().unwrap().last().unwrap();
+        assert_eq!((last["table"].as_str(), last["rows"].as_array().map(Vec::len)), (Some("notifications"), Some(start.len())));
+        assert_eq!(last["rows"][0], start[0]);
+    }
+
+    #[test]
+    fn a_path_wanted_as_it_is_fits_no_address_in_full() {
+        let want = json!({"url": path_as_is("/_notifications")});
+        assert!(fits(&want, &json!({"url": "/_notifications"})));
+        assert!(!fits(&want, &json!({"url": "http://127.0.0.1:8123/_notifications"})));
+        let mut out = Vec::new();
+        difference(&want, &json!({"url": "http://127.0.0.1:8123/_notifications"}), "", &mut out);
+        assert_eq!(out, vec![r#"url: "http://127.0.0.1:8123/_notifications" where the path "/_notifications" was expected"#]);
+        // A path not wanted as it is still fits an address in full.
+        assert!(fits(&json!("/_notifications"), &json!("http://127.0.0.1:8123/_notifications")));
     }
 
     #[test]

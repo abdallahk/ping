@@ -12,6 +12,7 @@
 //! app) is stood in for, and the report says so.
 
 mod fns;
+pub mod bell;
 pub mod page;
 mod paginator;
 mod steps;
@@ -216,6 +217,18 @@ fn caller_of(world: &World, who: Option<&str>, rule: Option<&[Allow]>, record: O
     }
 }
 
+/// A value Laravel's `boolean` rule takes: true or false, and 1 or 0 as a
+/// whole number or as text, nothing else. `1.0`, " 1", "01", "true" and
+/// "on" are refused, as PHP refuses them.
+pub(crate) fn laravel_boolean(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::Number(n) => matches!(n.as_i64(), Some(0 | 1)),
+        Value::String(text) => matches!(text.as_str(), "0" | "1"),
+        _ => false,
+    }
+}
+
 // ----------------------------------------------------------- validation
 
 enum Kind {
@@ -324,7 +337,7 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                         }
                     }
                     Kind::Boolean => {
-                        if !matches!(value, Value::Bool(_)) && !matches!(number, Some(n) if n == 0.0 || n == 1.0) && !matches!(text, Some("true" | "false")) {
+                        if !laravel_boolean(value) {
                             wrong.push(format!("The {attr} field must be true or false."));
                         }
                     }
@@ -728,7 +741,8 @@ impl<'r, 'a> Http<'r, 'a> {
                         "integer" => ("integer", Kind::Integer),
                         "belongs_to" => ("id", Kind::Integer),
                         "decimal" | "money" => ("number", Kind::Numeric),
-                        "boolean" => ("boolean", Kind::Boolean),
+                        // PHP holds a boolean filter to `in:0,1,true,false`, the words among them.
+                        "boolean" => ("boolean", Kind::OneOf(["0", "1", "true", "false"].map(String::from).to_vec())),
                         "date" | "datetime" => ("date", Kind::Date),
                         _ => ("text", Kind::Text(None)),
                     };
