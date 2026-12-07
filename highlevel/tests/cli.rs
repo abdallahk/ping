@@ -1875,7 +1875,31 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let customer = read("src/models/customer_gen.rs");
     assert!(customer.contains("impl ReceivesMail for Customer {\n") && customer.contains("Recipient::new(\"App\\\\Domains\\\\Sales\\\\Models\\\\Customer\", self.id)"), "{customer}");
     assert!(user.contains("impl Receives<Notices> for User {\n") && user.contains("impl ReceivesMail for User {\n"), "{user}");
-    assert!(applied.out.contains("Next: Not done in Rust yet: events, listeners, commands and schedules are not written"), "{}", applied.out);
+    // A write is announced once it is kept: laravel-rust's model event, observed, announces the app's event, whose
+    // listener starts its job.
+    assert!(read("src/logic/order_created_event.rs").contains("#[derive(Event)]\npub struct OrderCreatedEvent {\n    pub record: Order,\n}\n"));
+    let observer = read("src/logic/order_observer.rs");
+    assert!(observer.contains("#[listener]\npub async fn order_observer_created(event: Event<Created<Order>>) -> laravel::Result<()> {\n    OrderCreatedEvent {\n        record: event.model.clone(),\n    }\n    .dispatch()\n    .await\n}\n"), "{observer}");
+    let listener = read("src/logic/send_receipt_on_order_created.rs");
+    assert!(listener.contains("pub async fn send_receipt_on_order_created(event: Event<OrderCreatedEvent>) -> laravel::Result<()> {\n    SendReceiptJob {\n        order: event.record.clone(),\n    }\n    .dispatch()\n    .await?;\n"), "{listener}");
+    // A command by the name PHP's artisan gives it; the schedule's tasks named as PHP names them, one kept in a zone
+    // asking its clock.
+    let command = read("src/logic/run_prune_drafts.rs");
+    for line in [
+        "/// Run the PruneDrafts job\n#[command(\"job:prune-drafts\")]\npub async fn run_prune_drafts(\n    /// Hand the job to the queue workers instead of running it here\n    #[arg(long)]\n    queue: bool,\n",
+        "    PruneDraftsJob.dispatch_sync().await?;\n    console.line(\"PruneDrafts ran.\");\n",
+    ] {
+        assert!(command.contains(line), "{line}: {command}");
+    }
+    let schedule = read("src/logic/schedule.rs");
+    for line in [
+        "#[schedule::tasks]\nfn schedule(schedule: &mut Schedule) {\n    // daily at 02:00\n    schedule\n        .call(|| PruneDraftsJob.dispatch_sync())\n        .name(\"highlevel:PruneDrafts:1\")\n        .cron(\"0 2 * * *\")\n",
+        "        .job(PruneDraftsJob)\n        .name(\"highlevel:PruneDrafts:2\")\n        .cron(cron_utc(\"0 9 * * 1\", \"Europe/London\"))\n        .when(cron_in(\"0 9 * * 1\", \"Europe/London\"))\n",
+    ] {
+        assert!(schedule.contains(line), "{line}: {schedule}");
+    }
+    assert!(logic.contains("mod schedule;\n") && logic.contains("pub use order_observer::order_observer_created;\n"), "{logic}");
+    assert!(!applied.out.contains("Not done in Rust yet"), "{}", applied.out);
     assert!(!applied.out.contains("Not served in Rust yet"), "{}", applied.out);
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");
