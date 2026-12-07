@@ -407,7 +407,9 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             if let Some(lang) = opts.lang.as_ref().filter(|l| **l != progress.lang) {
                 differs.push(format!("--lang {lang}"));
             }
-            if let Some(from) = opts.from.as_ref().filter(|f| progress.from.as_ref() != Some(*f)) {
+            // The same kit, however its path was written.
+            let same = |a: &PathBuf, b: &PathBuf| a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+            if let Some(from) = opts.from.as_ref().filter(|f| !progress.from.as_ref().is_some_and(|p| same(p, f))) {
                 differs.push(format!("--from {}", from.display()));
             }
             if !opts.pages && progress.pages {
