@@ -295,7 +295,7 @@ impl<'a> Ck<'a> {
         let found = self.src.model(model);
         if found.is_none() {
             if model == "User" {
-                self.err("type", file, format!("{name}: model"), "`User` is built in; this cannot be declared for it in v0.1");
+                self.err("type", file, format!("{name}: model"), "`User` is built in; this cannot be declared for it");
             } else {
                 self.unknown("type", file, format!("{name}: model"), "model", model, self.model_names());
             }
@@ -316,7 +316,7 @@ impl<'a> Ck<'a> {
                     "name",
                     file,
                     "User",
-                    "`User` is built in and cannot be redeclared in v0.1",
+                    "`User` is built in and cannot be redeclared",
                     "relate to it with a `belongs_to` field whose model is `User`",
                 );
             }

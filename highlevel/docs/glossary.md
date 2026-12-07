@@ -44,7 +44,7 @@ These are the console's nouns too.
 | yours | owned | A file Highlevel writes once and then leaves to you, such as a model's class of your own. |
 | ejected | unmanaged | A generated file taken out of Highlevel's hands with `eject`. It is never written again. |
 | consent | an explicit flag | `--allow-destructive`, `--allow-breaking`, `--allow-stubs` or `--no-app`: what `apply` needs before it does something that loses data, breaks API clients, writes stubs, or writes code with no app to run it. |
-| manifest | a build plan | `highlevel/state/app.json`: the entries as of the last apply, with everything that follows from them worked out. |
+| manifest | an intermediate representation | `highlevel/state/app.json`: the entries as of the last apply, with everything that follows from them worked out. |
 | batch | a migration | One set of schema changes, written once as a migration in each language. |
 | conformance host | a test server | A program beside the app's tests that serves the app for `conform`, on databases of its own. |
 | case | a test case | One request or page that `conform` plays against the app and asserts against the dry run. |
