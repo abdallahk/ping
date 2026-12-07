@@ -264,3 +264,182 @@ final class UserCommand extends Command
     );
     GenFile::new("app/Highlevel/UserCommand.php", content)
 }
+
+// ------------------------------------------------------------ Go
+
+/// The command in Go: a command of the kit's `commands` package, which the
+/// generated bootstrap adds to the kit's. The password is hashed with the
+/// framework's `hash.Make`, which the kit's sign-in checks it with.
+pub fn go(app: &AppManifest) -> GenFile {
+    let quote = super::go::quote;
+    let roles = app.roles();
+    let list: Vec<String> = roles.iter().map(|r| quote(r)).collect();
+    let (roles_var, role_check, role_change, role_made, options, imports) = if app.uses_roles() {
+        (
+            format!("// highlevelRoles are the roles the app's policies name.\nvar highlevelRoles = []string{{{}}}\n\n", list.join(", ")),
+            format!(
+                "\tcase c.role != \"\" && !slices.Contains(highlevelRoles, c.role):\n\t\treturn refuse(\"`\" + c.role + {})\n",
+                quote(&format!("` is not a role of the app: its policies name {}.", joined(&roles, "and")))
+            ),
+            "\tif c.role != \"\" {\n\t\tvalues[\"role\"] = c.role\n\t\tnow = append(now, \"the role \"+c.role)\n\t}\n",
+            "\trole := \" and no role\"\n\tif c.role != \"\" {\n\t\tuser.Role = &c.role\n\t\trole = \" and the role \" + c.role\n\t}\n",
+            "--name, --role or --password",
+            "\t\"context\"\n\t\"flag\"\n\t\"slices\"\n\t\"strings\"\n\t\"unicode/utf8\"\n",
+        )
+    } else {
+        (
+            String::new(),
+            format!("\tcase c.role != \"\":\n\t\treturn refuse({})\n", quote(NO_ROLES)),
+            "",
+            "\trole := \"\"\n",
+            "--name or --password",
+            "\t\"context\"\n\t\"flag\"\n\t\"strings\"\n\t\"unicode/utf8\"\n",
+        )
+    };
+    let header = super::go::HEADER;
+    let content = format!(
+        r#"{header}package commands
+
+import (
+{imports}
+	laravel "go.laravel.com"
+	"go.laravel.com/console"
+	"go.laravel.com/date"
+	"go.laravel.com/db"
+	"go.laravel.com/hash"
+	"go.laravel.com/model"
+	"go.laravel.com/str"
+
+	"app/internal/highlevel"
+	"app/models"
+)
+
+{roles_var}// HighlevelUser is `go run . highlevel:user <email>`: it makes a user, or
+// changes the name, role or password of the user with that email. It is how
+// the first admin is made, where the pages have no sign-up, and how a user
+// is given a role. A new user given no password is given one made at
+// random, shown once.
+type HighlevelUser struct {{
+	name, role, password string
+}}
+
+// Name is what is typed to run it.
+func (*HighlevelUser) Name() string {{ return "highlevel:user" }}
+
+// Description is what the list of commands says of it.
+func (*HighlevelUser) Description() string {{
+	return {about}
+}}
+
+// Arguments are what it is given in order: the user's email.
+func (*HighlevelUser) Arguments() []laravel.Argument {{
+	return []laravel.Argument{{{{Name: "email", Description: {email_help}}}}}
+}}
+
+// Flags are what it may be asked.
+func (c *HighlevelUser) Flags(flags *flag.FlagSet) {{
+	flags.StringVar(&c.name, "name", "", {name_help})
+	flags.StringVar(&c.role, "role", "", {role_help})
+	flags.StringVar(&c.password, "password", "", {password_help})
+}}
+
+// Run makes the user, or changes the one with the email.
+func (c *HighlevelUser) Run(ctx context.Context, out *console.Console) error {{
+	refuse := func(why string) error {{
+		out.Line(why + {unchanged})
+		return console.Exit(1)
+	}}
+	email := ""
+	if len(out.Args) > 0 {{
+		email = out.Args[0]
+	}}
+	switch {{
+	case email == "":
+		return refuse({no_email})
+	case !highlevel.IsEmail(email):
+		return refuse("`" + email + "` is not an email address.")
+{role_check}	case c.password != "" && utf8.RuneCountInString(c.password) < {shortest}:
+		return refuse({short})
+	case c.password != "" && len(c.password) > {longest}:
+		return refuse({long})
+	}}
+	user, err := model.Query[models.User]().WhereEq("email", email).First(ctx)
+	if db.IsNotFound(err) {{
+		return c.make(ctx, out, email)
+	}}
+	if err != nil {{
+		return err
+	}}
+	values := db.Values{{}}
+	var now []string
+	if c.name != "" {{
+		values["name"] = c.name
+		now = append(now, "the name "+c.name)
+	}}
+{role_change}	if c.password != "" {{
+		hashed, err := hash.Make(ctx, c.password)
+		if err != nil {{
+			return err
+		}}
+		values["password"] = hashed
+		now = append(now, "the password given")
+	}}
+	if len(values) == 0 {{
+		out.Line("The user " + email + " is there already. Give {options} to change it.")
+		return nil
+	}}
+	if err := model.Update(ctx, &user, values); err != nil {{
+		return err
+	}}
+	said := now[len(now)-1]
+	if len(now) > 1 {{
+		said = strings.Join(now[:len(now)-1], ", ") + " and " + said
+	}}
+	out.Line("The user " + email + " now has " + said + ".")
+	return nil
+}}
+
+// make makes a new user, with a password made at random where none is given.
+func (c *HighlevelUser) make(ctx context.Context, out *console.Console, email string) error {{
+	password, made := c.password, c.password == ""
+	if made {{
+		password = str.Random({random})
+	}}
+	name := c.name
+	if name == "" {{
+		name, _, _ = strings.Cut(email, "@")
+	}}
+	hashed, err := hash.Make(ctx, password)
+	if err != nil {{
+		return err
+	}}
+	verified := date.Now(ctx)
+	user := models.User{{Name: name, Email: email, Password: hashed, EmailVerifiedAt: &verified}}
+{role_made}	if err := model.Create(ctx, &user); err != nil {{
+		return err
+	}}
+	out.Line("Made the user " + email + ", with the name " + name + role + ".")
+	if made {{
+		out.Line({random_said} + password)
+		out.Line({shown_once})
+	}}
+	return nil
+}}
+"#,
+        about = quote(ABOUT),
+        email_help = quote(EMAIL_HELP),
+        name_help = quote(NAME_HELP),
+        role_help = quote(&role_help(app)),
+        password_help = quote(PASSWORD_HELP),
+        unchanged = quote(UNCHANGED),
+        no_email = quote(NO_EMAIL),
+        shortest = SHORTEST,
+        longest = LONGEST,
+        random = RANDOM,
+        short = quote(SHORT),
+        long = quote(LONG),
+        random_said = quote(RANDOM_SAID),
+        shown_once = quote(SHOWN_ONCE),
+    );
+    GenFile::new("commands/highlevel_user_gen.go", content)
+}
