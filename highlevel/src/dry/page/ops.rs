@@ -111,7 +111,7 @@ fn act(reader: &Reader, run: &mut Run, b: &Value, model: &str, base: &[u64], sen
         }
     }
     let ids = list_rule(sent, "ids", 1000, &mut errors);
-    if sent.get("all").is_some_and(|v| !boolean(v)) {
+    if sent.get("all").is_some_and(|v| !crate::dry::laravel_boolean(v)) {
         errors.insert("all".into(), json!(["The all field must be true or false."]));
     }
     if sent.get("query").is_some_and(|q| !matches!(q, Value::Array(_) | Value::Object(_))) {
@@ -233,16 +233,6 @@ fn list_rule(sent: &Map<String, Value>, key: &str, most: usize, errors: &mut Map
             errors.insert(key.into(), json!([format!("The {key} field must be an array.")]));
             Vec::new()
         }
-    }
-}
-
-/// What Laravel's `boolean` rule takes.
-fn boolean(value: &Value) -> bool {
-    match value {
-        Value::Bool(_) => true,
-        Value::Number(n) => matches!(n.as_f64(), Some(x) if x == 0.0 || x == 1.0),
-        Value::String(text) => matches!(text.as_str(), "0" | "1"),
-        _ => false,
     }
 }
 
@@ -594,7 +584,7 @@ fn import(reader: &Reader, run: &mut Run, b: &Value, model: &str, sent: &Map<Str
             errors.insert("columns".into(), json!(["The columns field must be an array."]));
         }
     }
-    if sent.get("check").is_some_and(|v| !v.is_null() && !boolean(v)) {
+    if sent.get("check").is_some_and(|v| !crate::dry::laravel_boolean(v)) {
         errors.insert("check".into(), json!(["The check field must be true or false."]));
     }
     if !errors.is_empty() {

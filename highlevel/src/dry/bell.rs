@@ -186,18 +186,6 @@ fn missing(id: &str) -> (u16, Value) {
     (404, json!({"message": format!("No query results for model [{STORED}] {id}")}))
 }
 
-/// What Laravel's `boolean` rule takes: true or false, and 1 or 0 as a whole
-/// number or as text; not the words `true` and `false`, not `1.0`, and not
-/// nothing.
-fn boolean(value: &Value) -> bool {
-    match value {
-        Value::Bool(_) => true,
-        Value::Number(n) => matches!(n.as_i64(), Some(0 | 1)),
-        Value::String(text) => matches!(text.as_str(), "0" | "1"),
-        _ => false,
-    }
-}
-
 /// A value the `boolean` rule took, as PHP reads it as a yes.
 fn yes(value: &Value) -> bool {
     match value {
@@ -212,7 +200,7 @@ fn yes(value: &Value) -> bool {
 /// last made first among those made at once), `unread` for the unread ones
 /// only, `cursor` for the page after one; and how many of all are unread.
 pub fn list(rows: &[Value], user: u64, query: &Value) -> (u16, Value) {
-    if query.get("unread").is_some_and(|v| !boolean(v)) {
+    if query.get("unread").is_some_and(|v| !crate::dry::laravel_boolean(v)) {
         return super::invalid(Map::from_iter([("unread".to_string(), json!(["The unread field must be true or false."]))]));
     }
     let unread_only = query.get("unread").is_some_and(yes);
@@ -232,7 +220,7 @@ pub fn mark(rows: &mut [Value], user: u64, id: &str, sent: &Value, now: i64) -> 
     let wrong = match sent.get("read") {
         None | Some(Value::Null) => Some("The read field is required."),
         Some(Value::String(t)) if t.trim().is_empty() => Some("The read field is required."),
-        Some(v) if !boolean(v) => Some("The read field must be true or false."),
+        Some(v) if !crate::dry::laravel_boolean(v) => Some("The read field must be true or false."),
         Some(_) => None,
     };
     if let Some(wrong) = wrong {

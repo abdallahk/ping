@@ -10,7 +10,7 @@ use laravel::http::{Request, Response};
 use laravel::str::Uuid;
 use serde_json::{Value, json};
 
-use super::check::{Invalid, Kind, Rule, check};
+use super::check::{Invalid, Kind, Rule, check, laravel_boolean};
 use super::input::{Ordered, read_query};
 use super::moment::{Moment, read_moment, stored_text};
 use super::notices::{Recipient, now_kept};
@@ -225,19 +225,6 @@ fn item(row: &Kept) -> Value {
         "read": !row.read_at.is_none(),
         "at": at,
     })
-}
-
-/// What Laravel's `boolean` rule takes, which the bell's PHP controller
-/// holds `read` and `unread` to: true or false, and 1 or 0 as a whole number
-/// or as text. The words `true` and `false`, which `Kind::Boolean` takes as a
-/// list's filter takes them, are refused, and so is nothing.
-fn laravel_boolean(value: &Value) -> bool {
-    match value {
-        Value::Bool(_) => true,
-        Value::Number(n) => matches!(n.as_i64(), Some(0 | 1)),
-        Value::String(text) => text == "0" || text == "1",
-        _ => false,
-    }
 }
 
 /// A field refused by Laravel's `boolean` rule.

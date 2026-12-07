@@ -760,7 +760,7 @@ func TestANoticeWithoutATitleIsNamedAsPHPNamesIt(t *testing.T) {
 	}
 }
 
-func TestTheBellsYesOrNoIsLaravelsBoolean(t *testing.T) {
+func TestAYesOrNoIsLaravelsBoolean(t *testing.T) {
 	// As Laravel's `boolean` rule takes each: in_array($value, [true, false, 0, 1, '0', '1'], true).
 	for _, c := range []struct {
 		value any
@@ -776,6 +776,33 @@ func TestTheBellsYesOrNoIsLaravelsBoolean(t *testing.T) {
 	}
 	if said := notBoolean("unread").Message(); said != "The unread field must be true or false." {
 		t.Errorf("notBoolean said %q", said)
+	}
+	// A field held to `boolean` refuses the words, which a list's filter,
+	// held to `in:0,1,true,false`, takes; each says so as PHP does.
+	field := []Rule{{Name: "paid", Kind: KindBoolean}}
+	filter := []Rule{{Name: "paid", Kind: KindOneOf, Values: []string{"0", "1", "true", "false"}}}
+	for _, c := range []struct {
+		rules      []Rule
+		sent, said string
+	}{
+		{field, `"true"`, "The paid field must be true or false."},
+		{field, `1.0`, "The paid field must be true or false."},
+		{field, `"on"`, "The paid field must be true or false."},
+		{field, `"1"`, ""}, {field, `0`, ""}, {field, `false`, ""},
+		{filter, `"true"`, ""}, {filter, `"0"`, ""},
+		{filter, `"yes"`, "The selected paid is invalid."},
+	} {
+		sent, err := ReadJSON(strings.NewReader(`{"paid":` + c.sent + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		said := ""
+		if _, wrong := Check(context.Background(), noRecords{}, c.rules, sent); wrong != nil {
+			said = wrong.Message()
+		}
+		if said != c.said {
+			t.Errorf("paid %s (%v) said %q, want %q", c.sent, c.rules[0].Kind, said, c.said)
+		}
 	}
 }
 

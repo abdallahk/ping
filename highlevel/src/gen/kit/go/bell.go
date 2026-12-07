@@ -202,22 +202,6 @@ func item(row kept) Ordered {
 	}
 }
 
-// laravelBoolean is what Laravel's `boolean` rule takes, which the bell's PHP
-// controller holds `read` and `unread` to: true or false, and 1 or 0 as a
-// whole number or as text. The words `true` and `false`, which KindBoolean
-// takes as a list's filter takes them, are refused, and so is nothing.
-func laravelBoolean(value any) bool {
-	switch v := value.(type) {
-	case bool:
-		return true
-	case string:
-		return v == "0" || v == "1"
-	case json.Number:
-		return v == "0" || v == "1"
-	}
-	return false
-}
-
 // notBoolean is a field refused by Laravel's `boolean` rule.
 func notBoolean(field string) *Invalid {
 	wrong := &Invalid{}
