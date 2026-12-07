@@ -457,6 +457,8 @@ pre.commands { margin: 0; white-space: pre; word-break: normal; overflow-x: auto
 pre.commands .muted { color: var(--ink-3); }
 .make-app .actions { display: flex; justify-content: flex-end; }
 .notice details.more { margin-top: 6px; }
+/* The option of `highlevel try` beside a part of the scenario. */
+code.opt { margin-left: 6px; background: none; padding: 0; font-size: 11px; font-weight: 400; color: var(--ink-3); }
 
 /* ---------------------------------------------------------------- agent */
 

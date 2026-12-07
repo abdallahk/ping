@@ -597,7 +597,7 @@ function runCommands(lang) {
   return [
     ['highlevel apply', 'generates the ' + LANGS[lang].name + ' code from the entries'],
     [commandLine('migrate', lang), 'creates the tables'],
-    ['npm install && npm run dev', 'runs the app, its queue worker and the pages’ build'],
+    ['npm install && npm run dev', 'runs the app, its queue worker and Vite'],
   ];
 }
 

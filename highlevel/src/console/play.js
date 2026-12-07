@@ -219,6 +219,9 @@ function PlayCap(item) {
 
 // ---------------------------------------------------------------- the scenario
 
+/// The option of `highlevel try` a part of the scenario is, beside its name.
+const Opt = (name) => h('code', { class: 'opt', title: 'highlevel try ' + name }, name);
+
 const asText = (value) => (value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value));
 
 /// What is typed, as the value that is sent: a number for a number, a list for a list.
@@ -334,27 +337,27 @@ function ScenarioForm(item, run) {
   const pretended = Object.keys(form.pretend);
   const why = (name) => ((r && r.pretended) || []).find((p) => p.function === name);
   return h('div', { class: 'scenario' },
-    play.kind === 'http' && r && field('Who calls', select(form.as, [...(sc.users || []).map((u) => [String(u.id), u.name]), ['guest', 'Nobody: no token is sent']], (v) => { form.as = v; }, { 'data-scenario': 'as' })),
+    play.kind === 'http' && r && field(['Who calls', Opt('--as')], select(form.as, [...(sc.users || []).map((u) => [String(u.id), u.name]), ['guest', 'Nobody: no token is sent']], (v) => { form.as = v; }, { 'data-scenario': 'as' })),
     play.kind === 'command' && field('How it is run', select(form.queue ? 'queue' : '', [['', 'In place, as the command runs it'], ['queue', 'Handed to a queue worker: --queue']], (v) => { form.queue = v === 'queue'; redrawDrawer(); }, { 'data-scenario': 'queue' }),
       code(commandLine(play.command) + (form.queue ? ' --queue' : ''))),
     which && field(play.kind === 'event' ? 'Which ' + lower(play.model) + ' it happens to' : 'Which ' + lower(play.model), select(form.id, which, (v) => { form.id = v; }, { 'data-scenario': 'id' })),
     inputs.length ? h('div', { class: 'sent' },
-      h('div', { class: 'field-label' }, play.kind === 'http' ? (r.entry.method === 'GET' ? 'What is asked in the query' : 'What is sent') : 'What it is given'),
+      h('div', { class: 'field-label' }, play.kind === 'http' ? (r.entry.method === 'GET' ? 'What is asked: the query string' : 'What is sent: the request body') : 'What it is given: its arguments', Opt('--data')),
       inputs.map((input) => h('label', { class: 'sent-row' },
         h('span', { class: 'sent-name' }, input.name, input.required && h('i', { class: 'req' }, '*')),
         InputControl(input, form, records))),
       h('span', { class: 'hint' }, 'Exactly this is sent: what is left empty is left out.')) : null,
     pretended.length ? h('div', { class: 'sent' },
-      h('div', { class: 'field-label' }, 'What stands in for code that cannot run'),
+      h('div', { class: 'field-label' }, 'What stands in for code that cannot run: its stubs', Opt('--pretend')),
       pretended.map((name) => h('label', { class: 'sent-row' },
         h('span', { class: 'sent-name mono' }, name, why(name) && why(name).times > 1 ? ' ×' + why(name).times : ''),
         h('input', { type: 'text', value: form.pretend[name], spellcheck: 'false', autocomplete: 'off', placeholder: 'what it returns, as JSON', 'data-pretend': name, oninput: (e) => { form.pretend[name] = e.target.value; } }))),
       h('span', { class: 'hint' }, 'Code written by hand, and reads of the cache, the network and files, are not run. Say what each gives back.')) : null,
     play.kind === 'schedule'
-      ? field('At what minute, in UTC', h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: 'the next minute it is due', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } }),
+      ? field(['At what minute, in UTC', Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: 'the next minute it is due', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } }),
         ['Every task due in that minute runs, each read on the clock of its own time zone. Left empty, the next minute this one is due', localText(run, form.now), '.'])
-      : field('At what moment', h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: sc.now || '2026-03-14 09:30', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } })),
-    r && h('details', { class: 'more' }, h('summary', {}, 'The records it starts from'),
+      : field(['At what moment', Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: sc.now || '2026-03-14 09:30', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } })),
+    r && h('details', { class: 'more' }, h('summary', {}, 'The records it starts from', Opt('--records')),
       h('p', { class: 'hint' }, 'Three sample records of every model, and a user for every role. Change them to set the scene: a relation is the id it points to.'),
       h('textarea', { class: 'records mono', rows: 12, spellcheck: 'false', 'data-scenario': 'records', oninput: (e) => { form.records = e.target.value; } }, form.records != null ? form.records : JSON.stringify(records, null, 2))));
 }
