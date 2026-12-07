@@ -6,9 +6,11 @@
 //! of every language Highlevel writes answer alike.
 
 pub mod bell;
+pub mod blocks;
 pub mod boot;
 pub mod cell;
 pub mod check;
+pub mod choices;
 pub mod decimal;
 pub mod email;
 pub mod files;
@@ -23,15 +25,23 @@ pub mod records;
 pub mod richtext;
 pub mod routes;
 pub mod schedule;
+pub mod screens;
 pub mod services;
 pub mod sheet;
+pub mod table;
 pub mod tokens;
 pub mod values;
 pub mod web;
 
 pub use self::bell::{bell_count, bell_forget, bell_list, bell_mark, bell_read_all};
+pub use self::blocks::{
+    Labels, Loading, PAGE_RANGES, RANGES, Row, Rows, Shown, board, by_field, link, loading, may, measure_of, one,
+    over_time, period, php_float, php_text, pick, progress, range, record_link, route_link, rows_of, shown_day,
+    shown_moment, stat, within,
+};
 pub use self::cell::{Record, cell, cell_named, row_object};
 pub use self::check::{Invalid, Kind, Records, Rule, Table, Unique, accepts_file, check, number, number_text};
+pub use self::choices::options;
 pub use self::decimal::{
     Decimal, Fixed, Money, as_number, decimal_at, decimal_text, float_text, number_written, sum_of,
 };
@@ -52,11 +62,16 @@ pub use self::records::{by_id, children};
 pub use self::richtext::clean_html;
 pub use self::routes::{Named, route, route_path, route_to};
 pub use self::schedule::{cron_due, cron_in, cron_utc};
+pub use self::screens::{
+    NoBlock, asked, done, first_paint, form, go_to, no_block, page_answer, path_param, refused, send_back, target,
+    toast,
+};
 pub use self::services::{
     FOREVER, cache_forget, cache_get, cache_put, http_get, http_post, send_mail, storage_delete, storage_exists,
     storage_get, storage_put,
 };
 pub use self::sheet::{ExportCell, Sheet, csv_line, csv_text};
+pub use self::table::{Filter, Grouping, Searched, Summary, TableBlock, Views, no_views, php_int, read_table};
 pub use self::tokens::{
     PersonalAccessToken, TOKEN_OWNER, Tokens, current_token, end_token, issue_token, new_token_text, plain_token,
     split_token, token_hash, token_matches, token_user,
