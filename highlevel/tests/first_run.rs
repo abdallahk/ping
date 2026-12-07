@@ -138,6 +138,28 @@ fn targets_are_added_and_removed_by_command() {
     assert!(only.err.contains("only target"), "{}", only.err);
 }
 
+/// A tip is said once in a project's life, and a standing step once, when it
+/// first arises; migrating is said with each change to the schema.
+#[test]
+fn next_lines_are_said_once_but_migrating() {
+    let dir = folder("next-go");
+    write(&dir, &[("go.mod", "module shop\n\ngo 1.27\n\nrequire go.laravel.com v0.2.0\n"), ("package.json", "{}")]);
+    assert_eq!(highlevel(&dir, &["init"]).code, 0);
+    assert_eq!(highlevel(&dir, &["add", "model", "Order", "total:money"]).code, 0);
+    assert_eq!(highlevel(&dir, &["add", "policy", "Order", "list,show=authenticated"]).code, 0);
+    assert_eq!(highlevel(&dir, &["add", "resource", "Order", "--only", "list,show"]).code, 0);
+    let first = highlevel(&dir, &["apply"]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    for line in ["Next: Run `go run . migrate`", "Next: Run `highlevel conform --lang go`", "Next: Run `npm install`."] {
+        assert!(first.out.contains(line), "{line} in {}", first.out);
+    }
+    assert_eq!(highlevel(&dir, &["add", "field", "Order", "note:text?"]).code, 0);
+    let again = highlevel(&dir, &["apply"]);
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert!(again.out.contains("Next: Run `go run . migrate`"), "{}", again.out);
+    assert!(!again.out.contains("conform") && !again.out.contains("npm install"), "{}", again.out);
+}
+
 #[test]
 fn apply_writes_into_an_app_unless_told_otherwise() {
     let dir = folder("no-app");
@@ -174,7 +196,8 @@ fn doctor_lists_what_the_app_needs_with_the_line_for_each() {
     let bare = folder("doctor-bare");
     let said = highlevel(&bare, &["doctor"]);
     assert_eq!(said.code, 1);
-    assert!(said.out.contains("✗ Highlevel's entries, in highlevel/") && said.out.contains("Run `highlevel init`."), "{}", said.out);
+    assert!(said.out.contains("✗ An app, with Highlevel's entries in highlevel/") && said.out.contains("Run `highlevel new <name>`: it makes ./<name>"), "{}", said.out);
+    assert!(said.out.contains("run `highlevel init` in its folder instead") && !said.out.contains("A Laravel app in this folder"), "{}", said.out);
 
     // A Laravel app with a token API, a search and a second database.
     let dir = folder("doctor-php");
@@ -409,6 +432,13 @@ fn new_makes_the_app_from_the_kit_and_carries_on_after_a_failure() {
     assert!(dir.join("shop/.highlevel-new.json").exists());
     assert!(dir.join("shop/highlevel/ui.json").exists());
 
+    // It carries on as it was begun: a flag that would make another app is refused, not dropped.
+    let other = run_in(&dir, &["new", "shop", "--lang", "go"], Some(&path));
+    assert_eq!(other.code, 1);
+    assert!(other.err.contains("./shop was begun as a php app") || other.err.contains("shop was begun as a php app"), "{}", other.err);
+    assert!(other.err.contains("cannot take --lang go now") && other.err.contains("Run `highlevel new shop` to carry on"), "{}", other.err);
+    assert!(dir.join("shop/.highlevel-new.json").exists());
+
     let again = run_in(&dir, &["new", "shop"], Some(&path));
     assert_eq!(again.code, 0, "{}{}", again.out, again.err);
     assert!(again.out.contains("Carrying on with"), "{}", again.out);
@@ -451,6 +481,16 @@ fn new_makes_the_app_around_a_folder_of_entries() {
     let other = run_in(&dir, &["new", "shop", "--lang", "go"], Some(&path));
     assert_eq!(other.code, 1);
     assert!(other.err.contains("generated in php first"), "{}", other.err);
+    assert!(other.err.contains("`highlevel target add go` and `highlevel target remove php`"), "{}", other.err);
+    // A Go kit to make it from, with no --lang: the entries are what would change, not a flag.
+    let kit = dir.join("go-kit");
+    fs::create_dir_all(&kit).unwrap();
+    fs::write(kit.join("go.mod"), "module shop\n\ngo 1.27\n\nrequire go.laravel.com v0.2.0\n").unwrap();
+    let from = run_in(&dir, &["new", "shop", "--from", kit.to_str().unwrap()], Some(&path));
+    assert_eq!(from.code, 1);
+    assert!(from.err.contains("a go app, but the entries in") && from.err.contains("`highlevel target add go`"), "{}", from.err);
+    assert!(!from.err.contains("Leave out --lang"), "{}", from.err);
+    assert!(shop.join("highlevel/models/Order.json").is_file());
 
     // The kit cannot be made: the entries are put back as they were.
     let mut new = Command::new(env!("CARGO_BIN_EXE_highlevel"));

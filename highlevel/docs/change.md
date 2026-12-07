@@ -488,7 +488,7 @@ Nothing was changed.
 | `--verbose`, `-v` | Print the whole plan, file by file, not only the summary. |
 | `--no-app` | Write the code although the folder holds no app of that language. Without it, the first `apply` in a language refuses and says how to make the app. |
 
-**What is left to do.** After writing, `apply` says what is left, in lines that start with `Next:`. A step that comes with a change (build the pages, migrate, run `conform`) is said each time a change calls for it. A standing step (a package to install, a line in `.env` or in the User model) is said once; later applies count what is still open and point to [`highlevel doctor`](start.md#doctor).
+**What is left to do.** After writing, `apply` says what is left, in lines that start with `Next:`. Migrating is said each time a change to the schema calls for it. A standing step (a package to install, a line in `.env` or in the User model, the pages to build once they change) is said once, when it first arises; later applies count what is still open and point to [`highlevel doctor`](start.md#doctor). A tip, such as running `highlevel conform` for a Go or Rust app, is said once in the project's life. What has been said is kept in `highlevel/.cache/`.
 
 ### Files of yours that `apply` edits
 

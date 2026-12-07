@@ -53,9 +53,21 @@ $ highlevel new other --lang go --from kits/php-react
 error: kits/php-react holds the php-react kit, a php app, not a go one. Leave out --lang, or give a copy of the go-react kit.
 ```
 
-**Around entries you already have.** Given a folder that holds only a `highlevel/` folder, as `new --bare` and the console's wizard leave it, `new` makes the app around those entries. It sets them aside while the kit is made, puts them back, skips `init`, and applies them. The language is the first of the entries' `targets`. If the kit cannot be made, the entries are put back as they were.
+**Around entries you already have.** Given a folder that holds only a `highlevel/` folder, as `new --bare` and the console's wizard leave it, `new` makes the app around those entries. It sets them aside while the kit is made, puts them back, skips `init`, and applies them. The language is the first of the entries' `targets`. If the kit cannot be made, the entries are put back as they were. A `--lang`, or a kit given with `--from`, in another language than the entries' is refused with the commands that change their target:
 
-**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed. If making the kit itself fails, the folder is removed again. A folder that is there already, and was not left by `new`, is refused with what to do instead:
+```console
+$ highlevel new api2 --from kits/go-react
+error: kits/go-react holds the go-react kit, a go app, but the entries in ./api2 are generated in php first (`targets` in highlevel/app.json). To make a go app around them, make go their target first, with `highlevel target add go` and `highlevel target remove php` in ./api2; or give a copy of the php-react kit. Nothing was made.
+```
+
+**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
+
+```console
+$ highlevel new shop --lang go
+error: ./shop was begun as a php app, and `highlevel new` carries on as it was begun, so it cannot take --lang go now. Run `highlevel new shop` to carry on, or remove ./shop to start again. Nothing was changed.
+```
+
+If making the kit itself fails, the folder is removed again. A folder that is there already, and was not left by `new`, is refused with what to do instead:
 
 ```console
 $ highlevel new shop
@@ -127,7 +139,7 @@ What it checks:
 - **Go and Rust**: `.env` and its key, and `DATABASE_URL` for the app's default connection and for each further connection. For Go, also whether `go.mod` lists what the generated code imports (`go mod tidy`).
 - **Everywhere**: Node's packages, the built pages, and whether the database is migrated.
 
-It works before the first `apply`, and in a folder without `highlevel/`. It exits with 1 while something is still to do. `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest. With `--json` the answer holds each language's `items`, each with its `key`, `what`, `state` (`done`, `todo` or `unknown`) and `fix`.
+It works before the first `apply`, and in a folder without `highlevel/`: in an app, it says to run `highlevel init`; in a folder with no app either, to run `highlevel new <name>`, which makes both in a folder of its own. It exits with 1 while something is still to do. When all it could check is done and some steps are marked `?`, it ends "Everything Highlevel could check is in place" and counts them: for Go and Rust, whether the database is migrated is one, as Highlevel would have to build the app to ask it (`go run . migrate:status` or `cargo run -- migrate:status` does). `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest. With `--json` the answer holds each language's `items`, each with its `key`, `what`, `state` (`done`, `todo` or `unknown`) and `fix`.
 
 ## `target`
 

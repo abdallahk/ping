@@ -153,11 +153,9 @@ pub fn items(project: &Project, app: &AppManifest, lang: &str, run: bool) -> Vec
         _ => rust(project, app, env.as_deref(), &mut out),
     }
     if root.join("package.json").is_file() {
-        out.push(
-            Item::new("node.packages", "Node's packages (node_modules/)", root.join("node_modules").is_dir(), "Run `npm install`.").after_changes(),
-        );
+        out.push(Item::new("node.packages", "Node's packages (node_modules/)", root.join("node_modules").is_dir(), "Run `npm install`."));
         if pages && root.join("node_modules").is_dir() {
-            out.push(built(root));
+            out.push(built(root, lang));
         }
     }
     if run {
@@ -393,19 +391,25 @@ fn rust(project: &Project, app: &AppManifest, env: Option<&str>, out: &mut Vec<I
     database_url("rust", app, env, &project.root, out);
 }
 
-/// The pages, built by Vite: a build newer than every page, or Vite's dev server running.
-fn built(root: &Path) -> Item {
-    let fix = "Run `npm run build`, or keep `npm run dev` running, to build the pages.";
+/// The pages, built by Vite: a build newer than every page, or Vite's dev
+/// server running. A step that stands until it is done, so `apply` says it
+/// once when the pages change, not at every apply after.
+fn built(root: &Path, lang: &str) -> Item {
+    let fix = if lang == "php" {
+        "Run `npm run build`, or keep `npm run dev` running: Wayfinder writes the routes the pages use, and Vite builds them."
+    } else {
+        "Run `npm run build`, or keep `npm run dev` running, to build the pages."
+    };
     let what = "The pages, built";
     if root.join("public/hot").is_file() {
-        return Item::new("pages.built", what, true, fix).after_changes();
+        return Item::new("pages.built", what, true, fix);
     }
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let Some(build) = modified(&root.join("public/build/manifest.json")) else {
-        return Item::new("pages.built", what, false, fix).after_changes();
+        return Item::new("pages.built", what, false, fix);
     };
     let newest = ["resources/js", "resources/css"].iter().filter_map(|dir| newest(&root.join(dir))).max();
-    Item::new("pages.built", what, newest.is_none_or(|n| n <= build), fix).after_changes()
+    Item::new("pages.built", what, newest.is_none_or(|n| n <= build), fix)
 }
 
 fn newest(dir: &Path) -> Option<std::time::SystemTime> {
@@ -438,7 +442,14 @@ fn migrated(project: &Project, app: &AppManifest, lang: &str, env: Option<&str>)
                 }
             }
         }
-        return Item::unknown(format!("{lang}.migrate"), what, format!("Not checked: that needs the app built. Run `{command}` after an apply that changes the schema; `apply` says when."));
+        return Item::unknown(
+            format!("{lang}.migrate"),
+            what,
+            format!(
+                "Not checked: Highlevel would have to build the app to ask it. `{}` lists what has run, and `{command}` runs the rest; `apply` says when a change needs it.",
+                app_command(lang, "migrate:status")
+            ),
+        );
     }
     if !root.join("vendor/autoload.php").is_file() {
         return Item::unknown("php.migrate", what, "Not checked until Composer's packages are installed.");
@@ -598,6 +609,21 @@ pub fn render(items: &[Item]) -> String {
 
 /// What `apply` has said is still to do, so that it is said once.
 const SAID: &str = "highlevel/.cache/next.json";
+
+/// What `apply` has told once and need never tell again.
+const TOLD: &str = "highlevel/.cache/told.json";
+
+/// Of the tips given, those never told in this project; they are
+/// remembered as told.
+pub fn untold(project: &Project, tips: &[String]) -> Vec<String> {
+    let mut told: Vec<String> = project.read(TOLD).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let fresh: Vec<String> = tips.iter().filter(|s| !told.contains(s)).cloned().collect();
+    if !fresh.is_empty() {
+        told.extend(fresh.iter().cloned());
+        let _ = project.write(TOLD, &serde_json::to_string_pretty(&told).unwrap_or_default());
+    }
+    fresh
+}
 
 /// Of the steps still to do, those `apply` has not said before. What it has
 /// said is remembered, and a step done is forgotten, to be said again if it

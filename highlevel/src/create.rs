@@ -121,6 +121,33 @@ pub fn make_from_copy(root: &Path, lang: &str) -> String {
     )
 }
 
+/// How to make the entries in a folder generated in another language first:
+/// with one target, swap it; with more, put the language first.
+fn retarget(root: &Path, theirs: &str, lang: &str) -> String {
+    let app: serde_json::Value = std::fs::read_to_string(root.join("highlevel/app.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let targets = app["targets"].as_array().map_or(1, Vec::len);
+    if targets <= 1 {
+        format!(
+            "make {lang} their target first, with `highlevel target add {lang}` and `highlevel target remove {theirs}` in {}",
+            root.display()
+        )
+    } else {
+        format!("put `{lang}` first in their targets")
+    }
+}
+
+/// What a `new` that did not finish was begun as, in its flags' words.
+fn begun(progress: &Progress) -> String {
+    let mut out = format!("a {} app", progress.lang);
+    if let Some(from) = &progress.from {
+        out.push_str(&format!(" from {}", from.display()));
+    }
+    if !progress.pages {
+        out.push_str(" without pages");
+    }
+    out
+}
+
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
@@ -354,12 +381,33 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             let theirs = entries_lang(&root).unwrap_or_else(|| "php".into());
             if let Some(lang) = opts.lang.as_ref().filter(|l| **l != theirs) {
                 return Err(format!(
-                    "the entries in {shown} are generated in {theirs} first (`targets` in highlevel/app.json), not in {lang}. Leave out --lang to make a {theirs} app around them, or put `{lang}` first in their targets. Nothing was made."
+                    "the entries in {shown} are generated in {theirs} first (`targets` in highlevel/app.json), not in {lang}. Leave out --lang to make a {theirs} app around them, or {}. Nothing was made.",
+                    retarget(&root, &theirs, lang)
                 ));
             }
             aside = Some(opts.parent.join(format!(".highlevel-new-{}", opts.name)));
             Progress { lang: theirs, from: opts.from.clone(), pages: opts.pages, done: Vec::new() }
         } else if let Some(progress) = carried {
+            // It carries on as it was begun: a flag that would make another app is refused, not dropped.
+            let mut differs = Vec::new();
+            if let Some(lang) = opts.lang.as_ref().filter(|l| **l != progress.lang) {
+                differs.push(format!("--lang {lang}"));
+            }
+            if let Some(from) = opts.from.as_ref().filter(|f| progress.from.as_ref() != Some(*f)) {
+                differs.push(format!("--from {}", from.display()));
+            }
+            if !opts.pages && progress.pages {
+                differs.push("--no-pages".to_string());
+            }
+            if !differs.is_empty() {
+                return Err(format!(
+                    "{shown} was begun as {}, and `highlevel new` carries on as it was begun, so it cannot take {} now. \
+                     Run `highlevel new {}` to carry on, or remove {shown} to start again. Nothing was changed.",
+                    begun(&progress),
+                    differs.join(" or "),
+                    opts.name
+                ));
+            }
             println!("Carrying on with {shown} where `highlevel new` stopped: {} of its steps are done.", progress.done.len());
             progress
         } else {
@@ -387,6 +435,18 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     if let Some(from) = &progress.from {
         match doctor::detect(from) {
             Some(kit) if kit.lang == lang => {}
+            // The language came from the entries, not from --lang: they are what would change.
+            Some(kit) if opts.lang.is_none() && aside.is_some() => {
+                return Err(format!(
+                    "{} holds {}, a {} app, but the entries in {shown} are generated in {lang} first (`targets` in highlevel/app.json). To make a {} app around them, {}; or give a copy of the {} kit. Nothing was made.",
+                    from.display(),
+                    kit.name,
+                    kit.lang,
+                    kit.lang,
+                    retarget(&root, &lang, kit.lang),
+                    doctor::kit_name(&lang)
+                ))
+            }
             Some(kit) => return Err(format!("{} holds {}, a {} app, not a {lang} one. Leave out --lang, or give a copy of the {} kit.", from.display(), kit.name, kit.lang, doctor::kit_name(&lang))),
             None => return Err(format!("{} holds no Laravel, Go or Rust app to make the new app from. Give a copy of a starter kit, such as {}.", from.display(), doctor::kit_name(&lang))),
         }

@@ -1881,19 +1881,28 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
         None => vec![found.as_ref().map_or("php", |k| k.lang).to_string()],
     };
     let mut reports = Vec::new();
-    let mut todo = 0;
+    let (mut todo, mut unknown) = (0, 0);
     for lang in &langs {
         let mut items = doctor::items(&project, &app, lang, true);
         if !entries {
-            items.insert(0, doctor::Item {
-                key: "highlevel".into(),
-                what: format!("Highlevel's entries, in {DIR}/"),
-                state: doctor::State::Todo,
-                fix: format!("Run `highlevel init{}`.", if lang == "php" { String::new() } else { format!(" --lang {lang}") }),
-                standing: true,
-            });
+            let flag = if lang == "php" { String::new() } else { format!(" --lang {lang}") };
+            // With no app either, `new` makes both, in a folder of its own; `init` is for an app there is.
+            let (what, fix) = if found.is_none() {
+                items.retain(|i| i.key != format!("{lang}.app"));
+                (
+                    format!("An app, with Highlevel's entries in {DIR}/"),
+                    format!(
+                        "This folder holds neither. Run `highlevel new <name>{flag}`: it makes ./<name>, an app from the {} kit with its entries. To add them to an app you have, run `highlevel init{flag}` in its folder instead.",
+                        doctor::kit_name(lang)
+                    ),
+                )
+            } else {
+                (format!("Highlevel's entries, in {DIR}/"), format!("Run `highlevel init{flag}`."))
+            };
+            items.insert(0, doctor::Item { key: "highlevel".into(), what, state: doctor::State::Todo, fix, standing: true });
         }
         todo += items.iter().filter(|i| i.state == doctor::State::Todo).count();
+        unknown += items.iter().filter(|i| i.state == doctor::State::Unknown).count();
         reports.push((lang.clone(), items));
     }
     if cli.json {
@@ -1906,7 +1915,13 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
             print!("{}", doctor::render(items));
             println!();
         }
-        if todo == 0 {
+        if todo == 0 && unknown > 0 {
+            println!(
+                "Everything Highlevel could check is in place; {} marked `?`, with how to check {} yourself.",
+                count(unknown, "step is not checked, and is", "steps are not checked, and are"),
+                if unknown == 1 { "it" } else { "them" }
+            );
+        } else if todo == 0 {
             println!("Everything the app needs around its code is in place.");
         } else {
             println!("{} to do. Run `highlevel doctor` again once {} done.", count(todo, "step", "steps"), if todo == 1 { "it is" } else { "they are" });
@@ -2242,7 +2257,7 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
         Ok(w) => (w.done, w.notes),
         Err(e) => return fail(cli, &e),
     };
-    let next = Next { changed: changed_steps(l, plan), standing: standing_steps(l, "go", notes) };
+    let next = Next::new(l, plan, "go", notes);
     if cli.json {
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
@@ -2265,29 +2280,39 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
 }
 
 /// What is left to do once the code is written: the steps this change
-/// calls for, said each time it does, and the app's standing needs, said
-/// once each, when they first arise.
+/// calls for, said each time it does (a migration for each batch); the
+/// app's standing needs, said once each, when they first arise (the pages
+/// to build once they change); and tips, said once in a project's life.
 struct Next {
     changed: Vec<String>,
     standing: Vec<String>,
+    tips: Vec<String>,
 }
 
 impl Next {
-    fn all(&self) -> Vec<String> {
-        self.changed.iter().chain(&self.standing).cloned().collect()
+    fn new(l: &Loaded, plan: &Plan, lang: &str, notes: Vec<String>) -> Next {
+        let tips = doctor::untold(&l.project, &tips(plan));
+        Next { changed: changed_steps(l, plan), standing: standing_steps(l, lang, notes), tips }
     }
+
+    fn all(&self) -> Vec<String> {
+        self.changed.iter().chain(&self.tips).chain(&self.standing).cloned().collect()
+    }
+}
+
+/// What is worth saying once, the first time a change calls for it.
+fn tips(plan: &Plan) -> Vec<String> {
+    let mut out = Vec::new();
+    if plan.lang != "php" && !plan.api_changes.is_empty() {
+        let name = if plan.lang == "go" { "Go" } else { "Rust" };
+        out.push(format!("Run `highlevel conform --lang {}` to hold the {name} app to the dry runs, as the PHP app is held.", plan.lang));
+    }
+    out
 }
 
 /// The steps a change calls for, in the language it was applied in.
 fn changed_steps(l: &Loaded, plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
-    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
-    if pages_changed && l.project.root.join("package.json").exists() {
-        out.push(match plan.lang.as_str() {
-            "php" => "Run `npm run build`, or keep `npm run dev` running: Wayfinder writes the routes the pages use, and Vite builds them.".to_string(),
-            _ => "Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".to_string(),
-        });
-    }
     if plan.lang == "php" && l.app.search_engine() == Some("meilisearch") && l.app.entities.iter().any(|e| !e.searchable.is_empty()) {
         let config_changed = plan.files.iter().any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
         if config_changed {
@@ -2297,10 +2322,6 @@ fn changed_steps(l: &Loaded, plan: &Plan) -> Vec<String> {
     // `highlevel dev` migrates by itself, right after this.
     if !plan.changes.is_empty() && !(plan.lang == "php" && std::env::var_os(dev::MIGRATES).is_some()) {
         out.push(format!("Run `{}` to apply the schema changes.", doctor::app_command(&plan.lang, "migrate")));
-    }
-    if plan.lang != "php" && !plan.api_changes.is_empty() {
-        let name = if plan.lang == "go" { "Go" } else { "Rust" };
-        out.push(format!("Run `highlevel conform --lang {}` to hold the {name} app to the dry runs, as the PHP app is held.", plan.lang));
     }
     out
 }
@@ -2318,7 +2339,7 @@ fn standing_steps(l: &Loaded, lang: &str, notes: Vec<String>) -> Vec<String> {
 }
 
 fn print_next(l: &Loaded, next: &Next) {
-    for line in &next.changed {
+    for line in next.changed.iter().chain(&next.tips) {
         println!("Next: {line}");
     }
     let fresh = doctor::unsaid(&l.project, &next.standing);
@@ -2346,7 +2367,7 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
         Ok(w) => (w.done, w.notes),
         Err(e) => return fail(cli, &e),
     };
-    let next = Next { changed: changed_steps(l, plan), standing: standing_steps(l, "rust", notes) };
+    let next = Next::new(l, plan, "rust", notes);
     if cli.json {
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
@@ -2488,7 +2509,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
         Err(e) => return fail(cli, &e),
     };
 
-    let next = Next { changed: changed_steps(l, &plan), standing: standing_steps(l, "php", kit_notes) };
+    let next = Next::new(l, &plan, "php", kit_notes);
     // A route of the developer's own on a generated route's address hides
     // one of the two; only the app itself, booted, can say which.
     let (clashes, unchecked) = if clash::can_run(&l.project.root) && has_php() {
