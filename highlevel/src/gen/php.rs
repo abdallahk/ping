@@ -244,6 +244,8 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     if app.stores_notifications() {
         files.push(GenFile::new("database/migrations/2026_01_01_000000_highlevel_notifications.php", NOTIFICATIONS_TABLE));
     }
+    // `php artisan highlevel:user`: a user made, or given a role, from the command line.
+    files.push(super::user_command::php(app));
     files.push(native_class(app).of("services", "*"));
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
     files.push(GenFile::new("app/Highlevel/Moment.php", MOMENT));
@@ -1773,14 +1775,14 @@ fn provider(app: &AppManifest) -> GenFile {
         boot.push('\n');
         boot.push_str(&listeners);
     }
-    if !app.commands.is_empty() {
-        let classes: Vec<String> = app
-            .commands
-            .iter()
-            .map(|c| format!("            \\{}\\Console\\Commands\\{}::class,\n", home(&c.domain).0, c.name))
-            .collect();
-        boot.push_str(&format!("\n        $this->commands([\n{}        ]);\n", classes.concat()));
-    }
+    // The app's commands, and Highlevel's own that makes a user.
+    let mut classes: Vec<String> = app
+        .commands
+        .iter()
+        .map(|c| format!("            \\{}\\Console\\Commands\\{}::class,\n", home(&c.domain).0, c.name))
+        .collect();
+    classes.push("            \\App\\Highlevel\\UserCommand::class,\n".to_string());
+    boot.push_str(&format!("\n        $this->commands([\n{}        ]);\n", classes.concat()));
     let mut entries = String::new();
     for (i, s) in app.schedules.iter().enumerate() {
         let Some(job) = app.job(&s.job) else { continue };

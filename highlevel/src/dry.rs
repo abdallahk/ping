@@ -22,6 +22,7 @@ mod paginator;
 mod steps;
 mod rich;
 pub mod schedule;
+pub mod users;
 mod values;
 mod world;
 
@@ -81,6 +82,8 @@ enum Entry<'a> {
     Event(&'a EventInfo, Option<u64>),
     /// A command, and whether it hands its job to the queue (`--queue`).
     Command(&'a CommandInfo, bool),
+    /// `highlevel:user`, which every app has: a user made, or changed.
+    User(users::Asked),
     /// The scheduler, at the moment played.
     Schedule,
 }
@@ -142,8 +145,38 @@ fn find_route<'a>(app: &'a AppManifest, method: &str, path: &str) -> Result<(&'a
     }
 }
 
+/// The words of an entry. A word with spaces in it is split, as a shell
+/// splits it, quotes and all; an option given its value is one word, as the
+/// shell gave it: `--name=Ada Lovelace`.
+fn words_of(given: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for word in given {
+        if word.starts_with("--") && word.contains('=') {
+            out.push(word.clone());
+            continue;
+        }
+        let mut current: Option<String> = None;
+        let mut quote: Option<char> = None;
+        for c in word.chars() {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), c) => current.get_or_insert_with(String::new).push(c),
+                (None, '"' | '\'') => {
+                    quote = Some(c);
+                    current.get_or_insert_with(String::new);
+                }
+                (None, c) if c.is_whitespace() => out.extend(current.take()),
+                (None, c) => current.get_or_insert_with(String::new).push(c),
+            }
+        }
+        out.extend(current);
+    }
+    out
+}
+
 fn entry_of<'a>(app: &'a AppManifest, words: &[String]) -> Result<Entry<'a>, String> {
-    let words: Vec<&str> = words.iter().flat_map(|word| word.split_whitespace()).collect();
+    let owned = words_of(words);
+    let words: Vec<&str> = owned.iter().map(String::as_str).collect();
     let usage = "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`, `command <name> [--queue]` or `schedule`";
     let Some(first) = words.first() else { return Err(usage.to_string()) };
     let named = |kind: &str| words.get(1).copied().ok_or_else(|| format!("which {kind}? `highlevel try {kind} <Name>`"));
@@ -177,6 +210,9 @@ fn entry_of<'a>(app: &'a AppManifest, words: &[String]) -> Result<Entry<'a>, Str
         // By the name artisan knows it by, or its entry's.
         "command" => {
             let name = named("command")?;
+            if name == users::NAME {
+                return users::asked(&owned[2..]).map(Entry::User);
+            }
             let command = app.commands.iter().find(|c| c.signature == name || c.name == name).ok_or_else(|| format!("there is no command `{name}`"))?;
             let mut queue = false;
             for option in &words[2..] {
@@ -1350,6 +1386,25 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
                 Ok(output) => json!({ "kind": "command", "exit": 0, "output": output }),
                 Err(failure) => json!({ "kind": "command", "exit": 1, "message": failure.message }),
             };
+        }
+        // As the command every app has does: a user made, or the user with the email changed.
+        Entry::User(asked) => {
+            run.caller = caller_of(&run.world, who, None, None, false)?;
+            run.say("trigger", "done", json!({ "kind": "trigger", "step": format!("{} is run", users::line(&asked)) }));
+            let option = |name: &str, kind: &str| json!({ "name": name, "type": kind, "required": false, "in": "options" });
+            let roles = app.roles();
+            let role = if roles.is_empty() { "text".to_string() } else { format!("one of {}", roles.join(", ")) };
+            described = json!({ "kind": "command", "command": users::NAME, "inputs": [{ "name": "email", "type": "email", "required": true, "in": "arguments" }, option("--name", "text"), option("--role", &role), option("--password", "text")] });
+            for (key, value) in [("email", &asked.email), ("--name", &asked.name), ("--role", &asked.role)] {
+                if let Some(value) = value {
+                    used.insert(key.into(), json!(value));
+                }
+            }
+            if asked.password.is_some() {
+                used.insert("--password".into(), json!("…"));
+            }
+            let (exit, output) = users::play(&mut run, &asked);
+            outcome = json!({ "kind": "command", "exit": exit, "output": output });
         }
         // As `schedule:run` does at the minute played: each task due then,
         // on its own zone's clock, runs its job here or hands it to the
