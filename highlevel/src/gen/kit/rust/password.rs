@@ -61,7 +61,13 @@ mod tests {
 
     #[test]
     fn a_password_is_confirmed_before_it_is_measured() {
-        assert_eq!(confirm_password(None, &sent(&json!({"password": "secret", "password_confirmation": "secret"}))), None);
+        assert_eq!(
+            confirm_password(
+                None,
+                &sent(&json!({"password": "secret", "password_confirmation": "secret"}))
+            ),
+            None
+        );
         assert_eq!(confirm_password(None, &sent(&json!({"name": "Ada"}))), None);
         let long = "x".repeat(73);
         let wrong = confirm_password(None, &sent(&json!({"password": long, "password_confirmation": "y"}))).unwrap();
@@ -73,6 +79,12 @@ mod tests {
         before.add("name", "The name field is required.");
         before.add("password", "The password field must be at least 8 characters.");
         let wrong = confirm_password(Some(before), &sent(&json!({"password": "short"}))).unwrap();
-        assert_eq!(wrong.messages("password"), ["The password field confirmation does not match.", "The password field must be at least 8 characters."]);
+        assert_eq!(
+            wrong.messages("password"),
+            [
+                "The password field confirmation does not match.",
+                "The password field must be at least 8 characters."
+            ]
+        );
     }
 }

@@ -7,18 +7,58 @@
 //! but a link's address.
 
 /// The tags that are kept.
-const KEPT: [&str; 20] = ["p", "br", "h2", "h3", "strong", "b", "em", "i", "u", "s", "strike", "del", "a", "ul", "ol", "li", "blockquote", "code", "pre", "hr"];
+const KEPT: [&str; 20] = [
+    "p",
+    "br",
+    "h2",
+    "h3",
+    "strong",
+    "b",
+    "em",
+    "i",
+    "u",
+    "s",
+    "strike",
+    "del",
+    "a",
+    "ul",
+    "ol",
+    "li",
+    "blockquote",
+    "code",
+    "pre",
+    "hr",
+];
 
 /// Tags taken out with all they hold.
 const DROPPED: [&str; 17] = [
-    "script", "style", "iframe", "object", "embed", "template", "svg", "math", "head", "title", "meta", "link", "form", "input", "button", "select", "textarea",
+    "script", "style", "iframe", "object", "embed", "template", "svg", "math", "head", "title", "meta", "link", "form",
+    "input", "button", "select", "textarea",
 ];
 
 /// Tags that hold nothing, so they are never closed.
-const EMPTY: [&str; 14] = ["br", "hr", "img", "input", "meta", "link", "area", "base", "col", "embed", "source", "track", "wbr", "param"];
+const EMPTY: [&str; 14] = [
+    "br", "hr", "img", "input", "meta", "link", "area", "base", "col", "embed", "source", "track", "wbr", "param",
+];
 
 /// Tags that start a block of their own, so a paragraph before them ends.
-const BLOCKS: [&str; 15] = ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "blockquote", "pre", "hr", "table", "form"];
+const BLOCKS: [&str; 15] = [
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "blockquote",
+    "pre",
+    "hr",
+    "table",
+    "form",
+];
 
 /// Tags whose content is text, not more tags.
 const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
@@ -26,7 +66,11 @@ const RAW: [&str; 4] = ["script", "style", "textarea", "title"];
 #[derive(Debug)]
 enum Node {
     Text(String),
-    Element { tag: String, href: Option<String>, kids: Vec<Node> },
+    Element {
+        tag: String,
+        href: Option<String>,
+        kids: Vec<Node>,
+    },
 }
 
 /// HTML with only what formatted text needs left in it.
@@ -70,11 +114,17 @@ fn walk(nodes: Vec<Node>) -> Vec<Node> {
                     continue;
                 }
                 // A paragraph with nothing in it, as a list leaves behind, goes.
-                let blank = kids.iter().all(|k| matches!(k, Node::Text(t) if decode(t).trim().is_empty()));
+                let blank = kids
+                    .iter()
+                    .all(|k| matches!(k, Node::Text(t) if decode(t).trim().is_empty()));
                 if tag == "p" && blank {
                     continue;
                 }
-                let href = if tag == "a" { href.map(|h| h.trim().to_string()).filter(|h| safe(h)) } else { None };
+                let href = if tag == "a" {
+                    href.map(|h| h.trim().to_string()).filter(|h| safe(h))
+                } else {
+                    None
+                };
                 out.push(Node::Element { tag, href, kids });
             }
         }
@@ -85,7 +135,11 @@ fn walk(nodes: Vec<Node>) -> Vec<Node> {
 /// Whether a link goes to the web, to mail, or to a page of the app.
 fn safe(href: &str) -> bool {
     let lower = href.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") || lower.starts_with('#') || (lower.starts_with('/') && !lower.starts_with("//"))
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with('#')
+        || (lower.starts_with('/') && !lower.starts_with("//"))
 }
 
 fn write(node: &Node, out: &mut String) {
@@ -116,7 +170,11 @@ fn write(node: &Node, out: &mut String) {
 /// Text as it is written back: the entities it came with stay, and a bare
 /// `<`, `>` or `&` is escaped.
 fn escape_text(text: &str) -> String {
-    decode(text).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\u{a0}', "&nbsp;")
+    decode(text)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\u{a0}', "&nbsp;")
 }
 
 /// The common entities read as the characters they stand for.
@@ -138,7 +196,9 @@ fn decode(text: &str) -> String {
             "quot" => Some('"'),
             "apos" | "#39" | "#039" => Some('\''),
             "nbsp" => Some('\u{a0}'),
-            n if n.starts_with("#x") || n.starts_with("#X") => u32::from_str_radix(&n[2..], 16).ok().and_then(char::from_u32),
+            n if n.starts_with("#x") || n.starts_with("#X") => {
+                u32::from_str_radix(&n[2..], 16).ok().and_then(char::from_u32)
+            }
             n if n.starts_with('#') => n[1..].parse::<u32>().ok().and_then(char::from_u32),
             _ => None,
         });
@@ -167,12 +227,20 @@ fn parse(html: &str) -> Vec<Node> {
     let mut text = String::new();
     let flush = |text: &mut String, stack: &mut Vec<(String, Option<String>, Vec<Node>)>| {
         if !text.is_empty() {
-            stack.last_mut().expect("the root is never closed").2.push(Node::Text(std::mem::take(text)));
+            stack
+                .last_mut()
+                .expect("the root is never closed")
+                .2
+                .push(Node::Text(std::mem::take(text)));
         }
     };
     let close = |stack: &mut Vec<(String, Option<String>, Vec<Node>)>| {
         let (tag, href, kids) = stack.pop().expect("only opened elements are closed");
-        stack.last_mut().expect("the root is never closed").2.push(Node::Element { tag, href, kids });
+        stack
+            .last_mut()
+            .expect("the root is never closed")
+            .2
+            .push(Node::Element { tag, href, kids });
     };
     while i < bytes.len() {
         if bytes[i] != b'<' {
@@ -194,7 +262,9 @@ fn parse(html: &str) -> Vec<Node> {
         }
         let closing = rest.starts_with("</");
         let name_at = if closing { 2 } else { 1 };
-        let name_len = rest[name_at..].find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len() - name_at);
+        let name_len = rest[name_at..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .unwrap_or(rest.len() - name_at);
         if name_len == 0 || !rest[name_at..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             // A `<` that starts no tag is text.
             text.push('<');
@@ -223,7 +293,15 @@ fn parse(html: &str) -> Vec<Node> {
             close(&mut stack);
         }
         if EMPTY.contains(&tag.as_str()) {
-            stack.last_mut().expect("the root is never closed").2.push(Node::Element { tag, href, kids: Vec::new() });
+            stack
+                .last_mut()
+                .expect("the root is never closed")
+                .2
+                .push(Node::Element {
+                    tag,
+                    href,
+                    kids: Vec::new(),
+                });
             continue;
         }
         if RAW.contains(&tag.as_str()) {
@@ -233,7 +311,15 @@ fn parse(html: &str) -> Vec<Node> {
             let stop = lower.find(&shut).map_or(html.len(), |n| i + n);
             let body = html[i..stop].to_string();
             i = html[stop..].find('>').map_or(html.len(), |n| stop + n + 1);
-            stack.last_mut().expect("the root is never closed").2.push(Node::Element { tag, href, kids: vec![Node::Text(body)] });
+            stack
+                .last_mut()
+                .expect("the root is never closed")
+                .2
+                .push(Node::Element {
+                    tag,
+                    href,
+                    kids: vec![Node::Text(body)],
+                });
             continue;
         }
         stack.push((tag, href, Vec::new()));
@@ -275,7 +361,11 @@ fn attribute(inside: &str, name: &str) -> Option<String> {
         let value = value.trim_start();
         return Some(match value.chars().next() {
             Some(q @ ('"' | '\'')) => value[1..].split(q).next().unwrap_or_default().to_string(),
-            _ => value.split(|c: char| c.is_whitespace() || c == '>').next().unwrap_or_default().to_string(),
+            _ => value
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
         });
     }
     None
@@ -287,16 +377,33 @@ mod tests {
 
     #[test]
     fn it_keeps_formatting_and_drops_the_rest() {
-        assert_eq!(clean(r#"<h1 onclick="steal()">Kept</h1><script>steal()</script><a href="javascript:steal()">link</a>"#), "<h2>Kept</h2><a>link</a>");
+        assert_eq!(
+            clean(r#"<h1 onclick="steal()">Kept</h1><script>steal()</script><a href="javascript:steal()">link</a>"#),
+            "<h2>Kept</h2><a>link</a>"
+        );
         assert_eq!(clean("<p>Wool<script>steal()</script></p>"), "<p>Wool</p>");
         assert_eq!(
-            clean(r#"<div class="x">A <b>bold</b> &amp; <span style="color:red">red</span></div><p></p><ul><li>One</li></ul><a href="HTTPS://ok.com" target="_blank">ok</a>"#),
+            clean(
+                r#"<div class="x">A <b>bold</b> &amp; <span style="color:red">red</span></div><p></p><ul><li>One</li></ul><a href="HTTPS://ok.com" target="_blank">ok</a>"#
+            ),
             r#"<p>A <b>bold</b> &amp; red</p><ul><li>One</li></ul><a href="HTTPS://ok.com" rel="noopener noreferrer nofollow">ok</a>"#
         );
-        assert_eq!(clean("<p>a < b <img src=x onerror=alert(1)><br>c</p><!-- note -->"), "<p>a &lt; b <br>c</p>");
-        assert_eq!(clean("<p>open <em>and never closed"), "<p>open <em>and never closed</em></p>");
-        assert_eq!(clean("<p>one<p>two<ul><li>a<li>b</ul>"), "<p>one</p><p>two</p><ul><li>a</li><li>b</li></ul>");
-        assert_eq!(clean(r#"<a href=/orders/1>order</a><p/>"#), r#"<a href="/orders/1" rel="noopener noreferrer nofollow">order</a>"#);
+        assert_eq!(
+            clean("<p>a < b <img src=x onerror=alert(1)><br>c</p><!-- note -->"),
+            "<p>a &lt; b <br>c</p>"
+        );
+        assert_eq!(
+            clean("<p>open <em>and never closed"),
+            "<p>open <em>and never closed</em></p>"
+        );
+        assert_eq!(
+            clean("<p>one<p>two<ul><li>a<li>b</ul>"),
+            "<p>one</p><p>two</p><ul><li>a</li><li>b</li></ul>"
+        );
+        assert_eq!(
+            clean(r#"<a href=/orders/1>order</a><p/>"#),
+            r#"<a href="/orders/1" rel="noopener noreferrer nofollow">order</a>"#
+        );
         assert_eq!(clean("  "), "");
         assert_eq!(clean("plain words"), "plain words");
     }

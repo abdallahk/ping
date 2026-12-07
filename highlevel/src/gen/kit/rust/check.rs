@@ -59,6 +59,11 @@ impl Table {
     pub const fn named(name: &'static str) -> Self {
         Self { connection: "", name }
     }
+
+    /// A table on a named connection.
+    pub const fn on(connection: &'static str, name: &'static str) -> Self {
+        Self { connection, name }
+    }
 }
 
 /// The column a value must be the only one in, and the record that may keep
@@ -68,6 +73,19 @@ pub struct Unique {
     pub table: Table,
     pub column: &'static str,
     pub except: i64,
+}
+
+impl Unique {
+    /// A column of a table a value must be the only one in, but for the
+    /// record with the key `except`, which may keep its own (0 for none).
+    pub const fn on(table: Table, column: &'static str, except: u64) -> Self {
+        let except = if except > i64::MAX.unsigned_abs() {
+            0
+        } else {
+            except.cast_signed()
+        };
+        Self { table, column, except }
+    }
 }
 
 /// What one field must be, as Laravel's validator holds it.
@@ -102,7 +120,10 @@ impl Rule {
             values: &[],
             min: None,
             max: None,
-            within: Table { connection: "", name: "" },
+            within: Table {
+                connection: "",
+                name: "",
+            },
             unique: None,
             accept: &[],
             label: "",
@@ -117,7 +138,13 @@ pub trait Records {
 
     /// Whether a row of a table, other than the one with the id `except` (0
     /// for none), holds a value in a column.
-    fn taken(&self, table: &Table, column: &str, value: &Value, except: i64) -> impl Future<Output = laravel::Result<bool>> + Send;
+    fn taken(
+        &self,
+        table: &Table,
+        column: &str,
+        value: &Value,
+        except: i64,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
 }
 
 /// What is wrong with what was sent, field by field, in the order the fields
@@ -156,7 +183,10 @@ impl Invalid {
 
     /// What is wrong with a field.
     pub fn messages(&self, field: &str) -> &[String] {
-        self.errors.iter().find(|(name, _)| name == field).map_or(&[], |(_, messages)| messages.as_slice())
+        self.errors
+            .iter()
+            .find(|(name, _)| name == field)
+            .map_or(&[], |(_, messages)| messages.as_slice())
     }
 
     /// The first thing wrong, and how many more there are, as Laravel writes
@@ -229,7 +259,11 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
     let mut wrong = Invalid::default();
     let null = Value::Null;
     for rule in rules {
-        let attr = if rule.label.is_empty() { rule.name.replace('_', " ") } else { rule.label.to_string() };
+        let attr = if rule.label.is_empty() {
+            rule.name.replace('_', " ")
+        } else {
+            rule.label.to_string()
+        };
         let given = match sent.file(rule.name) {
             Some(file) => Some(Given::File(file)),
             None => sent.values.get(rule.name).map(Given::Value),
@@ -297,7 +331,10 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                         }
                         unit = " characters";
                         if rule.most > 0 && count > rule.most && rule.max.is_none() {
-                            said.push(format!("The {attr} field must not be greater than {} characters.", rule.most));
+                            said.push(format!(
+                                "The {attr} field must not be greater than {} characters.",
+                                rule.most
+                            ));
                         }
                     }
                 },
@@ -347,10 +384,16 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                         #[allow(clippy::cast_precision_loss)]
                         let count = list.len() as f64;
                         if let Some(min) = rule.min.filter(|&min| count < min) {
-                            said.push(format!("The {attr} field must have at least {} items.", number_text(min)));
+                            said.push(format!(
+                                "The {attr} field must have at least {} items.",
+                                number_text(min)
+                            ));
                         }
                         if let Some(max) = rule.max.filter(|&max| count > max) {
-                            said.push(format!("The {attr} field must not have more than {} items.", number_text(max)));
+                            said.push(format!(
+                                "The {attr} field must not have more than {} items.",
+                                number_text(max)
+                            ));
                         }
                         for (n, item) in list.iter().enumerate() {
                             let at = format!("{}.{n}", rule.name);
@@ -363,7 +406,10 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                                 items.push((at.clone(), format!("The {shown} field has a duplicate value.")));
                             }
                             if tag.chars().count() > 50 {
-                                items.push((at.clone(), format!("The {shown} field must not be greater than 50 characters.")));
+                                items.push((
+                                    at.clone(),
+                                    format!("The {shown} field must not be greater than 50 characters."),
+                                ));
                             }
                             if !rule.values.is_empty() && !rule.values.contains(&tag) {
                                 items.push((at, format!("The selected {shown} is invalid.")));
@@ -376,7 +422,9 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                 Kind::Pairs => {
                     let entries: Vec<(String, &Value)> = match json {
                         Some(Value::Object(map)) => map.iter().map(|(key, item)| (key.clone(), item)).collect(),
-                        Some(Value::Array(list)) => list.iter().enumerate().map(|(n, item)| (n.to_string(), item)).collect(),
+                        Some(Value::Array(list)) => {
+                            list.iter().enumerate().map(|(n, item)| (n.to_string(), item)).collect()
+                        }
                         _ => {
                             said.push(format!("The {attr} field must be an array."));
                             Vec::new()
@@ -388,10 +436,16 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                             Value::Null => {}
                             Value::String(item) => {
                                 if item.chars().count() > 255 {
-                                    items.push((format!("{}.{key}", rule.name), format!("The {shown} field must not be greater than 255 characters.")));
+                                    items.push((
+                                        format!("{}.{key}", rule.name),
+                                        format!("The {shown} field must not be greater than 255 characters."),
+                                    ));
                                 }
                             }
-                            _ => items.push((format!("{}.{key}", rule.name), format!("The {shown} field must be a string."))),
+                            _ => items.push((
+                                format!("{}.{key}", rule.name),
+                                format!("The {shown} field must be a string."),
+                            )),
                         }
                     }
                 }
@@ -402,7 +456,10 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                         said.push(format!("The {attr} field must be a file."));
                     }
                     if !rule.accept.is_empty() && !file.is_some_and(|file| accepts_file(rule.accept, file)) {
-                        said.push(format!("The {attr} field must be a file of type: {}.", rule.accept.join(", ")));
+                        said.push(format!(
+                            "The {attr} field must be a file of type: {}.",
+                            rule.accept.join(", ")
+                        ));
                     }
                     if let Some(file) = file {
                         size = Some(file.kilobytes());
@@ -421,7 +478,10 @@ pub async fn check(records: &impl Records, rules: &[Rule], sent: &Sent) -> larav
                     said.push(format!("The {attr} field must be at least {}{unit}.", number_text(min)));
                 }
                 if let Some(max) = rule.max.filter(|&max| size > max) {
-                    said.push(format!("The {attr} field must not be greater than {}{unit}.", number_text(max)));
+                    said.push(format!(
+                        "The {attr} field must not be greater than {}{unit}.",
+                        number_text(max)
+                    ));
                 }
             }
             if let (true, Some(unique), Some(json)) = (said.is_empty(), rule.unique, json)
@@ -465,7 +525,9 @@ pub fn number(value: &Value) -> Option<f64> {
             let bare = text.trim_start_matches(['+', '-']);
             if text.is_empty()
                 || text.contains(['x', 'X', 'p', 'P', '_'])
-                || ["inf", "infinity", "nan"].iter().any(|word| bare.eq_ignore_ascii_case(word))
+                || ["inf", "infinity", "nan"]
+                    .iter()
+                    .any(|word| bare.eq_ignore_ascii_case(word))
             {
                 return None;
             }
@@ -532,19 +594,54 @@ mod tests {
             br#"{"name":"  ","email":"ada@","total":"-1","quantity":"2.0","status":"lost","customer_id":"7","seen_at":"tomorrow","labels":["new","new","x"],"specs":{"b":"x","a":5},"body":"<p>ok<script>x</script></p>","paid":"yes","note":"  kept  "}"#,
         ));
         let rules = [
-            Rule { required: true, most: 255, ..Rule::new("name", Kind::Text) },
-            Rule { required: true, ..Rule::new("email", Kind::Email) },
-            Rule { min: Some(0.0), ..Rule::new("total", Kind::Numeric) },
-            Rule { min: Some(1.0), ..Rule::new("quantity", Kind::Integer) },
-            Rule { values: &["draft", "paid"], ..Rule::new("status", Kind::OneOf) },
-            Rule { required: true, ..Rule::new("customer_id", Kind::Exists) },
+            Rule {
+                required: true,
+                most: 255,
+                ..Rule::new("name", Kind::Text)
+            },
+            Rule {
+                required: true,
+                ..Rule::new("email", Kind::Email)
+            },
+            Rule {
+                min: Some(0.0),
+                ..Rule::new("total", Kind::Numeric)
+            },
+            Rule {
+                min: Some(1.0),
+                ..Rule::new("quantity", Kind::Integer)
+            },
+            Rule {
+                values: &["draft", "paid"],
+                ..Rule::new("status", Kind::OneOf)
+            },
+            Rule {
+                required: true,
+                ..Rule::new("customer_id", Kind::Exists)
+            },
             Rule::new("seen_at", Kind::Date),
-            Rule { values: &["new", "sale"], max: Some(2.0), ..Rule::new("labels", Kind::Tags) },
-            Rule { nullable: true, ..Rule::new("specs", Kind::Pairs) },
-            Rule { nullable: true, ..Rule::new("body", Kind::Html) },
+            Rule {
+                values: &["new", "sale"],
+                max: Some(2.0),
+                ..Rule::new("labels", Kind::Tags)
+            },
+            Rule {
+                nullable: true,
+                ..Rule::new("specs", Kind::Pairs)
+            },
+            Rule {
+                nullable: true,
+                ..Rule::new("body", Kind::Html)
+            },
             Rule::new("paid", Kind::Boolean),
-            Rule { nullable: true, ..Rule::new("note", Kind::Text) },
-            Rule { nullable: true, ..Rule::new("missing", Kind::Text) },
+            Rule {
+                nullable: true,
+                ..Rule::new("note", Kind::Text)
+            },
+            Rule {
+                nullable: true,
+                ..Rule::new("missing", Kind::Text)
+            },
         ];
         let (passed, wrong) = block_on(check(&NoRecords { taken: false }, &rules, &sent)).unwrap();
         let want = concat!(
@@ -570,9 +667,21 @@ mod tests {
 
         let mut sent = Sent::default();
         sent.values.insert("email".into(), Value::from("ada@example.com"));
-        sent.values.insert("specs".into(), serde_json::json!({"z": "1", "a": null}));
-        let unique = Unique { table: Table::named("users"), column: "email", except: 0 };
-        let rules = [Rule { required: true, unique: Some(unique), ..Rule::new("email", Kind::Email) }, Rule::new("specs", Kind::Pairs)];
+        sent.values
+            .insert("specs".into(), serde_json::json!({"z": "1", "a": null}));
+        let unique = Unique {
+            table: Table::named("users"),
+            column: "email",
+            except: 0,
+        };
+        let rules = [
+            Rule {
+                required: true,
+                unique: Some(unique),
+                ..Rule::new("email", Kind::Email)
+            },
+            Rule::new("specs", Kind::Pairs),
+        ];
         let (passed, wrong) = block_on(check(&NoRecords { taken: true }, &rules, &sent)).unwrap();
         assert_eq!(
             serde_json::to_string(&wrong.unwrap()).unwrap(),
@@ -583,18 +692,49 @@ mod tests {
 
     #[test]
     fn a_file_is_held_to_its_rules() {
-        let photo = Upload { name: "photo.jpeg".into(), content: vec![0; 3072], guessed: "jpg".into() };
-        let script = Upload { name: "shell.php".into(), content: vec![0; 10], guessed: "txt".into() };
-        let sent = Sent { values: Ordered::new(), files: vec![("photo".into(), photo), ("doc".into(), script)] };
+        let photo = Upload {
+            name: "photo.jpeg".into(),
+            content: vec![0; 3072],
+            guessed: "jpg".into(),
+        };
+        let script = Upload {
+            name: "shell.php".into(),
+            content: vec![0; 10],
+            guessed: "txt".into(),
+        };
+        let sent = Sent {
+            values: Ordered::new(),
+            files: vec![("photo".into(), photo), ("doc".into(), script)],
+        };
         let rules = [
-            Rule { accept: &["jpeg", "png"], max: Some(2.0), ..Rule::new("photo", Kind::File) },
-            Rule { accept: &["txt"], ..Rule::new("doc", Kind::File) },
+            Rule {
+                accept: &["jpeg", "png"],
+                max: Some(2.0),
+                ..Rule::new("photo", Kind::File)
+            },
+            Rule {
+                accept: &["txt"],
+                ..Rule::new("doc", Kind::File)
+            },
         ];
         let (_, wrong) = block_on(check(&NoRecords { taken: false }, &rules, &sent)).unwrap();
         let wrong = wrong.unwrap();
-        assert_eq!(wrong.messages("photo"), ["The photo field must not be greater than 2 kilobytes."]);
+        assert_eq!(
+            wrong.messages("photo"),
+            ["The photo field must not be greater than 2 kilobytes."]
+        );
         assert_eq!(wrong.messages("doc"), ["The doc field must be a file of type: txt."]);
-        assert_eq!(wrong.message(), "The photo field must not be greater than 2 kilobytes. (and 1 more error)");
-        assert_eq!((number(&Value::from(" 2.5 ")), number(&Value::from("inf")), number(&Value::from("0x1A"))), (Some(2.5), None, None));
+        assert_eq!(
+            wrong.message(),
+            "The photo field must not be greater than 2 kilobytes. (and 1 more error)"
+        );
+        assert_eq!(
+            (
+                number(&Value::from(" 2.5 ")),
+                number(&Value::from("inf")),
+                number(&Value::from("0x1A"))
+            ),
+            (Some(2.5), None, None)
+        );
     }
 }

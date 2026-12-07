@@ -67,6 +67,22 @@ pub fn integer_or_nil(value: &Value) -> Option<i64> {
     (!value.is_null()).then(|| integer(value))
 }
 
+/// A value as a key column keeps it: the id of a record, 0 for none.
+pub fn key(value: &Value) -> u64 {
+    u64::try_from(integer(value)).unwrap_or_default()
+}
+
+/// A value as a key column that may be empty keeps it.
+pub fn key_or_nil(value: &Value) -> Option<u64> {
+    (!value.is_null()).then(|| key(value))
+}
+
+/// What passed under a name, nothing where nothing did.
+pub fn given<'a>(passed: &'a Ordered, name: &str) -> &'a Value {
+    static NOTHING: Value = Value::Null;
+    passed.get(name).unwrap_or(&NOTHING)
+}
+
 /// A value as a yes-or-no column keeps it: no for nothing, `0`, `"0"`, `""`
 /// and `"false"`, yes for anything else.
 pub fn boolean(value: &Value) -> bool {
@@ -217,8 +233,15 @@ impl Pairs {
     pub fn of(value: &Value) -> Self {
         let pair_text = |value: &Value| (!value.is_null()).then(|| text(value));
         match value {
-            Value::Object(map) => Self(Some(map.iter().map(|(key, value)| (key.clone(), pair_text(value))).collect())),
-            Value::Array(list) => Self(Some(list.iter().enumerate().map(|(n, value)| (n.to_string(), pair_text(value))).collect())),
+            Value::Object(map) => Self(Some(
+                map.iter().map(|(key, value)| (key.clone(), pair_text(value))).collect(),
+            )),
+            Value::Array(list) => Self(Some(
+                list.iter()
+                    .enumerate()
+                    .map(|(n, value)| (n.to_string(), pair_text(value)))
+                    .collect(),
+            )),
             _ => Self::NONE,
         }
     }
@@ -368,25 +391,49 @@ mod tests {
         assert_eq!(integer(&json!("7.9")), 7);
         assert_eq!(integer(&json!(true)), 1);
         assert_eq!(integer_or_nil(&json!(null)), None);
+        assert_eq!(
+            (key(&json!("12")), key(&json!(-3)), key_or_nil(&json!(null))),
+            (12, 0, None)
+        );
+        let passed = json!({"a": 1}).as_object().cloned().unwrap_or_default();
+        assert_eq!((given(&passed, "a"), given(&passed, "b")), (&json!(1), &Value::Null));
         assert!(!boolean(&json!("0")) && !boolean(&json!("false")) && !boolean(&json!("")) && !boolean(&json!(0)));
         assert!(boolean(&json!("no")) && boolean(&json!(2)) && boolean(&json!([])));
-        assert_eq!(moment_from(&json!("2026-01-15")).text().as_deref(), Some("2026-01-15T00:00:00.000000Z"));
+        assert_eq!(
+            moment_from(&json!("2026-01-15")).text().as_deref(),
+            Some("2026-01-15T00:00:00.000000Z")
+        );
         assert!(moment_from(&json!("tomorrow")).is_none());
-        assert_eq!(day_from(&json!("2026-01-15T23:30:00-02:00")).text().as_deref(), Some("2026-01-16"));
+        assert_eq!(
+            day_from(&json!("2026-01-15T23:30:00-02:00")).text().as_deref(),
+            Some("2026-01-16")
+        );
     }
 
     #[test]
     fn tags_and_pairs_are_sent_and_kept_as_php_has_them() {
         assert_eq!(serde_json::to_string(&Tags::NONE).unwrap(), "[]");
-        assert_eq!(serde_json::to_string(&Tags::of(&json!(["a", 1, true]))).unwrap(), r#"["a","1","1"]"#);
+        assert_eq!(
+            serde_json::to_string(&Tags::of(&json!(["a", 1, true]))).unwrap(),
+            r#"["a","1","1"]"#
+        );
         assert_eq!(Tags::of(&json!("a")), Tags::NONE);
         let pairs = Pairs::of(&json!({"z": 1, "a": null, "m": "x"}));
         assert_eq!(serde_json::to_string(&pairs).unwrap(), r#"{"z":"1","a":null,"m":"x"}"#);
-        assert_eq!(serde_json::to_string(&Pairs::of(&json!(["x", null]))).unwrap(), r#"{"0":"x","1":null}"#);
+        assert_eq!(
+            serde_json::to_string(&Pairs::of(&json!(["x", null]))).unwrap(),
+            r#"{"0":"x","1":null}"#
+        );
         assert_eq!(serde_json::to_string(&Pairs::NONE).unwrap(), "{}");
-        assert_eq!(json_text(&json!({"path": "a/b", "name": "zoë 😀", "html": "<b>&</b>"})), r#"{"path":"a\/b","name":"zo\u00eb \ud83d\ude00","html":"<b>&<\/b>"}"#);
+        assert_eq!(
+            json_text(&json!({"path": "a/b", "name": "zoë 😀", "html": "<b>&</b>"})),
+            r#"{"path":"a\/b","name":"zo\u00eb \ud83d\ude00","html":"<b>&<\/b>"}"#
+        );
         assert_eq!(json_text(&json!(["a\"/b\\/"])), r#"["a\"\/b\\\/"]"#);
         assert_eq!(json_text(&Vec::<String>::new()), "[]");
-        assert_eq!(object([("b", json!(1)), ("a", json!(2))]).to_string(), r#"{"b":1,"a":2}"#);
+        assert_eq!(
+            object([("b", json!(1)), ("a", json!(2))]).to_string(),
+            r#"{"b":1,"a":2}"#
+        );
     }
 }

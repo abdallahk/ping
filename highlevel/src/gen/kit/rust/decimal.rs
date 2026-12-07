@@ -94,7 +94,11 @@ pub fn decimal_text(text: &str, places: usize) -> Option<String> {
         head => head,
     };
     let kept = String::from_utf8_lossy(&digits[point..]);
-    let sign = if negative && !(head == "0" && kept.trim_matches('0').is_empty()) { "-" } else { "" };
+    let sign = if negative && !(head == "0" && kept.trim_matches('0').is_empty()) {
+        "-"
+    } else {
+        ""
+    };
     if kept.is_empty() {
         return Some(format!("{sign}{head}"));
     }
@@ -315,7 +319,15 @@ mod tests {
         for (value, places, want) in cases {
             assert_eq!(decimal_at(&value, places).as_deref(), Some(want), "{value} at {places}");
         }
-        for wrong in [json!(""), json!("abc"), json!("1.2.3"), json!(null), json!("1,5"), json!("-"), json!(".")] {
+        for wrong in [
+            json!(""),
+            json!("abc"),
+            json!("1.2.3"),
+            json!(null),
+            json!("1,5"),
+            json!("-"),
+            json!("."),
+        ] {
             assert_eq!(decimal_at(&wrong, 2), None, "{wrong}");
         }
         #[derive(Serialize)]
@@ -324,8 +336,15 @@ mod tests {
             rate: Decimal,
             none: Decimal,
         }
-        let sent = Sent { total: Money::of(&json!("19.9")), rate: Decimal::of(&json!(2.5)), none: Decimal::NONE };
-        assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"total":"19.90","rate":"2.5000","none":null}"#);
+        let sent = Sent {
+            total: Money::of(&json!("19.9")),
+            rate: Decimal::of(&json!(2.5)),
+            none: Decimal::NONE,
+        };
+        assert_eq!(
+            serde_json::to_string(&sent).unwrap(),
+            r#"{"total":"19.90","rate":"2.5000","none":null}"#
+        );
         let read: Money = serde_json::from_str("19.999").unwrap();
         assert_eq!(read.as_str(), "20.00");
     }

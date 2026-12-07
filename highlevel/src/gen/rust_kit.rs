@@ -2,19 +2,22 @@
 //! laravel-rust) compiles in as `src/highlevel/`, module `crate::highlevel`.
 //! They give Laravel PHP's observable behaviour as the Go kit does, with the
 //! Go names in Rust case. The app's own `named.rs`, its table of named
-//! routes, is written per app beside them.
+//! routes, and `boot.rs`, what its entries add to the kit's application,
+//! are written per app beside them.
 
 /// Each kit file, by the name it has in `src/highlevel/`.
-pub(super) const BRIDGES: [(&str, &str); 16] = [
+pub(super) const BRIDGES: [(&str, &str); 18] = [
     ("cell.rs", include_str!("kit/rust/cell.rs")),
     ("check.rs", include_str!("kit/rust/check.rs")),
     ("decimal.rs", include_str!("kit/rust/decimal.rs")),
     ("email.rs", include_str!("kit/rust/email.rs")),
     ("input.rs", include_str!("kit/rust/input.rs")),
+    ("list.rs", include_str!("kit/rust/list.rs")),
     ("mod.rs", include_str!("kit/rust/mod.rs")),
     ("moment.rs", include_str!("kit/rust/moment.rs")),
     ("pages.rs", include_str!("kit/rust/pages.rs")),
     ("password.rs", include_str!("kit/rust/password.rs")),
+    ("records.rs", include_str!("kit/rust/records.rs")),
     ("richtext.rs", include_str!("kit/rust/richtext.rs")),
     ("routes.rs", include_str!("kit/rust/routes.rs")),
     ("schedule.rs", include_str!("kit/rust/schedule.rs")),

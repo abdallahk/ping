@@ -75,7 +75,12 @@ pub fn route_path(table: &[Named], name: &str, params: &[(&str, &str)]) -> Optio
             .iter()
             .enumerate()
             .find(|(at, (given, _))| !used[*at] && *given == key)
-            .or_else(|| params.iter().enumerate().find(|(at, (given, _))| !used[*at] && given.is_empty()));
+            .or_else(|| {
+                params
+                    .iter()
+                    .enumerate()
+                    .find(|(at, (given, _))| !used[*at] && given.is_empty())
+            });
         match found {
             Some((at, (_, value))) => {
                 used[at] = true;
@@ -121,22 +126,52 @@ mod tests {
     use super::*;
 
     const TABLE: [Named; 4] = [
-        Named { name: "orders.index", path: "/api/v1/orders" },
-        Named { name: "orders.show", path: "/api/v1/orders/{order}" },
-        Named { name: "orders.lines.show", path: "/orders/{order}/lines/{line?}" },
-        Named { name: "home", path: "/" },
+        Named {
+            name: "orders.index",
+            path: "/api/v1/orders",
+        },
+        Named {
+            name: "orders.show",
+            path: "/api/v1/orders/{order}",
+        },
+        Named {
+            name: "orders.lines.show",
+            path: "/orders/{order}/lines/{line?}",
+        },
+        Named {
+            name: "home",
+            path: "/",
+        },
     ];
 
     #[test]
     fn a_named_route_is_written_as_laravel_writes_it() {
-        assert_eq!(route_path(&TABLE, "orders.show", &[("order", "5")]).as_deref(), Some("/api/v1/orders/5"));
-        assert_eq!(route_path(&TABLE, "orders.show", &[("", "5")]).as_deref(), Some("/api/v1/orders/5"));
-        assert_eq!(route_path(&TABLE, "orders.show", &[("order", "a b/c%")]).as_deref(), Some("/api/v1/orders/a%20b/c%"));
+        assert_eq!(
+            route_path(&TABLE, "orders.show", &[("order", "5")]).as_deref(),
+            Some("/api/v1/orders/5")
+        );
+        assert_eq!(
+            route_path(&TABLE, "orders.show", &[("", "5")]).as_deref(),
+            Some("/api/v1/orders/5")
+        );
+        assert_eq!(
+            route_path(&TABLE, "orders.show", &[("order", "a b/c%")]).as_deref(),
+            Some("/api/v1/orders/a%20b/c%")
+        );
         assert_eq!(route_path(&TABLE, "orders.show", &[]), None);
         assert_eq!(route_path(&TABLE, "nothing", &[]), None);
-        assert_eq!(route_path(&TABLE, "orders.index", &[("page", "2"), ("q", "ada lovelace")]).as_deref(), Some("/api/v1/orders?page=2&q=ada%20lovelace"));
-        assert_eq!(route_path(&TABLE, "orders.lines.show", &[("order", "5")]).as_deref(), Some("/orders/5/lines"));
-        assert_eq!(route_path(&TABLE, "orders.lines.show", &[("line", "2"), ("order", "5")]).as_deref(), Some("/orders/5/lines/2"));
+        assert_eq!(
+            route_path(&TABLE, "orders.index", &[("page", "2"), ("q", "ada lovelace")]).as_deref(),
+            Some("/api/v1/orders?page=2&q=ada%20lovelace")
+        );
+        assert_eq!(
+            route_path(&TABLE, "orders.lines.show", &[("order", "5")]).as_deref(),
+            Some("/orders/5/lines")
+        );
+        assert_eq!(
+            route_path(&TABLE, "orders.lines.show", &[("line", "2"), ("order", "5")]).as_deref(),
+            Some("/orders/5/lines/2")
+        );
         assert_eq!(route_path(&TABLE, "home", &[]).as_deref(), Some("/"));
     }
 }

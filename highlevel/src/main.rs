@@ -1937,6 +1937,92 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
     OK
 }
 
+/// After the Rust app is written: the kit's own files declare it, the
+/// kit's shell follows the pages, and what is left to do is said.
+fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
+    // The app's own modules first: the shell's wiring finds them declared.
+    let mut wired = match gen::rust::wire(&l.project, &l.app) {
+        Ok(wired) => wired,
+        Err(e) => return fail(cli, &e),
+    };
+    let wiring = match &l.app.ui {
+        Some(ui) => kit::wire_rust(&l.project, ui),
+        None => kit::unwire(&l.project),
+    };
+    let mut next: Vec<String> = match wiring {
+        Ok(w) => {
+            wired.extend(w.done);
+            w.notes
+        }
+        Err(e) => return fail(cli, &e),
+    };
+    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
+    if pages_changed && l.project.root.join("package.json").exists() {
+        next.push("Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".into());
+    }
+    if l.project.read("Cargo.toml").is_none_or(|t| !t.contains("laravel-rust")) {
+        next.push("This folder is not a Rust app; the generated code needs the rust-react starter kit around it.".into());
+    }
+    let default = l.app.connections.get("default").map(String::as_str).unwrap_or("sqlite");
+    let env = l.project.read(".env").unwrap_or_default();
+    let scheme = match default {
+        "sqlite" => "sqlite:",
+        "mysql" | "mariadb" => "mysql://",
+        _ => "postgres://",
+    };
+    if !env.lines().any(|line| line.starts_with(&format!("DATABASE_URL={scheme}"))) {
+        let example = if default == "sqlite" {
+            " (DB_CONNECTION=sqlite and DATABASE_URL=sqlite://database/database.sqlite?mode=rwc)".to_string()
+        } else {
+            String::new()
+        };
+        next.push(format!("The app's default connection is {default}: set DATABASE_URL in .env to one{example}."));
+    }
+    for (name, driver) in l.app.named_connections() {
+        let var = format!("DB_{}_URL", name.to_uppercase());
+        if !env.contains(&format!("{var}=")) {
+            let hint = if driver == "sqlite" { format!(" (by default the file database/{name}.sqlite)") } else { String::new() };
+            next.push(format!("Set {var} in .env for the `{name}` connection{hint}."));
+        }
+    }
+    if !plan.changes.is_empty() {
+        next.push("Run `cargo run -- migrate` to apply the schema changes.".into());
+    }
+    let actions: Vec<&str> = l.app.routes.iter().filter(|r| r.action.is_some()).map(|r| r.path.as_str()).collect();
+    if !actions.is_empty() {
+        next.push(format!("Not served in Rust yet: the endpoints an action serves ({}).", actions.join(", ")));
+    }
+    if !l.app.routes.is_empty() {
+        next.push("Run `highlevel conform --lang rust` to hold the Rust app to the dry runs, as the PHP app is held.".into());
+    }
+    if cli.json {
+        let mut out = plan_json(plan);
+        out["applied"] = json!(true);
+        out["stubs_created"] = json!(new_stubs);
+        out["kit_wired"] = json!(wired);
+        out["next"] = json!(next);
+        println!("{out}");
+        return OK;
+    }
+    print_plan(l, plan);
+    if !plan.is_empty() {
+        println!("Applied.");
+    }
+    for path in new_stubs {
+        println!("Wrote stub {path}");
+    }
+    for line in &wired {
+        println!("{line}");
+    }
+    if !unwritten.is_empty() {
+        println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
+    }
+    for line in &next {
+        println!("Next: {line}");
+    }
+    OK
+}
+
 fn uses_token_auth(app: &AppManifest) -> bool {
     app.apis.iter().any(|a| a.auth == "token")
 }
@@ -2041,6 +2127,9 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     }
     if lang == "go" {
         return applied_go(cli, l, &plan, &new_stubs, &unwritten);
+    }
+    if lang == "rust" {
+        return applied_rust(cli, l, &plan, &new_stubs, &unwritten);
     }
     let wired = match wire_provider(&l.project) {
         Ok(wired) => wired,
@@ -2372,7 +2461,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     for lang in check::LANGUAGES {
         let unwritten = p.unwritten(&l.app, lang);
         let state = if !gen::has_emitter(lang) {
-            "not generated yet: planned after Go".to_string()
+            "not generated yet".to_string()
         } else if unwritten.is_empty() {
             "can be generated".to_string()
         } else {

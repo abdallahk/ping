@@ -455,7 +455,7 @@ impl Project {
     pub fn plan(&self, app: &AppManifest, lang: &str, force: bool) -> Result<Plan, Vec<String>> {
         if !gen::has_emitter(lang) {
             return Err(vec![format!(
-                "this build does not generate {lang} yet. It generates php and go; rust is planned."
+                "this build does not generate {lang}. It generates php, go and rust."
             )]);
         }
         let manifest = self.manifest().map_err(|e| vec![e])?;
@@ -467,6 +467,7 @@ impl Project {
 
         let mut generated: Vec<GenFile> = match lang {
             "go" => gen::go::generate(app),
+            "rust" => gen::rust::generate(app),
             _ => gen::php::generate(app),
         };
         generated.extend(gen::openapi::generate(app));
@@ -489,11 +490,16 @@ impl Project {
         for batch in &batches {
             match lang {
                 "go" => generated.extend(gen::go::migrations(&batch.changes, batch.batch)),
+                "rust" => generated.extend(gen::rust::migrations(&batch.changes, batch.batch)),
                 _ => generated.extend(gen::php::migrations(&batch.changes, batch.batch)),
             }
         }
         if lang == "go" {
             generated.extend(gen::go::migration_list(app, &batches));
+        }
+        // The tables of Laravel's packages that the port has no migrations of.
+        if lang == "rust" {
+            generated.extend(gen::rust::framework_migrations(app));
         }
         // Every PHP file comes out the way Pint's Laravel preset leaves it.
         for file in &mut generated {
