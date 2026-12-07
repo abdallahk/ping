@@ -13,6 +13,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * What the blocks of the app's pages read. A page's controller narrows a
@@ -401,13 +404,7 @@ final class Blocks
         }
 
         if ($asked['all'] ?? false) {
-            $given = (array) ($asked['query'] ?? []);
-            self::search($query, self::term($given), $spec['search']);
-            self::filter($query, is_array($given['filter'] ?? null) ? $given['filter'] : [], $spec['filters']);
-            $view = self::view($given, $spec);
-            if ($view !== 'all') {
-                $spec['views'][$view]($query);
-            }
+            self::narrow($query, (array) ($asked['query'] ?? []), $spec);
         } else {
             $query->whereKey($asked['ids'] ?? []);
         }
@@ -438,6 +435,132 @@ final class Blocks
             'failed' => count($reasons),
             'reasons' => array_values(array_slice(array_unique($reasons), 0, 3)),
         ];
+    }
+
+    /**
+     * A table's rows as a file to download: every one that matches what the
+     * table is asked, or the ones given by key; in its order; with the
+     * columns asked for, or all of them. A CSV is written as it is read; an
+     * Excel workbook has the columns' own formats, and its first row stays
+     * in view. Who may list the records may export them.
+     *
+     * @param  array<string, mixed>  $spec
+     */
+    public static function export(Builder $query, Request $request, array $spec): StreamedResponse
+    {
+        Gate::authorize('viewAny', $query->getModel()::class);
+        $asked = $request->validate([
+            'format' => ['required', Rule::in(['csv', 'xlsx'])],
+            'columns' => ['array'],
+            'columns.*' => ['string', Rule::in(array_keys($spec['exports']))],
+            'ids' => ['array', 'max:1000'],
+            'ids.*' => ['required'],
+        ]);
+        $given = $request->query($spec['id']);
+        $given = is_array($given) ? $given : [];
+        if (isset($asked['ids'])) {
+            $query->whereKey($asked['ids']);
+        } else {
+            self::narrow($query, $given, $spec);
+        }
+        $sort = is_string($given['sort'] ?? null) && isset($spec['sorts'][ltrim($given['sort'], '-')]) ? $given['sort'] : $spec['sort'];
+        $direction = str_starts_with($sort, '-') ? 'desc' : 'asc';
+        $query->reorder()
+            ->orderBy($spec['sorts'][ltrim($sort, '-')] ?? ltrim($sort, '-'), $direction)
+            ->orderBy($query->getModel()->getQualifiedKeyName(), $direction)
+            ->with($spec['with']);
+
+        // The columns in the table's order, whichever order they were asked in.
+        $wanted = $asked['columns'] ?? array_keys($spec['exports']);
+        $columns = array_filter($spec['exports'], fn (string $key) => in_array($key, $wanted, true), ARRAY_FILTER_USE_KEY);
+        $labels = array_column($columns, 0);
+        $kinds = array_column($columns, 1);
+        $paths = array_keys($columns);
+        $cells = fn (Model $record) => array_map(fn (string $path, string $kind) => self::cell($record, $path, $kind), $paths, $kinds);
+        $name = $spec['file'].'-'.now()->format('Y-m-d').'.'.$asked['format'];
+
+        if ($asked['format'] === 'xlsx') {
+            abort_unless(class_exists(\ZipArchive::class), 501, __('An Excel file needs PHP\'s zip extension. A CSV file does not.'));
+            $sheet = new Sheet(Str::headline($spec['file']), $labels, $kinds);
+            foreach ($query->lazy(500) as $record) {
+                $sheet->add($cells($record));
+            }
+            $path = $sheet->save();
+
+            return response()->streamDownload(function () use ($path) {
+                readfile($path);
+                @unlink($path);
+            }, $name, ['Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
+        }
+
+        return response()->streamDownload(function () use ($query, $labels, $kinds, $cells) {
+            $out = fopen('php://output', 'w');
+            // Excel reads a CSV as UTF-8 only when it starts with the mark.
+            fwrite($out, "\u{FEFF}");
+            fputcsv($out, $labels, ',', '"', '');
+            foreach ($query->lazy(500) as $record) {
+                fputcsv($out, array_map(fn (mixed $value, string $kind) => self::csv($value, $kind), $cells($record), $kinds), ',', '"', '');
+            }
+            fclose($out);
+        }, $name, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    /**
+     * A value of a record as a file holds it: a yes or no and an enum's
+     * value as the table words them, a relation by what it is called, a
+     * number as a number, a date as a date in the app's time zone.
+     */
+    private static function cell(Model $record, string $path, string $kind): mixed
+    {
+        $value = data_get($record, $path);
+        if ($value instanceof BackedEnum) {
+            $value = $value->value;
+        }
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return match ($kind) {
+            'boolean' => $value ? __('Yes') : __('No'),
+            'enum' => Str::ucfirst(str_replace(['_', '-'], ' ', (string) $value)),
+            'integer' => (int) $value,
+            'decimal', 'money' => (float) $value,
+            'date', 'datetime' => ($value instanceof DateTimeInterface ? CarbonImmutable::instance($value) : CarbonImmutable::parse($value))
+                ->setTimezone(config('app.timezone')),
+            default => (string) $value,
+        };
+    }
+
+    /**
+     * A value as a CSV writes it. Text that a spreadsheet would run as a
+     * formula is kept as text by a quote in front of it.
+     */
+    private static function csv(mixed $value, string $kind): string
+    {
+        return match (true) {
+            $value === null => '',
+            $value instanceof DateTimeInterface => $value->format($kind === 'date' ? 'Y-m-d' : 'Y-m-d H:i'),
+            $kind === 'money' => number_format((float) $value, 2, '.', ''),
+            is_int($value) || is_float($value) => (string) $value,
+            default => preg_match('/^[=+\-@\t\r]/', (string) $value) === 1 ? "'".$value : (string) $value,
+        };
+    }
+
+    /**
+     * Narrow a table's query to what it is asked: its search, its filters
+     * and its view.
+     *
+     * @param  array<string, mixed>  $given
+     * @param  array<string, mixed>  $spec
+     */
+    private static function narrow(Builder $query, array $given, array $spec): void
+    {
+        self::search($query, self::term($given), $spec['search']);
+        self::filter($query, is_array($given['filter'] ?? null) ? $given['filter'] : [], $spec['filters']);
+        $view = self::view($given, $spec);
+        if ($view !== 'all') {
+            $spec['views'][$view]($query);
+        }
     }
 
     /** @param array<string, mixed> $asked */

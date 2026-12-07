@@ -35,6 +35,7 @@ pub const LIBRARY: [(&str, &str); 8] = [
 ];
 
 const BLOCKS_PHP: &str = include_str!("kit/Blocks.php");
+const SHEET_PHP: &str = include_str!("kit/Sheet.php");
 const OPTIONS_PHP: &str = include_str!("kit/OptionsController.php");
 
 /// Where a page is: its controller, its routes, its methods and its file.
@@ -66,13 +67,11 @@ impl Place {
 
     /// The method of a block that reads records.
     fn block(&self, id: &str) -> String {
-        if self.stem.is_empty() {
-            match id {
-                "show" | "data" | "move" | "act" | "blocks" | "allowed" => format!("{}Block", camel(id)),
-                _ => camel(id),
-            }
-        } else {
-            camel(&format!("{}_{id}", self.stem))
+        let name = if self.stem.is_empty() { camel(id) } else { camel(&format!("{}_{id}", self.stem)) };
+        // A block named as one of the page's own methods is told apart from it.
+        match id {
+            "show" | "data" | "move" | "act" | "export" | "blocks" | "allowed" => format!("{name}Block"),
+            _ => name,
         }
     }
 
@@ -273,6 +272,28 @@ fn placeholders(text: &str) -> Vec<String> {
 fn acts(b: &Value) -> bool {
     let editable = b["columns"].as_array().is_some_and(|c| c.iter().any(|c| c["editable"] == json!(true)));
     s(b, "type") == "table" && (editable || b["actions"].as_array().is_some_and(|a| !a.is_empty()))
+}
+
+/// A table whose rows can be downloaded.
+fn exports(b: &Value) -> bool {
+    s(b, "type") == "table" && b["export"].as_array().is_some_and(|e| !e.is_empty())
+}
+
+/// What a downloaded file of a table's rows is called: its title, or its records.
+fn file_name(b: &Value, model: &str) -> String {
+    let title = b.get("title").and_then(Value::as_str).unwrap_or_default();
+    let mut out = String::new();
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    match out.trim_end_matches('-') {
+        "" => table_name(model).replace('_', "-"),
+        name => name.to_string(),
+    }
 }
 
 /// The route of a record's page, when the block links to it.
@@ -614,6 +635,12 @@ impl<'a> Gen<'a> {
             "edits": edits,
             "route": code(record_route(b)),
         });
+        // What a downloaded file has: each column, and the line under it, by its label and kind.
+        if exports(b) {
+            let out: Map<String, Value> = b["export"].as_array().into_iter().flatten().map(|e| (s(e, "key").to_string(), json!([e["label"], e["kind"]]))).collect();
+            spec["exports"] = Value::Object(out);
+            spec["file"] = json!(file_name(b, &model));
+        }
         // A row of a relation is changed in a dialog: where its form is sent, and what it starts with.
         if let Some(fields) = b["edit"]["fields"].as_array() {
             let columns: Vec<Value> = fields.iter().filter_map(|f| f.get("name").cloned()).collect();
@@ -801,6 +828,11 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
         let id = s(b, "id");
         links.push(format!("            {} => route({}{}),\n", q(&format!("{id}.act")), q(&format!("{}.act", place.route)), g.params(&[("block", id)])));
     }
+    let exporting: Vec<&Value> = server.iter().copied().filter(|b| exports(b)).collect();
+    for b in &exporting {
+        let id = s(b, "id");
+        links.push(format!("            {} => route({}{}),\n", q(&format!("{id}.export")), q(&format!("{}.export", place.route)), g.params(&[("block", id)])));
+    }
     // A table with nothing in it offers to make the first record, when the user may.
     for b in server.iter().filter(|b| s(b, "type") == "table" && b["create"] == json!(true)) {
         let model = s(b, "model").to_string();
@@ -895,6 +927,21 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
             name = place.method("act"),
         ));
     }
+    if !exporting.is_empty() {
+        g.uses.insert("Symfony\\Component\\HttpFoundation\\StreamedResponse".into());
+        let each: String = exporting
+            .iter()
+            .map(|b| {
+                let m = place.block(s(b, "id"));
+                let arg = record_arg.trim_start_matches(", ");
+                format!("            {} => Blocks::export($this->{m}Query({arg}), $request, $this->{m}Table({arg})),\n", q(s(b, "id")))
+            })
+            .collect();
+        out.methods.push(format!(
+            "    /** A table's rows as a CSV or an Excel file: the ones that match, or the ones chosen. */\n    public function {name}(Request $request{record_param}, string $block): StreamedResponse\n    {{\n{gate}\n        return match ($block) {{\n{each}            default => abort(404),\n        }};\n    }}\n",
+            name = place.method("export"),
+        ));
+    }
     for b in &server {
         out.methods.push(g.block_method(b));
     }
@@ -954,6 +1001,9 @@ pub fn routes(page: &PageInfo, place: &Place) -> Vec<(String, String, String, St
     }
     if page.server_blocks().iter().any(|b| acts(b)) {
         out.push(("post".into(), format!("{}/act/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("act")), format!("{base}.act")));
+    }
+    if page.server_blocks().iter().any(|b| exports(b)) {
+        out.push(("get".into(), format!("{}/export/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("export")), format!("{base}.export")));
     }
     out
 }
@@ -1076,7 +1126,10 @@ fn place_of(app: &AppManifest, page: &PageInfo) -> Option<Place> {
 /// The support every page leans on: what blocks read, the records a
 /// combobox chooses from, and the components.
 pub fn support(app: &AppManifest) -> Vec<GenFile> {
-    let mut files = vec![GenFile::new("app/Highlevel/Blocks.php", BLOCKS_PHP).of("ui", "components")];
+    let mut files = vec![
+        GenFile::new("app/Highlevel/Blocks.php", BLOCKS_PHP).of("ui", "components"),
+        GenFile::new("app/Highlevel/Sheet.php", SHEET_PHP).of("ui", "components"),
+    ];
     let mut models: Vec<String> = app.pages.iter().flat_map(option_models).collect();
     models.sort();
     models.dedup();

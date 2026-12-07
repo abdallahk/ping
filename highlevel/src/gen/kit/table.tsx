@@ -16,6 +16,7 @@ import {
     ChevronsRightIcon,
     ChevronsUpDownIcon,
     CopyIcon,
+    DownloadIcon,
     EllipsisIcon,
     ExternalLinkIcon,
     MinusIcon,
@@ -59,12 +60,15 @@ import {
     NumberRange,
     options,
     RecordFilter,
+    Segmented,
     Ternary,
 } from './controls';
 import type { QueryValue } from './data';
 import {
+    download,
     asked as fromAddress,
     link,
+    query,
     Refused,
     remember,
     send,
@@ -1310,6 +1314,213 @@ function RelationDialog({
 }
 
 /** A row's own menu: its page, and what the user may do to it. */
+// --------------------------------------------------------------- export
+
+const FORMATS = [
+    { value: 'csv', label: 'CSV' },
+    { value: 'xlsx', label: 'Excel' },
+];
+
+const FORMAT_SAYS: Record<string, string> = {
+    csv: 'Plain text, a row to a line. It opens in anything.',
+    xlsx: 'A workbook: numbers and dates stay numbers and dates, and the first row stays in view.',
+};
+
+/**
+ * The rows as a file: a CSV or an Excel workbook. It holds what the table
+ * is asked (its search, filters, view and sort) or the rows chosen, with
+ * the columns shown, or the ones picked here.
+ */
+function ExportDialog({
+    block,
+    url,
+    params,
+    ids,
+    count,
+    one,
+    many,
+    shown,
+    onClose,
+}: {
+    block: TableBlockSpec;
+    url: string;
+    params: Record<string, QueryValue>;
+    /** The rows chosen, or `null` for every one that matches. */
+    ids: string[] | null;
+    count: number;
+    one: string;
+    many: string;
+    /** The columns the table shows now: what is picked at first. */
+    shown: string[];
+    onClose: () => void;
+}) {
+    const columns = block.export || [];
+    const [format, setFormat] = useState('csv');
+    const [picked, setPicked] = useState<string[]>(() => {
+        const first = columns.filter((c) => shown.includes(c.key));
+        return (first.length > 0 ? first : columns).map((c) => c.key);
+    });
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const abort = useRef<AbortController | null>(null);
+    useEffect(() => () => abort.current?.abort(), []);
+
+    // What the rows are narrowed by, in words: a view, the search, the filters.
+    const n = `${count.toLocaleString()} ${count === 1 ? one : many}`;
+    const view = block.views.find((v) => v.key === params.view)?.label;
+    const by = [
+        'search' in params && 'the search',
+        'filter' in params && 'the filters',
+    ].filter(Boolean);
+    const what = ids
+        ? `The ${n} chosen.`
+        : view || by.length > 0
+          ? `The ${n}${view ? ` in ${view}` : ''}${by.length > 0 ? ` that match ${by.join(' and ')}` : ''}, in the table’s order.`
+          : `All ${n}, in the table’s order.`;
+    const every = picked.length === columns.length;
+    const toggle = (key: string, on: boolean) =>
+        setPicked((now) =>
+            columns
+                .map((c) => c.key)
+                .filter((k) => (k === key ? on : now.includes(k))),
+        );
+
+    const go = async () => {
+        setBusy(true);
+        setError(null);
+        abort.current = new AbortController();
+        // What the table is asked, but not which page of it.
+        const asked = { ...params };
+        delete asked.page;
+        delete asked.per_page;
+        const address = `${url}${query({
+            [block.id]: asked,
+            format,
+            columns: every ? undefined : picked,
+            ids: ids ?? undefined,
+        })}`;
+        try {
+            const name = await download(address, abort.current.signal);
+            toast.success(`Downloaded ${name}.`);
+            onClose();
+        } catch (e) {
+            if (abort.current?.signal.aborted) {
+                return;
+            }
+            setError(
+                e instanceof Refused
+                    ? e.message
+                    : 'The file could not be made. Try again.',
+            );
+            setBusy(false);
+        }
+    };
+
+    return (
+        <Dialog open onOpenChange={(open) => !open && onClose()}>
+            <DialogContent className="sm:max-w-lg">
+                <form
+                    className="grid gap-6"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        go();
+                    }}
+                >
+                    <DialogHeader>
+                        <DialogTitle className="font-medium">
+                            Export {many}
+                        </DialogTitle>
+                        <DialogDescription>{what}</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-2">
+                        <span className="text-sm font-medium">Format</span>
+                        <Segmented
+                            label="Format"
+                            items={FORMATS}
+                            value={format}
+                            onValueChange={setFormat}
+                        />
+                        <p className="text-sm text-muted-foreground">
+                            {FORMAT_SAYS[format]}
+                        </p>
+                    </div>
+                    <div
+                        role="group"
+                        aria-labelledby="export-columns"
+                        className="grid gap-3"
+                    >
+                        <div className="flex items-baseline gap-2">
+                            <span
+                                id="export-columns"
+                                className="text-sm font-medium"
+                            >
+                                Columns
+                            </span>
+                            <span className="text-sm text-muted-foreground tabular-nums">
+                                {picked.length} of {columns.length}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    setPicked(
+                                        every ? [] : columns.map((c) => c.key),
+                                    )
+                                }
+                                className="ml-auto text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                            >
+                                {every ? 'None' : 'All'}
+                            </button>
+                        </div>
+                        <div className="grid max-h-64 gap-x-6 gap-y-2.5 overflow-y-auto sm:grid-cols-2">
+                            {columns.map((c) => (
+                                <label
+                                    key={c.key}
+                                    className="flex items-center gap-2.5 text-sm select-none"
+                                >
+                                    <Tick
+                                        checked={picked.includes(c.key)}
+                                        label={c.label}
+                                        onChange={(on) => toggle(c.key, on)}
+                                    />
+                                    <span className="truncate">{c.label}</span>
+                                </label>
+                            ))}
+                        </div>
+                    </div>
+                    {count > 20000 && !error && (
+                        <p className="border-l-2 pl-3 text-sm text-muted-foreground">
+                            A file of {count.toLocaleString()} rows takes a
+                            while to write. Keep this open until it is done.
+                        </p>
+                    )}
+                    {error && (
+                        <p
+                            role="alert"
+                            className="border-l-2 border-red-600 pl-3 text-sm text-red-600 dark:border-red-400 dark:text-red-400"
+                        >
+                            {error}
+                        </p>
+                    )}
+                    <DialogFooter>
+                        <DialogClose
+                            render={<Button type="button" variant="ghost" />}
+                        >
+                            Cancel
+                        </DialogClose>
+                        <Button
+                            type="submit"
+                            disabled={busy || picked.length === 0}
+                        >
+                            {busy ? <Busy /> : <DownloadIcon />}
+                            {busy ? 'Writing the file…' : 'Download'}
+                        </Button>
+                    </DialogFooter>
+                </form>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 function RowMenu({
     row,
     actions,
@@ -1393,6 +1604,7 @@ function Chosen({
     onEverything,
     onClear,
     onAct,
+    onExport,
 }: {
     count: number;
     page: number;
@@ -1403,6 +1615,8 @@ function Chosen({
     onEverything: () => void;
     onClear: () => void;
     onAct: (action: TableAction, value?: unknown) => void;
+    /** Download the rows chosen, when the table can be downloaded. */
+    onExport: (() => void) | null;
 }) {
     return (
         <div className="flex min-h-8 flex-wrap items-center gap-2">
@@ -1475,6 +1689,17 @@ function Chosen({
                         {a.label}
                     </Button>
                 ),
+            )}
+            {onExport && (
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8"
+                    onClick={onExport}
+                >
+                    <DownloadIcon />
+                    Export
+                </Button>
             )}
             <Button
                 variant="ghost"
@@ -1584,6 +1809,15 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
     const many = `${one}s`;
     const act = link(page.links, `${block.id}.act`);
     const create = link(page.links, `${block.id}.create`);
+    // The rows as a file: the ones chosen, or every one that matches.
+    const exportTo =
+        block.export && block.export.length > 0
+            ? link(page.links, `${block.id}.export`)
+            : null;
+    const [exporting, setExporting] = useState<{
+        ids: string[] | null;
+        count: number;
+    } | null>(null);
     // What belongs to the page's record is made and changed in a dialog here.
     const store = block.form ? link(page.links, `${block.id}.store`) : null;
     const owner = page.record?.id;
@@ -2013,6 +2247,19 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                     {block.poll ? ' · live' : ''}
                 </span>
             )}
+            {exportTo && data && data.total > 0 && (
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8"
+                    onClick={() =>
+                        setExporting({ ids: null, count: data.total })
+                    }
+                >
+                    <DownloadIcon />
+                    Export
+                </Button>
+            )}
             <Settings
                 block={block}
                 prefs={prefs}
@@ -2047,6 +2294,22 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                                 everything ? (data?.total ?? 0) : chosen.length,
                                 value,
                             )
+                        }
+                        onExport={
+                            exportTo
+                                ? () =>
+                                      setExporting(
+                                          everything
+                                              ? {
+                                                    ids: null,
+                                                    count: data?.total ?? 0,
+                                                }
+                                              : {
+                                                    ids: chosen,
+                                                    count: chosen.length,
+                                                },
+                                      )
+                                : null
                         }
                     />
                 </div>
@@ -2151,6 +2414,23 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             }
             flush
         >
+            {exporting && exportTo && (
+                <ExportDialog
+                    block={block}
+                    url={exportTo}
+                    params={params}
+                    ids={exporting.ids}
+                    count={exporting.count}
+                    one={one}
+                    many={many}
+                    shown={block.columns
+                        .filter((c) => !hidden(c, prefs))
+                        .flatMap((c) =>
+                            c.description ? [c.key, c.description] : [c.key],
+                        )}
+                    onClose={() => setExporting(null)}
+                />
+            )}
             {editing === 'new' && block.form && store && (
                 <RelationDialog
                     title={`New ${one}`}

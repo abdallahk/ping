@@ -183,6 +183,8 @@ export type TableBlockSpec = Base & {
     /** Seconds between readings of its rows, when it reads them again. */
     poll: number | null;
     empty?: string;
+    /** What a download of its rows can have, in the table's order; `false` when it cannot be downloaded. */
+    export: false | { key: string; label: string; kind: string }[];
     link: string | null;
     /** Its model has a form for a new record. */
     create: boolean;

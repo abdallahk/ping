@@ -202,17 +202,58 @@ export async function send<T>(
     }
     const res = await fetch(url, init);
     if (!res.ok) {
-        const said = await res.json().catch(() => null);
-        throw new Refused(
-            (said && typeof said.message === 'string' && said.message) ||
-                `The server answered ${res.status}.`,
-            res.status,
-            said && typeof said.errors === 'object' && said.errors
-                ? said.errors
-                : {},
-        );
+        throw await refusal(res);
     }
     return (await res.json()) as T;
+}
+
+async function refusal(res: Response): Promise<Refused> {
+    const said = await res.json().catch(() => null);
+    return new Refused(
+        (said && typeof said.message === 'string' && said.message) ||
+            `The server answered ${res.status}.`,
+        res.status,
+        said && typeof said.errors === 'object' && said.errors
+            ? said.errors
+            : {},
+    );
+}
+
+/**
+ * A file from the app, saved where the browser keeps downloads, under the
+ * name the server gives it. What the server says no with is thrown, as
+ * `send` throws it, so it can be told to the user.
+ */
+export async function download(
+    url: string,
+    signal?: AbortSignal,
+): Promise<string> {
+    const res = await fetch(url, {
+        headers: {
+            Accept: 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'same-origin',
+        signal,
+    });
+    if (!res.ok) {
+        throw await refusal(res);
+    }
+    const given = res.headers.get('Content-Disposition') ?? '';
+    const encoded = given.match(/filename\*=UTF-8''([^;]+)/i);
+    const plain = given.match(/filename="?([^";]+)"?/i);
+    const name = encoded
+        ? decodeURIComponent(encoded[1])
+        : (plain?.[1] ?? 'download');
+    const href = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    return name;
 }
 
 /** What the server said no with: its message, and what was wrong with each field. */

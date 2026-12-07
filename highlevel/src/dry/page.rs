@@ -1315,6 +1315,36 @@ mod tests {
     }
 
     #[test]
+    fn a_tables_rows_are_downloaded_with_its_columns() {
+        let mut app = shop();
+        let at = app.pages.iter().position(|p| p.name == "Order.list").unwrap();
+        let records = |app: &AppManifest| app.pages[at].blocks.iter().find(|b| b["id"] == "records").cloned().unwrap();
+        // Each column, then the line under it, by its label and kind.
+        let export = records(&app)["export"].clone();
+        let keys: Vec<&Value> = export.as_array().unwrap().iter().map(|e| &e["key"]).collect();
+        assert_eq!(keys, [&json!("number"), &json!("customer.email"), &json!("status"), &json!("customer.name"), &json!("total"), &json!("note"), &json!("created_at")]);
+        assert_eq!(export[1], json!({"key": "customer.email", "label": "Customer email", "kind": "email"}));
+        assert_eq!(export[4]["kind"], "money");
+        // The controller answers for it, at a route of its own, with the file named for the table.
+        let page = &app.pages[at];
+        let place = crate::gen::pages::place(&app, page).unwrap();
+        let routes = crate::gen::pages::routes(page, &place);
+        assert!(routes.iter().any(|(verb, path, action, name)| verb == "get" && path == "orders/export/{block}" && action.ends_with("'indexExport']") && name == "orders.index.export"), "{routes:?}");
+        let methods = crate::gen::pages::methods(&app, page, &place).methods.join("\n");
+        assert!(methods.contains("public function indexExport(Request $request, string $block): StreamedResponse"), "{methods}");
+        assert!(methods.contains("'records' => Blocks::export($this->indexRecordsQuery(), $request, $this->indexRecordsTable()),"), "{methods}");
+        assert!(methods.contains("'customer.email' => ['Customer email', 'email'],") && methods.contains("'file' => 'orders',"), "{methods}");
+        assert!(methods.contains("'records.export' => route('highlevel.orders.index.export', ['block' => 'records']),"), "{methods}");
+        // A table that is not to be downloaded has none of it.
+        let block = app.pages[at].blocks.iter_mut().find(|b| b["id"] == "records").unwrap();
+        block["export"] = json!(false);
+        let page = &app.pages[at];
+        assert!(!crate::gen::pages::routes(page, &place).iter().any(|r| r.3.ends_with(".export")));
+        let methods = crate::gen::pages::methods(&app, page, &place).methods.join("\n");
+        assert!(!methods.contains("Export(") && !methods.contains("'exports'") && !methods.contains("records.export"), "{methods}");
+    }
+
+    #[test]
     fn a_models_form_lays_out_every_form_of_it() {
         let mut app = shop();
         let form = crate::pages::form_of(&app, "Order", "update", None, None);

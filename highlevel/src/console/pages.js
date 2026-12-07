@@ -1234,6 +1234,7 @@ const DRAW = {
         b.search && b.search.length > 0 && h('span', { class: 'pv-input' }, 'Search…'),
         (b.filters || []).map((f) => h('span', { class: 'pv-btn outline dashed' }, '+ ' + (f.label || title(f.key || f.name || f)))),
         h('span', { class: 'pv-grow' }),
+        Array.isArray(b.export) && b.export.length > 0 && rows.length > 0 && h('span', { class: 'pv-btn outline', title: 'Downloads the rows as a CSV or an Excel file, with ' + b.export.length + ' columns to pick from' }, 'Export'),
         h('span', { class: 'pv-btn outline' }, 'View')),
       h('div', { class: 'pv-table', style: '--cols:' + Math.max(1, cols.length) },
         h('div', { class: 'pv-tr pv-th' }, cols.map((c) => h('span', { class: right(c) }, c.label, c.sort && d.sort && d.sort.replace(/^-/, '') === c.key ? (d.sort.startsWith('-') ? ' ↓' : ' ↑') : ''))),

@@ -291,6 +291,7 @@ pub const CATALOG: &[Component] = &[
             p("page_sizes", "numbers", "The rows on a page the user may choose from: 5 to 100 each.").or("[10, 25, 50, 100]"),
             p("poll", "choice", "Read the rows again every so often, while the page is in view and no rows are chosen.").of(&POLLS),
             p("empty", "text", "What it says when there are no records at all."),
+            p("export", "boolean", "The rows can be downloaded as a CSV or an Excel file: every one that matches, or the ones chosen, with the columns the user picks. Whoever may list the records may download them.").or("true"),
             LINK,
         ],
     },
@@ -1376,6 +1377,22 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     };
     put(out, "poll", poll);
     copy(out, b, &["empty"]);
+    // What a download of its rows can have: each column, and the line under it.
+    let export = if b.get("export") == Some(&json!(false)) {
+        json!(false)
+    } else {
+        let mut list: Vec<Value> = Vec::new();
+        for c in &columns {
+            let under = c.get("description").and_then(Value::as_str).map(|d| column(app, model, d));
+            for one in std::iter::once(c).chain(under.as_ref()) {
+                if !list.iter().any(|e| e["key"] == one["key"]) {
+                    list.push(json!({ "key": one["key"], "label": one["label"], "kind": one["kind"] }));
+                }
+            }
+        }
+        Value::Array(list)
+    };
+    put(out, "export", export);
     put(out, "link", link_of(ctx, b, model));
     put(out, "create", json!(controller_of(app, model).is_some_and(|c| has(c, "create"))));
     copy(out, b, &["where"]);

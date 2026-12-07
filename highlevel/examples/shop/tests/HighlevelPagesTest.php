@@ -282,6 +282,112 @@ class HighlevelPagesTest extends TestCase
         $made->assertRedirect(route('highlevel.order_items.show', OrderItem::where('description', 'Nib')->sole()));
     }
 
+    /**
+     * The orders table's rows as a file, read back as a list of rows.
+     *
+     * @param  array<string, mixed>  $asked
+     * @return list<list<string>>
+     */
+    private function csv(array $asked): array
+    {
+        $response = $this->get(route('highlevel.orders.index.export', ['block' => 'records']).'?'.http_build_query($asked + ['format' => 'csv']));
+        $response->assertOk();
+        $this->assertStringStartsWith('text/csv', $response->headers->get('Content-Type'));
+        $this->assertStringContainsString('orders-'.now()->format('Y-m-d').'.csv', $response->headers->get('Content-Disposition'));
+        $text = $response->streamedContent();
+        $this->assertStringStartsWith("\u{FEFF}", $text);
+        $lines = preg_split('/\r?\n/', trim(substr($text, 3)));
+
+        return array_map(fn (string $line) => str_getcsv($line, ',', '"', ''), $lines);
+    }
+
+    public function test_a_tables_rows_are_downloaded_as_the_table_shows_them(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        // Every column, in the table's order; the rows the table is asked for, in its order.
+        $paid = $this->csv(['records' => ['filter' => ['status' => ['paid']]]]);
+        $this->assertSame(['Number', 'Customer email', 'Status', 'Customer', 'Total', 'Note', 'Placed'], $paid[0]);
+        $this->assertCount(3, $paid);
+        $this->assertSame(['A-3', 'alan@example.org', 'Paid', 'Alan Turing', '30.00', 'gift card'], array_slice($paid[1], 0, 6));
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/', $paid[1][6]);
+        $this->assertSame(['A-2', '20.00', ''], [$paid[2][0], $paid[2][4], $paid[2][5]]);
+
+        // The columns asked for, whichever order they are asked in; the search, view and sort it is given.
+        $this->assertSame(
+            [['Number', 'Total'], ['A-1', '10.00'], ['A-5', '50.00']],
+            $this->csv(['columns' => ['total', 'number'], 'records' => ['view' => 'drafts', 'sort' => 'total']]),
+        );
+        $this->assertSame([['Number'], ['A-3'], ['A-1']], $this->csv(['columns' => ['number'], 'records' => ['search' => 'gift']]));
+
+        // The rows chosen, and not the page they were on.
+        $this->assertSame(
+            [['Number'], ['A-5'], ['A-1']],
+            $this->csv(['columns' => ['number'], 'ids' => [$this->orders['A-1']->id, $this->orders['A-5']->id], 'records' => ['page' => 3]]),
+        );
+
+        // Text a spreadsheet would run is kept as text.
+        $this->orders['A-2']->forceFill(['note' => '=HYPERLINK("http://example.com")'])->save();
+        $this->assertSame([['Note'], ['\'=HYPERLINK("http://example.com")']], $this->csv(['columns' => ['note'], 'ids' => [$this->orders['A-2']->id]]));
+
+        // A format, or a column, it does not have is refused.
+        $url = route('highlevel.orders.index.export', ['block' => 'records']);
+        $this->getJson($url.'?format=pdf')->assertStatus(422)->assertJsonValidationErrors('format');
+        $this->getJson($url.'?format=csv&columns[]=owner_id')->assertStatus(422);
+        $this->getJson(route('highlevel.orders.index.export', ['block' => 'lost']).'?format=csv')->assertNotFound();
+    }
+
+    public function test_a_tables_rows_are_downloaded_as_an_excel_workbook(): void
+    {
+        if (! class_exists(\ZipArchive::class)) {
+            $this->markTestSkipped('An Excel file needs PHP\'s zip extension.');
+        }
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+
+        $response = $this->get(route('highlevel.orders.index.export', ['block' => 'records']).'?'.http_build_query(['format' => 'xlsx', 'columns' => ['number', 'status', 'total', 'created_at'], 'records' => ['view' => 'drafts']]));
+        $response->assertOk();
+        $this->assertSame('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', $response->headers->get('Content-Type'));
+        $this->assertStringContainsString('orders-'.now()->format('Y-m-d').'.xlsx', $response->headers->get('Content-Disposition'));
+        $path = tempnam(sys_get_temp_dir(), 'xlsx');
+        file_put_contents($path, $response->streamedContent());
+
+        $zip = new \ZipArchive;
+        $this->assertTrue($zip->open($path));
+        foreach (['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/_rels/workbook.xml.rels', 'xl/styles.xml', 'xl/worksheets/sheet1.xml'] as $part) {
+            $xml = $zip->getFromName($part);
+            $this->assertIsString($xml, "{$part} is in the workbook");
+            $this->assertTrue((new \DOMDocument)->loadXML($xml), "{$part} is well formed");
+        }
+        $this->assertStringContainsString('<sheet name="Orders"', $zip->getFromName('xl/workbook.xml'));
+
+        // Three rows: the column names, then the drafts, newest first; text as text, numbers and dates as numbers.
+        $sheet = new \DOMDocument;
+        $sheet->loadXML($zip->getFromName('xl/worksheets/sheet1.xml'));
+        $zip->close();
+        unlink($path);
+        $rows = [];
+        foreach ($sheet->getElementsByTagName('row') as $row) {
+            $cells = [];
+            foreach ($row->getElementsByTagName('c') as $c) {
+                $cells[] = [$c->getAttribute('t') ?: 'n', $c->getAttribute('s'), $c->textContent];
+            }
+            $rows[] = $cells;
+        }
+        $this->assertCount(3, $rows);
+        $this->assertSame([['inlineStr', '1', 'Number'], ['inlineStr', '1', 'Status'], ['inlineStr', '1', 'Total'], ['inlineStr', '1', 'Placed']], $rows[0]);
+        $this->assertSame([['inlineStr', '', 'A-5'], ['inlineStr', '', 'Draft'], ['n', '4', '50']], array_slice($rows[1], 0, 3));
+        [$kind, $style, $serial] = $rows[1][3];
+        $this->assertSame(['n', '3'], [$kind, $style]);
+        $this->assertEqualsWithDelta(now()->timestamp / 86400 + 25569 + now()->getOffset() / 86400, (float) $serial, 1 / 24);
+        $this->assertSame('A-1', $rows[2][0][2]);
+        $this->assertStringContainsString('<autoFilter ref="A1:D3"/>', $sheet->saveXML());
+        $this->assertStringContainsString('state="frozen"', $sheet->saveXML());
+    }
+
     public function test_a_guest_reads_and_acts_on_nothing(): void
     {
         $admin = $this->user('admin');
@@ -289,6 +395,7 @@ class HighlevelPagesTest extends TestCase
 
         $this->table()->assertUnauthorized();
         $this->act(['action' => 'delete', 'ids' => [$this->orders['A-1']->id]])->assertUnauthorized();
+        $this->getJson(route('highlevel.orders.index.export', ['block' => 'records']).'?format=csv')->assertUnauthorized();
         $this->assertSame(5, Order::count());
     }
 }
