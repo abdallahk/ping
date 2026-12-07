@@ -87,8 +87,8 @@ function FieldForm(f, redraw) {
       field('Name', input(f.name, (v) => { f.name = v; }, { placeholder: 'total' })),
       field('Type', select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }))),
     f.type === 'enum' && field('Values', input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped' }), 'Separate them with commas.'),
-    relation && field('Of which entity', select(f.model || '', [['', 'Choose…'], ...others], (v) => { f.model = v; }),
-      f.type === 'has_many' ? 'That entity needs a “belongs to” field pointing back at this one.' : null),
+    relation && field('Of which model', select(f.model || '', [['', 'Choose…'], ...others], (v) => { f.model = v; }),
+      f.type === 'has_many' ? 'That model needs a “belongs to” field pointing back at this one.' : null),
     bounded && h('div', { class: 'row2' },
       field(isNumber(f) ? 'Smallest' : 'Shortest', input(f.min, (v) => { f.min = v; }, { inputmode: 'decimal' })),
       field(isNumber(f) ? 'Largest' : 'Longest', input(f.max, (v) => { f.max = v; }, { inputmode: 'decimal' }))),
@@ -191,7 +191,7 @@ DRAWERS.entity = (d) => {
   };
 
   return {
-    over: 'Entity',
+    over: 'Model',
     title: d.model,
     body: [
       sec('What it is',
@@ -210,7 +210,7 @@ DRAWERS.entity = (d) => {
             f.optional && tag('may be empty'), f.unique && tag('unique'), f.default !== undefined && tag('= ' + f.default),
             h('span', { class: 'edit-hint' }, 'Edit'))))),
         d.edit === '+' ? editor() : button('+ Field', () => { d.edit = '+'; d.draft = { name: '', type: 'text' }; d.show = true; d.ask = true; redraw(); }),
-        para('Every entity also has ', code('id'), ', ', code('created_at'), ' and ', code('updated_at'), '.')),
+        para('Every model also has ', code('id'), ', ', code('created_at'), ' and ', code('updated_at'), '.')),
       textFields.length ? sec('Search',
         para('The table’s search box looks in the fields ticked here.'),
         h('div', { class: 'checks' }, textFields.map((f) => check(f.name, searchable.includes(f.name), (v) => setSearch(f.name, v))))) : '',
@@ -222,10 +222,10 @@ DRAWERS.entity = (d) => {
             if (!to || to === d.model) return;
             act(tool('rename', { what: 'model', names: [d.model, to] }), () => { d.model = to; d.rename = undefined; });
           })),
-        para('A renamed entity keeps its records: its table is renamed at the next apply.'),
+        para('A renamed model keeps its records: its table is renamed at the next apply.'),
         h('div', { class: 'actions' },
           button('Remove ' + d.model, () => {
-            if (confirm('Remove ' + d.model + ', with its policy, forms and table? Its records are dropped at the next apply.')) {
+            if (confirm('Remove ' + d.model + ', with its policy, its resource and requests, and its hooks? Its records are dropped at the next apply.')) {
               act(tool('remove', { what: 'model', names: [d.model] }), () => { S.drawer = null; });
             }
           }, 'danger'),
@@ -246,14 +246,14 @@ function FieldRows(fields, redraw, entityNames) {
         : f.type === 'tags'
           ? input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'any words, or: new, sale', 'aria-label': 'Allowed tags' })
           : isRelation(f)
-          ? select(f.model || '', [['', 'which entity…'], ...others], (v) => { f.model = v; }, { 'aria-label': 'Entity' })
+          ? select(f.model || '', [['', 'which model…'], ...others], (v) => { f.model = v; }, { 'aria-label': 'Model' })
           : h('span', { class: 'spacer' }),
       f.type !== 'has_many' ? check('may be empty', f.optional, (v) => { f.optional = v; }) : h('span', { class: 'spacer' }),
       h('button', { class: 'x', title: 'Remove this field', onclick: () => { fields.splice(i, 1); redraw(); } }, '×'))),
     button('+ Field', () => { fields.push({ name: '', type: 'text' }); redraw(); }, 'small'));
 }
 
-/// Create entities with their rules and their place in the API.
+/// Create models with their policies and their resources in the API.
 function createEntities(specs, api) {
   const files = {};
   for (const spec of specs) {
@@ -283,17 +283,17 @@ DRAWERS['new-entity'] = (d) => {
   const apis = (appEntry().apis || []).map((a) => a.version);
   return {
     over: 'New',
-    title: 'Entity',
+    title: 'Model',
     body: [
       h('div', { class: 'row2' },
         field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'Order', autofocus: true }), 'One thing, capitalised: Order, Customer.'),
         field('Domain', [input(spec.domain, (v) => { spec.domain = v.trim(); }, { placeholder: 'none', list: 'domains' }), h('datalist', { id: 'domains' }, domains.map((x) => h('option', { value: x })))], 'Optional. Groups the code: Sales.')),
       sec('Fields', FieldRows(spec.fields, redrawDrawer, modelNames())),
       sec('Who may use it', select(spec.access, accessChoices(signsIn()), (v) => { spec.access = v; }),
-        para('This draws its table and forms and puts it in the API. Each part can be changed afterwards.')),
+        para('This writes its policy, and its resource in the API: the table and the forms are drawn from it. Each part can be changed afterwards.')),
     ],
-    foot: button('Create entity', () => {
-      if (!/^[A-Z][A-Za-z0-9]*$/.test(spec.name)) return showError([{ text: 'Name the entity with a capitalised word, such as Order.' }]);
+    foot: button('Create model', () => {
+      if (!/^[A-Z][A-Za-z0-9]*$/.test(spec.name)) return showError([{ text: 'Name the model with a capitalised word, such as Order.' }]);
       act(createEntities([spec], apis[0]), () => { S.drawer = { type: 'entity', model: spec.name }; });
     }, 'primary'),
   };
@@ -333,16 +333,17 @@ function Expose(d) {
   const policy = policyOf(d.model);
   if (d.access === undefined) d.access = signsIn() ? 'members' : 'open';
   return [
-    para(d.model + ' is not in the API: it has no table and no forms yet.'),
+    para(d.model + ' is not in the API: it has no resource, so no table and no forms yet.'),
     !policy && field('Who may use it', select(d.access, accessChoices(signsIn()).filter(([k]) => k !== 'none'), (v) => { d.access = v; })),
-    h('div', { class: 'actions' }, button('Put it in the API', () => {
+    h('div', { class: 'actions' }, button('Add its resource', () => {
       const steps = [];
       if (!policy) steps.push(() => tool('add_policy', { model: d.model, rules: ACCESS[d.access].rules }));
       const allowed = policy ? OPS.filter((op) => ((policy.entry.rules || {})[op] || []).length) : OPS;
       steps.push(() => tool('add_resource', { model: d.model, api: apis[0] || 'v1', only: allowed }));
       act(sequence(steps));
     }, 'primary')),
-    policy && para('Only what its access rules allow is exposed. Change them under Access.'),
+    para(policy ? 'Only the operations its policy allows are put in the API. Change them under Policy.' : 'Its policy is written first.'),
+    para('The same as ', code('highlevel add resource ' + d.model), ': a controller, a request for each form and a resource for the table.'),
   ];
 }
 
@@ -379,18 +380,19 @@ DRAWERS.table = (d) => {
     title: 'Table',
     body: [
       sec('Columns', para('What a record shows, in this order. ', code('customer.name'), ' reaches into a related record.'),
-        res ? Ordered(res.entry.fields || [], columns, (next) => saveEntries([[res, { ...res.entry, fields: next }]]), 'Add a column…') : para('Its resource entry is missing.')),
+        res ? Ordered(res.entry.fields || [], columns, (next) => saveEntries([[res, { ...res.entry, fields: next }]]), 'Add a column…') : para('Its resource entry is missing.'),
+        res && para('The fields of ', code(c.resource), '.')),
       sec('Filters', para('Fields a list can be narrowed by.'),
         h('div', { class: 'checks' }, stored.map((f) => check(f.name, (c.filters || []).includes(f.name), (v) => toggle('filters', f.name, v))))),
       sec('Sorting', para('Fields a list can be ordered by.'),
         h('div', { class: 'checks' }, ['id', ...stored.filter((f) => f.type !== 'belongs_to').map((f) => f.name), 'created_at', 'updated_at'].map((name) => check(name, (c.sorts || []).includes(name), (v) => toggle('sorts', name, v))))),
-      sec('What can be done',
+      sec('Operations',
         h('div', { class: 'checks' }, OPS.map((op) => check(op, (c.operations || []).includes(op), (v) => setOperation(ctrl, op, v)))),
-        para('Each one needs a rule under Access.')),
+        para('Each one needs a rule in the policy.')),
       sec('API', para('Version ', code(c.api), '. ', routes().filter((r) => r.model === d.model && r.api === c.api).length + ' endpoints.'),
         h('div', { class: 'actions' },
           button('Take out of the API', () => {
-            if (confirm('Take ' + d.model + ' out of API ' + c.api + '? Its table and forms go; the entity and its records stay.')) act(tool('remove', { what: 'resource', names: [d.model], api: c.api }));
+            if (confirm('Take ' + d.model + ' out of API ' + c.api + '? Its controller, resource and requests go, and with them its table and forms; the model and its records stay.')) act(tool('remove', { what: 'resource', names: [d.model], api: c.api }));
           }, 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ctrl.file })))),
     ],
@@ -407,7 +409,7 @@ DRAWERS.form = (d) => {
       over: d.model, title: heading,
       body: [para(d.op === 'create' ? 'Records are not created through the API, so there is no form.' : 'Records are not changed through the API, so there is no form.'),
         h('div', { class: 'actions' }, button(d.op === 'create' ? 'Allow creating' : 'Allow changing', () => setOperation(ctrl, d.op, true), 'primary')),
-        para('It needs a rule for “' + d.op + '” under Access.')],
+        para('It needs a rule for “' + d.op + '” in the policy.')],
     };
   }
   const req = named('request', (c.requests || {})[d.op]);
@@ -419,6 +421,7 @@ DRAWERS.form = (d) => {
     body: [
       sec('Inputs', para(d.op === 'create' ? 'What is asked for when a record is created.' : 'What may be changed afterwards.'),
         req ? Ordered(wanted, stored.map((f) => f.name), (next) => saveEntries([[req, { ...req.entry, fields: next }]]), 'Add an input…') : para('Its request entry is missing.'),
+        req && para('The fields of ', code(req.entry.name), '.'),
         para('Each input is checked by its field’s type and rules: a required field must be given, an email must be one, a number stays in its bounds.')),
       sec('', h('div', { class: 'actions' },
         button('Remove this form', () => setOperation(ctrl, d.op, false), 'danger'),
@@ -434,8 +437,8 @@ DRAWERS.access = (d) => {
   const owners = fieldsOf(d.model).filter((f) => f.type === 'belongs_to' && f.model === 'User').map((f) => f.name);
   if (!policy) {
     return {
-      over: d.model, title: 'Access',
-      body: [para('There are no rules, so nobody may use ' + d.model + ' through the API. Start from one of these:'),
+      over: d.model, title: 'Policy',
+      body: [para(d.model + ' has no policy, so nobody may use it through the API. Start from one of these:'),
         h('div', { class: 'stack' }, accessChoices(signsIn()).filter(([k]) => k !== 'none').map(([key, label]) => button(label, () => act(tool('add_policy', { model: d.model, rules: ACCESS[key].rules })))))],
     };
   }
@@ -462,7 +465,7 @@ DRAWERS.access = (d) => {
   };
   return {
     over: d.model,
-    title: 'Access',
+    title: 'Policy',
     body: [
       para('Who may do what. Any one of those listed is enough; an operation with nobody listed is closed to everyone.'),
       h('table', { class: 'access-edit' }, h('tbody', {}, OPS.map((op) => h('tr', {},
@@ -478,7 +481,7 @@ DRAWERS.access = (d) => {
   };
 };
 
-// ---------------------------------------------------------------- triggers
+// ---------------------------------------------------------------- hooks
 
 DRAWERS.triggers = (d) => {
   const hooks = hooksOf(d.model);
@@ -487,16 +490,16 @@ DRAWERS.triggers = (d) => {
   if (!d.pick || !fitting.includes(d.pick)) d.pick = fitting[0] || '';
   return {
     over: d.model,
-    title: 'Triggers',
+    title: 'Hooks',
     body: [
-      para('Jobs that start when ' + an(d.model) + ' is created, updated or deleted.'),
+      para('Jobs that start when ' + an(d.model) + ' is created, updated or deleted: each hook is an event and a listener.'),
       h('ul', { class: 'list' }, hooks.map((hook) => h('li', {},
         h('span', {}, 'when ' + hook.on + ' → '), h('strong', {}, hook.job),
         h('span', { class: 'row-actions' },
           h('button', { class: 'x', title: 'Open the job', onclick: () => openPanel('job', { job: hook.job }) }, '↗'),
           h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'hook', names: [d.model, hook.on, hook.job] })) }, '×')))),
         !hooks.length && h('li', { class: 'muted' }, 'None.')),
-      sec('Start a job',
+      sec('Add a hook',
         fitting.length
           ? h('div', { class: 'inline' },
             select(d.on, ['created', 'updated', 'deleted'].map((x) => [x, 'when ' + x]), (v) => { d.on = v; }),
@@ -605,12 +608,12 @@ DRAWERS.app = (d) => {
           h('span', { class: 'row-actions' }, h('button', { class: 'x', onclick: () => { delete a.connections[name]; redrawDrawer(); } }, '×'))))),
         h('div', { class: 'inline' }, input(d.conn.name, (v) => { d.conn.name = v.trim(); }, { placeholder: 'analytics' }), select(d.conn.driver, DRIVERS, (v) => { d.conn.driver = v; }),
           button('Add', () => { if (d.conn.name) { a.connections[d.conn.name] = d.conn.driver; d.conn = { name: '', driver: 'pgsql' }; redrawDrawer(); } }))),
-      sec('What it runs on', PrimitivesForm(a.primitives)),
+      sec('Services', para('Its queue, scheduler, mail, search, cache, storage and HTTP client: ', code('primitives'), ' in ', code('app.json'), '.'), PrimitivesForm(a.primitives)),
       sec('API', a.apis.map((api) => h('div', { class: 'api-row' },
         h('strong', {}, api.version),
         select(api.auth || 'token', [['token', 'Sign in with a token'], ['none', 'No sign-in']], (v) => { api.auth = v; if (v === 'none') delete api.register; redrawDrawer(); }),
         api.auth !== 'none' && check('Anyone may register', api.register, (v) => { if (v) api.register = true; else delete api.register; }))),
-        !a.apis.length && para('No API yet. Putting an entity in the API adds version v1.')),
+        !a.apis.length && para('No API yet. Adding a resource adds version v1.')),
       sec('', h('div', { class: 'actions' }, button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
     foot: button('Save settings', () => saveEntries([[ref, a]], () => { d.draft = null; }), 'primary'),

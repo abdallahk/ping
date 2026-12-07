@@ -12,6 +12,9 @@ S.view = sessionStorage.getItem('highlevel-view') === 'entry' ? 'entry' : 'board
 // For each view: how far it is zoomed (nothing until it is first drawn) and where it was left.
 S.zoom = { board: null, entry: null };
 S.scroll = { board: [0, 0], entry: [0, 0] };
+// The storyboard's layout: how many rows a model's frames take, the width long
+// lanes wrap at, and whether the zoom is still the one it opened at.
+S.layout = { rows: 1, wrap: null, chosen: false };
 
 const boardEl = () => root.querySelector('.board');
 const canvasEl = () => root.querySelector('.canvas');
@@ -47,6 +50,7 @@ function zoomTo(next, x, y) {
   if (!board || !canvas) return;
   const from = zoomNow();
   const to = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next));
+  if (S.view === 'board') S.layout.chosen = true;
   if (x === undefined) { x = board.clientWidth / 2; y = board.clientHeight / 2; }
   const px = (board.scrollLeft + x) / from;
   const py = (board.scrollTop + y) / from;
@@ -81,6 +85,32 @@ function firstZoom() {
   const board = boardEl();
   const [w] = naturalSize();
   return Math.min(1, Math.max(0.8, (board.clientWidth - 8) / w));
+}
+
+/// The zoom the storyboard opens at, and its layout. A model's seven frames
+/// are one row when the board is wide enough to show them at 90% or more;
+/// otherwise they wrap onto two rows (the model, its table and forms; its
+/// policy, hooks and endpoints), or three, so that the text stays readable.
+/// Long jobs and actions wrap at the same width. Measured at a zoom of one,
+/// before the canvas is zoomed.
+function boardLayout() {
+  const board = boardEl();
+  const canvas = canvasEl();
+  const room = board.clientWidth - 8 - 36 - 24;
+  const lanes = [...canvas.querySelectorAll('.model-frames')];
+  let zoom = 1;
+  for (const rows of [1, 2, 3]) {
+    S.layout.rows = rows;
+    canvas.classList.remove('rows-1', 'rows-2', 'rows-3');
+    canvas.classList.add('rows-' + rows);
+    const widest = Math.max(0, ...lanes.map((el) => el.offsetWidth));
+    S.layout.wrap = widest || room;
+    zoom = widest ? Math.min(1, room / widest) : 1;
+    if (zoom >= 0.9) break;
+  }
+  canvas.style.setProperty('--wrap', S.layout.wrap + 'px');
+  S.layout.chosen = false;
+  return Math.max(ZOOM_MIN, zoom);
 }
 
 /// Bring something on the board into view: a lane, a workflow, a frame.
@@ -228,9 +258,10 @@ function mapGo(e) {
 function Stage() {
   const content = S.view === 'entry' ? EntryCanvas() : BoardCanvas();
   const z = S.zoom[S.view];
+  const laid = S.view === 'board' && z;
   return h('div', { class: 'stage' },
     h('main', { class: 'board view-' + S.view, 'data-view': S.view, onpointerdown: boardDown, onwheel: boardWheel, onscroll: moveMapView, style: `--grid:${Math.max(11, 22 * (z || 1))}px` },
-      h('div', { class: 'canvas', style: z ? 'zoom:' + z : '' }, content)),
+      h('div', { class: 'canvas' + (laid ? ' rows-' + S.layout.rows : ''), style: (z ? 'zoom:' + z + ';' : '') + (laid && S.layout.wrap ? '--wrap:' + S.layout.wrap + 'px' : '') }, content)),
     h('div', { class: 'stage-tools' }),
     h('div', { class: 'minimap', hidden: true, onpointerdown: mapGo, onpointermove: mapGo }));
 }
@@ -240,7 +271,7 @@ function settleStage() {
   const board = boardEl();
   if (!board) return;
   if (S.zoom[S.view] === null) {
-    S.zoom[S.view] = firstZoom();
+    S.zoom[S.view] = S.view === 'board' ? boardLayout() : firstZoom();
     canvasEl().style.zoom = S.zoom[S.view];
     board.style.setProperty('--grid', Math.max(11, 22 * S.zoom[S.view]) + 'px');
   }
@@ -251,4 +282,14 @@ function settleStage() {
   drawMap();
 }
 
-window.addEventListener('resize', () => { drawMap(); });
+// A storyboard still at the zoom it opened at is laid out again for the new width.
+let resized = null;
+window.addEventListener('resize', () => {
+  drawMap();
+  clearTimeout(resized);
+  resized = setTimeout(() => {
+    if (S.wizard || S.view !== 'board' || S.layout.chosen || !boardEl()) return;
+    S.zoom.board = null;
+    render();
+  }, 200);
+});

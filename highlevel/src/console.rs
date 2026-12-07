@@ -219,6 +219,12 @@ impl Server {
             "root": folder.display().to_string(),
             "folder": name,
             "laravel": self.root.join("artisan").exists(),
+            // Which language's app the folder already is, as `apply` looks for each.
+            "made": {
+                "php": self.root.join("artisan").exists(),
+                "go": self.root.join("go.mod").exists(),
+                "rust": std::fs::read_to_string(self.root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
+            },
             // With `dev`: where the app runs. Changes are then applied as they are made.
             "app": self.app,
         });

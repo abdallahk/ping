@@ -45,8 +45,8 @@ DRAWERS['new-entry'] = (d) => {
   const domain = model && named('model', model) ? named('model', model).entry.domain : '';
   const kind = how === 'endpoint' ? 'action' : 'job';
   const address = how === 'endpoint' && ctrl ? spec.method.toUpperCase() + ' /api/' + ctrl.entry.api + endpointPath(model, { on: spec.on, name: spec.name || '…' }) : '';
-  const cannot = how === 'endpoint' && !served.length ? 'No entity is in the API yet. Put one there from its Table frame on the storyboard.'
-    : how === 'record' && !modelNames().length ? 'There is no entity yet.' : '';
+  const cannot = how === 'endpoint' && !served.length ? 'No model is in the API yet. Add a resource from a model’s Table frame on the storyboard.'
+    : how === 'record' && !modelNames().length ? 'There is no model yet.' : '';
 
   const create = () => {
     // Read when it is pressed: the name may have been typed since the form was drawn.
@@ -100,7 +100,7 @@ DRAWERS['new-entry'] = (d) => {
       cannot && para(cannot),
       !cannot && how === 'endpoint' && [
         h('div', { class: 'row2' },
-          field('Of which entity', select(model, served, (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
+          field('Of which model', select(model, served, (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
           field('On', select(spec.on, [['record', 'One ' + lower(model)], ['collection', 'All of them']], (v) => { spec.on = v; redrawDrawer(); }, { 'data-new': 'on' }))),
         h('div', { class: 'row2' },
           field('Called', input(spec.name, (v) => { spec.name = v.trim(); if (!spec.named) { const el = document.querySelector('[data-new=work]'); if (el) el.value = workName(spec); } const at = document.querySelector('.new-address'); if (at) at.textContent = spec.method.toUpperCase() + ' /api/' + ctrl.entry.api + endpointPath(model, { on: spec.on, name: spec.name || '…' }); }, { placeholder: 'pay', 'data-new': 'name', autofocus: true }), 'Lowercase, with underscores.'),
@@ -110,7 +110,7 @@ DRAWERS['new-entry'] = (d) => {
       ],
       !cannot && how === 'schedule' && field('When', [input(spec.cadence, (v) => { spec.cadence = v; }, { placeholder: 'daily at 02:00', list: 'new-cadences', 'data-new': 'cadence' }), h('datalist', { id: 'new-cadences' }, CADENCES.map((c) => h('option', { value: c })))], 'In words: every 5 minutes, hourly, daily at 02:00, weekly on monday at 08:00.'),
       !cannot && how === 'record' && h('div', { class: 'row2' },
-        field('Which entity', select(model, modelNames(), (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
+        field('Which model', select(model, modelNames(), (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
         field('When it is', select(spec.moment, ['created', 'updated', 'deleted'], (v) => { spec.moment = v; }, { 'data-new': 'moment' }))),
       !cannot && sec('The work it does',
         h('div', { class: 'row2' },
