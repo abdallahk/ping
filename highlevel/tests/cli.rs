@@ -1665,6 +1665,31 @@ fn go_is_written_with_its_conformance_host() {
     let analytics = fs::read_to_string(dir.join("database/migrations/highlevel_batch_1_analytics.go")).unwrap();
     assert!(analytics.contains("\tctx = highlevel.On(ctx, \"analytics\")\n\treturn db.Transaction(ctx, func(ctx context.Context) error {"), "{analytics}");
     assert!(analytics.contains("\t\"app/internal/highlevel\"\n"), "{analytics}");
+
+    // The pages: a handler package per model and per custom page, their routes
+    // beside the kit's, for verified users, under `highlevel.` names.
+    assert!(wiring.contains("routes.HighlevelWeb(route)"), "{wiring}");
+    let web = fs::read_to_string(dir.join("routes/highlevel_web_gen.go")).unwrap();
+    assert!(web.contains("pages := route.Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{}, highlevel.KeepForm{})"), "{web}");
+    for line in [
+        "pages.Get(\"/orders/data/{block}\", orders.IndexData).Name(\"highlevel.orders.index.data\")",
+        "pages.Post(\"/orders/act/{block}\", orders.IndexAct).Name(\"highlevel.orders.index.act\")",
+        "pages.Get(\"/orders/export/{block}\", orders.IndexExport).Name(\"highlevel.orders.index.export\")",
+        "pages.Post(\"/orders/import/{block}\", orders.IndexImport).Name(\"highlevel.orders.index.import\")",
+    ] {
+        assert!(web.contains(line), "{line}: {web}");
+    }
+    // Go's router refuses two patterns that could match one path, so an order's
+    // own endpoints (`pay`, `add-item`) share one route that hands each on.
+    assert!(web.contains("pages.Post(\"/orders/{record}/{endpoint}\", orders.Endpoint)"), "{web}");
+    assert!(!web.contains("\"/orders/{record}/pay\""), "{web}");
+    let pages = fs::read_to_string(dir.join("handlers/web/orders/orders_gen.go")).unwrap();
+    assert!(pages.contains("\tswitch r.PathValue(\"endpoint\") {\n\tcase \"pay\":\n\t\treturn Pay(r)\n"), "{pages}");
+    assert!(dir.join("handlers/web/pages/overview/overview_gen.go").exists());
+    assert!(fs::read_to_string(dir.join("policies/pages_gen.go")).unwrap().contains("func OpenOverview(user *models.User) bool {"));
+    for kit in ["blocks.go", "table.go", "table_act.go", "sheet.go", "screens.go"] {
+        assert!(dir.join("internal/highlevel").join(kit).exists(), "{kit}");
+    }
 }
 
 #[test]
