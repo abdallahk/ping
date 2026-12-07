@@ -544,6 +544,33 @@ impl<'a> Ck<'a> {
             if !accepted.insert(ext.clone()) {
                 self.err("type", file, format!("{at}.accept"), format!("`{ext}` is listed twice"));
             }
+            // A file is told by what it holds, so a kind no file is told to be takes none.
+            if plain && ext != "jpeg" {
+                match crate::source::told_extension(&ext) {
+                    None => self.err_help(
+                        "type",
+                        file,
+                        format!("{at}.accept"),
+                        format!("no file is ever taken as `{ext}`: a file is told by what it holds, and a script is no kind of file"),
+                        "a file field does not take scripts",
+                    ),
+                    Some(told) if told != ext && !f.accept.iter().any(|a| a.eq_ignore_ascii_case(&told)) => self.err_help(
+                        "type",
+                        file,
+                        format!("{at}.accept"),
+                        format!("no file is ever taken as `{ext}`: a file is told by what it holds, and a `.{ext}` file is told as `{told}`"),
+                        format!("accept \"{told}\" instead"),
+                    ),
+                    Some(told) if told != ext => self.err_help(
+                        "type",
+                        file,
+                        format!("{at}.accept"),
+                        format!("`{ext}` is never what a file is told to be; `{told}` takes it"),
+                        format!("take \"{ext}\" out"),
+                    ),
+                    Some(_) => {}
+                }
+            }
         }
         if let Some(default) = &f.default {
             let fits = match kind {
@@ -1401,6 +1428,30 @@ mod tests {
     }
 
     const NOTE: &str = r#"{"kind": "model", "name": "Note", "fields": [{"name": "body", "type": "text"}, {"name": "owner", "type": "belongs_to", "model": "User"}]}"#;
+
+    #[test]
+    fn a_file_field_takes_only_kinds_a_file_is_told_to_be() {
+        let app = r#"{"kind": "app", "name": "shop", "primitives": {"storage": "local"}}"#;
+        let doc = |accept: &str| format!(r#"{{"kind": "model", "name": "Doc", "fields": [{{"name": "scan", "type": "file", "optional": true, "accept": {accept}}}]}}"#);
+        // jpeg is jpg, and a text of any kind is txt, as PHP tells them.
+        for fine in [r#"["jpeg"]"#, r#"["jpg", "jpeg", "pdf", "csv", "json", "svg", "txt", "docx", "tif"]"#] {
+            assert!(messages_in(app, &doc(fine)).is_empty(), "{fine}: {:?}", messages_in(app, &doc(fine)));
+        }
+        let msgs = messages_in(app, &doc(r#"["md", "tiff", "py", "php", "htm", "html"]"#));
+        let want = [
+            "no file is ever taken as `md`: a file is told by what it holds, and a `.md` file is told as `txt` | accept \"txt\" instead",
+            "no file is ever taken as `tiff`: a file is told by what it holds, and a `.tiff` file is told as `tif` | accept \"tif\" instead",
+            "no file is ever taken as `py`: a file is told by what it holds, and a script is no kind of file | a file field does not take scripts",
+            "no file is ever taken as `php`",
+            "`htm` is never what a file is told to be; `html` takes it | take \"htm\" out",
+        ];
+        for w in want {
+            assert!(msgs.iter().any(|m| m.contains(w)), "missing {w}: {msgs:?}");
+        }
+        assert_eq!(msgs.len(), 5, "{msgs:?}");
+        // Where the field takes what a `.yml` file is told as, only that is said of it.
+        assert_eq!(messages_in(app, &doc(r#"["yml", "txt"]"#)), ["`yml` is never what a file is told to be; `txt` takes it | take \"yml\" out"]);
+    }
 
     #[test]
     fn rich_fields_take_what_fits_them() {

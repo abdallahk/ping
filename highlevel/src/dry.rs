@@ -407,7 +407,7 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                                 Some((stem, ext)) => (stem, ext.to_lowercase()),
                                 None => (name.as_str(), String::new()),
                             };
-                            let guessed = guessed_extension(&client);
+                            let guessed = crate::source::told_extension(&client);
                             if !accept.is_empty() && !accepts_file(accept, &client, guessed.as_deref()) {
                                 wrong.push(format!("The {attr} field must be a file of type: {}.", accept.join(", ")));
                             }
@@ -469,25 +469,6 @@ fn upload(value: &Value) -> Option<(String, f64)> {
         }
         _ => None,
     }
-}
-
-/// The extension the app gives a file sent with a name, as Laravel's
-/// `guessExtension` tells it from what the file holds. A dry run has only the
-/// name, so it tells it from the name as PHP would from a file that is what
-/// its name says: a `.jpeg` is a jpg, a text of any kind a txt, and a script
-/// none at all.
-fn guessed_extension(client: &str) -> Option<String> {
-    let guessed = match client {
-        "" | "py" | "sh" | "bash" | "pl" | "rb" | "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "phar" => return None,
-        "jpeg" | "jpe" | "jpg" => "jpg",
-        "tiff" | "tif" => "tif",
-        "htm" | "html" => "html",
-        "eps" | "ps" | "ai" => "ai",
-        "aiff" | "aif" => "aif",
-        "md" | "markdown" | "css" | "js" | "mjs" | "ts" | "log" | "ini" | "conf" | "cfg" | "yml" | "yaml" | "sql" | "tsv" | "text" | "toml" | "txt" => "txt",
-        other => other,
-    };
-    Some(guessed.to_string())
 }
 
 /// Whether a file is one of the kinds a field takes, as Laravel's `mimes`

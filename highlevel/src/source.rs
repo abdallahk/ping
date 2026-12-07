@@ -37,6 +37,26 @@ pub const FIELD_TYPES: [&str; 5] = ["richtext", "tags", "keyvalue", "file", "ima
 /// browser shows. SVG is left out: it can carry script.
 pub const IMAGES: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "avif"];
 
+/// The extension the app gives a file of a kind, as Laravel's
+/// `guessExtension` tells it from what the file holds, for a file that is
+/// what its extension says: a `.jpeg` is a jpg, a text of any kind a txt,
+/// and a script nothing at all. An extension it does not know is kept.
+/// The dry run, which is sent only a name, tells a file's kind by it, and
+/// `check` refuses an `accept` that no file is ever told to be.
+pub fn told_extension(ext: &str) -> Option<String> {
+    let told = match ext {
+        "" | "py" | "sh" | "bash" | "pl" | "rb" | "php" | "php3" | "php4" | "php5" | "php7" | "php8" | "phtml" | "phar" => return None,
+        "jpeg" | "jpe" | "jpg" => "jpg",
+        "tiff" | "tif" => "tif",
+        "htm" | "html" => "html",
+        "eps" | "ps" | "ai" => "ai",
+        "aiff" | "aif" => "aif",
+        "md" | "markdown" | "css" | "js" | "mjs" | "ts" | "log" | "ini" | "conf" | "cfg" | "yml" | "yaml" | "sql" | "tsv" | "text" | "toml" | "txt" => "txt",
+        other => other,
+    };
+    Some(told.to_string())
+}
+
 /// An entry and the file it was read from.
 #[derive(Debug)]
 pub struct Entry<T> {
