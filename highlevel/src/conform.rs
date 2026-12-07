@@ -100,12 +100,53 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
                 out.push(case);
             }
         }
+        // A list, read each way it can be, by the first user let in.
+        if route.operation == "list" {
+            for (how, ask) in list_asks(app, route) {
+                if let Some(case) = play(app, &scenario(&entry, None, Some(ask))).ok().and_then(|p| case_of(format!("{} {path}, {how}", route.method), &route.method, &path, &p)) {
+                    out.push(case);
+                }
+            }
+        }
         if matches!(route.method.as_str(), "POST" | "PATCH" | "PUT") && first["scenario"]["data"].as_object().is_some_and(|d| !d.is_empty()) {
             if let Some(case) = play(app, &scenario(&entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
                 out.push(case);
             }
         }
     }
+    out
+}
+
+/// What a list of the API is asked, to read it each way it can be: by each
+/// filter, with a value one of the sample records holds; sorted by each
+/// column, both ways; searched for a word one of them holds; and a second
+/// page.
+pub fn list_asks(app: &AppManifest, route: &crate::app::Route) -> Vec<(String, Value)> {
+    let records = crate::dry::sample_records(app);
+    let second = &records[&route.entity][1];
+    let word = |value: &Value| value.as_str().and_then(|t| t.split(|c: char| !c.is_alphanumeric()).find(|w| w.chars().count() >= 3)).map(str::to_lowercase);
+    let entity = app.entity(&route.entity);
+    let mut out = Vec::new();
+    for name in &route.filters {
+        let Some(field) = entity.and_then(|e| e.field(name)) else { continue };
+        let value = match (field.kind.as_str(), &second[name]) {
+            (_, Value::Null) => continue,
+            ("boolean", held) => json!(if held == &json!(true) { "1" } else { "0" }),
+            ("datetime", Value::String(held)) => json!(held.get(..10).unwrap_or(held)),
+            (_, held) => held.clone(),
+        };
+        out.push((format!("filtered by {name}"), json!({ name: value })));
+    }
+    for sort in &route.sorts {
+        out.push((format!("sorted by {sort}"), json!({"sort": sort})));
+        out.push((format!("sorted by {sort}, last first"), json!({"sort": format!("-{sort}")})));
+    }
+    if route.search {
+        if let Some(term) = entity.and_then(|e| e.searchable.iter().find_map(|f| word(&second[f]))) {
+            out.push((format!("searched for {term}"), json!({"search": term})));
+        }
+    }
+    out.push(("2 a page, the second".into(), json!({"per_page": 2, "page": 2})));
     out
 }
 

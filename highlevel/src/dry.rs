@@ -20,6 +20,18 @@ mod world;
 
 pub use fns::{call, played, render_call, render_tests, sample_records, test, TEST_MOMENT};
 
+/// A value as a query carries it: text, a yes or no as 1 or 0, and lists and
+/// maps of the same.
+fn as_query(value: Value) -> Value {
+    match value {
+        Value::Number(n) => Value::String(n.to_string()),
+        Value::Bool(b) => Value::String(if b { "1" } else { "0" }.into()),
+        Value::Array(items) => Value::Array(items.into_iter().map(as_query).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, as_query(v))).collect()),
+        other => other,
+    }
+}
+
 /// The token a dry run gives for one that would be new and random: an app
 /// gives `{id}|` and forty letters and digits, then their CRC-32.
 pub const TOKEN: &str = "dry-run-token";
@@ -1164,7 +1176,12 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
             let mut http = Http { run: &mut run, route, id, sent: Map::new(), broke: None };
             let mut sent = if scenario.data.is_some() { Map::new() } else { http.plausible() };
             sent.extend(query);
-            sent.extend(given);
+            // A query is text, however it is given: `{"per_page": 2}` arrives as `per_page=2`.
+            if route.method == "GET" {
+                sent.extend(given.into_iter().map(|(key, value)| (key, as_query(value))));
+            } else {
+                sent.extend(given);
+            }
             http.sent = sent.clone();
             let inputs: Vec<Value> = http.rules().iter().map(|rule| rule.describe(if route.method == "GET" { "query" } else { "body" })).collect();
             let (status, body) = http.play();
