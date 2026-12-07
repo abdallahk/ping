@@ -48,7 +48,9 @@ function devIn(dir, env) {
     child.stdout.on('data', (data) => {
       said += data;
       const found = said.match(/Console\s+(http:\/\/\S+)/);
-      if (found) resolve({ url: found[1], said: () => said });
+      // Stopped as Ctrl-C stops it, which stops what it started too.
+      const stop = () => new Promise((done) => { child.once('exit', done); child.kill('SIGINT'); });
+      if (found) resolve({ url: found[1], said: () => said, stop });
     });
     child.on('exit', () => reject(new Error('dev stopped: ' + said)));
   });
@@ -948,6 +950,8 @@ async function main() {
   await press('Apply again');
   await page.waitForSelector('.top-end .btn:text-is("Applied")', { timeout: 20000 });
   check('ticked, it is applied', !(await page.isVisible('.top-mid .pill.blocked')));
+  await page.goto('about:blank');
+  await dev.stop();
 
   check('the page logged no errors: ' + errors.join(' | '), errors.length === 0);
   await browser.close();
