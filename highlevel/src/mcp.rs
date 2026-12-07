@@ -66,6 +66,8 @@ struct Tool {
 
 const FIELD: &str = "A field as name:type, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`. Types: text, longtext, richtext (formatted, cleaned when stored), email, integer, decimal, money, boolean, date, datetime, enum(a,b), tags or tags(a,b), keyvalue, file, image. A `?` after the type makes the field optional: `note:text?`. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n), accept(pdf,docx). For tags, min and max count them; for a file or image, max is its size in kilobytes and accept lists its extensions. A file field needs `storage` among the app's primitives.";
 
+const FIELD_OR_ENTRY: &str = "A field as name:type, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`. Or the field as its entry, a JSON object in a string: {\"name\": \"note\", \"type\": \"text\", \"optional\": true}. Types: text, longtext, richtext (formatted, cleaned when stored), email, integer, decimal, money, boolean, date, datetime, enum(a,b), tags or tags(a,b), keyvalue, file, image. A `?` after the type makes the field optional: `note:text?`. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n), accept(pdf,docx). For tags, min and max count them; for a file or image, max is its size in kilobytes and accept lists its extensions. A file field turns on the app's `storage` when it has none.";
+
 const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be given as an object, as it is stored: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"each\": \"$orders\", \"as\": \"order\", \"do\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. See the `functions` tool for what `call` can name.";
 
 const TOOLS: &[Tool] = &[
@@ -165,7 +167,19 @@ const TOOLS: &[Tool] = &[
         required: &["name"],
         reads: false,
     },
-    Tool { name: "add_field", about: "Add a field to a model.", command: &["add", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
+    Tool {
+        name: "add_field",
+        about: "Add a field to a model. As the console's Add field form does, it is also shown in the model's responses (and so its table) and asked for in its create and update requests (and so its forms), in every API that serves the model; the answer says which entries it reached.",
+        command: &["add", "field"],
+        args: &[
+            Arg::Pos("model", "The model."),
+            Arg::Pos("field", FIELD_OR_ENTRY),
+            Arg::Switch("show", "--show", "--no-show", "Show it in the responses and the table. Default true."),
+            Arg::Switch("ask", "--ask", "--no-ask", "Ask for it in the requests and the forms. Default true."),
+        ],
+        required: &["model", "field"],
+        reads: false,
+    },
     Tool {
         name: "add_policy",
         about: "Say who may do what with a model, or add rules to its policy.",
@@ -189,12 +203,13 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_resource",
-        about: "Expose a model through the API: its requests, its resource and its controller. Every operation exposed needs a rule in the model's policy first (add_policy).",
+        about: "Expose a model through the API: its requests, its resource and its controller. Every operation exposed needs a rule in the model's policy first (add_policy). For a model the API serves already, it changes them: each list given takes the place of the one it has.",
         command: &["add", "resource"],
         args: &[
             Arg::Pos("model", "The model."),
             Arg::Opt("api", "--api", "The API version (default v1)."),
-            Arg::Joined("fields", "--fields", "Fields a response shows (default: id and every stored field). `customer.name` reaches into a relation."),
+            Arg::Joined("fields", "--fields", "Fields a response shows, and so the table (default: id and every stored field). `customer.name` reaches into a relation."),
+            Arg::Joined("ask", "--ask", "Fields the create and update requests take, and so the forms (default: every field that can be written)."),
             Arg::Joined("only", "--only", "Operations to expose (default: list, show, create, update, delete)."),
             Arg::Joined("filter", "--filter", "Fields clients may filter by."),
             Arg::Joined("sort", "--sort", "Fields clients may sort by."),
@@ -916,6 +931,12 @@ mod tests {
     fn a_tool_call_becomes_a_command_line() {
         let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "fields": ["id", "total"], "filter": ["status"] }))).unwrap();
         assert_eq!(args, ["add", "resource", "--fields", "id,total", "--filter", "status", "Order"]);
+        let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "ask": ["total"] }))).unwrap();
+        assert_eq!(args, ["add", "resource", "--ask", "total", "Order"]);
+        // A field goes where the console's form puts it unless told otherwise.
+        assert_eq!(argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean" }))).unwrap(), ["add", "field", "Order", "gift:boolean"]);
+        let args = argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean", "show": false, "ask": true }))).unwrap();
+        assert_eq!(args, ["add", "field", "--no-show", "--ask", "Order", "gift:boolean"]);
         let args = argv(tool("add_job"), &input(json!({ "name": "Send", "params": ["order:Order"], "steps": ["a(order)", "b()"], "sync": true, "timeout": 30 }))).unwrap();
         assert_eq!(args, ["add", "job", "--param", "order:Order", "--do", "a(order)", "--do", "b()", "--sync", "--timeout", "30", "Send"]);
         let args = argv(tool("add_action"), &input(json!({ "name": "Pay", "returns": "Order", "steps": ["a(order)", {"return": "$order"}] }))).unwrap();

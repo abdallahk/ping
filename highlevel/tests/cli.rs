@@ -292,6 +292,73 @@ fn destructive_changes_need_consent() {
 }
 
 #[test]
+fn a_new_field_reaches_the_api_and_the_forms_as_in_the_console() {
+    let dir = project("field_reach");
+    let entry = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(dir.join("highlevel/domains/sales").join(path)).unwrap()).unwrap()
+    };
+    let has = |path: &str, key: &str, name: &str| entry(path)[key].as_array().unwrap().iter().any(|f| f == name);
+
+    // By default, as the console's form: the responses and the table, the requests and the forms.
+    let add = highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    assert!(add.out.starts_with("Added field Order.gift, in OrderResource, both requests and the Order.list table\n"), "{}", add.out);
+    assert!(has("resources/v1/OrderResource.json", "fields", "gift"));
+    assert!(has("requests/v1/StoreOrderRequest.json", "fields", "gift"));
+    assert!(has("requests/v1/UpdateOrderRequest.json", "fields", "gift"));
+    let columns = &entry("pages/Order.list.json")["blocks"][2]["columns"];
+    assert_eq!(columns.as_array().unwrap().last().unwrap(), "gift", "{columns}");
+
+    // Asked to, it stays out of them.
+    let add = highlevel(&dir, &["add", "field", "Order", "wrap:boolean=false", "--no-show", "--no-ask"]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    assert!(add.out.starts_with("Added field Order.wrap\n"), "{}", add.out);
+    assert!(!has("resources/v1/OrderResource.json", "fields", "wrap"));
+    assert!(!has("requests/v1/StoreOrderRequest.json", "fields", "wrap"));
+    let add = highlevel(&dir, &["add", "field", "Order", "label:text?", "--no-ask"]);
+    assert!(add.out.starts_with("Added field Order.label, in OrderResource and the Order.list table\n"), "{}", add.out);
+    assert!(!has("requests/v1/UpdateOrderRequest.json", "fields", "label"));
+    // A relation is shown by the id it points to; the same field twice is refused.
+    let add = highlevel(&dir, &["add", "field", "Order", "packer:User?", "--json"]);
+    assert_eq!(json(&add)["added"], "field Order.packer, in OrderResource, both requests and the Order.list table", "{}", add.err);
+    assert!(has("resources/v1/OrderResource.json", "fields", "packer.id"));
+    let again = highlevel(&dir, &["add", "field", "Order", "gift:boolean"]);
+    assert_eq!(again.code, 1);
+    assert!(again.err.contains("has a field `gift` already"), "{}", again.err);
+    // The console sends the field as its entry; a file turns the app's storage on, as there.
+    let bare = Path::new(env!("CARGO_TARGET_TMPDIR")).join("field_storage");
+    let _ = fs::remove_dir_all(&bare);
+    fs::create_dir_all(&bare).unwrap();
+    assert_eq!(highlevel(&bare, &["init", "--name", "docs"]).code, 0);
+    assert_eq!(highlevel(&bare, &["add", "model", "Doc", "title:text"]).code, 0);
+    let add = highlevel(&bare, &["add", "field", "Doc", r#"{"name": "scan", "type": "file", "optional": true}"#]);
+    assert_eq!(add.code, 0, "{}", add.err);
+    // In no API yet: said so, with the command that puts it there.
+    assert!(add.out.contains("Doc is in no API yet") && add.out.contains("`highlevel add resource Doc`"), "{}", add.out);
+    assert!(add.out.contains("Note: The app keeps files now"), "{}", add.out);
+    assert!(fs::read_to_string(bare.join("highlevel/app.json")).unwrap().contains("\"storage\": \"local\""));
+    assert_eq!(highlevel(&bare, &["check"]).code, 0);
+
+    // `add resource` on a model the API serves changes it, a list at a time.
+    let bare = highlevel(&dir, &["add", "resource", "Order"]);
+    assert_eq!(bare.code, 1);
+    assert!(bare.err.contains("is in API v1 already") && bare.err.contains("--fields") && bare.err.contains("--ask"), "{}", bare.err);
+    let shown = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    assert!(shown.out.starts_with("Changed Order in api v1: OrderResource shows id, number, status, total, wrap\n"), "{}", shown.out);
+    assert_eq!(entry("resources/v1/OrderResource.json")["fields"], serde_json::json!(["id", "number", "status", "total", "wrap"]));
+    let asked = highlevel(&dir, &["add", "resource", "Order", "--ask", "number,status,total,note,customer,owner,wrap"]);
+    assert_eq!(asked.code, 0, "{}", asked.err);
+    assert!(has("requests/v1/StoreOrderRequest.json", "fields", "wrap") && has("requests/v1/UpdateOrderRequest.json", "fields", "wrap"));
+    assert!(!has("requests/v1/UpdateOrderRequest.json", "fields", "gift"));
+    // Nothing to change is said so.
+    let same = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
+    assert_eq!(same.code, 1);
+    assert!(same.err.contains("already as asked"), "{}", same.err);
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+}
+
+#[test]
 fn an_invalid_edit_writes_nothing() {
     let dir = project("invalid");
 

@@ -129,6 +129,12 @@ DRAWERS.entity = (d) => {
   const saveField = () => {
     const next = tidy(d.draft);
     if (!next.name) return showError([{ text: 'Give the field a name.' }]);
+    if (d.edit === '+') {
+      // The CLI's own `add field`: the field, in the responses and the
+      // requests as the two ticks say, and the app's storage for a file.
+      const input = { model: d.model, field: JSON.stringify(next), show: exposed && !!d.show, ask: exposed && !!d.ask };
+      return act(tool('add_field', input), () => { d.edit = null; d.draft = null; });
+    }
     const steps = [];
     if (d.edit !== '+' && next.name !== d.edit) {
       steps.push(() => tool('rename', { what: 'field', names: [d.model, d.edit, next.name] }));
@@ -138,23 +144,8 @@ DRAWERS.entity = (d) => {
       if (steps.length > 1) await reload();
       const now = named('model', d.model);
       const entry = copy(now.entry);
-      entry.fields = entry.fields || [];
+      entry.fields = (entry.fields || []).map((f) => (f.name === next.name ? next : f));
       const files = {};
-      if (d.edit === '+') {
-        entry.fields.push(next);
-        if (next.type !== 'has_many') {
-          for (const c of controllersOf(d.model)) {
-            const res = named('resource', c.entry.resource);
-            if (d.show && res) files[res.file] = fileWith(res, { ...res.entry, fields: [...(res.entry.fields || []), next.name] });
-            for (const req of Object.values(c.entry.requests || {})) {
-              const r = named('request', req);
-              if (d.ask && r) files[r.file] = fileWith(r, { ...r.entry, fields: [...(r.entry.fields || []), next.name] });
-            }
-          }
-        }
-      } else {
-        entry.fields = entry.fields.map((f) => (f.name === next.name ? next : f));
-      }
       files[now.file] = fileWith(now, entry);
       if (isFile(next)) withStorage(files);
       return writeFiles(files);

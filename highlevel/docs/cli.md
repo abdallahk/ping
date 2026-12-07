@@ -375,10 +375,10 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | Command | Writes | Options |
 | --- | --- | --- |
 | `add model <Name> [fields…]` | a model | `--domain Name` |
-| `add field <Model> <field>` | a field on the model | |
+| `add field <Model> <field>` | a field on the model, in its responses and in its create and update requests, in every API that serves it; a file field turns on `storage` when the app has none | `--no-show` keeps it out of the responses (and so the table), `--no-ask` out of the requests (and so the forms) |
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several separated by commas |
 | `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
-| `add resource <Model>` | the requests, the resource and the controller | `--api v1`, `--fields`, `--only`, `--filter`, `--sort` |
+| `add resource <Model>` | the requests, the resource and the controller. For a model the API serves already, a change to them: each list given takes the place of the one it has | `--api v1`, `--fields` (what responses show), `--ask` (what the requests take), `--only`, `--filter`, `--sort` |
 | `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service, and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
@@ -394,6 +394,17 @@ A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(
 | `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`; what is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
 
 `add action`, `add notification`, `add endpoint` and `add test` arrived in v0.3, `add page` and `add block` in v0.4.
+
+`add field` does what the console's Add field form does with its two boxes ticked, and says where the field went:
+
+```
+$ highlevel add field Order gift:boolean=false
+Added field Order.gift, in OrderResource, both requests and the Order.list table
+```
+
+The table is the model's list page: a table that names its own columns gets the field as its last column, and the default table shows the first six fields its response shows, so a note says how to name the columns when the field would not be among them. The forms ask for whatever the requests take, so the field reaches them too. A model that no API serves yet gets a note naming `add resource`.
+
+`add resource` on a model the API already serves changes what is there instead of refusing: `highlevel add resource Order --fields id,number,total,gift` sets what its responses show, `--ask number,total,gift` what both requests take, and `--only` its operations, adding or removing the create and update requests with them. It says what changed: `Changed Order in api v1: OrderResource shows id, number, total, gift`.
 
 ### `highlevel remove …` — v0.1
 

@@ -651,8 +651,29 @@ enum Add {
         #[arg(long)]
         domain: Option<String>,
     },
-    /// Add a field to a model: `add field Order note:text?`
-    Field { model: String, field: String },
+    /// Add a field to a model, its responses and its requests: `add field Order note:text?`
+    ///
+    /// As the console's Add field form does, the field is shown in the
+    /// responses of every API that serves the model (and so in its table),
+    /// and asked for in the requests that make and change one (and so in its
+    /// forms). --no-show and --no-ask keep it out of them.
+    Field {
+        model: String,
+        /// The field as name:type[:rule…][=default], or its entry as a JSON object
+        field: String,
+        /// Show it in the model's responses and its table (the default)
+        #[arg(long, conflicts_with = "no_show")]
+        show: bool,
+        /// Keep it out of the model's responses and its table
+        #[arg(long)]
+        no_show: bool,
+        /// Ask for it in the requests that make and change one, and in the forms (the default)
+        #[arg(long, conflicts_with = "no_ask")]
+        ask: bool,
+        /// Keep it out of the requests and the forms
+        #[arg(long)]
+        no_ask: bool,
+    },
     /// Say who may do what: `add policy Order list,show=authenticated delete=role:admin`
     Policy {
         model: String,
@@ -661,14 +682,20 @@ enum Add {
         rules: Vec<String>,
     },
     /// Expose a model through the API: its requests, resource and controller
+    ///
+    /// For a model the API serves already, it changes them instead: each
+    /// list given takes the place of the one it names.
     Resource {
         model: String,
         /// API version to add it to
         #[arg(long, default_value = "v1")]
         api: String,
-        /// Fields to expose (default: id and every stored field)
-        #[arg(long, value_delimiter = ',')]
+        /// Fields its responses show, and so its table (default: id and every stored field)
+        #[arg(long, value_delimiter = ',', alias = "show")]
         fields: Vec<String>,
+        /// Fields its requests take, and so its forms (default: every field that can be written)
+        #[arg(long, value_delimiter = ',')]
+        ask: Vec<String>,
         /// Operations to expose (default: list, show, create, update, delete)
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
@@ -2596,6 +2623,7 @@ fn edit_with(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) ->
     let result = build(&ctx).and_then(|edit| ops::commit(&ctx, &edit).map(|_| edit));
     match result {
         Ok(edit) => {
+            let done = edit.verb.unwrap_or(done);
             let files: Vec<&str> = edit.files.iter().chain(&edit.other).map(|(path, _)| path.as_str()).collect();
             if cli.json {
                 println!(
@@ -2633,11 +2661,14 @@ fn edit_with(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) ->
 fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
     match add {
         Add::Model { name, fields, domain } => ops::add_model(ctx, name, domain.as_deref(), fields),
-        Add::Field { model, field } => ops::add_field(ctx, model, field),
+        Add::Field { model, field, show, no_show, ask, no_ask } => {
+            let reach = ops::Reach { show: tristate(*show, *no_show).unwrap_or(true), ask: tristate(*ask, *no_ask).unwrap_or(true) };
+            ops::add_field(ctx, model, field, reach)
+        }
         Add::Policy { model, rules } => ops::add_policy(ctx, model, rules),
-        Add::Resource { model, api, fields, only, filter, sort } => ops::add_resource(
+        Add::Resource { model, api, fields, ask, only, filter, sort } => ops::add_resource(
             ctx,
-            &ops::ResourceArgs { model, api, fields, only, filter, sort },
+            &ops::ResourceArgs { model, api, fields, ask, only, filter, sort },
         ),
         Add::Ui { kit, api, prefix } => ops::add_ui(ctx, &ops::UiArgs { kit: kit.as_deref(), api: api.as_deref(), prefix: prefix.as_deref() }),
         Add::Api { version, auth, register, no_register } => {
