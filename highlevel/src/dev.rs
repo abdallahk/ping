@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -100,11 +100,25 @@ impl Paint {
     }
 }
 
+/// One line under a label, as `dev` prints the lines of what it runs.
+pub fn say(label: &str, line: &str) {
+    println!("{}{line}", Paint(std::io::stdout().is_terminal()).label(label));
+}
+
+/// The lines a command printed, kept as they are copied to the terminal.
+type Kept = Arc<Mutex<Vec<String>>>;
+
 /// Copy a stream to the terminal line by line, each line under a label.
-fn relay(stream: impl Read + Send + 'static, prefix: String) -> JoinHandle<()> {
+fn relay(stream: impl Read + Send + 'static, prefix: String, kept: Option<Kept>) -> JoinHandle<()> {
     thread::spawn(move || {
         for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
-            println!("{prefix}{}", String::from_utf8_lossy(&line).trim_end_matches('\r'));
+            let line = String::from_utf8_lossy(&line).trim_end_matches('\r').to_string();
+            println!("{prefix}{line}");
+            if let Some(kept) = &kept {
+                if let Ok(mut lines) = kept.lock() {
+                    lines.push(line);
+                }
+            }
         }
     })
 }
@@ -115,7 +129,11 @@ struct Running {
     readers: Vec<JoinHandle<()>>,
 }
 
-fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+fn start(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+    start_kept(command, label, paint, None)
+}
+
+fn start_kept(mut command: Command, label: &'static str, paint: &Paint, kept: Option<Kept>) -> std::io::Result<Running> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // A group of its own, so that stopping reaches the processes it starts too.
     #[cfg(unix)]
@@ -126,22 +144,36 @@ fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::R
     let mut child = command.spawn()?;
     let mut readers = Vec::new();
     if let Some(out) = child.stdout.take() {
-        readers.push(relay(out, paint.label(label)));
+        readers.push(relay(out, paint.label(label), kept.clone()));
     }
     if let Some(err) = child.stderr.take() {
-        readers.push(relay(err, paint.label(label)));
+        readers.push(relay(err, paint.label(label), kept));
     }
     Ok(Running { label, child, readers })
 }
 
 /// Run a command to its end under a label. True when it succeeded.
 fn finish(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<bool> {
-    let mut running = start(command, label, paint)?;
+    finish_kept(command, label, paint, None)
+}
+
+fn finish_kept(command: Command, label: &'static str, paint: &Paint, kept: Option<Kept>) -> std::io::Result<bool> {
+    let mut running = start_kept(command, label, paint, kept)?;
     let status = running.child.wait()?;
     for reader in running.readers {
         let _ = reader.join();
     }
     Ok(status.success())
+}
+
+/// What `dev` and the console beside it know of the applies: shared when
+/// the console is served, so that the page says how each one ended.
+type Applies = Option<Arc<Mutex<crate::console::Applies>>>;
+
+fn started(applies: &Applies) {
+    if let Some(Ok(mut a)) = applies.as_ref().map(|a| a.lock()) {
+        a.started();
+    }
 }
 
 #[cfg(unix)]
@@ -191,12 +223,22 @@ fn artisan(root: &Path, args: &[&str]) -> Command {
 }
 
 /// Apply the entries, then migrate. What goes wrong is printed, and the app
-/// stays as it was last applied.
-fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint) {
+/// stays as it was last applied. The console beside it is told how the
+/// apply ended, in the words printed here.
+fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, applies: &Applies) {
+    started(applies);
+    let kept: Kept = Arc::default();
+    let ended = |ok: bool, said: Option<String>| {
+        if let Some(Ok(mut a)) = applies.as_ref().map(|a| a.lock()) {
+            let text = said.unwrap_or_else(|| kept.lock().map(|lines| lines.join("\n")).unwrap_or_default());
+            a.ended(crate::console::Applied { ok, text, rev: crate::console::revision(root), by: "dev" });
+        }
+    };
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
             println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            ended(false, Some(format!("cannot start highlevel: {e}")));
             return;
         }
     };
@@ -212,14 +254,16 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint) {
         command.env(MIGRATES, "1");
     }
     command.env(CONSOLE, console.unwrap_or_default());
-    match finish(command, "apply", paint) {
-        Ok(true) => {}
+    match finish_kept(command, "apply", paint, Some(kept.clone())) {
+        Ok(true) => ended(true, None),
         Ok(false) => {
+            ended(false, None);
             println!("{}The app runs as it was last applied. Waiting for the next change.", paint.label("apply"));
             return;
         }
         Err(e) => {
             println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            ended(false, Some(format!("cannot start highlevel: {e}")));
             return;
         }
     }
@@ -246,7 +290,12 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
     let app = format!("http://{shown}:{}", opts.port);
     let console = match opts.console {
         Some(port) => {
-            let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate };
+            // What `dev` allows each apply, an apply from the console beside it allows too.
+            let mut allows = vec!["allow_stubs", "allow_breaking"];
+            if opts.destructive {
+                allows.push("allow_destructive");
+            }
+            let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate, allows };
             let console = crate::console::bind(root, &asked)
                 .map_err(|e| format!("{e}. Pass --console-port to serve the console on another port, or --no-console to leave it out."))?;
             Some(Arc::new(console))
@@ -255,7 +304,8 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
     };
 
     let console_url = console.as_ref().map(|c| c.url.clone());
-    apply(root, opts, console_url.as_deref(), &paint);
+    let applies: Applies = console.as_ref().map(|c| c.applies());
+    apply(root, opts, console_url.as_deref(), &paint, &applies);
     let mut seen = snapshot(dir);
 
     let port = opts.port.to_string();
@@ -303,6 +353,8 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         if now == seen {
             continue;
         }
+        // The console says so at once: the change is on its way.
+        started(&applies);
         // An editor may write several files, or one file in several steps.
         loop {
             thread::sleep(Duration::from_millis(150));
@@ -313,7 +365,7 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             now = again;
         }
         println!("{}{} changed", paint.label("dev"), changed(dir, &seen, &now));
-        apply(root, opts, console_url.as_deref(), &paint);
+        apply(root, opts, console_url.as_deref(), &paint, &applies);
         // Applying may itself write here: a stub for a new native function.
         seen = snapshot(dir);
     }

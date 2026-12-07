@@ -2008,6 +2008,12 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
     if let Err(e) = &plan.own {
         out["own_files_error"] = json!(e);
     }
+    // A generated file edited by hand, with the class of yours over it, where the change can go.
+    for file in out["files"].as_array_mut().into_iter().flatten() {
+        if let Some(own) = file["path"].as_str().filter(|_| file["action"] == "conflict").and_then(|path| yours_over(plan, path)) {
+            file["yours"] = json!(own);
+        }
+    }
     out
 }
 
@@ -4234,7 +4240,7 @@ fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
             },
         },
     };
-    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false };
+    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false, allows: Vec::new() };
     match console::serve(&root, &opts) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),

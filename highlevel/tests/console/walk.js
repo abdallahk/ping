@@ -36,6 +36,24 @@ function consoleIn(dir, env) {
   });
 }
 
+/// Start `highlevel dev` in a folder and give back its console's address,
+/// and what it has said so far.
+function devIn(dir, env) {
+  return new Promise((resolve, reject) => {
+    const args = ['dev', '--port', '18765', '--console-port', '0', '--no-queue', '--no-schedule'];
+    const child = spawn(bin, args, { cwd: dir, env: { ...process.env, ...(env || {}) } });
+    started.push(child);
+    let said = '';
+    child.stderr.on('data', (data) => { said += data; });
+    child.stdout.on('data', (data) => {
+      said += data;
+      const found = said.match(/Console\s+(http:\/\/\S+)/);
+      if (found) resolve({ url: found[1], said: () => said });
+    });
+    child.on('exit', () => reject(new Error('dev stopped: ' + said)));
+  });
+}
+
 const entry = (dir, file) => JSON.parse(fs.readFileSync(path.join(dir, 'highlevel', file), 'utf8'));
 const has = (dir, file) => fs.existsSync(path.join(dir, 'highlevel', file));
 
@@ -864,6 +882,70 @@ async function main() {
   await page.waitForSelector('#lane-Customer .fields:has-text("phone")');
   check('and the storyboard follows', true);
   await shot('agent');
+
+  // A generated file edited by hand: apply would be refused, and the header says so.
+  const controller = path.join(shop, 'app/Domains/Sales/Http/Controllers/Api/V1/OrderController.php');
+  const written = fs.readFileSync(controller, 'utf8');
+  fs.writeFileSync(controller, written + '// changed by hand\n');
+  await page.waitForSelector('.top-mid .pill.blocked');
+  const header = async () => (await page.innerText('.top-mid')) + ' | ' + (await page.innerText('.top-end'));
+  check('a file edited by hand blocks the apply, in the header', /Apply blocked/.test(await header()) && /edited by hand/.test(await header()));
+  check('which never says there are no problems, nor that it applies', !/No problems|Applying|Applied/.test(await header()));
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review .ways-on');
+  check('Review says why, and the ways on', /Apply is blocked/.test(await page.innerText('.drawer-review')) && await page.isVisible('.drawer-review button:has-text("Eject it")') && await page.isVisible('.drawer-review button:has-text("Overwrite it")'));
+  await shot('review-blocked');
+  await page.click('.drawer .close');
+  fs.writeFileSync(controller, written);
+  await page.waitForSelector('.top-mid .pill.blocked', { state: 'detached' });
+  check('put back, the agent’s change can be applied again', /Review and apply/.test(await header()) && /No problems/.test(await header()));
+
+  console.log('Under highlevel dev: what it applies, and what it is refused');
+  const live = path.join(work, 'live');
+  fs.cpSync(path.join(repo, 'examples', 'shop'), live, { recursive: true });
+  fs.writeFileSync(path.join(live, 'artisan'), '');
+  // A stand-in for PHP: `artisan serve` waits to be stopped, and the rest succeed.
+  const php = path.join(work, 'bin');
+  fs.mkdirSync(php);
+  fs.writeFileSync(path.join(php, 'php'), '#!/bin/sh\ncase "$*" in *serve*) exec sleep 300;; esac\nexit 0\n', { mode: 0o755 });
+  const dev = await devIn(live, { PATH: php + path.delimiter + process.env.PATH });
+  await page.goto(dev.url);
+  await page.waitForSelector('.top-end .btn:text-is("Applied")');
+  const liveController = path.join(live, 'app/Domains/Sales/Http/Controllers/Api/V1/OrderController.php');
+  fs.appendFileSync(liveController, '// changed by hand\n');
+  await page.waitForSelector('.top-mid .pill.blocked');
+  // A change to the entries: `dev` applies it at once, and is refused.
+  const liveCustomer = path.join(live, 'highlevel', 'domains', 'sales', 'models', 'Customer.json');
+  const customerWas = fs.readFileSync(liveCustomer, 'utf8');
+  const nickname = JSON.parse(customerWas);
+  nickname.fields.push({ name: 'nickname', type: 'text', optional: true });
+  fs.writeFileSync(liveCustomer, JSON.stringify(nickname, null, 2) + '\n');
+  await page.waitForSelector('.top-mid .pill.blocked:has-text("Not applied")', { timeout: 20000 });
+  check('dev’s refused apply is shown as not applied', /Not applied/.test(await header()) && /edited by hand/.test(await header()) && /Blocked/.test(await header()));
+  check('never as applying, nor as no problems', !/No problems|Applying|Applied/.test(await header()));
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review .ways-on');
+  check('Review says the last apply was refused, and what it said', /The last apply was refused/.test(await page.innerText('.drawer-review')) && (await page.textContent('.drawer-review .said-text')).includes('OrderController.php'));
+  await press('Show the difference');
+  await page.waitForSelector('.drawer-review pre.diff');
+  check('the difference is the change made by hand', (await page.$$eval('.drawer-review pre.diff .add', (lines) => lines.map((l) => l.textContent).join(''))).includes('+// changed by hand'));
+  await shot('dev-refused');
+  await press('Overwrite it');
+  await page.waitForSelector('.top-end .btn:text-is("Applied")', { timeout: 20000 });
+  check('overwritten, the change is applied', !fs.readFileSync(liveController, 'utf8').includes('changed by hand') && !(await page.isVisible('.top-mid .pill.blocked')));
+  const told = dev.said().match(/apply \| Applied from the console's Review: .*/);
+  check('and dev says so in its terminal: ' + (told ? told[0] : 'nothing'), !!told);
+  // A change that loses data: `dev` waits for consent, and Review asks for it.
+  fs.writeFileSync(liveCustomer, customerWas);
+  await page.waitForSelector('.top-mid .pill.blocked:has-text("Not applied")', { timeout: 20000 });
+  check('a change that loses data is not applied, and the header says why', /lose data/.test(await header()) && !/No problems|Applying|Applied/.test(await header()));
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review .ways-on');
+  check('Review asks for the consent dev was not given', /Tick “Drop the tables and columns listed…”/.test(await page.innerText('.drawer-review .ways-on')));
+  await page.check('.drawer-review label:has-text("Drop the tables and columns listed") input');
+  await press('Apply again');
+  await page.waitForSelector('.top-end .btn:text-is("Applied")', { timeout: 20000 });
+  check('ticked, it is applied', !(await page.isVisible('.top-mid .pill.blocked')));
 
   check('the page logged no errors: ' + errors.join(' | '), errors.length === 0);
   await browser.close();

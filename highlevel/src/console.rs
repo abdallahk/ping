@@ -45,6 +45,52 @@ pub struct Options {
     /// Migrate the database after an apply made from the console. `dev` does
     /// this for the applies it makes itself.
     pub migrate: bool,
+    /// The consents `dev` gives each apply it makes (`allow_stubs`, …): an
+    /// apply made from the console beside it gives them too.
+    pub allows: Vec<&'static str>,
+}
+
+/// How the applies stand under `dev`, whoever makes them: `dev` as the
+/// entries change, or the console's Review. The page shows this, so that it
+/// never says a change is being applied when the apply was refused.
+#[derive(Default)]
+pub struct Applies {
+    /// `dev` is applying, or has seen a change it is about to apply.
+    pub applying: bool,
+    /// How the last apply ended.
+    pub last: Option<Applied>,
+    /// Goes up with each change to the above, for the page's poll.
+    pub seq: u64,
+}
+
+pub struct Applied {
+    pub ok: bool,
+    /// What it said, as the command line says it.
+    pub text: String,
+    /// The entries and state as they were once it ended (`revision`).
+    pub rev: String,
+    /// `dev` or `console`.
+    pub by: &'static str,
+}
+
+impl Applies {
+    pub fn started(&mut self) {
+        if !self.applying {
+            self.applying = true;
+            self.seq += 1;
+        }
+    }
+
+    pub fn ended(&mut self, applied: Applied) {
+        self.applying = false;
+        self.last = Some(applied);
+        self.seq += 1;
+    }
+
+    fn json(&self, allows: &[&str]) -> Value {
+        let last = self.last.as_ref().map(|a| json!({ "ok": a.ok, "text": a.text, "rev": a.rev, "by": a.by }));
+        json!({ "applying": self.applying, "allows": allows, "last": last, "seq": self.seq })
+    }
 }
 
 struct Server {
@@ -58,6 +104,9 @@ struct Server {
     turn: Mutex<()>,
     app: Option<String>,
     migrate: bool,
+    allows: Vec<&'static str>,
+    /// Under `dev`: how its applies stand.
+    applies: Arc<Mutex<Applies>>,
     agent: Arc<Agent>,
 }
 
@@ -170,8 +219,10 @@ fn new_token() -> String {
 }
 
 /// Something that changes whenever anything under `highlevel/` does: the
-/// entries, the native bodies, or the state after an apply elsewhere.
-fn revision(root: &Path) -> String {
+/// entries, the native bodies, or the state after an apply elsewhere. And
+/// whenever a file Highlevel writes does: one edited by hand stands in the
+/// way of the next apply.
+pub fn revision(root: &Path) -> String {
     fn walk(dir: &Path, out: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
@@ -188,8 +239,43 @@ fn revision(root: &Path) -> String {
     }
     let mut seen = Vec::new();
     walk(&root.join(DIR), &mut seen);
+    let written = std::fs::read_to_string(root.join(crate::project::STATE).join("files.json")).ok()
+        .and_then(|text| serde_json::from_str::<crate::project::Manifest>(&text).ok())
+        .map(|manifest| manifest.files.into_iter().filter(|(_, file)| !file.owned).map(|(path, _)| path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    for path in written {
+        let at = std::fs::metadata(root.join(&path)).ok().map(|meta| {
+            let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+            format!("{at}:{}", meta.len())
+        });
+        seen.push(format!("{path}:{}", at.as_deref().unwrap_or("gone")));
+    }
     seen.sort();
     hash(&seen.join("\n"))[..16].to_string()
+}
+
+/// Why `apply --json` refused, in words: its `error` is a short code, and
+/// what it is about is in the plan beside it.
+fn refusal(data: &Value) -> String {
+    let list = |key: &str| data[key].as_array().cloned().unwrap_or_default();
+    let texts = |key: &str, flag: &str| -> Vec<String> {
+        list(key).iter().filter(|c| c[flag] == json!(true)).filter_map(|c| c["text"].as_str().map(String::from)).collect()
+    };
+    let error = data["error"].as_str().unwrap_or("");
+    match error {
+        "escaped files" => {
+            let paths: Vec<String> = list("files").iter().filter(|f| f["action"] == "conflict").filter_map(|f| f["path"].as_str().map(String::from)).collect();
+            format!("files changed by hand, or not written by Highlevel, stand in the way: {}", paths.join(", "))
+        }
+        "destructive changes" => format!("this would lose data: {}", texts("schema", "destructive").join(", ")),
+        "breaking API changes" => format!("this would break clients of the API: {}", texts("api", "breaking").join("; ")),
+        "native functions not written" => {
+            let names: Vec<String> = list("missing").iter().filter_map(|n| n.as_str().map(String::from)).collect();
+            format!("these native functions are not written in {} yet: {}", data["lang"].as_str().unwrap_or("its language"), names.join(", "))
+        }
+        "" => "see the console".to_string(),
+        other => other.trim_end_matches('.').to_string(),
+    }
 }
 
 fn parsed(ran: Result<mcp::Ran, String>) -> Value {
@@ -227,6 +313,8 @@ impl Server {
             },
             // With `dev`: where the app runs. Changes are then applied as they are made.
             "app": self.app,
+            // With `dev`: whether it is applying, and how its last apply ended.
+            "dev": self.app.as_ref().map(|_| self.applies.lock().map(|a| a.json(&self.allows)).unwrap_or(Value::Null)),
         });
         let mut out = base.as_object().cloned().unwrap_or_default();
         if !self.has_project() {
@@ -261,7 +349,9 @@ impl Server {
         };
         let _turn = self.turn.lock();
         // Starting a project is the one thing the console does that an agent's tools do not.
-        let ran = if name == "init" {
+        let ran = if name == "apply" && self.has_project() {
+            mcp::run_command(Some(&self.root), &self.apply_args(&input))
+        } else if name == "init" {
             let mut args = vec!["init".to_string()];
             if let Some(app) = input.get("name").and_then(Value::as_str) {
                 args.extend(["--name".to_string(), app.to_string()]);
@@ -279,6 +369,9 @@ impl Server {
             Ok(ran) => {
                 let data = serde_json::from_str::<Value>(&ran.out).ok();
                 let said = if ran.err.is_empty() { ran.out } else { ran.err };
+                if name == "apply" && self.app.is_some() {
+                    self.applied_here(ran.ok, data.as_ref(), &said);
+                }
                 let mut answer = json!({ "ok": ran.ok, "data": data, "text": said });
                 if name == "apply" && ran.ok && self.migrate {
                     answer["migrated"] = self.migrated();
@@ -286,6 +379,52 @@ impl Server {
                 Response::json(200, &answer)
             }
             Err(message) => Response::json(200, &json!({ "ok": false, "data": null, "text": message })),
+        }
+    }
+
+    /// `apply`, with the consents ticked in Review and, under `dev`, those
+    /// `dev` gives. `force` is the console's own: Review offers it for
+    /// generated files edited by hand, as the command line's refusal does,
+    /// and an agent's `apply` tool has no such argument.
+    fn apply_args(&self, input: &Map<String, Value>) -> Vec<String> {
+        const FLAGS: [(&str, &str); 5] = [
+            ("allow_destructive", "--allow-destructive"),
+            ("allow_breaking", "--allow-breaking"),
+            ("allow_stubs", "--allow-stubs"),
+            ("no_app", "--no-app"),
+            ("force", "--force"),
+        ];
+        let mut args = vec!["apply".to_string()];
+        for (key, flag) in FLAGS {
+            if input.get(key) == Some(&Value::Bool(true)) || self.allows.contains(&key) {
+                args.push(flag.to_string());
+            }
+        }
+        args
+    }
+
+    /// An apply made from Review under `dev`: the page and the terminal are
+    /// told how it ended, as they are of `dev`'s own.
+    fn applied_here(&self, ok: bool, data: Option<&Value>, said: &str) {
+        let text = match data {
+            Some(data) if ok => {
+                let s = &data["summary"];
+                // As `apply` counts them: the first says what is counted.
+                let done: Vec<String> = [("create", "created"), ("update", "updated"), ("delete", "deleted")]
+                    .iter()
+                    .map(|(key, word)| (s[*key].as_u64().unwrap_or(0), word))
+                    .filter(|(n, _)| *n > 0)
+                    .enumerate()
+                    .map(|(i, (n, word))| if i > 0 { format!("{n} {word}") } else if n == 1 { format!("1 file {word}") } else { format!("{n} files {word}") })
+                    .collect();
+                format!("Applied from the console's Review: {}.", if done.is_empty() { "nothing to do".to_string() } else { done.join(", ") })
+            }
+            Some(data) => format!("The console's Review asked to apply, and it was refused, so nothing was changed: {}.", refusal(data)),
+            None => said.to_string(),
+        };
+        crate::dev::say("apply", &text);
+        if let Ok(mut applies) = self.applies.lock() {
+            applies.ended(Applied { ok, text, rev: revision(&self.root), by: "console" });
         }
     }
 
@@ -400,7 +539,8 @@ impl Server {
             ("GET", "/api/state") => Response::json(200, &self.state()),
             ("GET", "/api/rev") => {
                 let rev = if self.has_project() { revision(&self.root) } else { String::new() };
-                Response::json(200, &json!({ "rev": rev, "project": self.has_project() }))
+                let dev = self.applies.lock().map(|a| a.seq).unwrap_or(0);
+                Response::json(200, &json!({ "rev": rev, "project": self.has_project(), "dev": dev }))
             }
             ("GET", "/api/lucide") => self.lucide(&request.query),
             ("GET", path) if path.starts_with("/api/brand/") => self.brand_image(&path["/api/brand/".len()..]),
@@ -451,6 +591,8 @@ pub fn bind(root: &Path, opts: &Options) -> Result<Console, String> {
         turn: Mutex::new(()),
         app: opts.app.clone(),
         migrate: opts.migrate,
+        allows: opts.allows.clone(),
+        applies: Arc::new(Mutex::new(Applies::default())),
         agent: Agent::new(root),
     });
     let url = format!("http://{shown}:{port}/");
@@ -461,6 +603,11 @@ pub fn bind(root: &Path, opts: &Options) -> Result<Console, String> {
 }
 
 impl Console {
+    /// How the applies stand, for `dev` to say how its own go.
+    pub fn applies(&self) -> Arc<Mutex<Applies>> {
+        self.server.applies.clone()
+    }
+
     /// Answer requests until the program ends.
     pub fn run(&self) {
         for stream in self.listener.incoming() {
@@ -516,8 +663,51 @@ mod tests {
             turn: Mutex::new(()),
             app: None,
             migrate: false,
+            allows: Vec::new(),
+            applies: Arc::new(Mutex::new(Applies::default())),
             agent: Agent::new(Path::new(".")),
         }
+    }
+
+    #[test]
+    fn an_apply_from_review_under_dev_gives_the_consents_dev_gives() {
+        let mut s = server();
+        s.allows = vec!["allow_stubs", "allow_breaking"];
+        let input = json!({ "force": true, "allow_breaking": false, "no_app": "yes" });
+        assert_eq!(s.apply_args(input.as_object().unwrap()), ["apply", "--allow-breaking", "--allow-stubs", "--force"]);
+        let mut applies = Applies::default();
+        applies.started();
+        applies.started();
+        assert_eq!(applies.json(&s.allows)["seq"], json!(1));
+        applies.ended(Applied { ok: false, text: "error: refused".into(), rev: "r".into(), by: "dev" });
+        let shown = applies.json(&s.allows);
+        assert_eq!((shown["applying"].clone(), shown["seq"].clone(), shown["last"]["ok"].clone()), (json!(false), json!(2), json!(false)));
+        // What the terminal and the page are told, in words rather than the refusal's code.
+        let refused = json!({ "error": "destructive changes", "schema": [
+            { "text": "drop column orders.gift", "destructive": true },
+            { "text": "add column orders.note", "destructive": false },
+        ] });
+        assert_eq!(refusal(&refused), "this would lose data: drop column orders.gift");
+        let refused = json!({ "error": "escaped files", "files": [{ "path": "app/A.php", "action": "conflict" }, { "path": "app/B.php", "action": "update" }] });
+        assert_eq!(refusal(&refused), "files changed by hand, or not written by Highlevel, stand in the way: app/A.php");
+    }
+
+    #[test]
+    fn the_revision_sees_a_generated_file_edited_by_hand() {
+        let root = std::env::temp_dir().join(format!("highlevel-console-rev-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("highlevel/state")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        let files = r#"{"tool_version": "0", "lang": "php", "files": {"app/A.php": {"hash": "a"}, "app/B.php": {"hash": "b", "owned": true}}}"#;
+        std::fs::write(root.join("highlevel/state/files.json"), files).unwrap();
+        std::fs::write(root.join("app/A.php"), "<?php\n").unwrap();
+        std::fs::write(root.join("app/B.php"), "<?php\n").unwrap();
+        let before = revision(&root);
+        // A file of yours is yours to change.
+        std::fs::write(root.join("app/B.php"), "<?php\n// mine\n").unwrap();
+        assert_eq!(revision(&root), before);
+        std::fs::write(root.join("app/A.php"), "<?php\n// by hand\n").unwrap();
+        assert_ne!(revision(&root), before);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
