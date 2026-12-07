@@ -66,10 +66,36 @@ fn shown(app: &AppManifest, e: Option<&EntityInfo>, entity: &str, name: &str) ->
         "datetime" => json!({ "type": "string", "format": "date-time" }),
         "email" => json!({ "type": "string", "format": "email" }),
         "enum" => json!({ "type": "string", "enum": f.values }),
+        "richtext" => json!({ "type": "string", "contentMediaType": "text/html" }),
+        // Tags and pairs are answered empty rather than as null.
+        "tags" => return described(tags(f), app, &format!("{entity}.{name}")),
+        "keyvalue" => return described(pairs(), app, &format!("{entity}.{name}")),
+        "file" | "image" => json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string" },
+                "url": { "type": "string", "format": "uri", "description": "A link to the file that works for an hour." },
+            },
+            "required": ["name", "url"],
+        }),
         _ => json!({ "type": "string" }),
     };
     let schema = if f.optional { nullable(schema) } else { schema };
     described(schema, app, &format!("{entity}.{name}"))
+}
+
+/// A list of tags, of the field's values when it names them.
+fn tags(f: &FieldInfo) -> Value {
+    let mut item = json!({ "type": "string", "maxLength": 50 });
+    if !f.values.is_empty() {
+        item["enum"] = json!(f.values);
+    }
+    json!({ "type": "array", "items": item, "uniqueItems": true })
+}
+
+/// Names and the text each is paired with.
+fn pairs() -> Value {
+    json!({ "type": "object", "additionalProperties": { "type": ["string", "null"], "maxLength": 255 } })
 }
 
 /// A field as a request takes it, with the limits its validation applies.
@@ -83,11 +109,24 @@ fn taken(app: &AppManifest, entity: &str, f: &FieldInfo) -> Value {
         "email" => json!({ "type": "string", "format": "email", "maxLength": 255 }),
         "enum" => json!({ "type": "string", "enum": f.values }),
         "text" => json!({ "type": "string", "maxLength": 255 }),
+        "richtext" => json!({ "type": "string", "contentMediaType": "text/html", "description": "Cleaned when stored: only formatting and links stay." }),
+        "tags" => tags(f),
+        "keyvalue" => pairs(),
+        "file" | "image" => {
+            let accepts = f.accepts();
+            let kinds = if accepts.is_empty() { String::new() } else { format!(" ({})", accepts.join(", ")) };
+            let size = f.max.as_deref().unwrap_or("10240");
+            json!({ "type": "string", "format": "binary", "description": format!("A file{kinds} of up to {size} KB, sent as multipart/form-data.") })
+        }
         _ => json!({ "type": "string" }),
     };
     let text = matches!(f.kind.as_str(), "text" | "longtext" | "email");
-    let (low, high) = if text { ("minLength", "maxLength") } else { ("minimum", "maximum") };
-    if f.kind != "enum" && f.kind != "belongs_to" {
+    let (low, high) = match f.kind.as_str() {
+        _ if text => ("minLength", "maxLength"),
+        "tags" => ("minItems", "maxItems"),
+        _ => ("minimum", "maximum"),
+    };
+    if !matches!(f.kind.as_str(), "enum" | "belongs_to" | "file" | "image") {
         if let Some(min) = number(&f.min) {
             schema[low] = min;
         }
@@ -441,6 +480,16 @@ fn operation(app: &AppManifest, api: &ApiInfo, route: &Route) -> Value {
     };
     if let Some(schema) = request {
         let mut request = body(schema);
+        // A request that takes a file is sent as a form is.
+        let files = matches!(route.operation.as_str(), "create" | "update")
+            && controller
+                .and_then(|c| c.requests.get(&route.operation))
+                .and_then(|name| app.requests.iter().find(|r| r.api == route.api && &r.name == name))
+                .is_some_and(|r| r.fields.iter().any(|f| entity.and_then(|e| e.field(f)).is_some_and(|f| f.is_file())));
+        if files {
+            let schema = request["content"]["application/json"].take();
+            request["content"] = json!({ "multipart/form-data": schema });
+        }
         request["required"] = Value::Bool(true);
         op["requestBody"] = request;
     }

@@ -29,6 +29,14 @@ impl Ty {
         Ty { list: true, ..Ty::of(kind) }
     }
 
+    /// A stored field's type as steps see it: tags are a list of texts.
+    fn field(kind: &str) -> Ty {
+        match kind {
+            "tags" => Ty::list_of("text"),
+            _ => Ty::of(kind),
+        }
+    }
+
     fn maybe(kind: &str) -> Ty {
         Ty { optional: true, ..Ty::of(kind) }
     }
@@ -51,7 +59,9 @@ impl Ty {
     }
 
     fn is_scalar(&self) -> bool {
-        !self.list && (crate::source::SCALARS.contains(&self.kind.as_str()) || self.kind == "enum" || self.kind == "any")
+        !self.list
+            && (crate::source::SCALARS.contains(&self.kind.as_str())
+                || matches!(self.kind.as_str(), "enum" | "any" | "richtext" | "file" | "image"))
     }
 }
 
@@ -72,7 +82,7 @@ fn fits(actual: &Ty, expected: &Ty) -> bool {
 fn class(kind: &str) -> &'static str {
     match kind {
         "integer" | "decimal" | "money" => "number",
-        "text" | "longtext" | "email" | "enum" => "text",
+        "text" | "longtext" | "richtext" | "email" | "enum" | "file" | "image" => "text",
         "date" | "datetime" => "date",
         _ => "other",
     }
@@ -211,7 +221,7 @@ impl<'a> Ck<'a> {
                         }
                         Some(f) if f.kind == "has_many" => Ty::list_of(f.model.as_deref().unwrap_or_default()),
                         Some(f) if f.kind == "belongs_to" => Ty { optional: f.optional, ..Ty::of(f.model.as_deref().unwrap_or_default()) },
-                        Some(f) => Ty { optional: f.optional, ..Ty::of(&f.kind) },
+                        Some(f) => Ty { optional: f.optional, ..Ty::field(&f.kind) },
                     }
                 }
             };
@@ -355,7 +365,12 @@ impl<'a> Ck<'a> {
     fn arg(&mut self, b: &Body, at: &str, arg: &Arg, slot: &Slot, scope: &Scope) {
         match arg {
             Arg::Value(value) => {
-                let ok = if slot.expected.list { slot.expected.kind == "any" } else { literal_fits(value, &slot.expected.kind) };
+                let ok = if slot.expected.list {
+                    slot.expected.kind == "any"
+                        || value.as_array().is_some_and(|items| items.iter().all(|i| literal_fits(i, &slot.expected.kind)))
+                } else {
+                    literal_fits(value, &slot.expected.kind)
+                };
                 if !ok {
                     self.err(b.what, b.file, at, format!("this value does not fit `{}`, the type of `{}`", slot.expected.text(), slot.name));
                 }
@@ -453,7 +468,7 @@ impl<'a> Ck<'a> {
                 values: Vec::new(),
                 relation: true,
             }),
-            Some(f) => Some(Stored { ty: Ty { optional: f.optional, ..Ty::of(&f.kind) }, values: f.values.clone(), relation: false }),
+            Some(f) => Some(Stored { ty: Ty { optional: f.optional, ..Ty::field(&f.kind) }, values: f.values.clone(), relation: false }),
             None => match (built_in, field) {
                 (true, "id") => Some(plain("integer")),
                 (true, "created_at" | "updated_at") => Some(plain("datetime")),
@@ -471,6 +486,18 @@ impl<'a> Ck<'a> {
 
     /// A value compared with, or stored in, a field.
     fn field_value(&mut self, b: &Body, at: &str, model: &str, field: &str, stored: &Stored, arg: &Arg, scope: &Scope) {
+        // Tags that may only be some words: each one written must be one of them.
+        if let (Arg::Value(Value::Array(items)), false) = (arg, stored.values.is_empty()) {
+            for text in items.iter().filter_map(|i| i.as_str()).filter(|t| !stored.values.iter().any(|v| v == t)) {
+                self.err_help(
+                    b.what,
+                    b.file,
+                    at,
+                    format!("`{text}` is not a value of `{model}.{field}`"),
+                    format!("values: {}", stored.values.join(", ")),
+                );
+            }
+        }
         if let (Arg::Value(Value::String(text)), false) = (arg, stored.values.is_empty()) {
             if !stored.values.contains(text) {
                 self.err_help(
@@ -506,6 +533,21 @@ impl<'a> Ck<'a> {
     fn conds(&mut self, b: &Body, at: &str, model: &str, conds: &[Cond], scope: &Scope) {
         for cond in conds {
             let Some(stored) = self.stored(b, at, model, &cond.field, true) else { continue };
+            let empty = matches!(cond.op.as_str(), "is" | "not") && cond.args.iter().all(|a| matches!(a, Arg::Value(Value::Null)));
+            // Tags: whether they hold one, or whether there are none. Pairs: only whether there are none.
+            if stored.ty.list || stored.ty.kind == "keyvalue" {
+                let tags = stored.ty.list;
+                if !empty && !(tags && cond.op == "contains") {
+                    let asks = if tags { "whether they `contains` a tag, or whether they are `null`" } else { "whether they are `null`" };
+                    self.err(b.what, b.file, at, format!("`{model}.{}` is `{}`; a step can ask {asks}", cond.field, stored.ty.text()));
+                    continue;
+                }
+                let one = Stored { ty: Ty::of("text"), values: stored.values.clone(), relation: false };
+                for arg in cond.args.iter().filter(|a| !matches!(a, Arg::Value(Value::Null))) {
+                    self.field_value(b, at, model, &cond.field, &one, arg, scope);
+                }
+                continue;
+            }
             let kind = class(&stored.ty.kind);
             let allowed = match cond.op.as_str() {
                 "gt" | "gte" | "lt" | "lte" => kind == "number" || kind == "date",
@@ -537,6 +579,8 @@ impl<'a> Ck<'a> {
             if let Some(stored) = self.stored(b, at, model, &sort.field, true) {
                 if stored.relation {
                     self.err(b.what, b.file, at, format!("`{model}.{}` is a relation and cannot be sorted by", sort.field));
+                } else if stored.ty.list || stored.ty.kind == "keyvalue" {
+                    self.err(b.what, b.file, at, format!("`{model}.{}` is `{}` and cannot be sorted by", sort.field, stored.ty.text()));
                 }
             }
         }

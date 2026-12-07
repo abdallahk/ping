@@ -406,6 +406,13 @@ fn sent_value(run: &Run, model: &str, id: u64, name: &str) -> Value {
     let kind = run.app.entity(model).and_then(|e| e.field(name)).map(|f| f.kind.as_str()).unwrap_or_default();
     match kind {
         "datetime" => moment(row.get(name)),
+        // A file is its name and a link to it, as `Files::link` gives them.
+        "file" | "image" => match row.get(name).and_then(Value::as_str).filter(|p| !p.is_empty()) {
+            Some(path) => json!({ "name": path.rsplit('/').next().unwrap_or(path), "url": format!("/highlevel/files/{path}") }),
+            None => Value::Null,
+        },
+        // No tags, or no pairs, are an empty list or an empty object.
+        "tags" | "keyvalue" if row.get(name).is_none_or(Value::is_null) => if kind == "tags" { json!([]) } else { json!({}) },
         "belongs_to" | "has_many" => match run.field(&V::Rec(model.to_string(), id), name) {
             V::Rec(target, other) => whole_record(run, &target, other),
             V::List(items) => Value::Array(items.iter().map(|item| answer_json(run, item)).collect()),

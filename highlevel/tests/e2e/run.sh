@@ -226,7 +226,7 @@ run_driver() {
     cp -a "$TEMPLATE" "$app"
     cd "$app"
     cp -r "$ROOT/examples/shop/highlevel" .
-    cp "$ROOT/examples/shop/tests/HighlevelTest.php" "$ROOT/examples/shop/tests/HighlevelPagesTest.php" tests/Feature/
+    cp "$ROOT"/examples/shop/tests/Highlevel*Test.php tests/Feature/
     # Both of the app's connections use the driver under test.
     edit_json highlevel/app.json "\$j['connections'] = ['default' => '$driver', 'analytics' => '$driver'];"
     sed -i '/^DB_/d; /^SCOUT_/d' .env

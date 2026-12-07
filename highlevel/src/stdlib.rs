@@ -113,7 +113,8 @@ pub fn fits(actual: &str, expected: &str) -> bool {
     let class = |t: &str| {
         match t {
             "integer" | "decimal" | "money" => "number",
-            "text" | "longtext" | "email" | "enum" => "text",
+            // A file is its path on the disk; rich text is HTML.
+            "text" | "longtext" | "richtext" | "email" | "enum" | "file" | "image" => "text",
             "date" | "datetime" => "date",
             other => other,
         }

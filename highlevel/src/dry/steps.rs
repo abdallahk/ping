@@ -599,6 +599,23 @@ impl<'a> Run<'a> {
     fn holds(&self, model: &str, row: &Row, field: &str, op: &str, args: &[V]) -> bool {
         let raw = V::J(row.get(field).cloned().unwrap_or(Value::Null));
         let relation = self.app.entity(model).and_then(|e| e.field(field)).is_some_and(|f| f.kind == "belongs_to");
+        // Tags and pairs: empty when there is nothing in them, and a tag is one of the list.
+        let json = |v: &Value| match v {
+            Value::Array(items) => Some(items.iter().filter_map(|i| i.as_str().map(str::to_lowercase)).collect::<Vec<_>>()),
+            Value::Object(map) => Some(map.keys().map(|k| k.to_lowercase()).collect()),
+            _ => None,
+        };
+        if let Some(items) = row.get(field).and_then(json).or_else(|| {
+            let kind = self.app.entity(model).and_then(|e| e.field(field)).map(|f| f.kind.as_str());
+            matches!(kind, Some("tags" | "keyvalue")).then(Vec::new)
+        }) {
+            let first = args.first().cloned().unwrap_or_else(V::nothing);
+            return match op {
+                "is" => items.is_empty(),
+                "not" => !items.is_empty(),
+                _ => items.contains(&lower(&first)),
+            };
+        }
         let of = |v: &V| match v {
             V::Rec(_, id) if relation || field == "id" => V::num(*id as f64),
             other => other.clone(),

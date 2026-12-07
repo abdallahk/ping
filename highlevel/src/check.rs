@@ -7,7 +7,7 @@
 
 use crate::cadence;
 use crate::diag::{Diagnostic, Span};
-use crate::source::{Entry, JobDecl, ModelDecl, Source, SCALARS};
+use crate::source::{Entry, JobDecl, ModelDecl, Source, FIELD_TYPES, IMAGES, SCALARS};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -17,7 +17,7 @@ pub const PRIMITIVES: [&str; 9] =
 /// Search engines of Laravel Scout that the emitters know how to set up.
 const SEARCH_ENGINES: [&str; 3] = ["database", "collection", "meilisearch"];
 /// Field types a search can look in.
-const SEARCHABLE: [&str; 4] = ["text", "longtext", "email", "enum"];
+const SEARCHABLE: [&str; 5] = ["text", "longtext", "richtext", "email", "enum"];
 const RESERVED_FIELDS: [&str; 3] = ["id", "created_at", "updated_at"];
 /// Database drivers Laravel ships with.
 const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
@@ -348,7 +348,7 @@ impl<'a> Ck<'a> {
                     file,
                     at.clone(),
                     format!("`{name}` is {}; a search looks in text", f.kind),
-                    format!("searchable fields are text, longtext, email or enum{}", if options.is_empty() { String::new() } else { format!(": {}", options.join(", ")) }),
+                    format!("searchable fields are text, longtext, richtext, email or enum{}", if options.is_empty() { String::new() } else { format!(": {}", options.join(", ")) }),
                 ),
                 Some(_) => {}
             }
@@ -457,6 +457,7 @@ impl<'a> Ck<'a> {
                         self.err("type", file, at, format!("a `{scalar}` field cannot be unique"));
                     }
                 }
+                kind if FIELD_TYPES.contains(&kind) => self.rich_field(file, &at, f),
                 other if other == "User" || self.src.model(other).is_some() => self.err_help(
                     "type",
                     file,
@@ -469,9 +470,110 @@ impl<'a> Ck<'a> {
                     file,
                     at,
                     format!("unknown type `{other}`"),
-                    format!("types: {}, enum, belongs_to, has_many", SCALARS.join(", ")),
+                    format!("types: {}, {}, enum, belongs_to, has_many", SCALARS.join(", "), FIELD_TYPES.join(", ")),
                 ),
             }
+        }
+    }
+
+    /// A field of one of the types that are stored but not passed around:
+    /// rich text, tags, key-value pairs, files and images.
+    fn rich_field(&mut self, file: &str, at: &str, f: &crate::source::FieldDecl) {
+        let kind = f.kind.as_str();
+        let is_file = matches!(kind, "file" | "image");
+        if f.model.is_some() {
+            self.err("type", file, at.to_string(), format!("`model` does not apply to `{kind}`"));
+        }
+        if !f.values.is_empty() && kind != "tags" {
+            self.err("type", file, at.to_string(), format!("`values` does not apply to `{kind}`"));
+        }
+        let mut seen = HashSet::new();
+        for v in &f.values {
+            if v.trim().is_empty() || !seen.insert(v.as_str()) {
+                self.err("type", file, format!("{at}.values"), format!("`{v}` is empty or listed twice"));
+            }
+        }
+        if f.unique {
+            self.err("type", file, at.to_string(), format!("a `{kind}` field cannot be unique"));
+        }
+        // `min` and `max` count tags, and bound a file's size in kilobytes.
+        let whole = |n: &Option<serde_json::Number>| n.as_ref().map(|n| n.as_u64());
+        match kind {
+            "tags" => {
+                if matches!(whole(&f.min), Some(None)) || matches!(whole(&f.max), Some(None)) {
+                    self.err("type", file, at.to_string(), "`min` and `max` count the tags: whole numbers, 0 or more");
+                }
+                if let (Some(Some(min)), Some(Some(max))) = (whole(&f.min), whole(&f.max)) {
+                    if min > max {
+                        self.err("type", file, at.to_string(), format!("`min` ({min}) is more than `max` ({max})"));
+                    }
+                }
+            }
+            _ if is_file => {
+                if f.min.is_some() {
+                    self.err_help("type", file, at.to_string(), "`min` does not apply to a file", "`max` bounds its size, in kilobytes");
+                }
+                if matches!(whole(&f.max), Some(None) | Some(Some(0))) {
+                    self.err("type", file, at.to_string(), "`max` is a file's size in kilobytes: a whole number above 0");
+                }
+            }
+            _ => {
+                if f.min.is_some() || f.max.is_some() {
+                    self.err("type", file, at.to_string(), format!("`min` and `max` do not apply to `{kind}`"));
+                }
+            }
+        }
+        if !f.accept.is_empty() && !is_file {
+            self.err("type", file, at.to_string(), format!("`accept` does not apply to `{kind}`; it names the kinds of file a `file` or `image` takes"));
+        }
+        let mut accepted = HashSet::new();
+        for a in &f.accept {
+            let ext = a.to_lowercase();
+            let plain = !ext.is_empty() && ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric());
+            if !plain {
+                self.err_help("type", file, format!("{at}.accept"), format!("`{a}` is not a file extension"), "write extensions without a dot: \"pdf\", \"docx\"");
+            } else if kind == "image" && !IMAGES.contains(&ext.as_str()) {
+                self.err_help(
+                    "type",
+                    file,
+                    format!("{at}.accept"),
+                    format!("`{ext}` is not a picture a browser shows"),
+                    format!("images: {}; anything else is a `file`, which is downloaded rather than shown", IMAGES.join(", ")),
+                );
+            }
+            if !accepted.insert(ext.clone()) {
+                self.err("type", file, format!("{at}.accept"), format!("`{ext}` is listed twice"));
+            }
+        }
+        if let Some(default) = &f.default {
+            let fits = match kind {
+                "richtext" => default.is_string(),
+                "tags" => default.as_array().is_some_and(|items| {
+                    items.iter().all(|i| i.as_str().is_some_and(|s| f.values.is_empty() || f.values.iter().any(|v| v == s)))
+                }),
+                "keyvalue" => default.as_object().is_some_and(|map| map.values().all(|v| v.is_string())),
+                _ => false,
+            };
+            if is_file {
+                self.err("type", file, format!("{at}.default"), "a file has no default; it is uploaded");
+            } else if !fits {
+                let shape = match kind {
+                    "tags" if !f.values.is_empty() => "a list of its values",
+                    "tags" => "a list of texts: [\"new\"]",
+                    "keyvalue" => "an object of texts: {\"color\": \"red\"}",
+                    _ => "a text",
+                };
+                self.err_help("type", file, format!("{at}.default"), format!("this default does not fit the type `{kind}`"), format!("write {shape}"));
+            }
+        }
+        if is_file && !self.src.primitive("storage") {
+            self.err_help(
+                "app",
+                file,
+                at.to_string(),
+                format!("`{}` holds a file, but the app does not declare `storage`", f.name),
+                "add `\"storage\": \"local\"` to `primitives` in the app entry; files go to Laravel's default disk",
+            );
         }
     }
 
@@ -1058,16 +1160,29 @@ impl<'a> Ck<'a> {
                 self.err_help("api", file, format!("{}: requests.{key}", c.name), format!("`{key}` takes no input"), "requests: create, update");
             }
             self.endpoints(c, model);
+            // A list is filtered by a value, and by a tag; not by a text of any length, pairs or a file.
+            let filterable = |f: &crate::source::FieldDecl| f.kind != "has_many" && !matches!(f.kind.as_str(), "richtext" | "keyvalue" | "file" | "image");
             for name in &c.filters {
-                if !model.field(name).is_some_and(|f| f.kind != "has_many") {
-                    let options: Vec<&str> = model.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.as_str()).collect();
+                // A search engine keeps its own copy of a record, and cannot look inside a list.
+                if model.field(name).is_some_and(|f| f.kind == "tags") && !model.searchable.is_empty() {
+                    self.err_help(
+                        "api",
+                        file,
+                        format!("{}: filters", c.name),
+                        format!("`{name}` is tags, and `{}` is searched: a search cannot filter by a tag", c.entity),
+                        "leave the tags out of `filters`, or the model's `searchable` out",
+                    );
+                }
+                if !model.field(name).is_some_and(filterable) {
+                    let options: Vec<&str> = model.fields.iter().filter(|f| filterable(f)).map(|f| f.name.as_str()).collect();
                     self.unknown("api", file, format!("{}: filters", c.name), "filterable field", name, options);
                 }
             }
             for name in &c.sorts {
-                let sortable = RESERVED_FIELDS.contains(&name.as_str()) || model.field(name).is_some_and(|f| !f.is_relation());
+                let orderable = |f: &crate::source::FieldDecl| !f.is_relation() && !FIELD_TYPES.contains(&f.kind.as_str());
+                let sortable = RESERVED_FIELDS.contains(&name.as_str()) || model.field(name).is_some_and(orderable);
                 if !sortable {
-                    let mut options: Vec<&str> = model.fields.iter().filter(|f| !f.is_relation()).map(|f| f.name.as_str()).collect();
+                    let mut options: Vec<&str> = model.fields.iter().filter(|f| orderable(f)).map(|f| f.name.as_str()).collect();
                     options.extend(RESERVED_FIELDS);
                     self.unknown("api", file, format!("{}: sorts", c.name), "sortable field", name, options);
                 }
@@ -1248,7 +1363,8 @@ fn literal_fits(value: &Value, ty: &str) -> bool {
         ("any", _) => true,
         ("integer", Value::Number(n)) => n.is_i64() || n.is_u64(),
         ("decimal" | "money", Value::Number(_)) => true,
-        ("text" | "longtext" | "email" | "date" | "datetime", Value::String(_)) => true,
+        ("text" | "longtext" | "richtext" | "email" | "date" | "datetime" | "file" | "image", Value::String(_)) => true,
+        ("keyvalue", Value::Object(map)) => map.values().all(|v| v.is_string() || v.is_null()),
         ("boolean", Value::Bool(_)) => true,
         _ => false,
     }
@@ -1275,6 +1391,55 @@ mod tests {
     }
 
     const NOTE: &str = r#"{"kind": "model", "name": "Note", "fields": [{"name": "body", "type": "text"}, {"name": "owner", "type": "belongs_to", "model": "User"}]}"#;
+
+    #[test]
+    fn rich_fields_take_what_fits_them() {
+        let good = r#"{"kind": "model", "name": "Doc", "fields": [
+            {"name": "body", "type": "richtext", "default": "<p>Hi</p>"},
+            {"name": "labels", "type": "tags", "values": ["urgent", "later"], "max": 2, "default": ["later"]},
+            {"name": "meta", "type": "keyvalue", "optional": true, "default": {"color": "red"}},
+            {"name": "scan", "type": "file", "optional": true, "accept": ["pdf", "DOCX"], "max": 2048},
+            {"name": "photo", "type": "image", "optional": true}], "searchable": ["body"]}"#;
+        let app = r#"{"kind": "app", "name": "shop", "primitives": {"storage": "local", "search": "database"}}"#;
+        assert!(messages_in(app, good).is_empty(), "{:?}", messages_in(app, good));
+        let bad = r#"{"kind": "model", "name": "Doc", "fields": [
+            {"name": "body", "type": "richtext", "unique": true, "max": 10},
+            {"name": "labels", "type": "tags", "values": ["urgent"], "min": 3, "max": 1, "default": ["soon"]},
+            {"name": "meta", "type": "keyvalue", "default": {"n": 1}},
+            {"name": "scan", "type": "file", "accept": [".pdf"], "min": 1, "default": "x.pdf"},
+            {"name": "photo", "type": "image", "accept": ["svg"], "values": ["a"]}]}"#;
+        let msgs = messages(bad);
+        let want = [
+            "a `richtext` field cannot be unique",
+            "`min` and `max` do not apply to `richtext`",
+            "`min` (3) is more than `max` (1)",
+            "this default does not fit the type `tags`",
+            "this default does not fit the type `keyvalue`",
+            "`.pdf` is not a file extension",
+            "`min` does not apply to a file",
+            "a file has no default; it is uploaded",
+            "`svg` is not a picture a browser shows",
+            "`values` does not apply to `image`",
+            "`scan` holds a file, but the app does not declare `storage`",
+        ];
+        for w in want {
+            assert!(msgs.iter().any(|m| m.contains(w)), "missing {w}: {msgs:?}");
+        }
+        // Steps ask whether tags hold one, and may not sort by them.
+        let steps = r#"[{"kind": "model", "name": "Doc", "fields": [{"name": "labels", "type": "tags", "values": ["urgent", "later"]}]},
+            {"kind": "action", "name": "Tidy", "steps": [
+                {"query": "Doc", "where": {"labels": {"contains": "urgent"}}, "as": "hot"},
+                {"query": "Doc", "where": {"labels": null}, "as": "bare"},
+                {"query": "Doc", "where": {"labels": "urgent"}, "sort": "labels", "as": "bad"},
+                {"query": "Doc", "where": {"labels": {"contains": "soon"}}, "as": "odd"},
+                {"create": "Doc", "set": {"labels": ["later", "never"]}}]}]"#;
+        let msgs = messages(steps);
+        assert_eq!(msgs.len(), 4, "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("a step can ask whether they `contains` a tag")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("`Doc.labels` is `text[]` and cannot be sorted by")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("`soon` is not a value of `Doc.labels`")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("`never` is not a value of `Doc.labels`")), "{msgs:?}");
+    }
 
     #[test]
     fn an_unguarded_operation_is_rejected() {

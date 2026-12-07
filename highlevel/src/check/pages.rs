@@ -549,7 +549,7 @@ impl<'a> Ck<'a> {
                             match item.as_str() {
                                 None => self.err("page", file, at, "a field's name is a text"),
                                 Some(f) if f.matches('.').count() > 1 => self.err_help("page", file, at, format!("`{f}` reaches through more than one relation"), "a search reaches one relation deep: `customer.name`"),
-                                Some(f) => self.field_ref(file, &at, &m, f, &["text", "longtext", "email", "enum"]),
+                                Some(f) => self.field_ref(file, &at, &m, f, &["text", "longtext", "richtext", "email", "enum"]),
                             }
                         }
                     }
@@ -748,6 +748,9 @@ impl<'a> Ck<'a> {
                 Some(_) => {}
                 None => self.err("page", file, format!("{here}.summary"), format!("`summary` is one of {}", SUMMARIES.join(", "))),
             }
+        }
+        if col.get("sortable") == Some(&json!(true)) && crate::source::FIELD_TYPES.contains(&kind.as_str()) {
+            self.err_help("page", file, format!("{here}.sortable"), format!("`{field}` is {kind}, which has no order to sort by"), "sort by a text, a number or a date");
         }
         if col.get("editable") == Some(&json!(true)) {
             if !own || !matches!(kind.as_str(), "enum" | "boolean") {
@@ -958,6 +961,13 @@ impl<'a> Ck<'a> {
                 if map.get("import").and_then(Value::as_bool) == Some(true) && !self.page_controller(&m).is_some_and(|c| c.operations.iter().any(|o| o == "create")) {
                     self.err_help("page", file, format!("{here}.import"), format!("an import makes {m} records, and {m}'s controller does not create them"), format!("add `create` to {m}'s controller, or leave `import` out"));
                 }
+                // A file, or pairs, cannot be read from a cell: a model that needs one cannot be imported.
+                let needs: Option<String> = self.src.model(&m).and_then(|model| {
+                    model.fields.iter().find(|f| crate::pages::unreadable(&f.kind) && !f.optional && f.default.is_none()).map(|f| f.name.clone())
+                });
+                if let (Some(true), Some(field)) = (map.get("import").and_then(Value::as_bool), needs) {
+                    self.err_help("page", file, format!("{here}.import"), format!("every {m} needs `{field}`, which a cell of a CSV file cannot hold"), format!("make `{field}` optional, or leave `import` out"));
+                }
             }
             "kanban" => {
                 let Some(m) = model else { return };
@@ -1132,7 +1142,7 @@ impl<'a> Ck<'a> {
                     }
                 }
                 let chosen = matches!(widget, Some("radio" | "toggle" | "switch" | "checkbox"));
-                if map.contains_key("placeholder") && (chosen || !(TYPED.contains(&kind) || kind == "enum" || kind == "belongs_to")) {
+                if map.contains_key("placeholder") && (chosen || !(TYPED.contains(&kind) || matches!(kind, "enum" | "belongs_to" | "tags" | "richtext"))) {
                     self.err("form", file, format!("{here}.placeholder"), format!("`{name}` is not typed into or chosen from a box, so it has no placeholder"));
                 }
                 if map.get("span").is_some_and(|v| v != "full") {

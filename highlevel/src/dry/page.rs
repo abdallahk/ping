@@ -444,7 +444,9 @@ impl Reader<'_> {
         let mut facets = Map::new();
         for filter in b["filters"].as_array().into_iter().flatten() {
             let kind = s(filter, "kind");
-            if kind != "enum" && kind != "boolean" {
+            // Tags are counted one by one, when the field says which there are.
+            let tags = if kind == "tags" { strings(filter.get("values")) } else { Vec::new() };
+            if kind != "enum" && kind != "boolean" && tags.is_empty() {
                 continue;
             }
             let name_of = s(filter, "name");
@@ -452,7 +454,13 @@ impl Reader<'_> {
             let mut counted: BTreeMap<String, u64> = BTreeMap::new();
             for id in ids.iter().filter(|id| self.searched(run, b, model, **id, &term) && self.filtered(run, b, model, **id, &filters, Some(name_of)) && in_view(id)) {
                 let raw = run.world.get(model, *id).and_then(|r| r.get(&field)).cloned().unwrap_or(Value::Null);
-                *counted.entry(name(&raw, kind == "boolean")).or_default() += 1;
+                if tags.is_empty() {
+                    *counted.entry(name(&raw, kind == "boolean")).or_default() += 1;
+                    continue;
+                }
+                for tag in raw.as_array().into_iter().flatten().map(text).filter(|t| tags.contains(t)) {
+                    *counted.entry(tag).or_default() += 1;
+                }
             }
             facets.insert(name_of.to_string(), json!(counted));
         }
@@ -647,6 +655,8 @@ impl Reader<'_> {
                     }
                 }
                 "text" | "email" => list.first().is_some_and(|v| text(&raw).to_lowercase().contains(&v.to_lowercase())),
+                // Any of the tags chosen.
+                "tags" => raw.as_array().is_some_and(|held| held.iter().any(|tag| list.contains(&text(tag)))),
                 _ => list.iter().any(|v| text(&raw) == *v),
             }
         })

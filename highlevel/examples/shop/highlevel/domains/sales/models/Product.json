@@ -1,0 +1,13 @@
+{
+  "kind": "model",
+  "name": "Product",
+  "domain": "Sales",
+  "fields": [
+    {"name": "name", "type": "text"},
+    {"name": "body", "type": "richtext", "optional": true},
+    {"name": "labels", "type": "tags", "values": ["new", "sale", "gift"], "max": 3},
+    {"name": "specs", "type": "keyvalue", "optional": true},
+    {"name": "manual", "type": "file", "optional": true, "accept": ["pdf"]},
+    {"name": "photo", "type": "image", "optional": true, "max": 2048}
+  ]
+}

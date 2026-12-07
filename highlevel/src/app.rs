@@ -400,6 +400,25 @@ pub struct FieldInfo {
     pub max: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub default: Option<Value>,
+    /// The kinds of file a `file` or `image` field takes, by extension.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub accept: Vec<String>,
+}
+
+impl FieldInfo {
+    /// Whether the field holds an uploaded file.
+    pub fn is_file(&self) -> bool {
+        matches!(self.kind.as_str(), "file" | "image")
+    }
+
+    /// The extensions a file field takes: its own, or an image's usual ones.
+    pub fn accepts(&self) -> Vec<String> {
+        if self.accept.is_empty() && self.kind == "image" {
+            crate::source::IMAGES.iter().map(|s| s.to_string()).collect()
+        } else {
+            self.accept.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -894,6 +913,7 @@ fn build(source: &Source) -> AppManifest {
                     min: f.min.as_ref().map(|n| n.to_string()),
                     max: f.max.as_ref().map(|n| n.to_string()),
                     default: f.default.clone(),
+                    accept: f.accept.iter().map(|a| a.to_lowercase()).collect(),
                 })
                 .collect(),
         })

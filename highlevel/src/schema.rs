@@ -136,7 +136,10 @@ fn holds(kind: &str) -> (&'static str, u8) {
         "date" => ("date", 0),
         "datetime" => ("date", 1),
         "text" | "email" | "enum" => ("text", 0),
-        "longtext" => ("text", 1),
+        "longtext" | "richtext" => ("text", 1),
+        // An image is a file; a file's path can be kept as text.
+        "image" => ("file", 0),
+        "file" => ("file", 1),
         "boolean" => ("boolean", 0),
         _ => ("other", 0),
     }
@@ -352,7 +355,10 @@ pub fn from_app(app: &AppManifest) -> Schema {
                 _ => None,
             });
             let index = looked_up(&f.name) && !f.unique && !kind.starts_with("ref:");
-            columns.push(Column { name, kind, nullable: f.optional, unique: f.unique, default, index });
+            // Not every database takes a default for JSON, so tags and pairs may be
+            // empty in the table; the model starts each record with its default.
+            let nullable = f.optional || matches!(f.kind.as_str(), "tags" | "keyvalue");
+            columns.push(Column { name, kind, nullable, unique: f.unique, default, index });
         }
         schema.tables.insert(e.table.clone(), Table { name: e.table.clone(), connection, columns });
     }

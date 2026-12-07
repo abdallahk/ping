@@ -275,6 +275,16 @@ impl<'a> Writer<'a> {
                 Some(arg) => self.field_value(arg, relation).0,
                 None => "null".to_string(),
             };
+            // Tags and pairs are JSON: empty is null or nothing in it, and a tag is looked for inside.
+            let kind = self.app.entity(model).and_then(|e| e.field(&cond.field)).map(|f| f.kind.clone()).unwrap_or_default();
+            if matches!(kind.as_str(), "tags" | "keyvalue") {
+                chain.push(match cond.op.as_str() {
+                    "is" => format!("->where(fn ($q) => $q->whereNull({column})->orWhereJsonLength({column}, 0))"),
+                    "not" => format!("->whereJsonLength({column}, '>', 0)"),
+                    _ => format!("->whereJsonContains({column}, {value})"),
+                });
+                continue;
+            }
             chain.push(match cond.op.as_str() {
                 "is" if nothing => format!("->whereNull({column})"),
                 "not" if nothing => format!("->whereNotNull({column})"),

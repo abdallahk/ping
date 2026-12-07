@@ -64,6 +64,24 @@ fn fake(app: &AppManifest, f: &FieldInfo) -> String {
         "datetime" => "fake()->dateTimeBetween('-1 year')->format('Y-m-d H:i:s')".to_string(),
         "email" => format!("fake()->{unique}safeEmail()"),
         "longtext" => "fake()->paragraph()".to_string(),
+        "richtext" => "'<p>'.fake()->sentence().'</p>'".to_string(),
+        "tags" => {
+            let words: Vec<String> = if f.values.is_empty() {
+                ["new", "repeat", "priority", "gift", "wholesale", "local"].iter().map(|w| q(w)).collect()
+            } else {
+                f.values.iter().map(|v| q(v)).collect()
+            };
+            // Distinct tags, as many as the field asks for, at least one.
+            let n = (min.unwrap_or(1.0) as usize).max(1).min(max.map(|m| m as usize).unwrap_or(2)).min(words.len());
+            format!("fake()->randomElements({}, {n})", list(&words))
+        }
+        "keyvalue" => "['color' => fake()->safeColorName(), 'size' => fake()->randomElement(['Small', 'Large'])]".to_string(),
+        // A file's path: the file is not there, as in a test that fakes the disk.
+        "file" | "image" if f.optional => "null".to_string(),
+        "file" | "image" => {
+            let ext = f.accepts().first().cloned().unwrap_or_else(|| "pdf".to_string());
+            format!("{}.fake()->uuid().{}", q(&format!("{}/", f.name.replace('_', "-"))), q(&format!("/{}.{ext}", f.name.replace('_', "-"))))
+        }
         _ => {
             let longest = max.unwrap_or(255.0) as usize;
             let shortest = min.unwrap_or(0.0) as usize;
@@ -96,6 +114,13 @@ fn factory(app: &AppManifest, e: &EntityInfo) -> GenFile {
 }
 
 // ---------------------------------------------------------------- tests
+
+/// A made-up file to send for a field, of a kind it takes. Its type is told
+/// by its name, so a test needs no image library.
+fn upload(f: &FieldInfo, name: &str) -> String {
+    let ext = f.accepts().first().cloned().unwrap_or_else(|| "pdf".to_string());
+    format!("UploadedFile::fake()->create({}, 1)", q(&format!("{}.{ext}", name.replace('_', "-"))))
+}
 
 fn base_case(app: &AppManifest) -> GenFile {
     let named: Vec<String> = app.named_connections().iter().map(|(name, _)| q(name)).collect();
@@ -382,6 +407,15 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
                 for name in &route.filters {
                     let Some(f) = entity.field(name) else { continue };
                     let Some(column) = &f.column else { continue };
+                    // Tags: a record is listed when one of its tags is the one asked for.
+                    if f.kind == "tags" {
+                        checks.push_str(&format!(
+                            "\n        $value = $records[0]->{column}[0];\n        $this->getJson('{uri}?'.http_build_query([{n} => $value]))\n            ->assertStatus(200)\n            ->assertJsonCount({model}::whereJsonContains({c}, $value)->count(), 'data');\n",
+                            n = q(name),
+                            c = q(column),
+                        ));
+                        continue;
+                    }
                     if f.kind != "text" && f.kind != "longtext" && f.kind != "email" {
                         typed.get_or_insert(name.clone());
                     }
@@ -438,16 +472,35 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
             "create" => {
                 let columns = case.columns(c.requests.get("create"), &c.api);
                 let names: Vec<String> = columns.iter().filter_map(|f| f.column.as_ref()).map(|c| q(c)).collect();
-                methods.push_str(&format!(
-                    "\n    public function test_create_stores_a_record(): void\n    {{\n{sign_in}        $data = Arr::only({model}::factory()->raw(), {});\n\n        $this->postJson('{uri}', $data)\n            ->assertStatus(201)\n            ->assertJsonStructure(['data' => {shape}]);\n\n        $this->assertDatabaseCount('{table}', 1{conn});\n    }}\n",
-                    list(&names)
-                ));
+                let uploads: Vec<&FieldInfo> = columns.iter().copied().filter(|f| f.is_file()).collect();
+                if uploads.is_empty() {
+                    methods.push_str(&format!(
+                        "\n    public function test_create_stores_a_record(): void\n    {{\n{sign_in}        $data = Arr::only({model}::factory()->raw(), {});\n\n        $this->postJson('{uri}', $data)\n            ->assertStatus(201)\n            ->assertJsonStructure(['data' => {shape}]);\n\n        $this->assertDatabaseCount('{table}', 1{conn});\n    }}\n",
+                        list(&names)
+                    ));
+                } else {
+                    // Files are sent as a form is, and kept on the disk.
+                    let sent: String = uploads.iter().map(|f| format!("        $data[{}] = {};\n", q(&f.name), upload(f, &f.name))).collect();
+                    let kept: String = uploads.iter().map(|f| format!("        Storage::assertExists($record->{});\n", f.name)).collect();
+                    methods.push_str(&format!(
+                        "\n    public function test_create_stores_a_record(): void\n    {{\n{sign_in}        Storage::fake();\n        $data = Arr::only({model}::factory()->raw(), {});\n{sent}\n        $this->post('{uri}', $data, ['Accept' => 'application/json'])\n            ->assertStatus(201)\n            ->assertJsonStructure(['data' => {shape}]);\n\n        $this->assertDatabaseCount('{table}', 1{conn});\n        $record = {model}::query()->sole();\n{kept}    }}\n",
+                        list(&names)
+                    ));
+                }
                 let required: Vec<String> = columns
                     .iter()
                     .filter(|f| !f.optional && f.default.is_none())
                     .filter_map(|f| f.column.as_ref())
                     .map(|c| q(c))
                     .collect();
+                // Formatted text is cleaned of what could run in a reader's browser.
+                if let Some(f) = columns.iter().find(|f| f.kind == "richtext") {
+                    methods.push_str(&format!(
+                        "\n    public function test_formatted_text_is_cleaned(): void\n    {{\n        $record = {model}::factory()->create([{} => '<h1 onclick=\"steal()\">Kept</h1><script>steal()</script><a href=\"javascript:steal()\">link</a>']);\n\n        $this->assertSame('<h2>Kept</h2><a>link</a>', $record->refresh()->{});\n    }}\n",
+                        q(&f.name),
+                        f.name,
+                    ));
+                }
                 if !required.is_empty() {
                     methods.push_str(&format!(
                         "\n    public function test_create_checks_what_is_sent(): void\n    {{\n{sign_in}\n        $this->postJson('{uri}', [])\n            ->assertStatus(422)\n            ->assertJsonValidationErrors({});\n\n        $this->assertDatabaseCount('{table}', 0{conn});\n    }}\n",
@@ -461,10 +514,31 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
                     "\n    public function test_show_answers_with_the_record(): void\n    {{\n{sign_in}{}\n        $this->getJson(\"{uri}/{{$record->id}}\")\n            ->assertStatus(200){id}\n            ->assertJsonStructure(['data' => {shape}]);\n    }}\n\n    public function test_show_answers_404_when_there_is_no_such_record(): void\n    {{\n{sign_in}\n        $this->getJson('{uri}/0')->assertStatus(404);\n    }}\n",
                     case.record(&state)
                 ));
+                // A file is reached through the link the record gives, and only with its signature.
+                if let Some(f) = entity.fields.iter().find(|f| f.is_file() && fields.iter().any(|n| n == &f.name)) {
+                    let field = f.name.as_str();
+                    methods.push_str(&format!(
+                        "\n    public function test_a_file_is_sent_through_its_link(): void\n    {{\n{sign_in}{}        Storage::fake();\n        $record->update([{} => {}]);\n        $url = $this->getJson(\"{uri}/{{$record->id}}\")->assertStatus(200)->json('data.{field}.url');\n\n        $this->get($url)->assertStatus(200)->assertHeader('X-Content-Type-Options', 'nosniff');\n        $this->get(strtok($url, '?'))->assertStatus(403);\n    }}\n",
+                        case.record(&state),
+                        q(field),
+                        upload(f, field),
+                    ));
+                }
             }
             "update" => {
                 let columns = case.columns(c.requests.get("update"), &c.api);
-                let names: Vec<String> = columns.iter().filter_map(|f| f.column.as_ref()).map(|c| q(c)).collect();
+                // A file is left as it is unless one is sent: its test is its own.
+                let names: Vec<String> = columns.iter().filter(|f| !f.is_file()).filter_map(|f| f.column.as_ref()).map(|c| q(c)).collect();
+                if let Some(f) = columns.iter().find(|f| f.is_file()) {
+                    let field = f.name.as_str();
+                    methods.push_str(&format!(
+                        "\n    public function test_update_replaces_a_file(): void\n    {{\n{sign_in}{}        Storage::fake();\n\n        $this->patch(\"{uri}/{{$record->id}}\", [{n} => {}], ['Accept' => 'application/json'])->assertStatus(200);\n        $first = $record->refresh()->{field};\n        Storage::assertExists($first);\n\n        $this->patch(\"{uri}/{{$record->id}}\", [{n} => {}], ['Accept' => 'application/json'])->assertStatus(200);\n        Storage::assertMissing($first);\n        Storage::assertExists($record->refresh()->{field});\n    }}\n",
+                        case.record(&state),
+                        upload(f, "first"),
+                        upload(f, "second"),
+                        n = q(field),
+                    ));
+                }
                 // One field whose new value reads back exactly as it was sent.
                 let told = columns
                     .iter()
@@ -483,6 +557,16 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
                     "\n    public function test_delete_removes_the_record(): void\n    {{\n{sign_in}{}\n        $this->deleteJson(\"{uri}/{{$record->id}}\")->assertStatus(204);\n\n        $this->assertDatabaseMissing('{table}', ['id' => $record->id]{conn});\n    }}\n",
                     case.record(&state)
                 ));
+                // A deleted record's files go with it.
+                if let Some(f) = entity.fields.iter().find(|f| f.is_file()) {
+                    let field = f.name.as_str();
+                    methods.push_str(&format!(
+                        "\n    public function test_delete_removes_its_files(): void\n    {{\n{sign_in}{}        Storage::fake();\n        $record->update([{} => {}]);\n        $kept = $record->{field};\n        Storage::assertExists($kept);\n\n        $this->deleteJson(\"{uri}/{{$record->id}}\")->assertStatus(204);\n\n        Storage::assertMissing($kept);\n    }}\n",
+                        case.record(&state),
+                        q(field),
+                        upload(f, field),
+                    ));
+                }
             }
         }
     }
@@ -493,6 +577,12 @@ fn controller_test(app: &AppManifest, c: &ControllerInfo) -> GenFile {
     }
     if methods.contains("Sanctum::") {
         uses.push("use Laravel\\Sanctum\\Sanctum;".to_string());
+    }
+    if methods.contains("UploadedFile::") {
+        uses.push("use Illuminate\\Http\\UploadedFile;".to_string());
+    }
+    if methods.contains("Storage::") {
+        uses.push("use Illuminate\\Support\\Facades\\Storage;".to_string());
     }
     uses.sort();
     let content = format!(

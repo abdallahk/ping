@@ -96,6 +96,20 @@ pub fn sample_of(name: &str, kind: &str, values: &[String], n: usize, now: i64) 
         "datetime" => json!(date_text(now - [1, 9, 39, 0][n % 4] * 86_400)),
         "email" => json!(PEOPLE[n % PEOPLE.len()].1),
         "longtext" => pick(&["Leave at the side door.", "Gift wrapped, please.", "Call on arrival.", "No rush."]),
+        "richtext" => pick(&[
+            "<p>Leave at the <strong>side door</strong>.</p>",
+            "<p>Gift wrapped, please.</p><ul><li>Red ribbon</li><li>No price tag</li></ul>",
+            "<p>Call on arrival.</p>",
+            "<p><em>No rush.</em></p>",
+        ]),
+        "tags" if values.is_empty() => json!([vec!["new", "priority"], vec!["repeat"], vec![], vec!["priority"]][n % 4]),
+        "tags" => json!(values.iter().skip(n % values.len()).take(1 + n % 2).collect::<Vec<_>>()),
+        "keyvalue" => [json!({"color": "Oak", "size": "Large"}), json!({"color": "Walnut"}), json!({}), json!({"size": "Small"})][n % 4].clone(),
+        // A file is where it is kept: a folder of its own, under the name it was sent with.
+        "file" | "image" => {
+            let ext = if kind == "image" { "jpg" } else { "pdf" };
+            json!(format!("{}/{}/{}-{}.{ext}", name.replace('_', "-"), n + 1, name.replace('_', "-"), 1001 + n))
+        }
         _ if name.ends_with("name") => json!(PEOPLE[n % PEOPLE.len()].0),
         _ if ["number", "code", "sku", "ref", "slug"].iter().any(|end| name.ends_with(end)) => json!(format!("A-{}", 1001 + n)),
         _ => {

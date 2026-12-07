@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreProductRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Product",
+  "operation": "create",
+  "fields": ["name", "body", "labels", "specs", "manual", "photo"]
+}

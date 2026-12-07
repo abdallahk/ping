@@ -247,6 +247,10 @@ pub fn field(arg: &str) -> Result<Value, String> {
     if let Some(values) = ty.strip_prefix("enum(").and_then(|v| v.strip_suffix(')')) {
         out.insert("type".into(), Value::from("enum"));
         out.insert("values".into(), values.split(',').map(|v| Value::from(v.trim())).collect());
+    } else if let Some(values) = ty.strip_prefix("tags(").and_then(|v| v.strip_suffix(')')) {
+        // Tags that may only be some words: `labels:tags(urgent,later)`.
+        out.insert("type".into(), Value::from("tags"));
+        out.insert("values".into(), values.split(',').map(|v| Value::from(v.trim())).collect());
     } else if let Some(model) = ty.strip_suffix("[]") {
         out.insert("type".into(), Value::from("has_many"));
         out.insert("model".into(), Value::from(model));
@@ -268,8 +272,10 @@ pub fn field(arg: &str) -> Result<Value, String> {
             out.insert("min".into(), scalar_value(n));
         } else if let Some(n) = bound("max") {
             out.insert("max".into(), scalar_value(n));
+        } else if let Some(kinds) = bound("accept") {
+            out.insert("accept".into(), kinds.split(',').map(|k| Value::from(k.trim().trim_start_matches('.'))).collect());
         } else {
-            return Err(format!("`{rule}` is not a field rule. Rules: unique, min(n), max(n)."));
+            return Err(format!("`{rule}` is not a field rule. Rules: unique, min(n), max(n), accept(pdf,docx)."));
         }
     }
     if let Some(default) = default {
@@ -2015,6 +2021,11 @@ mod tests {
         );
         assert_eq!(field("customer:Customer").unwrap(), json!({"name": "customer", "type": "belongs_to", "model": "Customer"}));
         assert_eq!(field("items:OrderItem[]").unwrap(), json!({"name": "items", "type": "has_many", "model": "OrderItem"}));
+        assert_eq!(field("labels:tags(urgent,later)?").unwrap(), json!({"name": "labels", "type": "tags", "values": ["urgent", "later"], "optional": true}));
+        assert_eq!(
+            field("receipt:file?:accept(pdf,.png):max(2048)").unwrap(),
+            json!({"name": "receipt", "type": "file", "optional": true, "accept": ["pdf", "png"], "max": 2048})
+        );
         assert!(field("total").is_err());
         assert!(field("total:money:big").is_err());
     }

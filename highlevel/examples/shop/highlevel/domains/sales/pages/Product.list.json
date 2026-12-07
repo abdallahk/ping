@@ -1,0 +1,22 @@
+{
+  "kind": "page",
+  "resource": "Product",
+  "view": "list",
+  "blocks": [
+    {"type": "header", "buttons": ["create"]},
+    {
+      "type": "table",
+      "id": "records",
+      "columns": [
+        "photo",
+        "name",
+        "labels",
+        "manual",
+        {"field": "body", "limit": 60},
+        "created_at"
+      ],
+      "search": ["name", "body"],
+      "filters": ["labels", "created_at"]
+    }
+  ]
+}

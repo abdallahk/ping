@@ -1,0 +1,13 @@
+{
+  "kind": "policy",
+  "name": "ProductPolicy",
+  "domain": "Sales",
+  "model": "Product",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["authenticated"],
+    "create": ["authenticated"],
+    "update": ["authenticated"],
+    "delete": ["authenticated"]
+  }
+}

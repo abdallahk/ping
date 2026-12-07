@@ -343,7 +343,8 @@ final class Blocks
         // How many records have each value of a filter, with the other filters on.
         $facets = [];
         foreach ($spec['filters'] as $filter) {
-            if (! in_array($filter['kind'], ['enum', 'boolean'], true)) {
+            $tags = $filter['kind'] === 'tags' ? $filter['values'] ?? [] : [];
+            if (! in_array($filter['kind'], ['enum', 'boolean'], true) && $tags === []) {
                 continue;
             }
             $counted = clone $query;
@@ -352,7 +353,9 @@ final class Blocks
             if ($view !== 'all') {
                 $spec['views'][$view]($counted);
             }
-            $facets[$filter['name']] = self::counts($counted, $filter['column'], $filter['kind'] === 'boolean');
+            $facets[$filter['name']] = $tags === []
+                ? self::counts($counted, $filter['column'], $filter['kind'] === 'boolean')
+                : self::tagCounts($counted, $filter['column'], $tags);
         }
 
         $summaries = [];
@@ -740,6 +743,9 @@ final class Blocks
                 }
 
                 return $cell;
+            case 'tags':
+                // Tags in one cell, between commas or semicolons.
+                return array_values(array_unique(array_filter(array_map('trim', preg_split('/[,;]/', $cell) ?: []), fn ($tag) => $tag !== '')));
             case 'integer':
             case 'decimal':
             case 'money':
@@ -800,6 +806,11 @@ final class Blocks
         return match ($kind) {
             'boolean' => $value ? __('Yes') : __('No'),
             'enum' => Str::ucfirst(str_replace(['_', '-'], ' ', (string) $value)),
+            // A file by its name, tags one after another, pairs as `name: text`, formatted text as plain text.
+            'file', 'image' => basename((string) $value),
+            'tags' => implode(', ', (array) $value),
+            'keyvalue' => implode('; ', array_map(fn ($name, $text) => "{$name}: {$text}", array_keys((array) $value), (array) $value)),
+            'richtext' => self::plainText((string) $value),
             'integer' => (int) $value,
             'decimal', 'money' => (float) $value,
             'date', 'datetime' => ($value instanceof DateTimeInterface ? CarbonImmutable::instance($value) : CarbonImmutable::parse($value))
@@ -902,6 +913,11 @@ final class Blocks
                 'date', 'datetime' => self::betweenDates($query, $column, $value),
                 'integer', 'decimal', 'money' => self::betweenNumbers($query, $column, $value),
                 'text', 'email' => $query->whereLike($column, '%'.((string) (is_array($value) ? reset($value) : $value)).'%'),
+                'tags' => $query->where(function (Builder $query) use ($column, $value) {
+                    foreach ((array) $value as $tag) {
+                        $query->orWhereJsonContains($column, (string) $tag);
+                    }
+                }),
                 default => $query->whereIn($column, (array) $value),
             };
         }
@@ -934,6 +950,34 @@ final class Blocks
     {
         return $query->reorder()->toBase()->select($column)->selectRaw('count(*) as aggregate')->groupBy($column)->get()
             ->mapWithKeys(fn ($row) => [self::name($row->{$column}, $yesNo) => (int) $row->aggregate])->all();
+    }
+
+    /** Formatted text as plain text: each paragraph, heading and item apart. */
+    public static function plainText(string $html): string
+    {
+        $spaced = preg_replace('~<(br|hr|/(p|h2|h3|li|blockquote|pre))\b[^>]*>~i', ' ', $html) ?? $html;
+
+        return trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags($spaced))) ?? '');
+    }
+
+    /**
+     * How many records hold each of a list's values, of those that some do.
+     *
+     * @param  list<string>  $values
+     * @return array<string, int>
+     */
+    private static function tagCounts(Builder $query, string $column, array $values): array
+    {
+        $query->reorder();
+        $counts = [];
+        foreach ($values as $value) {
+            $count = (clone $query)->whereJsonContains($column, $value)->count();
+            if ($count > 0) {
+                $counts[$value] = $count;
+            }
+        }
+
+        return $counts;
     }
 
     /** A column summed up: `sum`, `avg`, `min`, `max`, or `count` of the records that have one. */
@@ -1039,7 +1083,7 @@ final class Blocks
     {
         $row = ['id' => $record->getKey()];
         foreach ($columns as $path) {
-            data_set($row, $path, self::plain(data_get($record, $path)));
+            data_set($row, $path, self::shown($record, $path));
         }
         $row['_url'] = $route !== null && Gate::allows('view', $record) ? route($route, $record) : null;
         if ($abilities !== []) {
@@ -1063,10 +1107,22 @@ final class Blocks
     {
         $out = [];
         foreach ($columns as $column) {
-            $out[$column] = self::plain($record->getAttribute($column));
+            $out[$column] = self::shown($record, $column);
         }
 
         return $out;
+    }
+
+    /** A value of a record, or of one it points to, as a page shows it: a file as its name and a link. */
+    private static function shown(Model $record, string $path): mixed
+    {
+        $value = data_get($record, $path);
+        $holder = str_contains($path, '.') ? data_get($record, Str::beforeLast($path, '.')) : $record;
+        if ($holder instanceof Model && method_exists($holder, 'fileFields') && in_array(Str::afterLast($path, '.'), $holder->fileFields(), true)) {
+            return \App\Highlevel\Files::link($value);
+        }
+
+        return self::plain($value);
     }
 
     private static function plain(mixed $value): mixed

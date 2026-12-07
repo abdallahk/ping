@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "ProductResource",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Product",
+  "fields": ["id", "name", "body", "labels", "specs", "manual", "photo"]
+}

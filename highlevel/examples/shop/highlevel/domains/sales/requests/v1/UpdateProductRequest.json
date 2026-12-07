@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateProductRequest",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Product",
+  "operation": "update",
+  "fields": ["name", "body", "labels", "specs", "manual", "photo"]
+}

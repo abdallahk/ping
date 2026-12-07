@@ -373,6 +373,14 @@ pub fn form_field(f: &FieldInfo) -> Option<Value> {
     if let Some(default) = &f.default {
         field["default"] = default.clone();
     }
+    // The kinds of file the picker offers, and the largest it takes, in kilobytes.
+    if f.is_file() {
+        let accepts = f.accepts();
+        if !accepts.is_empty() {
+            field["accept"] = json!(accepts);
+        }
+        field["max"] = json!(f.max.as_ref().and_then(|m| m.parse::<f64>().ok()).unwrap_or(10240.0));
+    }
     Some(field)
 }
 

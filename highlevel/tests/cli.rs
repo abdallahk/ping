@@ -96,7 +96,7 @@ fn check_plan_apply_cycle() {
         serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/app.json")).unwrap()).unwrap();
     assert_eq!(app["domains"], serde_json::json!(["Analytics", "Sales"]));
     assert_eq!(app["connections"]["analytics"], "sqlite");
-    assert_eq!(app["routes"].as_array().unwrap().len(), 25);
+    assert_eq!(app["routes"].as_array().unwrap().len(), 30);
     let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
     assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
     assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
@@ -109,7 +109,7 @@ fn check_plan_apply_cycle() {
     }
     assert_eq!(app["listeners"][0]["name"], "SendReceiptOnOrderCreated");
     assert_eq!(app["listeners"][0]["event"], "OrderCreated");
-    assert_eq!(app["policies"].as_array().unwrap().len(), 4);
+    assert_eq!(app["policies"].as_array().unwrap().len(), 5);
     // Each registry entry is one generated class, and files.json says which.
     let files: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/files.json")).unwrap()).unwrap();
@@ -152,7 +152,7 @@ fn check_plan_apply_cycle() {
     let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
     assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
     assert_eq!(listed["entries"][0]["files"][0], "app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php");
-    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 25);
+    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 30);
     assert_eq!(highlevel(&dir, &["registry", "nonsense"]).code, 1);
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
@@ -1355,7 +1355,7 @@ fn a_model_can_be_searched() {
     // Without a declared engine there is nothing to search with.
     let app = dir.join("highlevel/app.json");
     let declared = fs::read_to_string(&app).unwrap();
-    fs::write(&app, declared.replace(", \"search\": \"meilisearch\"", "")).unwrap();
+    fs::write(&app, declared.replace("\"search\": \"meilisearch\",", "")).unwrap();
     let check = highlevel(&dir, &["check"]);
     assert_eq!(check.code, 1);
     assert!(check.err.contains("the app does not declare `search`"), "{}", check.err);
@@ -1365,7 +1365,7 @@ fn a_model_can_be_searched() {
     assert_eq!(highlevel(&dir, &["remove", "search", "Customer"]).code, 0);
     assert_eq!(highlevel(&dir, &["remove", "search", "Order", "note"]).code, 0);
     assert_eq!(highlevel(&dir, &["remove", "search", "Order"]).code, 0);
-    fs::write(&app, declared.replace(", \"search\": \"meilisearch\"", "")).unwrap();
+    fs::write(&app, declared.replace("\"search\": \"meilisearch\",", "")).unwrap();
     assert_eq!(highlevel(&dir, &["add", "search", "Customer", "name"]).code, 0);
     assert!(fs::read_to_string(&app).unwrap().contains("\"search\": \"database\""));
     assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
@@ -1452,7 +1452,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
 
     let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
     let screens = shown["ui"]["screens"].as_array().unwrap();
-    assert_eq!(screens.len(), 4);
+    assert_eq!(screens.len(), 5);
     let order = screens.iter().find(|s| s["model"] == "Order").unwrap();
     assert_eq!(order["path"], "/orders");
     assert!(order["endpoints"].as_array().unwrap().iter().any(|e| e["name"] == "pay" && e["on"] == "record"));
@@ -1513,7 +1513,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert_eq!(fs::read_to_string(dir.join("resources/css/app.css")).unwrap(), app_css);
     assert_eq!(fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap(), wired);
     let status = json(&highlevel(&dir, &["--json", "status"]));
-    assert_eq!(status["pages"]["screens"], 4);
+    assert_eq!(status["pages"]["screens"], 5);
     assert_eq!(status["pages"]["kit_found"], true);
 
     // The navigation and light and dark: set by name, written into the kit's layout and the provider.

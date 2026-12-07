@@ -81,7 +81,7 @@ pub const CHARTS: [&str; 4] = ["bar", "line", "area", "share"];
 pub const VIEWS: [&str; 3] = ["list", "create", "record"];
 const DATES: &[&str] = &["date", "datetime"];
 /// The kinds of field a table filters by.
-const FILTERED: &[&str] = &["enum", "boolean", "belongs_to", "date", "datetime", "text", "email", "integer", "decimal", "money"];
+const FILTERED: &[&str] = &["enum", "boolean", "belongs_to", "date", "datetime", "text", "email", "integer", "decimal", "money", "tags"];
 /// The kinds of field that hold a number.
 pub const NUMERIC: &[&str] = &["integer", "decimal", "money"];
 /// The kinds of field a table groups its rows by.
@@ -89,7 +89,7 @@ pub const GROUPED: &[&str] = &["enum", "boolean", "belongs_to"];
 /// How often a table can read its rows again.
 pub const POLLS: [&str; 4] = ["10s", "30s", "1m", "5m"];
 /// How a table's column can show its value, and the kinds of field each takes. None: any.
-pub const SHOWN_AS: [(&str, &[&str]); 13] = [
+pub const SHOWN_AS: [(&str, &[&str]); 16] = [
     ("text", &[]),
     ("badge", &["enum", "boolean", "text"]),
     ("icon", &["boolean"]),
@@ -102,7 +102,10 @@ pub const SHOWN_AS: [(&str, &[&str]); 13] = [
     ("since", &["date", "datetime"]),
     ("email", &["email", "text"]),
     ("url", &["text"]),
-    ("image", &["text"]),
+    ("image", &["text", "image"]),
+    ("file", &["file", "image"]),
+    ("tags", &["tags"]),
+    ("pairs", &["keyvalue"]),
 ];
 /// What a column can sum up, over every record that matches.
 pub const SUMMARIES: [&str; 5] = ["sum", "avg", "min", "max", "count"];
@@ -130,6 +133,12 @@ pub fn widget_for(kind: &str, values: usize) -> &'static str {
         "enum" if values <= 6 => "radio",
         "enum" | "belongs_to" => "combobox",
         "longtext" => "textarea",
+        // The new kinds are asked for with a control of their own.
+        "richtext" => "richtext",
+        "tags" => "tags",
+        "keyvalue" => "keyvalue",
+        "file" => "file",
+        "image" => "image",
         "date" => "date",
         "datetime" => "datetime",
         "integer" | "decimal" | "money" => "number",
@@ -1176,6 +1185,10 @@ pub fn shown_as(kind: &str) -> &'static str {
         "date" => "date",
         "datetime" => "datetime",
         "email" => "email",
+        "image" => "image",
+        "file" => "file",
+        "tags" => "tags",
+        "keyvalue" => "pairs",
         _ => "text",
     }
 }
@@ -1239,7 +1252,13 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     let entity = app.entity(model);
     let editable_fields: Vec<String> = request_fields(app, model, "update").iter().map(|f| f.name.clone()).collect();
     let specs = column_objects(b.get("columns")).unwrap_or_else(|| {
-        shown_of(app, model).into_iter().take(6).map(|f| Map::from_iter([("field".to_string(), json!(f))])).collect()
+        // Pairs take more room than a cell has, so a table names them to show them.
+        shown_of(app, model)
+            .into_iter()
+            .filter(|f| field_kind(app, model, f).as_deref() != Some("keyvalue"))
+            .take(6)
+            .map(|f| Map::from_iter([("field".to_string(), json!(f))]))
+            .collect()
     });
     let sortable = strings(b.get("sortable"));
     let mut columns = Vec::new();
@@ -1256,7 +1275,8 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
             Some(list) => list.iter().any(|s| s == field),
             None => true,
         });
-        if sorts && own {
+        // Formatted text, lists, pairs and files have no order of their own.
+        if sorts && own && !crate::source::FIELD_TYPES.contains(&kind.as_str()) {
             c["sort"] = json!(column_of(app, model, field));
         }
         if let Some(d) = spec.get("description").and_then(Value::as_str) {
@@ -1459,14 +1479,15 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     // the table says so, when the model has a form for a new one.
     let makes = controller_of(app, model).is_some_and(|c| has(c, "create"));
     let wanted = b.get("import").and_then(Value::as_bool).unwrap_or(ctx.view == "list" && ctx.model == Some(model));
-    let import = if wanted && makes {
-        let skip = relation_of(ctx, b, model).map(|(field, _)| field);
-        let form = form_of(app, model, "create", None, skip.as_deref());
-        let fields: Vec<Value> = form
-            .get("fields")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+    let skip = relation_of(ctx, b, model).map(|(field, _)| field);
+    let form = form_of(app, model, "create", None, skip.as_deref());
+    let asked: Vec<&Value> = form.get("fields").and_then(Value::as_array).into_iter().flatten().collect();
+    // A file, or pairs of names and texts, cannot be read from a cell of a CSV file.
+    let unread = |f: &Value| unreadable(f["kind"].as_str().unwrap_or_default());
+    let import = if wanted && makes && !asked.iter().any(|f| unread(f) && f["required"] == json!(true)) {
+        let fields: Vec<Value> = asked
+            .iter()
+            .filter(|f| !unread(f))
             .map(|f| {
                 let mut out = Map::new();
                 for key in ["name", "label", "kind", "required", "values", "options"] {
@@ -1482,6 +1503,12 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
         json!(false)
     };
     put(out, "import", import);
+}
+
+/// Whether a field cannot be read from a cell of a CSV file: a file, or
+/// pairs of names and texts.
+pub fn unreadable(kind: &str) -> bool {
+    matches!(kind, "file" | "image" | "keyvalue")
 }
 
 /// The relation a table on a record's page lists, when its `where` holds

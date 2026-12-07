@@ -230,6 +230,15 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     files.push(native_class(app).of("services", "*"));
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
+    // Files and formatted text are kept by classes of their own, written only for an app that has them.
+    if holds_files(app) {
+        files.push(GenFile::new("app/Highlevel/Files.php", FILES));
+        files.push(GenFile::new("app/Highlevel/HasFiles.php", HAS_FILES));
+        files.push(GenFile::new("routes/highlevel/files.php", FILE_ROUTES));
+    }
+    if app.entities.iter().any(|e| e.fields.iter().any(|f| f.kind == "richtext")) {
+        files.push(GenFile::new("app/Highlevel/RichText.php", RICH_TEXT));
+    }
     if !app.named_connections().is_empty() || indexed(app).next().is_some() {
         files.push(config(app));
     }
@@ -425,8 +434,15 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     let (mut belongs, mut many) = (false, false);
 
     for f in &e.fields {
-        if let (Some(column), Some(value)) = (&f.column, &f.default) {
+        let json = matches!(f.kind.as_str(), "tags" | "keyvalue");
+        if let (Some(column), Some(value), false) = (&f.column, &f.default, json) {
             defaults.push(format!("        {} => {},\n", q(column), literal(value)));
+        }
+        // Tags and pairs start empty, or as their default, and are kept as JSON.
+        if let (Some(column), true) = (&f.column, json) {
+            let empty = if f.kind == "tags" { "[]" } else { "{}" };
+            let start = f.default.as_ref().map(|v| v.to_string()).unwrap_or_else(|| empty.to_string());
+            defaults.push(format!("        {} => {},\n", q(column), q(&start)));
         }
         let target = f.target.as_deref().unwrap_or_default();
         match f.kind.as_str() {
@@ -460,6 +476,14 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
                     key = q(&key),
                 ));
             }
+            "richtext" => {
+                fillable.push(q(&f.name));
+                casts.push(format!("            {} => \\App\\Highlevel\\RichText::class,\n", q(&f.name)));
+            }
+            "tags" | "keyvalue" => {
+                fillable.push(q(&f.name));
+                casts.push(format!("            {} => 'array',\n", q(&f.name)));
+            }
             scalar => {
                 fillable.push(q(&f.name));
                 if let Some(c) = cast(scalar) {
@@ -468,6 +492,7 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
             }
         }
     }
+    let files: Vec<String> = e.fields.iter().filter(|f| f.is_file()).map(|f| q(&f.name)).collect();
 
     let mut body = String::new();
     if let Some(connection) = e.named_connection() {
@@ -486,6 +511,12 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     }
     if !e.searchable.is_empty() {
         body.push_str(&searchable_array(app, e));
+    }
+    if !files.is_empty() {
+        body.push_str(&format!(
+            "\n    /**\n     * The fields that hold a file: kept on the disk when saved, and removed\n     * when replaced or when the record is deleted.\n     */\n    public function fileFields(): array\n    {{\n        return {};\n    }}\n",
+            list(&files)
+        ));
     }
     body.push_str(&relations);
     // Made-up records for tests and seeders come from the model's factory.
@@ -509,6 +540,9 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     if !e.searchable.is_empty() {
         traits.push("Searchable");
     }
+    if !files.is_empty() {
+        traits.push("HasFiles");
+    }
     body = format!("    use {};\n\n{body}", traits.join(", "));
 
     let mut uses = vec![
@@ -521,6 +555,9 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     }
     if !notified.is_empty() {
         uses.push("use Illuminate\\Notifications\\Notifiable;".into());
+    }
+    if !files.is_empty() {
+        uses.push("use App\\Highlevel\\HasFiles;".into());
     }
     // The observer announces the model's events; the attribute attaches it.
     let mut attribute = String::new();
@@ -715,15 +752,21 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
     for f in r.fields.iter().filter_map(|name| entity?.field(name)) {
         let Some(column) = &f.column else { continue };
         let mut r: Vec<String> = Vec::new();
+        // A list or pairs with a default may be left empty, which a form sends as nothing.
+        let emptied = matches!(f.kind.as_str(), "tags" | "keyvalue") && f.default.is_some();
         if update {
             r.push(q("sometimes"));
+            // A field that cannot be empty says so when it is emptied.
+            if !f.optional && !emptied {
+                r.push(q("required"));
+            }
         } else if f.optional {
         } else if f.default.is_some() {
             r.push(q("sometimes"));
         } else {
             r.push(q("required"));
         }
-        if f.optional {
+        if f.optional || emptied {
             r.push(q("nullable"));
         }
         let bound = |r: &mut Vec<String>| {
@@ -734,6 +777,8 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
                 r.push(q(&format!("max:{max}")));
             }
         };
+        // What each item of a list, or each value of the pairs, must be.
+        let mut each: Option<Vec<String>> = None;
         match f.kind.as_str() {
             "enum" => {
                 let values: Vec<String> = f.values.iter().map(|v| q(v)).collect();
@@ -745,6 +790,31 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
                 r.push(format!("Rule::exists({}, 'id')", q(&rule_table(app, target))));
             }
             "has_many" => {}
+            "richtext" => r.push(q("string")),
+            "tags" => {
+                r.push(q("array"));
+                r.push(q("list"));
+                bound(&mut r);
+                let mut item = vec![q("string"), q("distinct"), q("max:50")];
+                if !f.values.is_empty() {
+                    let values: Vec<String> = f.values.iter().map(|v| q(v)).collect();
+                    item.push(format!("Rule::in({})", list(&values)));
+                }
+                each = Some(item);
+            }
+            "keyvalue" => {
+                r.push(q("array"));
+                each = Some(vec![q("nullable"), q("string"), q("max:255")]);
+            }
+            // A file is told by what it holds, not by its name; 10 MB unless `max` says otherwise.
+            "file" | "image" => {
+                r.push(q("file"));
+                let accepts = f.accepts();
+                if !accepts.is_empty() {
+                    r.push(q(&format!("mimes:{}", accepts.join(","))));
+                }
+                r.push(q(&format!("max:{}", f.max.as_deref().unwrap_or("10240"))));
+            }
             scalar => {
                 match scalar {
                     "integer" => r.push(q("integer")),
@@ -775,6 +845,9 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
             }
         }
         rules.push_str(&format!("            {} => {},\n", q(column), list(&r)));
+        if let Some(item) = each {
+            rules.push_str(&format!("            {} => {},\n", q(&format!("{column}.*")), list(&item)));
+        }
     }
     let class = r.name.as_str();
     let gate = if update {
@@ -815,21 +888,36 @@ pub(super) fn loaded_relations(fields: &[String]) -> Vec<String> {
     out
 }
 
+/// A field's value as an API answers with it: a file as its name and a
+/// link to it, tags as a list, pairs as an object, even when empty.
+fn answered(app: &AppManifest, entity: &str, field: &str, read: String) -> String {
+    match app.entity(entity).and_then(|e| e.field(field)).map(|f| f.kind.as_str()) {
+        Some("file" | "image") => format!("\\App\\Highlevel\\Files::link({read})"),
+        Some("tags") => format!("{read} ?? []"),
+        Some("keyvalue") => format!("(object) ({read} ?? [])"),
+        _ => read,
+    }
+}
+
 fn resource(app: &AppManifest, res: &ResourceInfo) -> GenFile {
     let (ns, dir) = home(&res.domain);
     let v = studly(&res.api);
     let paths = paths(&res.fields);
     let mut lines = String::new();
     let mut done: Vec<&str> = Vec::new();
+    let model = app.entity(&res.entity);
     for path in &paths {
         let head = path[0];
         if path.len() == 1 {
-            lines.push_str(&format!("            {} => $this->{head},\n", q(head)));
+            let value = answered(app, &res.entity, head, format!("$this->{head}"));
+            lines.push_str(&format!("            {} => {value},\n", q(head)));
         } else if !done.contains(&head) {
             done.push(head);
             lines.push_str(&format!("            {} => [\n", q(head)));
+            let target = model.and_then(|m| m.field(head)).and_then(|f| f.target.clone()).unwrap_or_default();
             for p in paths.iter().filter(|p| p.len() == 2 && p[0] == head) {
-                lines.push_str(&format!("                {} => $this->{head}?->{},\n", q(p[1]), p[1]));
+                let value = answered(app, &target, p[1], format!("$this->{head}?->{}", p[1]));
+                lines.push_str(&format!("                {} => {value},\n", q(p[1])));
             }
             lines.push_str("            ],\n");
         }
@@ -891,8 +979,10 @@ pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) ->
             _ => (q("string"), format!("$request->query({})", q(name))),
         };
         checks.push_str(&format!("            {} => ['nullable', {check}],\n", q(name)));
+        // Tags are a list: a record is kept when one of its tags is the one asked for.
+        let method = if kind == "tags" { "whereJsonContains" } else { "where" };
         filters.push_str(&format!(
-            "        if ($request->filled({n})) {{\n            $query->where({c}, {value});\n        }}\n",
+            "        if ($request->filled({n})) {{\n            $query->{method}({c}, {value});\n        }}\n",
             n = q(name),
             c = q(&column)
         ));
@@ -1520,6 +1610,17 @@ fn native_class(app: &AppManifest) -> GenFile {
     GenFile::new("app/Highlevel/Native.php", content)
 }
 
+const FILES: &str = include_str!("kit/Files.php");
+const HAS_FILES: &str = include_str!("kit/HasFiles.php");
+const RICH_TEXT: &str = include_str!("kit/RichText.php");
+
+const FILE_ROUTES: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the entries in highlevel/ and run `highlevel apply`.\n\nuse App\\Highlevel\\Files;\nuse Illuminate\\Support\\Facades\\Route;\n\n// A record's file, through a link that is signed and works for an hour.\nRoute::get('highlevel/files/{path}', [Files::class, 'serve'])\n    ->where('path', '.*')\n    ->middleware('signed')\n    ->name('highlevel.files');\n";
+
+/// Whether any model has a field that holds a file.
+pub(super) fn holds_files(app: &AppManifest) -> bool {
+    app.entities.iter().any(|e| e.fields.iter().any(|f| f.is_file()))
+}
+
 const RUNTIME: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the entries in highlevel/ and run `highlevel apply`.\n\nnamespace Highlevel;\n\n/** Thrown when a native function is called before its body has been written. */\nfinal class NotWritten extends \\RuntimeException\n{\n}\n\n/** Thrown by a `fail` step. An endpoint answers with its message and status; a job fails. */\nfinal class Failed extends \\Symfony\\Component\\HttpKernel\\Exception\\HttpException\n{\n    public function __construct(string $message, int $status = 422)\n    {\n        parent::__construct($status, $message);\n    }\n}\n\nif (! function_exists('Highlevel\\\\not_written')) {\n    /** The whole body of a stub: reports that the function is not written yet. */\n    function not_written(string $name): never\n    {\n        throw new NotWritten(\n            \"Native function {$name} is not written yet in PHP. Write it in highlevel/native/{$name}.php.\"\n        );\n    }\n}\n";
 
 const OPTIONAL_AUTH: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the entries in highlevel/ and run `highlevel apply`.\n\nnamespace App\\Highlevel;\n\nuse Closure;\nuse Illuminate\\Http\\Request;\nuse Illuminate\\Support\\Facades\\Auth;\n\n/**\n * For endpoints whose policy lets guests in: a valid token still identifies\n * the caller, and a missing one is not an error.\n */\nfinal class OptionalAuth\n{\n    public function handle(Request $request, Closure $next, string $guard)\n    {\n        if (Auth::guard($guard)->check()) {\n            Auth::shouldUse($guard);\n        }\n\n        return $next($request);\n    }\n}\n";
@@ -1541,6 +1642,9 @@ fn provider(app: &AppManifest) -> GenFile {
     }
     if app.ui.is_some() {
         boot.push_str("        $this->loadRoutesFrom(base_path('routes/highlevel/web.php'));\n");
+    }
+    if holds_files(app) {
+        boot.push_str("        $this->loadRoutesFrom(base_path('routes/highlevel/files.php'));\n");
     }
     // Policies are registered by name, so they are found wherever their domain puts them.
     if !app.policies.is_empty() {
@@ -1668,7 +1772,8 @@ fn column(c: &Column) -> String {
         "integer" => format!("$table->integer({name})"),
         "decimal" => format!("$table->decimal({name}, 12, 4)"),
         "money" => format!("$table->decimal({name}, 12, 2)"),
-        "longtext" => format!("$table->text({name})"),
+        "longtext" | "richtext" => format!("$table->text({name})"),
+        "tags" | "keyvalue" => format!("$table->json({name})"),
         "boolean" => format!("$table->boolean({name})"),
         "date" => format!("$table->date({name})"),
         "datetime" => format!("$table->dateTime({name})"),

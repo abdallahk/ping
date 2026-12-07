@@ -29,6 +29,14 @@ pub const KINDS: [&str; 18] = [
 pub const SCALARS: [&str; 9] =
     ["integer", "decimal", "money", "text", "longtext", "boolean", "date", "datetime", "email"];
 
+/// Types a model's field may have besides the scalars. They are stored and
+/// read like any field, but parameters and returns do not take them.
+pub const FIELD_TYPES: [&str; 5] = ["richtext", "tags", "keyvalue", "file", "image"];
+
+/// What an `image` field takes when it names no `accept`: the pictures a
+/// browser shows. SVG is left out: it can carry script.
+pub const IMAGES: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "avif"];
+
 /// An entry and the file it was read from.
 #[derive(Debug)]
 pub struct Entry<T> {
@@ -215,6 +223,9 @@ pub struct FieldDecl {
     pub min: Option<serde_json::Number>,
     pub max: Option<serde_json::Number>,
     pub default: Option<Value>,
+    /// The kinds of file a `file` or `image` field takes, by extension.
+    #[serde(default)]
+    pub accept: Vec<String>,
 }
 
 impl FieldDecl {

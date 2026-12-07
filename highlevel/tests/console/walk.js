@@ -101,7 +101,7 @@ async function main() {
   console.log('The storyboards of the example app');
   await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));
   await page.waitForSelector('#lane-Order');
-  check('four entities and two flows are drawn', (await page.locator('.lane:not(.flow)').count()) === 4 && (await page.locator('.lane.job-lane').count()) === 2);
+  check('five entities and two flows are drawn', (await page.locator('.lane:not(.flow)').count()) === 5 && (await page.locator('.lane.job-lane').count()) === 2);
   check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 4 && (await page.locator('.lane.note-lane').count()) === 2);
   check('the table is drawn from the resource', (await page.locator('#lane-Order .rows th').allInnerTexts()).join(' ').toUpperCase().includes('NUMBER'));
   await shot('board');
@@ -310,7 +310,7 @@ async function main() {
   const ways = await page.locator('.wf').count();
   check('every entry point is listed and drawn', ways > 30 && ways === (await page.locator('.ep-link').count()) && String(ways) === (await page.innerText('.seg .n')).trim());
   const kinds = await page.evaluate(() => ['http', 'schedule', 'command', 'event'].map((k) => document.querySelectorAll('.wf-' + k).length));
-  check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '31,3,1,2' && ways === 37);
+  check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '36,3,1,2' && ways === 42);
   const pay = '#ep-post-api-v1-orders-id-pay';
   await page.click('.ep-link:has-text("/orders/{id}/pay")');
   await page.waitForFunction((id) => { const r = document.querySelector(id).getBoundingClientRect(); return r.left > 200 && r.left < 400; }, pay);

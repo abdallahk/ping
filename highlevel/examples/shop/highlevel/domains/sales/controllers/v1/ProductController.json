@@ -1,0 +1,10 @@
+{
+  "kind": "controller",
+  "name": "ProductController",
+  "domain": "Sales",
+  "api": "v1",
+  "model": "Product",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "ProductResource",
+  "requests": {"create": "StoreProductRequest", "update": "UpdateProductRequest"}
+}
