@@ -1120,6 +1120,7 @@ fn routes(app: &AppManifest) -> GenFile {
         let alias = |pkg: &str| if several { format!("{v}{pkg}") } else { pkg.to_string() };
         let mut open = String::new();
         let mut signed = String::new();
+        let mut throttled = String::new();
         for route in app.routes.iter().filter(|r| &r.api == v) {
             let (pkg, func) = if route.controller == app::AUTH_CONTROLLER {
                 let func = match route.operation.as_str() {
@@ -1153,11 +1154,17 @@ fn routes(app: &AppManifest) -> GenFile {
             let line = format!("\t{{group}}.{verb}({}, {}.{func}).Name(\"highlevel.api.{v}.{resource}.{named}\")\n", quote(&path), alias(&pkg));
             if route.auth == "token" {
                 signed.push_str(&line.replace("{group}", &format!("{v}Signed")));
+            } else if route.middleware.iter().any(|m| m == app::THROTTLE) {
+                throttled.push_str(&line.replace("{group}", &format!("{v}Throttled")));
             } else {
                 open.push_str(&line.replace("{group}", v));
             }
         }
-        body.push_str(&format!("\n\t{v} := route.Prefix(\"/{v}\")\n{open}"));
+        body.push_str(&format!("\n\t{v} := route.Prefix(\"/{v}\")\n"));
+        if !throttled.is_empty() {
+            body.push_str(&format!("\t// Taking a password: more than 6 tries a minute from one address is refused, with 429.\n\t{v}Throttled := {v}.Middleware(highlevel.Throttle{{Max: 6, Seconds: 60}})\n{throttled}"));
+        }
+        body.push_str(&open);
         if !signed.is_empty() {
             body.push_str(&format!("\t// A token is needed: without one, the answer is 401.\n\t{v}Signed := {v}.Middleware(auth.Via(highlevel.TokenGuard[models.User]))\n{signed}"));
         }

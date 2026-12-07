@@ -13,7 +13,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"go.laravel.com/cache"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 )
@@ -70,6 +73,65 @@ func Failure(r *web.Request, err error) *web.Response {
 		return Missing(missing.Model, missing.ID)
 	}
 	return Broken(r, err)
+}
+
+// Throttle refuses more than Max requests from one address in a window of
+// Seconds, as Laravel's throttle middleware does: the window starts at the
+// first request and the count starts again when it ends, and every
+// throttled route of the app shares an address's count. An answer says how
+// many requests are left; a refusal says when to come back. (The port's own
+// throttle is a token bucket, which gives requests back one by one.)
+type Throttle struct {
+	Max     int
+	Seconds int
+}
+
+// Handle counts the request, or refuses it.
+func (t Throttle) Handle(r *web.Request, next web.Next) *web.Response {
+	key := "highlevel:throttle|" + r.Host + "|" + r.IP()
+	window := time.Duration(t.Seconds) * time.Second
+	now := date.Now(r).Unix()
+	hits, _, err := cache.Get[int64](r, key)
+	if err != nil {
+		return Broken(r, err)
+	}
+	if hits >= int64(t.Max) {
+		until, running, err := cache.Get[int64](r, key+":timer")
+		if err != nil {
+			return Broken(r, err)
+		}
+		if running && until > now {
+			refused := Message(http.StatusTooManyRequests, "Too Many Attempts.")
+			refused.Header.Set("Retry-After", strconv.FormatInt(until-now, 10))
+			refused.Header.Set("X-RateLimit-Limit", strconv.Itoa(t.Max))
+			refused.Header.Set("X-RateLimit-Remaining", "0")
+			refused.Header.Set("X-RateLimit-Reset", strconv.FormatInt(until, 10))
+			return refused
+		}
+		if err := cache.Forget(r, key); err != nil {
+			return Broken(r, err)
+		}
+	}
+	if _, err := cache.Add(r, key+":timer", now+int64(t.Seconds), window); err != nil {
+		return Broken(r, err)
+	}
+	added, err := cache.Add(r, key, int64(0), window)
+	if err != nil {
+		return Broken(r, err)
+	}
+	hits, _, err = cache.Increment(r, key, 1)
+	if err != nil {
+		return Broken(r, err)
+	}
+	if !added && hits == 1 {
+		if err := cache.Put(r, key, int64(1), window); err != nil {
+			return Broken(r, err)
+		}
+	}
+	answer := next(r)
+	answer.Header.Set("X-RateLimit-Limit", strconv.Itoa(t.Max))
+	answer.Header.Set("X-RateLimit-Remaining", strconv.FormatInt(max(int64(t.Max)-hits, 0), 10))
+	return answer
 }
 
 // Sent is what a request sends, as Laravel reads it: the query of a read,

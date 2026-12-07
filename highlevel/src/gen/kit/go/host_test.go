@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
@@ -199,6 +200,11 @@ func (h *host) start(now *string, fresh bool, tables []place) (any, error) {
 		h.client.TravelTo(at)
 	}
 	ctx := h.client.Context()
+	// What the app keeps in its cache, such as how often an address has
+	// tried to sign in, starts empty, as PHP's does for every request.
+	if err := cache.Flush(ctx); err != nil {
+		return nil, err
+	}
 	contexts := []context.Context{ctx}
 	for _, name := range h.connections {
 		contexts = append(contexts, db.Connection(ctx, name))
