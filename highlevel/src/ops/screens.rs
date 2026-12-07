@@ -48,7 +48,13 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
             create(ctx, file(), Value::Object(entry))?
         }
     };
-    Ok(Edit { files: vec![file], summary: "the pages".into(), ..Edit::default() })
+    // The pages are drawn on the kit: said now, before `apply` writes them, when it is not here.
+    let lang = ctx.source.app.as_ref().and_then(|app| app.targets.first()).map_or("php", String::as_str);
+    let notes = match (&ctx.source.ui, crate::doctor::pages_wait(&ctx.project.root, lang)) {
+        (None, Some(wait)) => vec![format!("{wait} `highlevel doctor` checks it again.")],
+        _ => Vec::new(),
+    };
+    Ok(Edit { files: vec![file], summary: "the pages".into(), notes, ..Edit::default() })
 }
 
 /// Turn the pages off. The generated pages go at the next `apply`.

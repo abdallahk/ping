@@ -45,6 +45,8 @@ async function main() {
   const shop = path.join(work, 'shop');
   fs.mkdirSync(empty);
   fs.cpSync(path.join(repo, 'examples', 'shop'), shop, { recursive: true });
+  // The folder stands for a Laravel app: a first apply writes code only into one.
+  fs.writeFileSync(path.join(shop, 'artisan'), '');
 
   // A stand-in for Claude Code: signed in, and it answers one request by
   // calling Highlevel's tools over MCP, as the real one does.

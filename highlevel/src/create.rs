@@ -1,0 +1,485 @@
+//! `highlevel new`: an app made from its language's starter kit, with its
+//! entries, its pages and a first apply, ready to run.
+//!
+//! Each step is a command a person could type, printed before it runs, with
+//! its output as it comes. A step that fails stops the rest: if the app's
+//! folder was not made yet, what there is of it is removed; once it is, it is
+//! kept, with a note of the steps done, so that running `new` again carries on
+//! from the step that failed.
+
+use crate::doctor;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+/// What `new` asks for.
+pub struct Options {
+    /// The folder the app's folder is made in.
+    pub parent: PathBuf,
+    pub name: String,
+    pub lang: Option<String>,
+    /// A copy of a kit to make the app from, in place of downloading one.
+    pub from: Option<PathBuf>,
+    pub pages: bool,
+}
+
+/// The note a `new` that did not finish leaves in the app's folder.
+const MARK: &str = ".highlevel-new.json";
+
+#[derive(Serialize, Deserialize, Default)]
+struct Progress {
+    lang: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<PathBuf>,
+    pages: bool,
+    /// The steps done, as they are shown.
+    done: Vec<String>,
+}
+
+/// What a step does.
+enum Do {
+    /// Make the app's folder with a program run in the folder above it.
+    Make(Vec<String>),
+    /// Make the app's folder as a copy of a kit.
+    Copy(PathBuf),
+    /// Run a program in the app's folder.
+    Run(Vec<String>),
+    /// Run a Composer script of the kit's, if it has one: what `create-project` runs.
+    Script(&'static str),
+    /// `.env` from `.env.example`, as the Laravel CLI makes it.
+    Env,
+    /// The app's key, unless `.env` has one.
+    Key(Vec<String>),
+    /// Highlevel itself, on the app.
+    Highlevel(Vec<String>),
+    /// An API and the pages on it, unless the entries have them.
+    Pages,
+    /// The app's migrations, once its settings name the app's database.
+    Migrate(Vec<String>),
+}
+
+struct Step {
+    /// As a person would type it.
+    shown: String,
+    what: Do,
+}
+
+fn step(what: Do) -> Step {
+    let words = |args: &[String]| args.join(" ");
+    let shown = match &what {
+        Do::Make(args) | Do::Run(args) | Do::Key(args) | Do::Migrate(args) => words(args),
+        Do::Copy(from) => format!("copy {}", from.display()),
+        Do::Script(name) => format!("composer run-script {name}"),
+        Do::Env => "cp .env.example .env".to_string(),
+        Do::Highlevel(args) => format!("highlevel {}", words(args)),
+        Do::Pages => "highlevel add api v1 && highlevel add ui".to_string(),
+    };
+    Step { shown, what }
+}
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+}
+
+/// The steps that make an app of a language, from the kit's own source or a copy of it.
+fn steps(lang: &str, name: &str, from: Option<&Path>, pages: bool) -> Vec<Step> {
+    let mut out = Vec::new();
+    let migrate = |command: &[&str]| step(Do::Migrate(args(command)));
+    match (lang, from) {
+        ("php", None) => {
+            // What `laravel new --react` runs, then the UI SDK's files over the kit's.
+            out.push(step(Do::Make(args(&["composer", "create-project", "--no-interaction", "--stability=dev", "laravel/react-starter-kit", name]))));
+            out.push(step(Do::Run(args(&["npx", "--yes", "shadcn", "add", "shadcn/laravel-starter-kits/php-react", "--yes", "--overwrite"]))));
+        }
+        ("php", Some(kit)) => {
+            out.push(step(Do::Copy(kit.to_path_buf())));
+            out.push(step(Do::Run(args(&["composer", "install", "--no-interaction"]))));
+            // What `create-project` would have run: .env, the key, the database.
+            out.push(step(Do::Script("post-root-package-install")));
+            out.push(step(Do::Script("post-create-project-cmd")));
+        }
+        (_, None) => {
+            out.push(step(Do::Make(args(&["laravel", "new", name, &format!("--{lang}")]))));
+            out.push(step(Do::Run(args(&["npx", "--yes", "shadcn", "add", &format!("shadcn/laravel-starter-kits/{}", doctor::kit_name(lang)), "--yes", "--overwrite"]))));
+        }
+        (_, Some(kit)) => {
+            out.push(step(Do::Copy(kit.to_path_buf())));
+            out.push(step(Do::Env));
+        }
+    }
+    out.push(step(Do::Run(args(&["npm", "install"]))));
+    out.push(step(Do::Highlevel(args(&["init", "--lang", lang]))));
+    if pages {
+        out.push(step(Do::Pages));
+    }
+    out.push(step(Do::Highlevel(args(&["apply"]))));
+    match lang {
+        "go" => {
+            // The generated code imports the SQLite driver, which go.mod lists once tidied.
+            out.push(step(Do::Run(args(&["go", "mod", "tidy"]))));
+            out.push(step(Do::Key(args(&["go", "run", ".", "key:generate"]))));
+            out.push(migrate(&["go", "run", ".", "migrate"]));
+        }
+        "rust" => {
+            out.push(step(Do::Key(args(&["cargo", "run", "--", "key:generate"]))));
+            out.push(migrate(&["cargo", "run", "--", "migrate"]));
+        }
+        _ => out.push(migrate(&["php", "artisan", "migrate", "--no-interaction"])),
+    }
+    out.push(step(Do::Run(args(&["npm", "run", "build"]))));
+    out
+}
+
+/// Whether a program can be started at all.
+fn found(program: &str) -> bool {
+    let arg = if program == "go" { "version" } else { "--version" };
+    !matches!(
+        Command::new(program).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
+fn install_hint(program: &str) -> &'static str {
+    match program {
+        "composer" => "Composer: https://getcomposer.org/download/",
+        "php" => "PHP 8.3 or later: https://www.php.net/downloads",
+        "npm" | "npx" => "Node.js, with npm: https://nodejs.org/en/download",
+        "go" => "Go 1.27 or later: https://go.dev/dl/",
+        "cargo" => "Rust, with rustup: https://rustup.rs",
+        "laravel" => "the Laravel CLI: `curl -fsSL https://laravel.com/install.sh | sh`",
+        _ => "it",
+    }
+}
+
+/// Whether `laravel` is the Laravel CLI that makes Go and Rust apps, not
+/// the older Composer installer of the same name.
+fn laravel_cli() -> Result<(), String> {
+    let out = Command::new("laravel").arg("--version").stdin(Stdio::null()).output();
+    match out {
+        Ok(out) if String::from_utf8_lossy(&out.stdout).trim_start().starts_with("Laravel CLI") => Ok(()),
+        Ok(out) => Err(format!("`laravel` here is not the Laravel CLI that makes Go and Rust apps (it says: {})", String::from_utf8_lossy(&out.stdout).trim())),
+        Err(_) => Err("the Laravel CLI is not installed".to_string()),
+    }
+}
+
+/// Copy a kit, leaving out what is installed or built from it, its history and its secrets.
+fn copy(from: &Path, to: &Path, top: bool) -> std::io::Result<()> {
+    const LEFT: [&str; 6] = [".git", "vendor", "node_modules", "target", ".env", MARK];
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if top && LEFT.iter().any(|left| name == *left) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy(&entry.path(), &to.join(&name), false)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(&name))?;
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+fn env_value(root: &Path, key: &str) -> Option<String> {
+    let env = std::fs::read_to_string(root.join(".env")).ok()?;
+    env.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=').map(|v| v.trim().trim_matches('"').to_string())).filter(|v| !v.is_empty())
+}
+
+/// What became of a step.
+enum Outcome {
+    Done,
+    /// Not needed, and why.
+    Skipped(String),
+    Failed(String),
+}
+
+fn program(words: &[String], dir: &Path) -> Outcome {
+    match Command::new(&words[0]).args(&words[1..]).current_dir(dir).status() {
+        Ok(status) if status.success() => Outcome::Done,
+        Ok(status) => Outcome::Failed(format!("`{}` failed ({status}); its output is above.", words.join(" "))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::Failed(format!("`{}` was not found: install {}.", words[0], install_hint(&words[0]))),
+        Err(e) => Outcome::Failed(format!("`{}` could not be started: {e}", words[0])),
+    }
+}
+
+fn highlevel(root: &Path, words: &[String]) -> Outcome {
+    match std::env::current_exe() {
+        Ok(exe) => {
+            // Run in the app's folder, which `-C .` names wherever `new` was run.
+            let mut all = vec![exe.to_string_lossy().to_string(), "-C".into(), ".".into()];
+            all.extend(words.iter().cloned());
+            match program(&all, root) {
+                Outcome::Failed(_) => Outcome::Failed(format!("`highlevel {}` failed; what it said is above.", words.join(" "))),
+                other => other,
+            }
+        }
+        Err(e) => Outcome::Failed(format!("cannot start highlevel: {e}")),
+    }
+}
+
+fn perform(step: &Step, parent: &Path, root: &Path, lang: &str) -> Outcome {
+    match &step.what {
+        Do::Make(words) => program(words, parent),
+        Do::Copy(from) => match copy(from, root, true) {
+            Ok(()) => Outcome::Done,
+            Err(e) => Outcome::Failed(format!("could not copy {}: {e}", from.display())),
+        },
+        Do::Run(words) => program(words, root),
+        Do::Script(name) => {
+            let composer: serde_json::Value = std::fs::read_to_string(root.join("composer.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            if composer["scripts"][*name].is_null() {
+                return Outcome::Skipped(format!("the kit has no `{name}` script"));
+            }
+            program(&args(&["composer", "run-script", name, "--no-interaction"]), root)
+        }
+        Do::Env => {
+            if root.join(".env").exists() {
+                return Outcome::Skipped(".env is there already".into());
+            }
+            match std::fs::copy(root.join(".env.example"), root.join(".env")) {
+                Ok(_) => Outcome::Done,
+                Err(e) => Outcome::Failed(format!("could not copy .env.example to .env: {e}")),
+            }
+        }
+        Do::Key(words) => {
+            if env_value(root, "APP_KEY").is_some() {
+                return Outcome::Skipped(".env has a key already".into());
+            }
+            program(words, root)
+        }
+        Do::Highlevel(words) => {
+            if words[0] == "init" && root.join("highlevel/app.json").is_file() {
+                return Outcome::Skipped("highlevel/app.json is there already".into());
+            }
+            highlevel(root, words)
+        }
+        Do::Pages => {
+            let app = std::fs::read_to_string(root.join("highlevel/app.json")).unwrap_or_default();
+            if !app.contains("\"apis\"") {
+                if let Outcome::Failed(why) = highlevel(root, &args(&["add", "api", "v1"])) {
+                    return Outcome::Failed(why);
+                }
+            }
+            if root.join("highlevel/ui.json").is_file() {
+                return Outcome::Done;
+            }
+            highlevel(root, &args(&["add", "ui"]))
+        }
+        Do::Migrate(words) => {
+            if lang != "php" {
+                let app = std::fs::read_to_string(root.join("highlevel/app.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+                let default = app["connections"]["default"].as_str().unwrap_or("sqlite").to_string();
+                let scheme = match default.as_str() {
+                    "sqlite" => "sqlite:",
+                    "mysql" | "mariadb" => "mysql://",
+                    _ => "postgres://",
+                };
+                if !env_value(root, "DATABASE_URL").is_some_and(|url| url.starts_with(scheme)) {
+                    return Outcome::Skipped(format!("DATABASE_URL in .env is not a {default} database yet, as the app's default connection is"));
+                }
+            }
+            program(words, root)
+        }
+    }
+}
+
+fn elapsed(start: Instant) -> String {
+    let secs = start.elapsed().as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+/// Make the app. `todo` gives the steps the app still needs once made, as `doctor` finds them.
+pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<(), String> {
+    let root = opts.parent.join(&opts.name);
+    let shown = root.display().to_string();
+    let mark = root.join(MARK);
+    let mut progress = if root.exists() {
+        let Some(progress) = std::fs::read_to_string(&mark).ok().and_then(|t| serde_json::from_str::<Progress>(&t).ok()) else {
+            let next = if root.join("highlevel/app.json").is_file() {
+                format!("It is a Highlevel app already: `cd {shown} && highlevel doctor` says what it still needs.")
+            } else if doctor::detect(&root).is_some() {
+                format!("It holds an app: `cd {shown} && highlevel init` adds Highlevel's entries to it.")
+            } else {
+                "Pick another name, or remove it first.".to_string()
+            };
+            return Err(format!("{shown} already exists. {next}"));
+        };
+        println!("Carrying on with {shown} where `highlevel new` stopped: {} of its steps are done.", progress.done.len());
+        progress
+    } else {
+        let lang = match (&opts.lang, &opts.from) {
+            (Some(lang), _) => lang.clone(),
+            (None, Some(from)) => doctor::detect(from).map(|k| k.lang.to_string()).unwrap_or_else(|| "php".into()),
+            (None, None) => "php".into(),
+        };
+        Progress { lang, from: opts.from.clone(), pages: opts.pages, done: Vec::new() }
+    };
+    let lang = progress.lang.clone();
+    if !crate::check::LANGUAGES.contains(&lang.as_str()) {
+        return Err(format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
+    }
+    if let Some(from) = &progress.from {
+        match doctor::detect(from) {
+            Some(kit) if kit.lang == lang => {}
+            Some(kit) => return Err(format!("{} holds {}, a {} app, not a {lang} one. Leave out --lang, or give a copy of the {} kit.", from.display(), kit.name, kit.lang, doctor::kit_name(&lang))),
+            None => return Err(format!("{} holds no Laravel, Go or Rust app to make the new app from. Give a copy of a starter kit, such as {}.", from.display(), doctor::kit_name(&lang))),
+        }
+    }
+    let plan = steps(&lang, &opts.name, progress.from.as_deref(), progress.pages);
+
+    // Every program the steps run is there, before anything is made.
+    if progress.done.is_empty() {
+        let mut needed: Vec<&str> = Vec::new();
+        for s in &plan {
+            if let Do::Make(words) | Do::Run(words) | Do::Key(words) | Do::Migrate(words) = &s.what {
+                if !needed.contains(&words[0].as_str()) {
+                    needed.push(&words[0]);
+                }
+            }
+        }
+        if lang == "php" && progress.from.is_some() {
+            needed.push("composer");
+        }
+        let missing: Vec<&str> = needed.iter().copied().filter(|p| *p != "laravel" && !found(p)).collect();
+        if !missing.is_empty() {
+            let list: Vec<String> = missing.iter().map(|p| format!("  {p}: install {}", install_hint(p))).collect();
+            return Err(format!("these programs are needed to make a {lang} app, and are not installed:\n{}\nNothing was made.", list.join("\n")));
+        }
+        if needed.contains(&"laravel") {
+            if let Err(why) = laravel_cli() {
+                return Err(format!(
+                    "{lang} apps are made by the Laravel CLI (`laravel new {} --{lang}`), and {why}. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the {} kit: `highlevel new {} --lang {lang} --from <path>`. Nothing was made.",
+                    opts.name,
+                    doctor::kit_name(&lang),
+                    opts.name
+                ));
+            }
+        }
+    }
+
+    // Ctrl-C stops the step that runs; what it leaves is dealt with as for any step that fails.
+    let stopped = Arc::new(AtomicBool::new(false));
+    {
+        let stopped = stopped.clone();
+        let _ = ctrlc::set_handler(move || stopped.store(true, Ordering::SeqCst));
+    }
+    let start = Instant::now();
+    let save = |progress: &Progress| {
+        if root.is_dir() {
+            let _ = std::fs::write(&mark, serde_json::to_string_pretty(progress).unwrap_or_default());
+        }
+    };
+    // A step put off until the user has done theirs: said again at the end, after it.
+    let mut later: Vec<String> = Vec::new();
+    for s in &plan {
+        if progress.done.contains(&s.shown) {
+            continue;
+        }
+        println!("\n==> {}", s.shown);
+        let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { perform(s, &opts.parent, &root, &lang) };
+        let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { outcome };
+        match outcome {
+            Outcome::Done => {}
+            Outcome::Skipped(why) => {
+                println!("    (skipped: {why})");
+                if matches!(s.what, Do::Migrate(_)) {
+                    later.push(format!("Then run `{}` to make the database's tables.", s.shown));
+                }
+            }
+            Outcome::Failed(why) => {
+                let makes = matches!(s.what, Do::Make(_) | Do::Copy(_));
+                if makes {
+                    let removed = root.exists() && std::fs::remove_dir_all(&root).is_ok();
+                    let left = if removed { format!("\nRemoved {shown} again: it held only part of the kit.") } else { String::new() };
+                    return Err(format!("{why}{left}\nOnce the cause is fixed, run `highlevel new {}{}` again.", opts.name, flags(opts)));
+                }
+                save(&progress);
+                return Err(format!(
+                    "{why}\n{shown} holds the app as far as it got: {} of {} steps are done, and `{}` is next.\nOnce the cause is fixed, run `highlevel new {}` again to carry on from there, or remove {shown} to start over.",
+                    progress.done.len(),
+                    plan.len(),
+                    s.shown,
+                    opts.name,
+                ));
+            }
+        }
+        progress.done.push(s.shown.clone());
+        save(&progress);
+    }
+    let _ = std::fs::remove_file(&mark);
+
+    let kit = doctor::detect(&root).map(|k| k.name).unwrap_or_else(|| format!("the {} kit", doctor::kit_name(&lang)));
+    let pages = if progress.pages { " and the pages on" } else { "" };
+    println!("\nMade {shown} from {kit}, with its entries in {}{pages}, in {}.", root.join("highlevel").display(), elapsed(start));
+    let mut left = todo(&root, &lang);
+    if !left.is_empty() {
+        left.extend(later);
+        println!("\nStill to do (`highlevel doctor` checks these again):");
+        for line in &left {
+            println!("  - {line}");
+        }
+    }
+    println!("\nTo see the app:");
+    println!("  cd {shown}");
+    match lang.as_str() {
+        "php" => {
+            println!("  highlevel dev       # the app, a queue worker and the scheduler, applying each change to the entries");
+            println!("Then open http://127.0.0.1:8000. The console is at http://127.0.0.1:7878, and `npm run dev` in a second terminal rebuilds the pages as they change.");
+        }
+        _ => {
+            println!("  npm run dev         # the app, a queue worker and Vite (or `laravel dev`)");
+            println!("Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.");
+        }
+    }
+    Ok(())
+}
+
+/// The flags to give `new` again after a step that makes the folder failed.
+fn flags(opts: &Options) -> String {
+    let mut out = String::new();
+    if let Some(lang) = &opts.lang {
+        out.push_str(&format!(" --lang {lang}"));
+    }
+    if let Some(from) = &opts.from {
+        out.push_str(&format!(" --from {}", from.display()));
+    }
+    if !opts.pages {
+        out.push_str(" --no-pages");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_language_is_made_from_its_kit_then_applied_and_built() {
+        let shown = |lang, from: Option<&Path>| steps(lang, "shop", from, true).into_iter().map(|s| s.shown).collect::<Vec<_>>();
+        let php = shown("php", None);
+        assert_eq!(php[0], "composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop");
+        assert_eq!(php[1], "npx --yes shadcn add shadcn/laravel-starter-kits/php-react --yes --overwrite");
+        assert_eq!(php[php.len() - 3..], ["highlevel apply", "php artisan migrate --no-interaction", "npm run build"]);
+        let go = shown("go", None);
+        assert_eq!(go[0], "laravel new shop --go");
+        assert!(go.contains(&"go mod tidy".to_string()));
+        let rust = shown("rust", Some(Path::new("/kits/rust-react")));
+        assert_eq!(rust[..2], ["copy /kits/rust-react", "cp .env.example .env"]);
+        assert!(rust.contains(&"cargo run -- key:generate".to_string()));
+        assert!(!shown("php", None).iter().any(|s| s.contains("--quiet")));
+        let bare = steps("php", "shop", None, false).into_iter().map(|s| s.shown).collect::<Vec<_>>();
+        assert!(!bare.iter().any(|s| s.contains("add ui")));
+    }
+}

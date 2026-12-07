@@ -108,13 +108,8 @@ fn change(files: &dyn Files, out: &mut Wired, path: &str, done: &str, f: impl Fn
 
 /// Wire the pages into the kit, as the entry says.
 pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
+    // Without the kit's files there is nothing to wire: `doctor` says how to add them.
     let mut out = Wired::default();
-    if files.read(SIDEBAR).is_none() {
-        out.notes.push(
-            "The pages are drawn for the shadcn Laravel starter kit (php-react). Make the app with `laravel new my-app --react`, then `npx shadcn add shadcn/laravel-starter-kits/php-react`."
-                .into(),
-        );
-    }
     addresses(files, &mut out)?;
     match files.read(CSS) {
         Some(_) => change(files, &mut out, CSS, "Imported the design tokens", css)?,

@@ -180,7 +180,12 @@ pub fn wire(project: &Project, app: &AppManifest) -> Result<Vec<String>, String>
     })?;
     edit("src/models/mod.rs", "Declared the app's models beside the kit's", &|text| {
         let text = with_module(text, "mod highlevel;").unwrap_or_else(|| text.to_string());
-        let exported = |l: &str| l.trim().strip_prefix("pub use ").and_then(|rest| rest.split("::").next()).map(String::from);
+        // Before the first model of the app's own there is nothing to export, and Rust
+        // warns of an import that brings in nothing: the line comes with that model.
+        if app.entities.is_empty() {
+            return Ok(Some(text));
+        }
+        let exported =|l: &str| l.trim().strip_prefix("pub use ").and_then(|rest| rest.split("::").next()).map(String::from);
         if text.lines().any(|l| exported(l).is_some()) {
             return Ok(Some(with_sorted_line(&text, "pub use highlevel::*;", exported, |_| None).unwrap_or(text)));
         }

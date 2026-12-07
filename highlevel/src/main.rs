@@ -8,8 +8,10 @@ mod clash;
 mod conform;
 mod agent;
 mod console;
+mod create;
 mod dev;
 mod diag;
+mod doctor;
 mod dry;
 mod gen;
 mod kit;
@@ -40,7 +42,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start with `highlevel init` inside a Laravel app, then `highlevel plan` and `highlevel apply`.\nCommands marked (planned) are part of the design but not of this version."
+    after_help = "Start with `highlevel new <name>` for a new app, or `highlevel init` inside an app made from a starter kit; then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -55,11 +57,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a new Laravel app with a highlevel/ folder in it
+    /// Make a new app from its language's starter kit, with its entries and its pages, ready to run
+    ///
+    /// PHP is made from Laravel's React starter kit (`composer create-project`)
+    /// with the UI SDK's files over it (`npx shadcn add …/php-react`); Go and Rust
+    /// by the Laravel CLI (`laravel new --go`, `--rust`) with theirs. Each step is
+    /// printed and run in turn. If one fails, running `new` again carries on from it.
     New {
         name: String,
-        /// Only create the highlevel/ folder; do not run `composer create-project`
+        /// The app's language: php, go or rust (default: php, or the language of the kit given with --from)
+        #[arg(long, value_name = "php|go|rust")]
+        lang: Option<String>,
+        /// Make the app from a copy of a starter kit on this machine (your own fork, or one to work offline)
+        #[arg(long, value_name = "PATH")]
+        from: Option<PathBuf>,
+        /// Leave the pages off: the API alone
         #[arg(long)]
+        no_pages: bool,
+        /// Only create the folder and its highlevel/ folder; make no app around them
+        #[arg(long, conflicts_with = "from")]
         bare: bool,
     },
     /// Add a highlevel/ folder to the app in this folder
@@ -67,7 +83,24 @@ enum Cmd {
         /// App name (default: the folder name)
         #[arg(long)]
         name: Option<String>,
+        /// The language to generate (default: the kit's in this folder, or php)
+        #[arg(long, value_name = "php|go|rust")]
+        lang: Option<String>,
     },
+    /// Say what the app still needs around its generated code, with the command or line for each
+    ///
+    /// The kit in the folder, the toolchain, packages such as Laravel Sanctum,
+    /// settings in .env, migrations and the built pages: per language, each
+    /// checked, and each step still to do given exactly. Nothing is changed.
+    /// The exit code is 1 while a step is still to do.
+    Doctor {
+        /// Only this language (default: every one of the app's targets)
+        #[arg(long, value_name = "php|go|rust")]
+        lang: Option<String>,
+    },
+    /// The languages the app is generated in
+    #[command(subcommand)]
+    Target(TargetCmd),
     /// Check the app's entries and report every problem
     Check,
     /// Rewrite the source files in the standard layout, changing nothing they say
@@ -92,6 +125,9 @@ enum Cmd {
         /// Overwrite generated files that were edited by hand
         #[arg(long)]
         force: bool,
+        /// Generate into a folder that holds no app of the language
+        #[arg(long)]
+        no_app: bool,
     },
     /// Check the stored state in highlevel/state, and rebuild it if asked
     State {
@@ -223,6 +259,14 @@ enum Cmd {
     Deploy(Rest),
     /// (planned) Move the project to a newer Highlevel version
     Upgrade(Rest),
+}
+
+#[derive(Subcommand)]
+enum TargetCmd {
+    /// Generate the app in another language too: `highlevel target add go`
+    Add { lang: String },
+    /// Stop generating the app in a language
+    Remove { lang: String },
 }
 
 #[derive(Args)]
@@ -992,17 +1036,25 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> u8 {
     match &cli.command {
-        Cmd::New { name, bare } => new(cli, name, *bare),
-        Cmd::Init { name } => {
+        Cmd::New { name, lang, from, no_pages, bare } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare),
+        Cmd::Init { name, lang } => {
             let root = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
-            init(&root, name.as_deref())
+            init(&root, name.as_deref(), lang.as_deref())
         }
+        Cmd::Doctor { lang } => doctor_cmd(cli, lang.as_deref()),
+        Cmd::Target(TargetCmd::Add { lang }) => with(cli, |l| edit_cmd(cli, l, "Added", |ctx| ops::add_target(ctx, lang))),
+        Cmd::Target(TargetCmd::Remove { lang }) => with(cli, |l| edit_cmd(cli, l, "Removed", |ctx| ops::remove_target(ctx, lang))),
         Cmd::Check => with(cli, |l| check_cmd(cli, l)),
         Cmd::Status => with(cli, |l| status(cli, l)),
         Cmd::Plan(target) => with(cli, |l| plan_cmd(cli, l, target)),
-        Cmd::Apply { target, allow_destructive, allow_stubs, allow_breaking, force } => {
-            let consent =
-                Consent { destructive: *allow_destructive, stubs: *allow_stubs, breaking: *allow_breaking, force: *force };
+        Cmd::Apply { target, allow_destructive, allow_stubs, allow_breaking, force, no_app } => {
+            let consent = Consent {
+                destructive: *allow_destructive,
+                stubs: *allow_stubs,
+                breaking: *allow_breaking,
+                force: *force,
+                no_app: *no_app,
+            };
             with(cli, |l| apply(cli, l, target, consent))
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
@@ -1499,20 +1551,23 @@ struct Loaded {
     diags: Vec<Diagnostic>,
 }
 
+/// The project in a folder, or the nearest above, with its entries read and checked.
+fn load(explicit: Option<&Path>) -> Result<Loaded, String> {
+    let project = Project::locate(explicit)?;
+    let files = project.sources()?;
+    let (mut source, mut diags) = source::load(&files);
+    source.assets = source::Assets::read(&project.root, &source);
+    // The checks assume every file could be read, so they run only when it could.
+    if diags.is_empty() {
+        diags = check::check(&source);
+    }
+    // Invalid entries have no manifest; commands stop at the diagnostics.
+    let app = if diags.is_empty() { app::from_source(&source)? } else { AppManifest::default() };
+    Ok(Loaded { project, files, source, app, diags })
+}
+
 fn with(cli: &Cli, f: impl FnOnce(&Loaded) -> u8) -> u8 {
-    let loaded = Project::locate(cli.project.as_deref()).and_then(|project| {
-        let files = project.sources()?;
-        let (mut source, mut diags) = source::load(&files);
-        source.assets = source::Assets::read(&project.root, &source);
-        // The checks assume every file could be read, so they run only when it could.
-        if diags.is_empty() {
-            diags = check::check(&source);
-        }
-        // Invalid entries have no manifest; commands stop at the diagnostics.
-        let app = if diags.is_empty() { app::from_source(&source)? } else { AppManifest::default() };
-        Ok(Loaded { project, files, source, app, diags })
-    });
-    match loaded {
+    match load(cli.project.as_deref()) {
         Ok(loaded) => f(&loaded),
         Err(e) => fail(cli, &e),
     }
@@ -1581,42 +1636,53 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 // ------------------------------------------------------------ new, init
 
-fn new(cli: &Cli, name: &str, bare: bool) -> u8 {
+fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool) -> u8 {
     let parent = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
     let root = parent.join(name);
-    if root.exists() {
-        return fail(cli, &format!("{} already exists.", root.display()));
+    if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
+        return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
     }
     if bare {
+        if root.exists() {
+            return fail(cli, &format!("{} already exists.", root.display()));
+        }
         if let Err(e) = std::fs::create_dir_all(&root) {
             return fail(cli, &format!("{}: {e}", root.display()));
         }
-    } else {
-        println!("Creating a Laravel app in {} (composer create-project laravel/laravel)…", root.display());
-        let status = Command::new("composer")
-            .args(["create-project", "--no-interaction", "--quiet", "laravel/laravel", name])
-            .current_dir(&parent)
-            .status();
-        match status {
-            Ok(s) if s.success() => {}
-            Ok(_) => return fail(cli, "composer could not create the Laravel app; see its output above."),
-            Err(_) => {
-                return fail(
-                    cli,
-                    "composer was not found. Install Composer, or use `highlevel new --bare` to create only the highlevel/ folder.",
-                )
-            }
-        }
+        return init(&root, Some(name), lang);
     }
-    init(&root, Some(name))
+    let opts = create::Options { parent, name: name.to_string(), lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages };
+    match create::run(&opts, todo_steps) {
+        Ok(()) => OK,
+        Err(e) => fail(cli, &e),
+    }
 }
 
-fn init(root: &Path, name: Option<&str>) -> u8 {
+/// The steps an app still needs, as `doctor` finds them, each as one line.
+fn todo_steps(root: &Path, lang: &str) -> Vec<String> {
+    match load(Some(root)) {
+        Ok(l) if l.diags.is_empty() => doctor::items(&l.project, &l.app, lang, true)
+            .into_iter()
+            .filter(|i| i.state == doctor::State::Todo)
+            .map(|i| i.fix)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
     let project = Project { root: root.to_path_buf() };
     if project.dir().join("app.json").exists() {
         eprintln!("error: {DIR}/app.json already exists here. This project is already set up.");
         return FAILED;
     }
+    if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
+        eprintln!("error: `{lang}` is not a language Highlevel knows. Use php, go or rust.");
+        return FAILED;
+    }
+    // The app in the folder says which language its code is generated in.
+    let found = doctor::detect(root);
+    let target = lang.or(found.as_ref().map(|k| k.lang)).unwrap_or("php");
     let folder = root
         .canonicalize()
         .ok()
@@ -1626,7 +1692,7 @@ fn init(root: &Path, name: Option<&str>) -> u8 {
     let app = json!({
         "kind": "app",
         "name": name,
-        "targets": ["php"],
+        "targets": [target],
         "timezone": "UTC",
         "connections": { "default": "sqlite" },
         "primitives": { "queue": "database", "scheduler": "cron" },
@@ -1645,17 +1711,96 @@ fn init(root: &Path, name: Option<&str>) -> u8 {
     println!("Created {DIR}/ in {}", root.display());
     println!("  {DIR}/app.json         the app, its targets, connections and primitives");
     println!("  {DIR}/skills/spec.md   the entry reference, for people and agents");
-    if !root.join("artisan").exists() {
-        println!("\nThis folder is not a Laravel app yet. Generated code expects one: run");
-        println!("`composer create-project laravel/laravel .` here, or use `highlevel new <name>`.");
+    println!("  {DIR}/.gitignore       keeps {DIR}/.cache/ out of version control");
+    match &found {
+        Some(kit) if kit.lang == target => println!("\nFound {} here, so the app is generated in {target}.", kit.name),
+        Some(kit) => println!(
+            "\nThis folder holds {} ({}); the {target} code needs the {} kit around it. `highlevel doctor` says what is missing.",
+            kit.name,
+            kit.lang,
+            doctor::kit_name(target)
+        ),
+        None => {
+            let flag = if target == "php" { String::new() } else { format!(" --lang {target}") };
+            println!("\nThis folder holds no app yet, so the generated code has nothing to run in.");
+            println!("Make the app with `highlevel new <name>{flag}` in another folder, and move this {DIR}/ folder into it.");
+        }
     }
     println!("\nNext: describe something, then generate it.");
     println!("  highlevel add model Order total:money status:enum(draft,paid)=draft");
     println!("  highlevel add policy Order list,show,create,update=authenticated");
     println!("  highlevel add resource Order --only list,show,create,update");
+    println!("  highlevel add ui                 the app's own pages, on the kit");
     println!("  highlevel plan");
     println!("  highlevel apply");
+    println!("  highlevel doctor                 what the app still needs around the code");
     OK
+}
+
+// ------------------------------------------------------------ doctor
+
+fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
+    if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
+        return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
+    }
+    // Before `init` there are no entries: the folder and the toolchain are still checked.
+    let loaded = match load(cli.project.as_deref()) {
+        Ok(l) => Some(l),
+        Err(_) => None,
+    };
+    if let Some(l) = loaded.as_ref().filter(|l| !l.diags.is_empty()) {
+        return valid(cli, l).err().unwrap_or(FAILED);
+    }
+    let (project, app, entries) = match loaded {
+        Some(l) => (l.project, l.app, true),
+        None => {
+            let root = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
+            (Project { root }, AppManifest::default(), false)
+        }
+    };
+    let found = doctor::detect(&project.root);
+    let langs: Vec<String> = match lang {
+        Some(lang) => vec![lang.to_string()],
+        None if entries => app.targets.clone(),
+        None => vec![found.as_ref().map_or("php", |k| k.lang).to_string()],
+    };
+    let mut reports = Vec::new();
+    let mut todo = 0;
+    for lang in &langs {
+        let mut items = doctor::items(&project, &app, lang, true);
+        if !entries {
+            items.insert(0, doctor::Item {
+                key: "highlevel".into(),
+                what: format!("Highlevel's entries, in {DIR}/"),
+                state: doctor::State::Todo,
+                fix: format!("Run `highlevel init{}`.", if lang == "php" { String::new() } else { format!(" --lang {lang}") }),
+                standing: true,
+            });
+        }
+        todo += items.iter().filter(|i| i.state == doctor::State::Todo).count();
+        reports.push((lang.clone(), items));
+    }
+    if cli.json {
+        let list: Vec<Value> = reports.iter().map(|(lang, items)| doctor::json(lang, found.as_ref(), items)).collect();
+        println!("{}", json!({ "ok": todo == 0, "languages": list }));
+    } else {
+        let name = if app.name.is_empty() { "this folder".to_string() } else { app.name.clone() };
+        for (lang, items) in &reports {
+            println!("{name} ({lang})");
+            print!("{}", doctor::render(items));
+            println!();
+        }
+        if todo == 0 {
+            println!("Everything the app needs around its code is in place.");
+        } else {
+            println!("{} to do. Run `highlevel doctor` again once {} done.", count(todo, "step", "steps"), if todo == 1 { "it is" } else { "they are" });
+        }
+    }
+    if todo == 0 {
+        OK
+    } else {
+        FAILED
+    }
 }
 
 // ------------------------------------------------------------ check
@@ -1709,7 +1854,7 @@ fn lang_for(l: &Loaded, target: &Target) -> Result<String, String> {
         None => Ok(targets[0].clone()),
         Some(lang) if targets.contains(lang) => Ok(lang.clone()),
         Some(lang) if check::LANGUAGES.contains(&lang.as_str()) => Err(format!(
-            "`{lang}` is not one of this app's targets ({}). Add it to `targets` in {DIR}/app.json first.",
+            "`{lang}` is not one of this app's targets ({}). Add it with `highlevel target add {lang}` first.",
             targets.join(", ")
         )),
         Some(lang) => Err(format!("`{lang}` is not a language Highlevel knows. Use php, go or rust.")),
@@ -1769,7 +1914,7 @@ fn print_plan(l: &Loaded, plan: &Plan) {
         println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
     }
     if !plan.changes.is_empty() {
-        println!("\nSchema, batch {} (Laravel's migrator runs it):", plan.state.batch);
+        println!("\nSchema, batch {} (`{}` runs it):", plan.state.batch, doctor::app_command(&plan.lang, "migrate"));
         for c in &plan.changes {
             let mark = if c.destructive() { "  ← loses data" } else { "" };
             println!("  {}{mark}", c.describe());
@@ -1872,50 +2017,20 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
         Some(ui) => kit::wire_go(&l.project, ui),
         None => kit::unwire(&l.project),
     };
-    let mut next: Vec<String> = match wiring {
+    let notes = match wiring {
         Ok(w) => {
             wired.extend(w.done);
             w.notes
         }
         Err(e) => return fail(cli, &e),
     };
-    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
-    if pages_changed && l.project.root.join("package.json").exists() {
-        next.push("Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".into());
-    }
-    if !l.project.root.join("go.mod").exists() {
-        next.push("This folder is not a Go app; the generated code needs the go.laravel.com starter kit around it.".into());
-    }
-    let default = l.app.connections.get("default").map(String::as_str).unwrap_or("sqlite");
-    let env = l.project.read(".env").unwrap_or_default();
-    let scheme = match default {
-        "sqlite" => "sqlite:",
-        "mysql" | "mariadb" => "mysql://",
-        _ => "postgres://",
-    };
-    if !env.lines().any(|line| line.starts_with(&format!("DATABASE_URL={scheme}"))) {
-        let example = if default == "sqlite" { " (DATABASE_URL=sqlite:database/database.sqlite)".to_string() } else { String::new() };
-        next.push(format!("The app's default connection is {default}: set DATABASE_URL in .env to one{example}."));
-    }
-    for (name, driver) in l.app.named_connections() {
-        let var = format!("DB_{}_URL", name.to_uppercase());
-        if !env.contains(&format!("{var}=")) {
-            let hint = if driver == "sqlite" { format!(" (by default the file database/{name}.sqlite, which must exist)") } else { String::new() };
-            next.push(format!("Set {var} in .env for the `{name}` connection{hint}."));
-        }
-    }
-    if !plan.changes.is_empty() {
-        next.push("Run `go run . migrate` to apply the schema changes.".into());
-    }
-    if !l.app.routes.is_empty() {
-        next.push("Run `highlevel conform --lang go` to hold the Go app to the dry runs, as the PHP app is held.".into());
-    }
+    let next = Next { changed: changed_steps(l, plan), standing: standing_steps(l, "go", notes) };
     if cli.json {
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
         out["stubs_created"] = json!(new_stubs);
         out["kit_wired"] = json!(wired);
-        out["next"] = json!(next);
+        out["next"] = json!(next.all());
         println!("{out}");
         return OK;
     }
@@ -1932,10 +2047,82 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
     }
-    for line in &next {
+    print_next(l, &next);
+    OK
+}
+
+/// What is left to do once the code is written: the steps this change
+/// calls for, said each time it does, and the app's standing needs, said
+/// once each, when they first arise.
+struct Next {
+    changed: Vec<String>,
+    standing: Vec<String>,
+}
+
+impl Next {
+    fn all(&self) -> Vec<String> {
+        self.changed.iter().chain(&self.standing).cloned().collect()
+    }
+}
+
+/// The steps a change calls for, in the language it was applied in.
+fn changed_steps(l: &Loaded, plan: &Plan) -> Vec<String> {
+    let mut out = Vec::new();
+    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
+    if pages_changed && l.project.root.join("package.json").exists() {
+        out.push(match plan.lang.as_str() {
+            "php" => "Run `npm run build`, or keep `npm run dev` running: Wayfinder writes the routes the pages use, and Vite builds them.".to_string(),
+            _ => "Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".to_string(),
+        });
+    }
+    if plan.lang == "php" && l.app.search_engine() == Some("meilisearch") && l.app.entities.iter().any(|e| !e.searchable.is_empty()) {
+        let config_changed = plan.files.iter().any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
+        if config_changed {
+            out.push("Send the index settings to Meilisearch: `php artisan scout:sync-index-settings`. Records that exist already are indexed with `php artisan scout:import`.".into());
+        }
+    }
+    // `highlevel dev` migrates by itself, right after this.
+    if !plan.changes.is_empty() && !(plan.lang == "php" && std::env::var_os(dev::MIGRATES).is_some()) {
+        out.push(format!("Run `{}` to apply the schema changes.", doctor::app_command(&plan.lang, "migrate")));
+    }
+    if plan.lang != "php" && !plan.api_changes.is_empty() {
+        let name = if plan.lang == "go" { "Go" } else { "Rust" };
+        out.push(format!("Run `highlevel conform --lang {}` to hold the {name} app to the dry runs, as the PHP app is held.", plan.lang));
+    }
+    out
+}
+
+/// What the app needs around its code, as `doctor` finds it by reading
+/// files, after what wiring the kit left to do by hand.
+fn standing_steps(l: &Loaded, lang: &str, notes: Vec<String>) -> Vec<String> {
+    let mut out = notes;
+    for item in doctor::items(&l.project, &l.app, lang, false) {
+        if item.state == doctor::State::Todo && item.standing && !out.contains(&item.fix) {
+            out.push(item.fix);
+        }
+    }
+    out
+}
+
+fn print_next(l: &Loaded, next: &Next) {
+    for line in &next.changed {
         println!("Next: {line}");
     }
-    OK
+    let fresh = doctor::unsaid(&l.project, &next.standing);
+    for line in &fresh {
+        println!("Next: {line}");
+    }
+    let earlier = next.standing.len() - fresh.len();
+    if earlier > 0 {
+        println!(
+            "Next: {} that an earlier apply listed {} still to do: `highlevel doctor` lists {}.",
+            count(earlier, "step", "steps"),
+            if earlier == 1 { "is" } else { "are" },
+            if next.standing.len() == 1 { "it" } else { "every step" }
+        );
+    } else if !fresh.is_empty() {
+        println!("(`highlevel doctor` lists what is still to do, and checks it again.)");
+    }
 }
 
 /// After the Rust app is written: the kit's own files declare it, the
@@ -1950,54 +2137,20 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
         Some(ui) => kit::wire_rust(&l.project, ui),
         None => kit::unwire(&l.project),
     };
-    let mut next: Vec<String> = match wiring {
+    let notes = match wiring {
         Ok(w) => {
             wired.extend(w.done);
             w.notes
         }
         Err(e) => return fail(cli, &e),
     };
-    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
-    if pages_changed && l.project.root.join("package.json").exists() {
-        next.push("Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".into());
-    }
-    if l.project.read("Cargo.toml").is_none_or(|t| !t.contains("laravel-rust")) {
-        next.push("This folder is not a Rust app; the generated code needs the rust-react starter kit around it.".into());
-    }
-    let default = l.app.connections.get("default").map(String::as_str).unwrap_or("sqlite");
-    let env = l.project.read(".env").unwrap_or_default();
-    let scheme = match default {
-        "sqlite" => "sqlite:",
-        "mysql" | "mariadb" => "mysql://",
-        _ => "postgres://",
-    };
-    if !env.lines().any(|line| line.starts_with(&format!("DATABASE_URL={scheme}"))) {
-        let example = if default == "sqlite" {
-            " (DB_CONNECTION=sqlite and DATABASE_URL=sqlite://database/database.sqlite?mode=rwc)".to_string()
-        } else {
-            String::new()
-        };
-        next.push(format!("The app's default connection is {default}: set DATABASE_URL in .env to one{example}."));
-    }
-    for (name, driver) in l.app.named_connections() {
-        let var = format!("DB_{}_URL", name.to_uppercase());
-        if !env.contains(&format!("{var}=")) {
-            let hint = if driver == "sqlite" { format!(" (by default the file database/{name}.sqlite)") } else { String::new() };
-            next.push(format!("Set {var} in .env for the `{name}` connection{hint}."));
-        }
-    }
-    if !plan.changes.is_empty() {
-        next.push("Run `cargo run -- migrate` to apply the schema changes.".into());
-    }
-    if !l.app.routes.is_empty() {
-        next.push("Run `highlevel conform --lang rust` to hold the Rust app to the dry runs, as the PHP app is held.".into());
-    }
+    let next = Next { changed: changed_steps(l, plan), standing: standing_steps(l, "rust", notes) };
     if cli.json {
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
         out["stubs_created"] = json!(new_stubs);
         out["kit_wired"] = json!(wired);
-        out["next"] = json!(next);
+        out["next"] = json!(next.all());
         println!("{out}");
         return OK;
     }
@@ -2014,9 +2167,7 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
     }
-    for line in &next {
-        println!("Next: {line}");
-    }
+    print_next(l, &next);
     OK
 }
 
@@ -2035,10 +2186,12 @@ struct Consent {
     stubs: bool,
     breaking: bool,
     force: bool,
+    /// Generate into a folder that holds no app of the language.
+    no_app: bool,
 }
 
 fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
-    let Consent { destructive, stubs, breaking, force } = consent;
+    let Consent { destructive, stubs, breaking, force, no_app } = consent;
     if let Err(code) = valid(cli, l) {
         return code;
     }
@@ -2046,6 +2199,19 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         Ok(lang) => lang,
         Err(e) => return fail(cli, &e),
     };
+    // The first apply in a language writes its code into an app of that
+    // language; with none here, it asks to be told that is meant.
+    let first = l.project.manifest().map_or(true, |m| m.files.is_empty() || m.lang != lang);
+    if first && !no_app && !doctor::has_app(&l.project.root, &lang) {
+        let found = doctor::detect(&l.project.root).map(|k| format!(" It holds {}, a {} app.", k.name, k.lang)).unwrap_or_default();
+        let flag = if lang == "php" { String::new() } else { format!(" --lang {lang}") };
+        return fail(
+            cli,
+            &format!(
+                "this folder holds no {lang} app for the generated code to run in.{found} Make one with `highlevel new <name>{flag}` and move the {DIR}/ folder into it, or pass --no-app to write the code here all the same. Nothing was changed."
+            ),
+        );
+    }
     // Every declared function exists in every language, at least as a stub.
     let new_stubs = match l.project.ensure_stubs(&l.app) {
         Ok(created) => created,
@@ -2143,60 +2309,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         Err(e) => return fail(cli, &e),
     };
 
-    let mut next: Vec<String> = kit_notes;
-    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
-    if pages_changed && l.project.root.join("package.json").exists() {
-        next.push("Run `npm run build`, or keep `npm run dev` running: Wayfinder writes the routes the pages use, and Vite builds them.".into());
-    }
-    if uses_token_auth(&l.app) {
-        if !has_package(&l.project, "laravel/sanctum") {
-            next.push("The API uses token auth: run `php artisan install:api` to add Laravel Sanctum.".into());
-        }
-        if l.project.read("app/Models/User.php").is_some_and(|t| !t.contains("HasApiTokens")) {
-            next.push("Add the `HasApiTokens` trait to App\\Models\\User so users can be issued tokens.".into());
-        }
-    }
-    // A named connection needs its settings before the first migration runs.
-    let config_changed = plan
-        .files
-        .iter()
-        .any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
-    if l.app.entities.iter().any(|e| !e.searchable.is_empty()) {
-        let engine = l.app.search_engine().unwrap_or("database");
-        if !has_package(&l.project, "laravel/scout") {
-            next.push("Models are searchable: run `composer require laravel/scout`.".into());
-        }
-        if engine == "meilisearch" && !has_package(&l.project, "meilisearch/meilisearch-php") {
-            next.push("Search uses Meilisearch: run `composer require meilisearch/meilisearch-php`.".into());
-        }
-        if !l.project.read(".env").is_some_and(|env| env.contains(&format!("SCOUT_DRIVER={engine}"))) {
-            let more = if engine == "meilisearch" { ", with MEILISEARCH_HOST and MEILISEARCH_KEY" } else { "" };
-            next.push(format!("Set SCOUT_DRIVER={engine} in .env{more}."));
-        }
-        if engine == "meilisearch" && config_changed {
-            next.push("Send the index settings to Meilisearch: `php artisan scout:sync-index-settings`. Records that exist already are indexed with `php artisan scout:import`.".into());
-        }
-    }
-    if config_changed {
-        for (name, driver) in l.app.named_connections() {
-            let hint = if driver == "sqlite" {
-                format!(" (by default the file database/{name}.sqlite, which must exist)")
-            } else {
-                String::new()
-            };
-            next.push(format!(
-                "Set DB_{}_* in .env for the `{name}` connection{hint}.",
-                name.to_uppercase()
-            ));
-        }
-    }
-    if !l.project.root.join("artisan").exists() {
-        next.push("This folder is not a Laravel app; the generated code needs one around it.".into());
-    }
-    // `highlevel dev` migrates by itself, right after this.
-    if !plan.changes.is_empty() && std::env::var_os(dev::MIGRATES).is_none() {
-        next.push("Run `php artisan migrate` to apply the schema changes.".into());
-    }
+    let next = Next { changed: changed_steps(l, &plan), standing: standing_steps(l, "php", kit_notes) };
     // A route of the developer's own on a generated route's address hides
     // one of the two; only the app itself, booted, can say which.
     let (clashes, unchecked) = if clash::can_run(&l.project.root) && has_php() {
@@ -2217,7 +2330,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         out["stubs_created"] = json!(new_stubs);
         out["provider_registered"] = json!(wired);
         out["kit_wired"] = json!(kit_wired);
-        out["next"] = json!(next);
+        out["next"] = json!(next.all());
         println!("{out}");
         return OK;
     }
@@ -2243,9 +2356,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     if let Some(why) = &unchecked {
         println!("Note: the app did not start, so its routes were not compared with the generated ones: {why}");
     }
-    for line in &next {
-        println!("Next: {line}");
-    }
+    print_next(l, &next);
     OK
 }
 
@@ -2372,6 +2483,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         .collect();
     let pending = p.plan(&l.app, &targets[0], false).ok();
     let escaped = p.escaped().unwrap_or_default();
+    let found = doctor::detect(&p.root);
     let pages = l.app.ui.as_ref().map(|ui| {
         let tokens: usize = ui::MODES.iter().filter_map(|m| ui.tokens.mode(m)).map(|m| m.len()).sum();
         json!({
@@ -2380,14 +2492,33 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
             "prefix": ui.prefix,
             "screens": gen::screens::describe(&l.app).as_array().map_or(0, Vec::len),
             "tokens": tokens,
-            "kit_found": p.root.join("resources/js/components/app-sidebar.tsx").exists(),
+            "kit_found": found.as_ref().is_some_and(|k| k.components && targets.iter().any(|t| t == k.lang)),
         })
     });
     let laravel = json!({
-        "app": p.root.join("artisan").exists(),
+        "app": doctor::has_app(&p.root, "php"),
         "provider_registered": p.read("bootstrap/providers.php").is_some_and(|t| t.contains("HighlevelServiceProvider")),
         "sanctum": if uses_token_auth(s) { json!(has_package(p, "laravel/sanctum")) } else { json!(null) },
     });
+    // The app around the code, in each of the app's languages.
+    let apps: Vec<Value> = targets
+        .iter()
+        .map(|lang| {
+            let here = found.as_ref().filter(|k| k.lang == lang.as_str());
+            let wired = here.map(|_| match lang.as_str() {
+                "go" => ("wired into bootstrap/app.go", p.read("bootstrap/app.go").is_some_and(|t| t.contains("withHighlevel("))),
+                "rust" => ("declared in src/lib.rs", p.read("src/lib.rs").is_some_and(|t| t.contains("pub mod highlevel;"))),
+                _ => ("provider registered", laravel["provider_registered"] == json!(true)),
+            });
+            json!({
+                "lang": lang,
+                "here": here.is_some(),
+                "kit": here.map(|k| k.name.clone()),
+                "wired": wired.map(|(_, ok)| ok),
+                "wired_as": wired.map(|(what, _)| what),
+            })
+        })
+        .collect();
 
     if cli.json {
         println!(
@@ -2409,6 +2540,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "languages": languages,
                 "native_functions": natives,
                 "laravel": laravel,
+                "apps": apps,
                 "pages": pages,
                 "connections": l.app.connections,
                 "domains": s.domains,
@@ -2483,13 +2615,27 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         }
     }
 
-    println!("\nLaravel app");
     let yes_no = |ok: bool| if ok { "yes" } else { "no" };
-    println!("  Laravel app in this folder     {}", yes_no(laravel["app"] == json!(true)));
-    println!("  provider registered            {}", yes_no(laravel["provider_registered"] == json!(true)));
-    if uses_token_auth(s) {
-        println!("  Sanctum installed (token auth) {}", yes_no(laravel["sanctum"] == json!(true)));
+    for app in &apps {
+        let lang = app["lang"].as_str().unwrap_or_default();
+        let (heading, what) = match lang {
+            "go" => ("Go app", "Go app in this folder"),
+            "rust" => ("Rust app", "Rust app in this folder"),
+            _ => ("Laravel app", "Laravel app in this folder"),
+        };
+        println!("\n{heading}");
+        match app["kit"].as_str() {
+            Some(kit) => println!("  {what:<30} yes: {kit}"),
+            None => println!("  {what:<30} no"),
+        }
+        if let Some(wired) = app["wired"].as_bool() {
+            println!("  {:<30} {}", app["wired_as"].as_str().unwrap_or_default(), yes_no(wired));
+        }
+        if lang == "php" && uses_token_auth(s) {
+            println!("  {:<30} {}", "Sanctum installed (token auth)", yes_no(laravel["sanctum"] == json!(true)));
+        }
     }
+    println!("  `highlevel doctor` checks everything else the app needs around its code.");
 
     if !s.domains.is_empty() {
         println!("\nDomains");
@@ -2865,7 +3011,8 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
         let _ = child.wait();
     }
     match report {
-        Ok(report) => {
+        Ok(mut report) => {
+            stubs_named(l, &lang, &mut report);
             if cli.json {
                 println!("{report}");
             } else {
@@ -2879,6 +3026,29 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
             }
         }
         Err(message) => fail(cli, &message),
+    }
+}
+
+/// A case that answered 500 having called a native function that is still a
+/// stub in this language failed because of the stub: say so beside it.
+fn stubs_named(l: &Loaded, lang: &str, report: &mut Value) {
+    let stubs: Vec<&str> = l.app.services.iter().map(|n| n.name.as_str()).filter(|name| l.project.body_state(name, lang) == BodyState::Stub).collect();
+    let Some(cases) = report["cases"].as_array_mut() else { return };
+    for case in cases.iter_mut().filter(|c| c["ok"] != true) {
+        let errored = case["problems"].as_array().is_some_and(|p| p.iter().filter_map(Value::as_str).any(|p| p.starts_with("it answered 500 ")));
+        let named: Vec<String> = case["pretended"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| stubs.contains(f)).map(String::from).collect();
+        if !errored || named.is_empty() {
+            continue;
+        }
+        if let Some(problems) = case["problems"].as_array_mut() {
+            for name in &named {
+                problems.push(json!(format!(
+                    "{name} is still a stub in {lang}, and a stub fails when it is called: write it in {}, then run `highlevel apply --lang {lang}`",
+                    Project::body_path(name, lang)
+                )));
+            }
+        }
+        case["stubs"] = json!(named);
     }
 }
 

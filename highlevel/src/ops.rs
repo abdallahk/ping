@@ -1292,6 +1292,47 @@ pub fn add_api(ctx: &Ctx, version: &str, auth: Option<&str>, register: Option<bo
     Ok(Edit { files: vec![file], summary: format!("API {version}"), ..Edit::default() })
 }
 
+/// Generate the app in one more language.
+pub fn add_target(ctx: &Ctx, lang: &str) -> Result<Edit, Failure> {
+    let Some(app) = &ctx.source.app else {
+        return usage("The project has no app entry.");
+    };
+    if !crate::check::LANGUAGES.contains(&lang) {
+        return usage(format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
+    }
+    if app.targets.iter().any(|t| t == lang) {
+        return usage(format!("{lang} is a target already: {}.", app.targets.join(", ")));
+    }
+    let file = rewrite(ctx, &app.file, "app", None, |entry| {
+        let mut targets: Vec<Value> = entry.get("targets").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![json!("php")]);
+        targets.push(json!(lang));
+        entry.insert("targets".into(), Value::Array(targets));
+    })?;
+    let notes = vec![format!(
+        "Generate it with `highlevel apply --lang {lang}`; `highlevel doctor --lang {lang}` says what the {lang} app needs around the code first."
+    )];
+    Ok(Edit { files: vec![file], summary: format!("the target {lang}"), notes, ..Edit::default() })
+}
+
+/// Stop generating the app in a language. Its code stays where it is.
+pub fn remove_target(ctx: &Ctx, lang: &str) -> Result<Edit, Failure> {
+    let Some(app) = &ctx.source.app else {
+        return usage("The project has no app entry.");
+    };
+    if !app.targets.iter().any(|t| t == lang) {
+        return usage(format!("{lang} is not a target of this app: {}.", app.targets.join(", ")));
+    }
+    if app.targets.len() == 1 {
+        return usage(format!("{lang} is the app's only target. Add another first: `highlevel target add <lang>`."));
+    }
+    let file = rewrite(ctx, &app.file, "app", None, |entry| {
+        if let Some(Value::Array(targets)) = entry.get_mut("targets") {
+            targets.retain(|t| t.as_str() != Some(lang));
+        }
+    })?;
+    Ok(Edit { files: vec![file], summary: format!("the target {lang}"), ..Edit::default() })
+}
+
 /// Take an API version out, with the controllers, resources and requests in it.
 pub fn remove_api(ctx: &Ctx, version: &str) -> Result<Edit, Failure> {
     if !ctx.source.app.as_ref().is_some_and(|a| a.apis.iter().any(|v| v.version == version)) {
