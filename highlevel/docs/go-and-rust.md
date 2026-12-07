@@ -120,6 +120,7 @@ shop (go)
 | The app key | `php artisan key:generate` | `go run . key:generate` | `cargo run -- key:generate` |
 | The migrations | `php artisan migrate` | `go run . migrate` | `cargo run -- migrate` |
 | A command | `php artisan job:prune-drafts` | `go run . job:prune-drafts` | `cargo run -- job:prune-drafts` |
+| A user, or a user's role ([users and roles](users-and-roles.md)) | `php artisan highlevel:user you@example.com --role=admin` | `go run . highlevel:user you@example.com --role=admin` | `cargo run -- highlevel:user you@example.com --role=admin` |
 
 `highlevel dev` runs PHP apps only. In Go and Rust, run `highlevel apply` after a change (or apply from the console's Review), then migrate when `apply` says the schema changed:
 
@@ -184,6 +185,7 @@ Where a framework lacks something or does it differently, Highlevel writes a bri
 | `highlevel dev` | runs the app | not available: `npm run dev` | not available: `npm run dev` |
 | Tests written into the app | PHPUnit tests of each endpoint, action and page, in `tests/Feature/Highlevel/` | none; `conform` holds the app to the dry runs | none; `conform` holds the app to the dry runs |
 | Two-factor sign-in and passkeys | the kit's | left out: the framework has neither | left out: the framework has neither |
+| Signing up on the pages | the kit's `/register` | none: users are made with [`highlevel:user`](users-and-roles.md) | none: users are made with [`highlevel:user`](users-and-roles.md) |
 | SQL Server | supported by Laravel | not supported: no driver | not supported: no driver |
 | The rows of `jobs` and `failed_jobs` | Laravel's | the framework's own | the framework's own |
 

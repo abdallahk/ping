@@ -103,6 +103,8 @@ A case's status and its body must fit the dry run's. After a write, so must:
 
 **Commands.** Each of the app's commands is run through the host as artisan runs it, by the name artisan knows it by: as it is, and with `--queue` (`command job:prune-drafts --queue`). What it exits with, and what it prints on standard output as plain text, must fit the dry run (`try command`). So must the records afterwards, and what it set off: its job run in place, or handed to the queue.
 
+**`highlevel:user`.** The command every app has, which makes a user or gives one a role ([users and roles](users-and-roles.md)), is played too: an admin made with a password, who then signs in to the API with it where the API takes tokens; a sample user given another role; a user made with a password at random, which fits wherever the dry run says `dry-run-password`; and a role the policies do not name, refused. The users afterwards must fit, without their passwords' hashes. Against the example shop that is 4 cases.
+
 The hosts' queue is Laravel's `sync`. It runs a job as it is handed over, and throws what the job throws to whoever handed it. So a job that fails fails the command with `--queue` as it does when run in place: the command exits with 1 before it says its line.
 
 **The scheduler.** The scheduler is asked what is due at the minutes that show when each task runs, on the clock of its own time zone, as Laravel's `->timezone()` reads it:

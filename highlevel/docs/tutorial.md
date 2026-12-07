@@ -180,7 +180,15 @@ dev   | Changes under highlevel/ are applied as they are made. Press Ctrl-C to s
 
 `dev` runs the app, a queue worker and the scheduler, and serves the console. Each time an entry changes, it applies and migrates. Open the app, register, and the Customers and Orders pages are in the sidebar. The console, at the second address, draws the same app: a lane for each model, its table, its forms and its policy.
 
-Leave it running, and carry on in a second terminal.
+Leave it running, and carry on in a second terminal. A user who registers has no role, and the policies of step 3 let only admins add a customer. Give yourself the role `admin`, with the email you registered with:
+
+<!-- test: skip, it needs the app that `new` made, with a user registered in it -->
+```console
+$ php artisan highlevel:user you@example.com --role=admin
+The user you@example.com now has the role admin.
+```
+
+Every app has this command. Given an email nobody has, it makes the user, with a password made at random that it shows once. [Users and roles](users-and-roles.md) has the rest, in each language.
 
 ## 9. A page of your own
 
