@@ -23,8 +23,9 @@ use std::collections::BTreeSet;
 const WIDTH: usize = 110;
 
 /// The library of components every page is drawn with.
-pub const LIBRARY: [(&str, &str); 8] = [
+pub const LIBRARY: [(&str, &str); 9] = [
     ("resources/js/components/highlevel/format.ts", include_str!("kit/format.ts")),
+    ("resources/js/components/highlevel/fields.tsx", include_str!("kit/fields.tsx")),
     ("resources/js/components/highlevel/data.ts", include_str!("kit/data.ts")),
     ("resources/js/components/highlevel/controls.tsx", include_str!("kit/controls.tsx")),
     ("resources/js/components/highlevel/charts.tsx", include_str!("kit/charts.tsx")),

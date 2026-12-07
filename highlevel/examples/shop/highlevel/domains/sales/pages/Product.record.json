@@ -1,0 +1,20 @@
+{
+  "kind": "page",
+  "resource": "Product",
+  "view": "record",
+  "blocks": [
+    {"type": "header", "title": "{name}", "buttons": ["delete"]},
+    {
+      "type": "grid",
+      "columns": 3,
+      "blocks": [
+        {"type": "form", "id": "edit", "span": 2},
+        {
+          "type": "details",
+          "title": "As shown",
+          "columns": ["photo", "labels", "manual", "specs", "body", "created_at"]
+        }
+      ]
+    }
+  ]
+}

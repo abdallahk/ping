@@ -26,6 +26,7 @@ import {
     TimeChart,
 } from './charts';
 import { Dot, Segmented } from './controls';
+import { FileLink, PairList, plainText, Prose, TagList } from './fields';
 import {
     asked,
     link,
@@ -59,18 +60,45 @@ import type {
 } from './page';
 import { Hidden, Panel, RangeMenu, rangeBefore, rangeName } from './page';
 
+/** Fields a record's page shows under their name, not beside it. */
+const WIDE_VALUES = ['longtext', 'richtext', 'keyvalue'];
+
 const asFormat = (f: string): Format =>
     f === 'money' || f === 'percent' ? f : 'number';
 
 // --------------------------------------------------------------- cells
 
-/** A value as a row shows it, by the kind of field it is. */
-export function Cell({ row, column }: { row: Row; column: Column }) {
+/**
+ * A value as a row shows it, by the kind of field it is. `full`: as a
+ * record's page shows it, formatted text and pairs whole.
+ */
+export function Cell({
+    row,
+    column,
+    full = false,
+}: {
+    row: Row;
+    column: Column;
+    full?: boolean;
+}) {
     const value = get(row, column.key);
     if (value === null || value === undefined || value === '') {
         return <span className="text-muted-foreground/60">—</span>;
     }
     switch (column.kind) {
+        case 'richtext':
+            return full ? (
+                <Prose html={value} />
+            ) : (
+                <span className="line-clamp-2">{plainText(value)}</span>
+            );
+        case 'tags':
+            return <TagList value={value} most={full ? undefined : 3} />;
+        case 'keyvalue':
+            return <PairList value={value} full={full} />;
+        case 'file':
+        case 'image':
+            return <FileLink value={value} kind={column.kind} large={full} />;
         case 'boolean':
             return value ? (
                 <span>Yes</span>
@@ -876,7 +904,7 @@ export function DetailsBlock({ block }: { block: DetailsBlockSpec }) {
             ) : (
                 <dl className="grid text-sm">
                     {block.columns.map((c) => {
-                        const wide = c.kind === 'longtext';
+                        const wide = WIDE_VALUES.includes(c.kind);
                         return (
                             <div
                                 key={c.key}
@@ -884,7 +912,11 @@ export function DetailsBlock({ block }: { block: DetailsBlockSpec }) {
                                     'border-t py-2.5 first:border-0 first:pt-0 last:pb-0',
                                     wide
                                         ? 'grid gap-1'
-                                        : 'flex items-baseline justify-between gap-4',
+                                        : 'flex justify-between gap-4',
+                                    !wide &&
+                                        (c.kind === 'image'
+                                            ? 'items-start'
+                                            : 'items-baseline'),
                                 )}
                             >
                                 <dt className="shrink-0 text-muted-foreground">
@@ -896,7 +928,7 @@ export function DetailsBlock({ block }: { block: DetailsBlockSpec }) {
                                         !wide && 'truncate text-right',
                                     )}
                                 >
-                                    <Cell row={record} column={c} />
+                                    <Cell row={record} column={c} full />
                                 </dd>
                             </div>
                         );

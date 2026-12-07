@@ -84,8 +84,9 @@ import {
 } from './data';
 import type { Column, Row } from './format';
 import { ago, date, get, number, text, tone, words } from './format';
+import { FileLink, isFile, PairList, shownText, TagList } from './fields';
 import type { Field } from './forms';
-import { Busy, Fields, focusFirst, saveKey } from './forms';
+import { Busy, Fields, focusFirst, saveKey, sending } from './forms';
 import type {
     Filter,
     ImportField,
@@ -268,6 +269,9 @@ const align = (c: Column) =>
           ? 'text-center'
           : 'text-left';
 
+/** How a column shows a value that is a link of its own. */
+const OWN_LINKS = ['image', 'file', 'url', 'email'];
+
 /** A value as its column shows it. */
 function Shown({ row, column }: { row: Row; column: Column }) {
     const value = get(row, column.key);
@@ -370,7 +374,9 @@ function Shown({ row, column }: { row: Row; column: Column }) {
                 </a>
             );
         case 'image':
-            return (
+            return isFile(value) ? (
+                <FileLink value={value} kind="image" />
+            ) : (
                 <img
                     src={text(value)}
                     alt=""
@@ -378,8 +384,14 @@ function Shown({ row, column }: { row: Row; column: Column }) {
                     className="size-7 rounded-md border object-cover"
                 />
             );
+        case 'file':
+            return <FileLink value={value} kind="file" />;
+        case 'tags':
+            return <TagList value={value} most={3} />;
+        case 'pairs':
+            return <PairList value={value} />;
         default: {
-            const all = text(value);
+            const all = shownText(value, column.kind);
             const cut =
                 column.limit && all.length > column.limit
                     ? `${all.slice(0, column.limit).trimEnd()}…`
@@ -572,6 +584,24 @@ function FilterControl({
                     }
                 />
             );
+        case 'tags':
+            return filter.values?.length ? (
+                <Checklist
+                    label={filter.label}
+                    items={filter.values.map((v) => ({ value: v, label: v }))}
+                    value={Array.isArray(value) ? value : []}
+                    counts={counts}
+                    onValueChange={(next) =>
+                        onChange(next.length ? next : null)
+                    }
+                />
+            ) : (
+                <Contains
+                    label={filter.label}
+                    value={typeof value === 'string' ? value : ''}
+                    onValueChange={(next) => onChange(next || null)}
+                />
+            );
         case 'boolean':
             return (
                 <Ternary
@@ -633,7 +663,9 @@ function said(filter: Filter, value: Wanted): string {
     if (Array.isArray(value)) {
         return filter.kind === 'belongs_to'
             ? `${value.length} chosen`
-            : value.map((v) => words(v)).join(', ');
+            : filter.kind === 'tags'
+              ? value.join(', ')
+              : value.map((v) => words(v)).join(', ');
     }
     if (typeof value === 'object') {
         const span = value as Between & Span;
@@ -1239,13 +1271,14 @@ function RelationDialog({
     const root = useRef<HTMLDivElement>(null);
     const again = useRef(false);
     const [round, setRound] = useState(0);
+    const sent = sending(form.fields, method);
     return (
         <Dialog open onOpenChange={(open) => !open && onClose()}>
             <DialogContent className="sm:max-w-xl">
                 <div ref={root} onKeyDown={saveKey}>
                     <Form
                         action={action}
-                        method={method}
+                        method={sent.method}
                         className="grid gap-6"
                         transform={(data) => ({ ...data, ...given, _back: 1 })}
                         options={{ preserveScroll: true, preserveState: true }}
@@ -1272,6 +1305,13 @@ function RelationDialog({
                                         {title}
                                     </DialogTitle>
                                 </DialogHeader>
+                                {sent.spoofed && (
+                                    <input
+                                        type="hidden"
+                                        name="_method"
+                                        value={sent.spoofed}
+                                    />
+                                )}
                                 <Fields
                                     key={round}
                                     fields={form.fields}
@@ -2446,6 +2486,10 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
     );
 
     const height = prefs.dense ? 'h-9' : 'h-11';
+    // The record is reached from its first column that is not a link of its own.
+    const linked = columns.findIndex(
+        (c) => !c.editable && !OWN_LINKS.includes(c.as ?? 'text'),
+    );
     const cell = (row: Row, c: Column, j: number) => {
         const editedKey = `${row.id}.${c.key}`;
         const value = editedKey in edited ? edited[editedKey] : get(row, c.key);
@@ -2462,7 +2506,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             ) : (
                 <Shown row={row} column={c} />
             );
-        if (j === 0 && row._url) {
+        if (j === linked && row._url) {
             body = (
                 <Link
                     href={row._url}
@@ -2858,7 +2902,9 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
         <Panel
             title={counted}
             aside={
-                nothing ? null : (
+                // A table with nothing beside its title has no header at all.
+                nothing ||
+                !((compact && !choosingNow && tally) || newOne) ? null : (
                     <span className="flex items-center gap-3">
                         {compact && !choosingNow && tally}
                         {newOne}

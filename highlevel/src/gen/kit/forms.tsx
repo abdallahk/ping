@@ -49,6 +49,7 @@ import {
 } from './controls';
 import type { Target } from './data';
 import { link, target, usePageState } from './data';
+import { FileInput, PairsInput, RichTextInput, TagsInput } from './fields';
 import { words } from './format';
 import type {
     ActionBlockSpec,
@@ -69,6 +70,8 @@ export type Field = {
     default?: unknown;
     min?: number;
     max?: number;
+    /** The kinds of file a file or an image takes: `pdf`, `png`. */
+    accept?: string[];
     options?: string;
     /** A line under the control: what the field is for. */
     help?: string;
@@ -93,7 +96,21 @@ export type Section = {
 };
 
 /** The fields that take a whole row of the form. */
-const WIDE = ['textarea', 'radio'];
+const WIDE = ['textarea', 'radio', 'richtext', 'keyvalue', 'file', 'image'];
+
+/**
+ * How a form is sent. A browser sends files only by post, so a form that
+ * can send one posts, and says in `_method` the method it means.
+ */
+export function sending<M extends string>(
+    fields: Field[],
+    method: M,
+): { method: M | 'post'; spoofed: M | null } {
+    const files = fields.some((f) => f.kind === 'file' || f.kind === 'image');
+    return files && method !== 'post' && method !== 'get'
+        ? { method: 'post', spoofed: method }
+        : { method, spoofed: null };
+}
 
 /** Fields side by side, by how many a row holds. */
 const COLUMNS: Record<number, string> = {
@@ -307,6 +324,55 @@ export function Control({
                 </Select>
             );
         }
+        case 'richtext':
+            return (
+                <RichTextInput
+                    id={aria.id}
+                    name={name}
+                    invalid={invalid}
+                    describedBy={aria['aria-describedby']}
+                    placeholder={field.placeholder}
+                    defaultValue={value}
+                />
+            );
+        case 'tags':
+            return (
+                <TagsInput
+                    id={aria.id}
+                    name={name}
+                    invalid={invalid}
+                    describedBy={aria['aria-describedby']}
+                    placeholder={field.placeholder}
+                    values={field.values}
+                    most={field.max}
+                    defaultValue={value}
+                />
+            );
+        case 'keyvalue':
+            return (
+                <PairsInput
+                    id={aria.id}
+                    name={name}
+                    invalid={invalid}
+                    describedBy={aria['aria-describedby']}
+                    defaultValue={value}
+                />
+            );
+        case 'file':
+        case 'image':
+            return (
+                <FileInput
+                    id={aria.id}
+                    name={name}
+                    invalid={invalid}
+                    describedBy={aria['aria-describedby']}
+                    required={field.required}
+                    kind={field.kind}
+                    accept={field.accept}
+                    most={field.max}
+                    defaultValue={value}
+                />
+            );
         case 'textarea':
             return (
                 <textarea
@@ -413,6 +479,7 @@ function FieldRow({
         >
             {!inline && (
                 <label
+                    id={`field-${field.name}-label`}
                     htmlFor={`field-${field.name}`}
                     className="flex items-baseline justify-between gap-2 text-sm"
                 >
@@ -681,12 +748,13 @@ export function FormBlock({ block }: { block: FormBlockSpec }) {
         );
     }
     const creating = block.mode === 'create';
+    const sent = sending(block.fields, to.method);
     return (
         <Panel title={block.title} flush>
             <div ref={root} onKeyDown={saveKey}>
                 <Form
                     action={to.action}
-                    method={to.method}
+                    method={sent.method}
                     transform={(data) =>
                         again.current ? { ...data, _back: 1 } : data
                     }
@@ -714,6 +782,13 @@ export function FormBlock({ block }: { block: FormBlockSpec }) {
                     }) => (
                         <>
                             <Unsaved dirty={isDirty && !processing} />
+                            {sent.spoofed && (
+                                <input
+                                    type="hidden"
+                                    name="_method"
+                                    value={sent.spoofed}
+                                />
+                            )}
                             <div className="p-4 md:p-5">
                                 <Fields
                                     key={round}

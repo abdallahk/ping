@@ -110,6 +110,12 @@ final class RichText implements CastsAttributes
 
                 continue;
             }
+            // A paragraph with nothing in it, as a list leaves behind, goes.
+            if ($tag === 'p' && $child->childElementCount === 0 && trim($child->textContent) === '') {
+                $node->removeChild($child);
+
+                continue;
+            }
             $href = $tag === 'a' ? trim($child->getAttribute('href')) : '';
             foreach (iterator_to_array($child->attributes) as $attribute) {
                 $child->removeAttribute($attribute->name);
