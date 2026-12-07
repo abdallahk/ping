@@ -48,12 +48,10 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
             create(ctx, file(), Value::Object(entry))?
         }
     };
-    // The pages are drawn on the kit: said now, before `apply` writes them, when it is not here.
+    // The pages are drawn into a starter kit, with its components: said now, before
+    // `apply` writes them, when either is not here, as `doctor` says it.
     let lang = ctx.source.app.as_ref().and_then(|app| app.targets.first()).map_or("php", String::as_str);
-    let notes = match (&ctx.source.ui, crate::doctor::pages_wait(&ctx.project.root, lang)) {
-        (None, Some(wait)) => vec![format!("{wait} `highlevel doctor` checks it again.")],
-        _ => Vec::new(),
-    };
+    let notes: Vec<String> = crate::doctor::pages_wait(&ctx.project.root, lang).into_iter().collect();
     Ok(Edit { files: vec![file], summary: "the pages".into(), notes, ..Edit::default() })
 }
 

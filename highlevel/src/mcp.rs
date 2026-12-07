@@ -7,20 +7,25 @@
 
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, Write};
+use crate::project::{Project, DIR};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Protocol revisions this server speaks, newest first.
 const PROTOCOLS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Highlevel keeps an app as JSON entries in the project's `highlevel/` folder and writes ordinary Laravel code from them. \
-Never edit generated files; change the entries. Use the add_*, remove, rename and change_field tools, or edit the JSON files and run `format`. \
-After any change: `check` reports every problem with the file and place, `plan` shows what `apply` would write, and `apply` writes it. \
-`apply` refuses changes that lose data or break API clients unless the matching allow flag is set; ask the user before setting one. \
-`status`, `diff`, `routes`, `registry`, `functions`, `openapi`, `ui_show` and `ui_export` only read. \
-The app's own pages sit on the shadcn Laravel starter kit: `add_ui` turns them on, and `ui_token`, `ui_import` and `ui_icon` tweak their design tokens and icons. \
-`try` plays an endpoint, a job, an action or an event against sample records and changes nothing: use it to see that the logic does what was meant. \
-Pages are made of components (`components` lists them): every model the pages' API serves has a list, a create and a record page with default blocks, and custom pages hold whatever blocks they are given. `page_show` gives a page's blocks and their ids, `add_page`, `add_block`, `change_block` and `remove` change them, and `page_data` shows what each block would read from sample records.";
+mod brief;
+mod reference;
+mod words;
+
+/// What an agent is told once, when it connects: the rules that matter first.
+const INSTRUCTIONS: &str = "Highlevel keeps an app as JSON entries in the project's highlevel/ folder and writes ordinary Laravel code from them.
+1. Change the app only through its entries: the add_*, change_*, remove, rename and write tools. Never edit generated files.
+2. After a change, call `check`: it names each problem's file and place, and how to fix it.
+3. `plan` shows what `apply` would write. Call `apply` only when the person wants the change made.
+4. Never pass allow_destructive or allow_breaking unless the person said so.
+5. `try`, `fn_call` and `fn_test` are dry runs that touch nothing: use them to see that logic does what was meant.
+No project yet: call `init`. The entry reference: the `reference` tool (one kind, step or function at a time) or the resources under highlevel://reference. Large answers are summaries; `verbose: true` gives all of it.";
 
 /// One argument of a tool, and where it goes on the command line.
 enum Arg {
@@ -64,23 +69,53 @@ struct Tool {
     reads: bool,
 }
 
-const FIELD: &str = "A field as name:type, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`. Types: text, longtext, richtext (formatted, cleaned when stored), email, integer, decimal, money, boolean, date, datetime, enum(a,b), tags or tags(a,b), keyvalue, file, image. A `?` after the type makes the field optional: `note:text?`. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n), accept(pdf,docx). For tags, min and max count them; for a file or image, max is its size in kilobytes and accept lists its extensions. A file field needs `storage` among the app's primitives.";
+const FIELD: &str = "A field: name:type, then rules, then a default: `sku:text:unique`, `quantity:integer:min(1)=1`, `status:enum(draft,paid)=draft`, `note:text?` (optional). Types: text, longtext, richtext, email, integer, decimal, money, boolean, date, datetime, enum(a,b), tags or tags(a,b), keyvalue, file, image. A capitalised type is a relation: `customer:Customer` belongs to one, `items:OrderItem[]` has many. Rules: unique, min(n), max(n), accept(pdf,docx). `reference` with `field` says more.";
 
-const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be given as an object, as it is stored: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"each\": \"$orders\", \"as\": \"order\", \"do\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. See the `functions` tool for what `call` can name.";
+/// A field where `add_model` has said what one is.
+const ONE_FIELD: &str = "A field as add_model takes one: `gift:boolean=false`, `customer:Customer`, `note:text?`.";
+
+const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be the JSON object it is stored as: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. `reference` explains each verb, `when` and each function; `functions` lists what `call` can name.";
+
+const AS_TRY: &str = "As in `try`.";
+const RECORDS: &str = "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}. A relation is the id it points to.";
+const PRETEND: &str = "What a function a dry run cannot run returns, by name: {\"prune_drafts\": 4}. That is every native function, and cache.get, http.get, http.post, storage.get and storage.exists.";
+const NOW: &str = "When it is played: 2026-03-14 or `2026-03-14 09:30`. Default: now.";
+const PAGE: &str = "The page: `Overview`, `Order.list`, `Order.record`.";
+const DOMAIN: &str = "File it under a domain, such as Sales.";
+const PARAMS: &str = "Parameters as name:type.";
 
 const TOOLS: &[Tool] = &[
-    Tool { name: "check", about: "Check the app's entries and report every problem, each with its file, the place inside the entry and a suggested fix.", command: &["check"], args: &[], required: &[], reads: true },
-    Tool { name: "status", about: "What is built, what can be generated and what is pending: models, APIs, native functions, the Laravel app around them.", command: &["status"], args: &[], required: &[], reads: true },
-    Tool { name: "plan", about: "What `apply` would change, without changing anything: files, schema changes, API changes and which of them need consent.", command: &["plan"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "init",
+        about: "Start a project in this folder: writes highlevel/app.json, the app's entry. Needs nothing installed; entries can then be added, checked, tried and planned. It generates in the language of the kit in the folder (php-react, go-react, rust-react). Making the app around the entries is left to the person.",
+        command: &["init"],
+        args: &[
+            Arg::Opt("name", "--name", "The app's name. Default: the folder's."),
+            Arg::Opt("lang", "--lang", "php, go or rust. Default: the kit's here, or php."),
+        ],
+        required: &[],
+        reads: false,
+    },
+    Tool {
+        name: "reference",
+        about: "The entry reference, a part at a time: a kind of entry (`model`, `policy`, `page`), a step (`find`, `when`), a standard function (`str.slug`, or `str.` for a family) or a section. Without a topic, the topics. Also served as resources under highlevel://reference.",
+        command: &[],
+        args: &[Arg::Pos("topic", "What to look up.")],
+        required: &[],
+        reads: true,
+    },
+    Tool { name: "check", about: "Check the entries and report every problem, each with its file, its place in the entry and a suggested fix.", command: &["check"], args: &[], required: &[], reads: true },
+    Tool { name: "status", about: "What is built, what can be generated and what is pending: models, APIs, native functions, the app around them.", command: &["status"], args: &[], required: &[], reads: true },
+    Tool { name: "plan", about: "What `apply` would change, without changing anything: files, schema and API changes, and which of them need consent.", command: &["plan"], args: &[], required: &[], reads: true },
     Tool {
         name: "apply",
         about: "Generate the code, migrations and state from the entries. Refuses changes that lose data or break API clients unless allowed.",
         command: &["apply"],
         args: &[
-            Arg::Flag("allow_destructive", "--allow-destructive", "Allow changes that drop tables or columns, or narrow a column."),
-            Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that would break existing clients."),
+            Arg::Flag("allow_destructive", "--allow-destructive", "Allow dropping tables or columns, or narrowing a column."),
+            Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that break existing clients."),
             Arg::Flag("allow_stubs", "--allow-stubs", "Generate although some native functions are still stubs."),
-            Arg::Flag("no_app", "--no-app", "Write the code although the folder holds no app of the language to run it. The first apply in a language refuses without it, so that code is not written into a folder by mistake."),
+            Arg::Flag("no_app", "--no-app", "Write the code into a folder that holds no app of the language. A first apply refuses without it."),
         ],
         required: &[],
         reads: false,
@@ -88,62 +123,62 @@ const TOOLS: &[Tool] = &[
     Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
     Tool {
         name: "eject",
-        about: "Take generated files out of Highlevel's hands, for code that cannot be said in the entries: it stops writing them, their header goes, and `plan` notes when what it would write for them changes. Prefer the class of the developer's own beside each generated one (models, policies, requests, resources) and the `custom` page block: neither needs ejecting. With `all` and `yes`, leave Highlevel altogether.",
+        about: "Take generated files out of Highlevel's hands, for code the entries cannot say: it stops writing them, their header goes, and `plan` notes when they would change. Prefer the developer's own class beside each generated one (models, policies, requests, resources) and the `custom` page block: neither needs ejecting. `all` with `yes` leaves Highlevel altogether.",
         command: &["eject"],
         args: &[
-            Arg::Pos("target", "A file Highlevel writes (`routes/highlevel/api_v1.php`), or an entry as the registry names it (`models/Order`), for every file written from it."),
-            Arg::Flag("all", "--all", "Every file, and highlevel/state with them: the app leaves Highlevel. Needs `yes`."),
-            Arg::Flag("yes", "--yes", "Go ahead with `all`. Only when the person has asked to leave Highlevel."),
+            Arg::Pos("target", "A generated file (`routes/highlevel/api_v1.php`), or an entry (`models/Order`) for every file written from it."),
+            Arg::Flag("all", "--all", "Every file, and highlevel/state: the app leaves Highlevel. Needs `yes`."),
+            Arg::Flag("yes", "--yes", "Go ahead with `all`. Only when the person asked to leave Highlevel."),
         ],
         required: &[],
         reads: false,
     },
-    Tool { name: "routes", about: "Every API endpoint: method, path, model, operation, who is allowed, the fields it shows, its filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
+    Tool { name: "routes", about: "Every API endpoint: method, path, model, operation and who is allowed; with `verbose`, its fields, filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
     Tool {
         name: "try",
-        about: "Dry-run one way into the app and see what happens, without touching anything: no database, no queue, no mail, no PHP. Plays an endpoint, a job, an action, a record's event, a command or the scheduler from the entries, against sample records held in memory (three of each model; a user per role and one with none). Reports every check and step in order (`trace`), the answer (`outcome`: the status and body an endpoint would give), what would have been written, sent, queued and logged (`effects`), what was stood in for (`pretended`), and the records before (`scenario.records`) and after (`records`). Use it after changing steps, policies or inputs to see that they do what was meant.",
+        about: "Dry-run one way into the app against sample records held in memory (three of each model; a user per role and one with none): no database, queue, mail or PHP. Gives each check and step in order (`trace`), the answer (`outcome`), what would be written, sent, queued and logged (`effects`) and what was stood in for (`pretended`). Use it after changing steps, policies or inputs.",
         command: &["try"],
         args: &[
-            Arg::Pos("entry", "What to try: `POST /api/v1/orders/1/pay` (a method and a path, with a query if any), `job <Name>`, `action <Name>`, `event <Name> <id>`, `command <name>` or `command <name> --queue` (a console command, by the name artisan knows it by), or `schedule` (the tasks due at `now`, each run)."),
-            Arg::Opt("as", "--as", "Who is calling: `guest`, a user's id, or a role. Left out, the first user the policy lets in."),
-            Arg::Json("data", "--data", "What is sent: the body of the request, its query, or the arguments of the job or action by name. Left out, values that fit are sent."),
-            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}. A relation is given as the id it points to."),
-            Arg::Json("pretend", "--pretend", "What a function that cannot run in a dry run returns, by its name: {\"prune_drafts\": 4}. That is every native function, and cache.get, http.get, http.post, storage.get and storage.exists."),
-            Arg::Opt("now", "--now", "The moment it is played at: 2026-03-14 or `2026-03-14 09:30`. Left out, now."),
+            Arg::Pos("entry", "`POST /api/v1/orders/1/pay` (with any query), `job <Name>`, `action <Name>`, `event <Name> <id>`, `command <name>` (`--queue` to queue it) or `schedule` (what is due at `now`)."),
+            Arg::Opt("as", "--as", "Who is calling: `guest`, a user's id, or a role. Default: the first user the policy lets in."),
+            Arg::Json("data", "--data", "What is sent: the body or query, or the arguments by name. Default: values that fit."),
+            Arg::Json("records", "--records", RECORDS),
+            Arg::Json("pretend", "--pretend", PRETEND),
+            Arg::Opt("now", "--now", NOW),
         ],
         required: &["entry"],
         reads: true,
     },
-    Tool { name: "openapi", about: "The OpenAPI 3.1 document of an API version, as the entries define it now.", command: &["openapi"], args: &[Arg::Opt("api", "--api", "The API version, such as v1.")], required: &[], reads: true },
+    Tool { name: "openapi", about: "The OpenAPI 3.1 document of an API version, as the entries define it now; by default its paths and schema names.", command: &["openapi"], args: &[Arg::Opt("api", "--api", "The API version, such as v1.")], required: &[], reads: true },
     Tool {
         name: "registry",
-        about: "List a registry of the app manifest with the files written from each entry. Without a name, every registry and its size.",
+        about: "A registry of the app manifest, with the files written from each entry. Without a name, every registry and its size.",
         command: &["registry"],
-        args: &[Arg::Pos("name", "models, observers, policies, events, listeners, jobs, commands, notifications, services, actions, middleware, requests, resources, controllers, routes or schedules.")],
+        args: &[Arg::Pos("name", "models, policies, jobs, actions, routes, …: as the list without a name gives them.")],
         required: &[],
         reads: true,
     },
-    Tool { name: "functions", about: "The function library: everything a step can call. The standard functions, the app's native ones and its actions, each with parameters, what it returns and what it is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only functions whose name starts with this, such as `str`.")], required: &[], reads: true },
+    Tool { name: "functions", about: "Everything a step can call: the standard functions, the app's native ones and its actions, with parameters, what each returns and what it is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only names that start with this, such as `str`.")], required: &[], reads: true },
     Tool {
         name: "fn_test",
-        about: "Play the tests written with the app's actions and say which pass. Each test is a dry run of the action from given arguments and records, held against what it expects: what it gives back or the message it refuses with, the records as they are left, the notifications it sends and the jobs it starts. Nothing is touched and no PHP is run. `functions` lists each action with its tests; `untested` names the actions that have none. Run it after changing an action's steps.",
+        about: "Play the tests of the app's actions and say which pass: dry runs from given arguments and records, held to what they expect (the result or refusal, the records left, notifications sent, jobs started). `functions` lists each action's tests; `untested` names actions with none. Run it after changing an action's steps.",
         command: &["fn", "test"],
-        args: &[Arg::Pos("name", "Only the tests of this action.")],
+        args: &[Arg::Pos("name", "Only this action's tests.")],
         required: &[],
         reads: true,
     },
     Tool {
         name: "fn_call",
-        about: "Call one function with arguments and see what it gives back: a standard function (`str.slug`), a native one, or an action. A dry run, as `try` is: an action reports its steps and effects in the same shape. Use it to learn what a function does before writing a step that calls it.",
+        about: "Call one function with arguments and see what it gives back: a standard one (`str.slug`), a native one or an action, in a dry run as `try` is. Use it to learn what a function does before a step calls it.",
         command: &["fn", "call"],
         args: &[
-            Arg::Pos("name", "The function: `num.round`, `prune_drafts`, `PayOrder`."),
-            Arg::PosList("args", "Its arguments, in order, each as text: JSON when it is JSON (`2`, `true`, `[1, 2]`), text otherwise. A record is its id."),
-            Arg::Opt("as", "--as", "Who is calling: `guest`, a user's id, or a role."),
-            Arg::Json("data", "--data", "The arguments by name, in place of giving them in order."),
-            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones."),
-            Arg::Json("pretend", "--pretend", "What a function that cannot run in a dry run returns, by its name."),
-            Arg::Opt("now", "--now", "The moment it is played at: 2026-03-14 or `2026-03-14 09:30`."),
+            Arg::Pos("name", "`num.round`, `prune_drafts`, `PayOrder`."),
+            Arg::PosList("args", "Its arguments in order, each as text: JSON when it is JSON (`2`, `true`, `[1, 2]`), text otherwise. A record is its id."),
+            Arg::Opt("as", "--as", AS_TRY),
+            Arg::Json("data", "--data", "The arguments by name, in place of `args`."),
+            Arg::Json("records", "--records", AS_TRY),
+            Arg::Json("pretend", "--pretend", AS_TRY),
+            Arg::Opt("now", "--now", AS_TRY),
         ],
         required: &["name"],
         reads: true,
@@ -153,7 +188,7 @@ const TOOLS: &[Tool] = &[
         name: "schedule_run",
         about: "Run a job that takes no parameters once, now, in the app as last applied. Needs PHP and the Laravel app.",
         command: &["schedule", "run"],
-        args: &[Arg::Pos("job", "The job."), Arg::Flag("queue", "--queue", "Hand the job to the queue workers instead of running it here.")],
+        args: &[Arg::Pos("job", ""), Arg::Flag("queue", "--queue", "Hand it to the queue workers instead.")],
         required: &["job"],
         reads: false,
     },
@@ -162,25 +197,25 @@ const TOOLS: &[Tool] = &[
         name: "add_model",
         about: "Add a model.",
         command: &["add", "model"],
-        args: &[Arg::Pos("name", "The model's name, capitalised: Order."), Arg::PosList("fields", FIELD), Arg::Opt("domain", "--domain", "File the model under a domain, such as Sales.")],
+        args: &[Arg::Pos("name", "Capitalised: Order."), Arg::PosList("fields", FIELD), Arg::Opt("domain", "--domain", DOMAIN)],
         required: &["name"],
         reads: false,
     },
-    Tool { name: "add_field", about: "Add a field to a model.", command: &["add", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
+    Tool { name: "add_field", about: "Add a field to a model.", command: &["add", "field"], args: &[Arg::Pos("model", ""), Arg::Pos("field", ONE_FIELD)], required: &["model", "field"], reads: false },
     Tool {
         name: "add_policy",
         about: "Say who may do what with a model, or add rules to its policy.",
         command: &["add", "policy"],
-        args: &[Arg::Pos("model", "The model."), Arg::PosList("rules", "Rules as operations=who: `list,show=authenticated`, `delete=role:admin`, `update=owner:owner,role:admin`. Operations: list, show, create, update, delete. Who: public, authenticated, role:<name>, owner:<field>.")],
+        args: &[Arg::Pos("model", ""), Arg::PosList("rules", "Rules as operations=who: `list,show=authenticated`, `delete=role:admin`, `update=owner:owner,role:admin`. Operations: list, show, create, update, delete. Who: public, authenticated, role:<name>, owner:<field>.")],
         required: &["model", "rules"],
         reads: false,
     },
     Tool {
         name: "add_api",
-        about: "Add an API version, or change how an existing one is signed in to.",
+        about: "Add an API version, or change how one is signed in to.",
         command: &["add", "api"],
         args: &[
-            Arg::Pos("version", "The version: v1, v2, …"),
+            Arg::Pos("version", "v1, v2, …"),
             Arg::Opt("auth", "--auth", "token (the default) or none."),
             Arg::Flag("register", "--register", "Let anyone create an account at auth/register."),
             Arg::Flag("no_register", "--no-register", "Close auth/register again."),
@@ -190,10 +225,10 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_resource",
-        about: "Expose a model through the API: its requests, its resource and its controller. Every operation exposed needs a rule in the model's policy first (add_policy).",
+        about: "Expose a model through the API: its requests, resource and controller. Each operation exposed needs a rule in the model's policy first (add_policy).",
         command: &["add", "resource"],
         args: &[
-            Arg::Pos("model", "The model."),
+            Arg::Pos("model", ""),
             Arg::Opt("api", "--api", "The API version (default v1)."),
             Arg::Joined("fields", "--fields", "Fields a response shows (default: id and every stored field). `customer.name` reaches into a relation."),
             Arg::Joined("only", "--only", "Operations to expose (default: list, show, create, update, delete)."),
@@ -207,7 +242,7 @@ const TOOLS: &[Tool] = &[
         name: "add_search",
         about: "Make a model searchable: its lists take ?search=.",
         command: &["add", "search"],
-        args: &[Arg::Pos("model", "The model."), Arg::PosList("fields", "The text fields a search looks in."), Arg::Opt("engine", "--engine", "database, collection or meilisearch.")],
+        args: &[Arg::Pos("model", ""), Arg::PosList("fields", "The text fields a search looks in."), Arg::Opt("engine", "--engine", "database, collection or meilisearch.")],
         required: &["model", "fields"],
         reads: false,
     },
@@ -216,82 +251,82 @@ const TOOLS: &[Tool] = &[
         about: "Declare a native function, written by hand in highlevel/native/, and reserve its name with a stub.",
         command: &["add", "native"],
         args: &[
-            Arg::Pos("name", "The function's name, lowercase with underscores."),
-            Arg::Repeated("params", "--param", "Parameters as name:type."),
+            Arg::Pos("name", "Lowercase with underscores."),
+            Arg::Repeated("params", "--param", PARAMS),
             Arg::Opt("returns", "--returns", "The return type."),
-            Arg::Joined("uses", "--uses", "Primitives the function needs: http, mail, storage, …"),
+            Arg::Joined("uses", "--uses", "Primitives it needs: http, mail, storage, …"),
         ],
         required: &["name"],
         reads: false,
     },
     Tool {
         name: "add_job",
-        about: "Add a job: steps that run on a queue worker, or in place with sync. A job gives nothing back; for steps that are called and return something, add an action.",
+        about: "Add a job: steps run on a queue worker, or in place with sync. A job gives nothing back; for steps that return something, add an action.",
         command: &["add", "job"],
         args: &[
-            Arg::Pos("name", "The job's name, capitalised: SendReceipt."),
-            Arg::Repeated("params", "--param", "Parameters as name:type."),
-            Arg::Steps("steps", "--do", STEPS),
+            Arg::Pos("name", "Capitalised: SendReceipt."),
+            Arg::Repeated("params", "--param", PARAMS),
+            Arg::Steps("steps", "--do", "Steps in order, as add_action takes them."),
             Arg::Flag("sync", "--sync", "Run in the calling process (needs a timeout)."),
-            Arg::Opt("timeout", "--timeout", "Seconds before the job is stopped."),
+            Arg::Opt("timeout", "--timeout", "Seconds before it is stopped."),
             Arg::Opt("queue", "--queue", "The queue to run on."),
             Arg::Opt("retries", "--retries", "Times to retry after a failure."),
-            Arg::Opt("domain", "--domain", "File the job under a domain."),
+            Arg::Opt("domain", "--domain", DOMAIN),
         ],
         required: &["name"],
         reads: false,
     },
     Tool {
         name: "add_action",
-        about: "Add an action: steps that other steps call by name and that an endpoint can serve. It can take parameters and give something back. What it writes is kept in one database transaction.",
+        about: "Add an action: steps that other steps call by name and an endpoint can serve. It can take parameters and give something back; what it writes is one database transaction.",
         command: &["add", "action"],
         args: &[
-            Arg::Pos("name", "The action's name, capitalised: PayOrder."),
+            Arg::Pos("name", "Capitalised: PayOrder."),
             Arg::Repeated("params", "--param", "Parameters as name:type. `Order[]` is a list, `text?` may be nothing."),
             Arg::Opt("returns", "--returns", "What it gives back: `Order`, `Order[]`, `decimal`, `Order?`."),
             Arg::Steps("steps", "--do", STEPS),
-            Arg::Flag("no_transaction", "--no-transaction", "Do not keep its writes in one database transaction."),
-            Arg::Opt("domain", "--domain", "File the action under a domain."),
+            Arg::Flag("no_transaction", "--no-transaction", "Do not keep its writes in one transaction."),
+            Arg::Opt("domain", "--domain", DOMAIN),
         ],
         required: &["name"],
         reads: false,
     },
     Tool {
         name: "add_notification",
-        about: "Add a notification: a message a `notify` step sends to a user, or to a record that has an email address. Texts can put values in: `Order {order.number}`; `recipient` is who it is sent to.",
+        about: "Add a notification: a message a `notify` step sends to a user, or to a record with an email address. Texts take values: `Order {order.number}`; `recipient` is who it is sent to.",
         command: &["add", "notification"],
         args: &[
-            Arg::Pos("name", "The notification's name, capitalised: OrderShipped."),
+            Arg::Pos("name", "Capitalised: OrderShipped."),
             Arg::Opt("to", "--to", "The model it is sent to (default User)."),
-            Arg::Repeated("params", "--param", "Parameters as name:type."),
-            Arg::Joined("via", "--via", "How it is sent: mail (the default), database."),
+            Arg::Repeated("params", "--param", PARAMS),
+            Arg::Joined("via", "--via", "mail (the default), database."),
             Arg::Opt("subject", "--subject", "The mail's subject."),
-            Arg::Repeated("lines", "--line", "The lines of the mail's text, in order."),
+            Arg::Repeated("lines", "--line", "The mail's lines, in order."),
             Arg::Opt("action_text", "--action-text", "The text of a button under the lines."),
             Arg::Opt("action_url", "--action-url", "Where the button leads."),
-            Arg::Repeated("data", "--data", "What is kept with a stored notification, as key=value: `order_id=order.id`."),
-            Arg::Opt("notice_title", "--notice-title", "The title the app's bell shows of a stored one (default: the subject)."),
+            Arg::Repeated("data", "--data", "What a stored one keeps, as key=value: `order_id=order.id`."),
+            Arg::Opt("notice_title", "--notice-title", "Its title in the app's bell (default: the subject)."),
             Arg::Opt("notice_body", "--notice-body", "The line or two under it (default: the mail's lines)."),
             Arg::Opt("notice_url", "--notice-url", "Where it leads (default: the button's link, else the page of the record it is given)."),
-            Arg::Opt("tone", "--tone", "Its tone in the bell: info, success, warning or danger."),
+            Arg::Opt("tone", "--tone", "In the bell: info, success, warning or danger."),
             Arg::Flag("queued", "--queued", "Send it from a queue worker."),
-            Arg::Opt("domain", "--domain", "File the notification under a domain."),
+            Arg::Opt("domain", "--domain", DOMAIN),
         ],
         required: &["name"],
         reads: false,
     },
     Tool {
         name: "add_endpoint",
-        about: "Serve an action from a model's API, beside list, show, create, update and delete: `POST /orders/{id}/pay`. On a record the action is given the record as its first parameter; its other parameters are what the caller sends; what it returns is the answer.",
+        about: "Serve an action from a model's API, beside list, show, create, update and delete: `POST /orders/{id}/pay`. On a record the action is given the record first; its other parameters are what the caller sends; what it returns is the answer.",
         command: &["add", "endpoint"],
         args: &[
             Arg::Pos("model", "The model whose controller serves it."),
-            Arg::Pos("name", "The endpoint's name, lowercase with underscores: pay, mark_shipped."),
+            Arg::Pos("name", "Lowercase with underscores: pay, mark_shipped."),
             Arg::Pos("action", "The action it runs."),
             Arg::Opt("api", "--api", "The API version (default v1)."),
-            Arg::Opt("method", "--method", "The HTTP method: get, post (the default), put, patch or delete."),
-            Arg::Flag("collection", "--collection", "Serve it on the collection (/orders/summary) instead of on one record."),
-            Arg::Opt("allow", "--allow", "Who may call it: public, authenticated, role:<name>, owner:<field>; several separated by commas. An endpoint needs a rule to be served."),
+            Arg::Opt("method", "--method", "get, post (the default), put, patch or delete."),
+            Arg::Flag("collection", "--collection", "Serve it on the collection (/orders/summary), not on one record."),
+            Arg::Opt("allow", "--allow", "Who may call it, separated by commas: public, authenticated, role:<name>, owner:<field>. It needs one to be served."),
         ],
         required: &["model", "name", "action"],
         reads: false,
@@ -300,7 +335,7 @@ const TOOLS: &[Tool] = &[
         name: "add_hook",
         about: "Start a job when a record is created, updated or deleted.",
         command: &["add", "hook"],
-        args: &[Arg::Pos("model", "The model."), Arg::Choice("on", "The moment.", &["created", "updated", "deleted"]), Arg::Pos("job", "The job; it takes the record as its one parameter."), Arg::Flag("sync", "--sync", "Run the job in place.")],
+        args: &[Arg::Pos("model", ""), Arg::Choice("on", "", &["created", "updated", "deleted"]), Arg::Pos("job", "It takes the record as its one parameter."), Arg::Flag("sync", "--sync", "Run the job in place.")],
         required: &["model", "on", "job"],
         reads: false,
     },
@@ -314,25 +349,25 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_ui",
-        about: "Turn on the app's own pages, drawn on top of the shadcn Laravel starter kit (php-react): a list, a form to create and a record page per model of an API, with its endpoints as buttons. Or change the kit, API or path of pages there are. The app must be made from the kit.",
+        about: "Turn on the app's own pages, drawn on the shadcn Laravel starter kit: for each model of an API a list, a form to create and a record page, its endpoints as buttons. Or change their kit, API or path. The app must be made from the kit.",
         command: &["add", "ui"],
         args: &[
-            Arg::Opt("kit", "--kit", "The kit: react (vue and svelte are planned)."),
-            Arg::Opt("api", "--api", "The API whose controllers, requests and resources the pages use (default: the first)."),
+            Arg::Opt("kit", "--kit", "react (vue and svelte are planned)."),
+            Arg::Opt("api", "--api", "The API the pages use (default: the first)."),
             Arg::Opt("prefix", "--prefix", "A path to serve the pages under, such as admin; `/` for none."),
         ],
         required: &[],
         reads: false,
     },
-    Tool { name: "ui_show", about: "The app's pages (model, path, which pages and endpoints, icon) and every design token: its value, the kit's value, and whether the app sets it.", command: &["ui", "show"], args: &[], required: &[], reads: true },
+    Tool { name: "ui_show", about: "The app's pages (model, path, pages, endpoints, icon) and its design: the tokens it sets, navigation, appearance, brand and shape.", command: &["ui", "show"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_token",
-        about: "Set a design token over the kit's, or give it back to the kit. Tokens are named as shadcn names them, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light token changes light mode only and a dark one dark mode only; a theme token holds in both.",
+        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light or dark token changes that mode only; a theme token holds in both.",
         command: &["ui", "token"],
         args: &[
-            Arg::Pos("name", "The token, such as primary or radius."),
+            Arg::Pos("name", "Such as primary or radius."),
             Arg::Pos("value", "Any CSS value: oklch(0.55 0.22 263), #2563eb, 0.5rem, 'Inter', sans-serif. Left out with `reset`."),
-            Arg::Opt("mode", "--mode", "light (the default), dark, or theme (fonts and other tokens that hold in both modes)."),
+            Arg::Opt("mode", "--mode", "light (the default), dark, or theme (fonts and other tokens that hold in both)."),
             Arg::Flag("reset", "--reset", "Give the token back to the kit."),
         ],
         required: &["name"],
@@ -340,110 +375,110 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_import",
-        about: "Bring in a theme made for shadcn, such as one from tweakcn or ui.shadcn.com/themes: a registry item of type registry:theme, or its cssVars ({theme, light, dark}). What says the same as the kit is left out. It takes the place of the tokens there are, unless `merge`.",
+        about: "Bring in a shadcn theme (from tweakcn or ui.shadcn.com/themes): a registry:theme item or its cssVars ({theme, light, dark}). What says the same as the kit is left out. It replaces the app's tokens, unless `merge`.",
         command: &["ui", "import"],
-        args: &[Arg::Json("theme", "--theme", "The theme: a registry item or its cssVars."), Arg::Flag("merge", "--merge", "Keep the tokens there are and lay the theme's over them.")],
+        args: &[Arg::Json("theme", "--theme", "The registry item or its cssVars."), Arg::Flag("merge", "--merge", "Keep the app's tokens and lay the theme's over them.")],
         required: &["theme"],
         reads: false,
     },
     Tool { name: "ui_export", about: "The design tokens as a shadcn registry item (registry:theme), whole, for `npx shadcn add` in another project.", command: &["ui", "export"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_icon",
-        about: "The icon a model has in the sidebar: a lucide-react name, such as Receipt.",
+        about: "A model's icon in the sidebar: a lucide-react name, such as Receipt.",
         command: &["ui", "icon"],
-        args: &[Arg::Pos("model", "The model."), Arg::Pos("icon", "The icon's name, in PascalCase. Left out with `reset`."), Arg::Flag("reset", "--reset", "Go back to the default icon.")],
+        args: &[Arg::Pos("model", ""), Arg::Pos("icon", "In PascalCase. Left out with `reset`."), Arg::Flag("reset", "--reset", "Go back to the default icon.")],
         required: &["model"],
         reads: false,
     },
     Tool {
         name: "ui_nav",
-        about: "How the app is navigated: a sidebar down the side (vertical) or a header across the top (horizontal); the starter kit has both layouts. The sidebar's `variant` and `collapsible` are shadcn's own. Leave out what stays as it is; with nothing given it says how the app is navigated.",
+        about: "How the app is navigated: a sidebar (vertical) or a header (horizontal); the kit has both. `variant` and `collapsible` are shadcn's sidebar's own. Leave out what stays; with nothing given it says how the app is navigated.",
         command: &["ui", "nav"],
         args: &[
-            Arg::Choice("layout", "sidebar (vertical) or header (horizontal).", &["sidebar", "header"]),
-            Arg::Opt("variant", "--variant", "How the sidebar sits beside the page: inset, sidebar or floating."),
-            Arg::Opt("collapsible", "--collapsible", "What the sidebar does when closed: icon (shrinks to its icons), offcanvas (slides away) or none (stays open)."),
-            Arg::Switch("groups", "--groups", "--no-groups", "true: a heading for each domain in the sidebar and a menu for each in the header. false: every page a link of its own."),
+            Arg::Choice("layout", "", &["sidebar", "header"]),
+            Arg::Opt("variant", "--variant", "inset, sidebar or floating."),
+            Arg::Opt("collapsible", "--collapsible", "When closed: icon (shrinks to its icons), offcanvas (slides away) or none (stays open)."),
+            Arg::Switch("groups", "--groups", "--no-groups", "true: a sidebar heading and a header menu per domain. false: every page a link of its own."),
         ],
         required: &[],
         reads: false,
     },
     Tool {
         name: "ui_appearance",
-        about: "Light and dark: whether the app has a dark mode, a switch between the modes in the navigation, and what a first visit gets. Without a dark mode the app is light whatever the visitor's system prefers, and Settings has no Appearance page. Leave out what stays as it is; with nothing given it says how the app is set.",
+        about: "Light and dark: whether the app has a dark mode, a switch between modes in the navigation, and what a first visit gets. Without a dark mode the app is always light and Settings has no Appearance page. Leave out what stays; with nothing given it says how the app is set.",
         command: &["ui", "appearance"],
         args: &[
             Arg::Opt("default", "--default", "What a visitor sees before choosing: system, light or dark."),
             Arg::Switch("dark", "--dark", "--no-dark", "Whether the app has a dark mode."),
-            Arg::Switch("toggle", "--toggle", "--no-toggle", "Whether the navigation has a switch between light, dark and system."),
+            Arg::Switch("toggle", "--toggle", "--no-toggle", "Whether the navigation has a light, dark and system switch."),
         ],
         required: &[],
         reads: false,
     },
     Tool {
         name: "ui_shape",
-        about: "The shape of the pages: how round the corners are, how close things sit, and how shadows fall. All three are design tokens: `radius`, Tailwind's `spacing` (the step `p-4`, `gap-4` and `h-9` are counted in) and its shadows, in light and dark. Leave out what stays as it is; with nothing given it says what the shape is.",
+        about: "The pages' shape: how round the corners are, how close things sit and how shadows fall, as the design tokens `radius`, Tailwind's `spacing` and its shadows. Leave out what stays; with nothing given it says what the shape is.",
         command: &["ui", "shape"],
         args: &[
-            Arg::Opt("radius", "--radius", "How round the corners are: a length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
-            Arg::Opt("density", "--density", "How close things sit: compact (0.9), default, comfortable (1.1), or a share of the kit's spacing from 0.75 to 1.25."),
-            Arg::Opt("shadows", "--shadows", "How shadows fall: flat (buttons, fields and cards lie flat; menus and dialogs keep theirs), kit (Tailwind's) or raised (softer and wider, darker in dark mode)."),
+            Arg::Opt("radius", "--radius", "A length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
+            Arg::Opt("density", "--density", "compact (0.9), default, comfortable (1.1), or a share of the kit's spacing from 0.75 to 1.25."),
+            Arg::Opt("shadows", "--shadows", "flat (buttons, fields and cards lie flat; menus and dialogs keep theirs), kit (Tailwind's) or raised (softer and wider, darker in dark mode)."),
         ],
         required: &[],
         reads: false,
     },
     Tool {
         name: "ui_brand",
-        about: "The app's brand: the mark in the sidebar, the header and the sign-in pages, the name beside it, and the browser's icon, which is drawn from the mark. The mark is one or two letters, a lucide icon, or an image given as a data: URL (SVG, PNG, JPEG, WebP or GIF, at most 1 MB), on a tile of the brand colour (`sidebar-primary`) as the kit draws its own. A new mark replaces the one there was. Leave out what stays as it is; with nothing given it says what the brand is.",
+        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser's icon drawn from the mark. A mark is one or two letters, a lucide icon, or an image (a data: URL of SVG, PNG, JPEG, WebP or GIF, at most 1 MB), on a tile of `sidebar-primary`. Leave out what stays; with nothing given it says what the brand is.",
         command: &["ui", "brand"],
         args: &[
-            Arg::Opt("name", "--name", "The name beside the mark. Leave it out to keep it; see `no_name` and `app_name`."),
-            Arg::Flag("no_name", "--no-name", "true: the mark alone, as for a logo that holds the name."),
+            Arg::Opt("name", "--name", "The name beside the mark."),
+            Arg::Flag("no_name", "--no-name", "true: the mark alone, for a logo that holds the name."),
             Arg::Flag("app_name", "--app-name", "true: the app's own name (APP_NAME) beside the mark again."),
             Arg::Opt("letters", "--letters", "One or two letters: `S`, `Hl`."),
-            Arg::Opt("icon", "--icon", "A lucide icon by its lucide-react name: `ShoppingBag`, `Sparkles`."),
-            Arg::Piped("image", "An image as a data: URL (`data:image/png;base64,…`, `data:image/svg+xml,…`)."),
-            Arg::Piped("image_dark", "An image for dark mode, as a data: URL, when the light one would not show on a dark sidebar."),
+            Arg::Opt("icon", "--icon", "A lucide-react name: `ShoppingBag`."),
+            Arg::Piped("image", "A data: URL: `data:image/png;base64,…`, `data:image/svg+xml,…`."),
+            Arg::Piped("image_dark", "An image for dark mode, as a data: URL."),
             Arg::Flag("no_image_dark", "--no-image-dark", "true: the same image in both modes."),
             Arg::Flag("kit_mark", "--kit-mark", "true: the kit's own mark again."),
-            Arg::Switch("tile", "--tile", "--no-tile", "true: the mark on a tile of the brand colour. false: the mark alone."),
-            Arg::Switch("favicon", "--favicon", "--no-favicon", "true: the browser's icon drawn from the mark. false: the kit's own."),
-            Arg::Flag("reset", "--reset", "true: the brand back to the kit's; with other arguments, start from it."),
+            Arg::Switch("tile", "--tile", "--no-tile", "true: on a tile of the brand colour. false: the mark alone."),
+            Arg::Switch("favicon", "--favicon", "--no-favicon", "true: the browser's icon drawn from the mark. false: the kit's."),
+            Arg::Flag("reset", "--reset", "true: the kit's brand again; with other arguments, start from it."),
         ],
         required: &[],
         reads: false,
     },
-    Tool { name: "add_term", about: "Say what something means. The text becomes a docblock or comment in the code and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
+    Tool { name: "add_term", about: "Say what something means: a docblock or comment in the code, and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
-        about: "Add a test to an action, or replace the one of that name. A test says what the action is given and what is expected of it; `fn_test` plays it. Say only what matters: a record given with some of its fields gets plausible values for the rest, and of what comes back only what is written is compared.",
+        about: "Add a test to an action, or replace the one of that name; `fn_test` plays it. Say only what matters: a record given with some fields gets plausible values for the rest, and of what comes back only what is written is compared.",
         command: &["add", "test"],
         args: &[
-            Arg::Pos("action", "The action it tests."),
-            Arg::Pos("name", "What the test shows, in a few words: `a paid order takes no more lines`."),
+            Arg::Pos("action", ""),
+            Arg::Pos("name", "What it shows, in a few words: `a paid order takes no more lines`."),
             Arg::Json("given", "--given", "The arguments by name. A record is its id: {\"order\": 1}."),
-            Arg::Opt("as", "--as", "Who is calling: `guest`, a user's id, or a role."),
-            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"draft\"}], \"OrderItem\": []}."),
-            Arg::Json("pretend", "--pretend", "What a function that cannot run in a dry run returns, by its name."),
-            Arg::Opt("now", "--now", "The moment it is played at: 2026-03-14 or `2026-03-14 09:30`."),
-            Arg::Opt("returns", "--returns", "What it gives back, as text: JSON when it is JSON (`50.5`, `{\"status\": \"paid\"}`), text otherwise. Of an object, only the keys written are compared."),
+            Arg::Opt("as", "--as", AS_TRY),
+            Arg::Json("records", "--records", AS_TRY),
+            Arg::Json("pretend", "--pretend", AS_TRY),
+            Arg::Opt("now", "--now", AS_TRY),
+            Arg::Opt("returns", "--returns", "What it gives back, as text: JSON when it is JSON (`50.5`, `{\"status\": \"paid\"}`). Of an object, only the keys given are compared."),
             Arg::Opt("fails", "--fails", "The message it refuses with, exactly."),
-            Arg::Opt("status", "--status", "With `fails`: the status it refuses with, such as 409."),
-            Arg::Json("leaves", "--leaves", "The records as they are left, by model. Each is found by its id, and only the fields written are compared: {\"Order\": [{\"id\": 1, \"status\": \"paid\"}]}."),
-            Arg::Repeated("tells", "--tells", "The notifications it sends, in order. [\"none\"] when it must send nothing."),
-            Arg::Repeated("starts", "--starts", "The jobs it starts, in order. [\"none\"] when it must start nothing."),
+            Arg::Opt("status", "--status", "With `fails`: the status, such as 409."),
+            Arg::Json("leaves", "--leaves", "The records as left, by model, each found by its id; only the fields given are compared."),
+            Arg::Repeated("tells", "--tells", "The notifications it sends, in order; [\"none\"] for none."),
+            Arg::Repeated("starts", "--starts", "The jobs it starts, in order; [\"none\"] for none."),
         ],
         required: &["action", "name"],
         reads: false,
     },
     Tool {
         name: "remove",
-        about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is reported.",
+        about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is named.",
         command: &["remove"],
         args: &[
-            Arg::Sub("what", "What to remove.", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui", "page", "block"]),
-            Arg::PosList("names", "What identifies it: ui → [] (the pages; the tokens go with them); model → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; job → [Name]; action → [Name]; notification → [Name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]; page → [Name] (a model's page, `Order.list`, gets its default blocks back); block → [Page, block id]."),
-            Arg::Opt("api", "--api", "With resource or endpoint: the API version it is taken out of (default v1)."),
+            Arg::Sub("what", "", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui", "page", "block"]),
+            Arg::PosList("names", "ui → [] (the pages and their tokens); model, job, action, notification → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]; page → [Name] (a model's page, `Order.list`, gets its default blocks back); block → [Page, block id]."),
+            Arg::Opt("api", "--api", "With resource or endpoint: the API version (default v1)."),
         ],
         required: &["what", "names"],
         reads: false,
@@ -453,19 +488,19 @@ const TOOLS: &[Tool] = &[
         about: "Rename something everywhere it is named. A renamed model or field keeps its data: the next apply renames the table or column.",
         command: &["rename"],
         args: &[
-            Arg::Sub("what", "What to rename.", &["model", "field", "job", "native", "action", "notification"]),
-            Arg::PosList("names", "model → [Old, New]; field → [Model, old, new]; job → [Old, New]; native → [old, new]; action → [Old, New]; notification → [Old, New]."),
+            Arg::Sub("what", "", &["model", "field", "job", "native", "action", "notification"]),
+            Arg::PosList("names", "model, job, action, notification → [Old, New]; native → [old, new]; field → [Model, old, new]."),
         ],
         required: &["what", "names"],
         reads: false,
     },
     Tool {
         name: "write",
-        about: "Write an entry file as given, for an edit no other tool makes: a job's steps, a resource's fields, a policy's rules. The app is checked with the new content and nothing is written unless it is valid. Read the file first and send it back whole.",
+        about: "Write an entry file as given, for an edit no other tool makes: a job's steps, a resource's fields, a policy's rules. Nothing is written unless the app is valid with it. Read the file first (highlevel/models/Order.json is the resource highlevel://project/models/Order.json) and send it back whole.",
         command: &["write"],
         args: &[
-            Arg::Pos("file", "The entry file, such as highlevel/models/Order.json."),
-            Arg::Opt("content", "--content", "The file's new content as JSON text: one entry, or a list of entries."),
+            Arg::Pos("file", "Such as highlevel/models/Order.json."),
+            Arg::Opt("content", "--content", "The new content as JSON text: one entry, or a list of entries."),
             Arg::Flag("delete", "--delete", "Delete the file instead."),
         ],
         required: &["file"],
@@ -473,7 +508,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "page_list",
-        about: "Every page: each view of each model's resource (`Order.list`, `Order.create`, `Order.record`) and the custom ones, with its address, how many blocks it has and how many read records, and whether its blocks are written or the defaults.",
+        about: "Every page: each model's list, create and record views (`Order.list`) and the custom ones, with its address, its blocks, and whether they are written or the defaults.",
         command: &["page", "list"],
         args: &[],
         required: &[],
@@ -481,32 +516,32 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "page_show",
-        about: "One page and its blocks, with every default filled in: each block's type, id and props as the page draws it. Use the ids with add_block, change_block and remove.",
+        about: "One page and its blocks with every default filled in: each block's type, id and props. Use the ids with add_block, change_block and remove.",
         command: &["page", "show"],
-        args: &[Arg::Pos("name", "The page: `Overview`, `Order.list`, `Order.record`.")],
+        args: &[Arg::Pos("name", PAGE)],
         required: &["name"],
         reads: true,
     },
     Tool {
         name: "page_data",
-        about: "What each block of a page would read, without touching anything: no database, no PHP. The blocks are read as the generated controller reads them (the page's check, each block's policy, its `where`, its range, what it computes) against a pretend database of about a hundred records of every model made over the past year, or the records given. Gives each block's data in the shape the page receives (`blocks.<id>.data`), or why it is hidden. Use it to see that a block shows what was meant.",
+        about: "What each block of a page would read, touching nothing: read as the generated controller reads it (the page's check, each block's policy, `where`, range and computation) from about a hundred sample records of every model over the past year, or the records given. Gives `blocks.<id>.data`, or why a block is hidden.",
         command: &["page", "data"],
         args: &[
-            Arg::Pos("name", "The page: `Overview`, `Order.list`, `Order.record`."),
+            Arg::Pos("name", PAGE),
             Arg::Opt("block", "--block", "Only this block, by id."),
-            Arg::Opt("record", "--record", "The record of a record's page, by id. Left out, the first."),
-            Arg::Opt("range", "--range", "The range the page is set to: 7d, 30d, 90d, 12m or all. Left out, the page's own."),
-            Arg::Opt("as", "--as", "Who opens it: `guest`, a user's id, or a role. Left out, the first user the page lets in."),
+            Arg::Opt("record", "--record", "A record page's record, by id. Default: the first."),
+            Arg::Opt("range", "--range", "7d, 30d, 90d, 12m or all. Default: the page's own."),
+            Arg::Opt("as", "--as", "Who opens it, as in `try`. Default: the first user the page lets in."),
             Arg::Json("query", "--query", "What blocks are asked, by id: {\"orders\": {\"search\": \"ada\", \"filter\": {\"status\": [\"paid\"]}, \"sort\": \"-total\", \"page\": 2}}."),
-            Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}."),
-            Arg::Opt("now", "--now", "The moment it is read at: 2026-03-14 or `2026-03-14 09:30`. Left out, now."),
+            Arg::Json("records", "--records", AS_TRY),
+            Arg::Opt("now", "--now", AS_TRY),
         ],
         required: &["name"],
         reads: true,
     },
     Tool {
         name: "components",
-        about: "The components pages are made of: layout (header, grid, section, tabs, text, callout, divider), data (stat, progress, chart, table, list, timeline, kanban, details) and input (form, action). Without a name, each with what it is for; with one, every prop with its type, whether it is required, its default and its choices.",
+        about: "The components pages are made of: layout (header, grid, section, tabs, text, callout, divider), data (stat, progress, chart, table, list, timeline, kanban, details), input (form, action). Without a name, what each is for; with one, its props.",
         command: &["components"],
         args: &[Arg::Pos("name", "One component, such as `chart`.")],
         required: &[],
@@ -514,30 +549,30 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_page",
-        about: "Add a custom page, with a header to start from; then add blocks to it with add_block. A model's pages (list, create, record) are there already: change their blocks with add_block, change_block and remove.",
+        about: "Add a custom page, with a header to start from; then add blocks with add_block. A model's list, create and record pages are there already: change their blocks with add_block, change_block and remove.",
         command: &["add", "page"],
         args: &[
-            Arg::Pos("name", "The page's name, in StudlyCase: `Overview`."),
-            Arg::Opt("title", "--title", "Its title. Left out, its name in words."),
-            Arg::Opt("path", "--path", "Where it is, under the pages' prefix. Left out, from its name: `sales-report`."),
-            Arg::Opt("icon", "--icon", "Its icon in the sidebar: a lucide-react name, `LayoutDashboard`."),
-            Arg::Opt("range", "--range", "The range a date control above its blocks starts at: 7d, 30d, 90d, 12m or all. Blocks with `\"range\": \"page\"` follow it."),
-            Arg::Repeated("allow", "--allow", "Who may open it, as a policy writes it: `authenticated`, `role:admin`. Left out, signed-in users."),
+            Arg::Pos("name", "In StudlyCase: `Overview`."),
+            Arg::Opt("title", "--title", "Default: its name in words."),
+            Arg::Opt("path", "--path", "Under the pages' prefix. Default: from its name, `sales-report`."),
+            Arg::Opt("icon", "--icon", "Its sidebar icon, a lucide-react name: `LayoutDashboard`."),
+            Arg::Opt("range", "--range", "Where a date control above its blocks starts: 7d, 30d, 90d, 12m or all. Blocks with `\"range\": \"page\"` follow it."),
+            Arg::Repeated("allow", "--allow", "Who may open it, as a policy says it: `authenticated`, `role:admin`. Default: signed-in users."),
             Arg::Flag("no_nav", "--no-nav", "Keep it out of the sidebar."),
-            Arg::Opt("domain", "--domain", "File it under a domain."),
+            Arg::Opt("domain", "--domain", DOMAIN),
         ],
         required: &["name"],
         reads: false,
     },
     Tool {
         name: "add_block",
-        about: "Add a block to a page: at the end, before another block, or into a grid, a section or a tab. The block is its props as JSON, with `type`: {\"type\": \"stat\", \"model\": \"Order\", \"measure\": \"sum:total\", \"label\": \"Revenue\", \"range\": \"page\", \"compare\": true}. It gets an id from its title, label or type when it has none. See `components` for the types and their props. A model's page with no entry of its own is written out from its default blocks first.",
+        about: "Add a block to a page: at the end, before a block, or into a grid, section or tab. The block is its props with its `type`: {\"type\": \"stat\", \"model\": \"Order\", \"measure\": \"sum:total\", \"label\": \"Revenue\"}; `components` gives the types and props. Its id comes from its title, label or type. A model's default page is written out first.",
         command: &["add", "block"],
         args: &[
-            Arg::Pos("page", "The page: `Overview`, `Order.list`, `Order.record`."),
-            Arg::PosJson("block", "The block, with its `type` and props."),
+            Arg::Pos("page", PAGE),
+            Arg::PosJson("block", "The block: its `type` and props."),
             Arg::Opt("into", "--into", "Into a grid, a section or a tabs block, by id."),
-            Arg::Opt("tab", "--tab", "With `into` a tabs block: the label of the tab."),
+            Arg::Opt("tab", "--tab", "With `into` a tabs block: the tab's label."),
             Arg::Opt("before", "--before", "Before another block, by id."),
         ],
         required: &["page", "block"],
@@ -548,18 +583,18 @@ const TOOLS: &[Tool] = &[
         about: "Set props of a block, or move it. Props are prop=value, read as JSON when they are JSON: `kind=line`, `range=90d`, `columns=[\"number\",\"total\"]`; `prop=null` takes one out. To move it, give `into`, `before` or `last` and no props.",
         command: &["change", "block"],
         args: &[
-            Arg::Pos("page", "The page: `Overview`, `Order.list`, `Order.record`."),
+            Arg::Pos("page", PAGE),
             Arg::Pos("id", "The block's id, as page_show gives it."),
             Arg::PosList("props", "Props as prop=value."),
             Arg::Opt("into", "--into", "Move it into a grid, a section or a tabs block, by id."),
-            Arg::Opt("tab", "--tab", "With `into` a tabs block: the label of the tab."),
+            Arg::Opt("tab", "--tab", "With `into` a tabs block: the tab's label."),
             Arg::Opt("before", "--before", "Move it before another block, by id."),
             Arg::Flag("last", "--last", "Move it to the end of the page, or of `into`."),
         ],
         required: &["page", "id"],
         reads: false,
     },
-    Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", "The model."), Arg::Pos("field", FIELD)], required: &["model", "field"], reads: false },
+    Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", ""), Arg::Pos("field", ONE_FIELD)], required: &["model", "field"], reads: false },
 ];
 
 fn schema(tool: &Tool) -> Value {
@@ -579,10 +614,29 @@ fn schema(tool: &Tool) -> Value {
                 (name, json!({ "type": "string", "enum": values, "description": about }))
             }
         };
+        let mut schema = schema;
+        // A name that says it all needs no description.
+        if schema["description"] == "" {
+            schema.as_object_mut().map(|s| s.shift_remove("description"));
+        }
         properties.insert(name.to_string(), schema);
     }
-    json!({ "type": "object", "properties": properties, "required": tool.required, "additionalProperties": false })
+    if brief::BRIEF.contains(&tool.name) {
+        properties.insert(VERBOSE.into(), json!({ "type": "boolean", "description": "true: the whole answer, not a summary." }));
+    }
+    let mut out = json!({ "type": "object" });
+    if !properties.is_empty() {
+        out["properties"] = Value::Object(properties);
+    }
+    if !tool.required.is_empty() {
+        out["required"] = json!(tool.required);
+    }
+    out
 }
+
+/// The argument that asks for a whole answer, not a summary. It is the
+/// server's, not the command's.
+const VERBOSE: &str = "verbose";
 
 /// A value as command-line text. Numbers are taken too, since agents send them.
 fn text(value: &Value) -> Option<String> {
@@ -780,42 +834,216 @@ pub fn run_with_input(root: Option<&Path>, args: &[String], input: &[u8]) -> Res
 /// Run a tool by name: the same command, with `--json`. An unknown tool or a
 /// wrong argument is the `Err`.
 pub fn run(root: Option<&Path>, name: &str, input: &Map<String, Value>) -> Result<Ran, String> {
-    let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| format!("unknown tool `{name}`"))?;
+    let tool = TOOLS.iter().find(|t| t.name == name && !t.command.is_empty()).ok_or_else(|| format!("unknown tool `{name}`"))?;
     run_with_input(root, &argv(tool, input)?, &piped(tool, input))
 }
 
-fn call(root: Option<&Path>, tool: &Tool, input: &Map<String, Value>) -> Value {
-    let ran = match argv(tool, input).and_then(|args| run_with_input(root, &args, &piped(tool, input))) {
+/// What one connection agreed on when it began.
+struct Session {
+    protocol: &'static str,
+}
+
+impl Session {
+    /// Structured results came with the 2025-06-18 revision. A client of an
+    /// earlier one reads a result's text alone, so the data goes there.
+    fn structured(&self) -> bool {
+        self.protocol >= "2025-06-18"
+    }
+}
+
+/// A tool's result: a few lines of text saying what happened, and the data
+/// as `structuredContent`; never the same data twice.
+fn result(session: &Session, text: String, data: Option<Value>, failed: bool) -> Value {
+    match data {
+        Some(data) if session.structured() => {
+            json!({ "content": [{ "type": "text", "text": text }], "structuredContent": data, "isError": failed })
+        }
+        Some(data) => json!({ "content": [{ "type": "text", "text": format!("{text}\n\n{data}") }], "isError": failed }),
+        None => json!({ "content": [{ "type": "text", "text": text }], "isError": failed }),
+    }
+}
+
+fn refused(message: impl Into<String>) -> Value {
+    json!({ "content": [{ "type": "text", "text": message.into() }], "isError": true })
+}
+
+/// What a tool says where there is no project: the way to start one.
+fn no_project(root: Option<&Path>) -> String {
+    let place = match root {
+        Some(root) => format!("{} has no highlevel/ folder", root.display()),
+        None => "neither this folder nor any above it has a highlevel/ folder".to_string(),
+    };
+    format!(
+        "There is no Highlevel project here: {place}. Call `init` to start one. It writes highlevel/app.json and needs nothing installed; \
+then add_model, add_policy and add_resource describe the app, and `try` and `plan` show what it would do."
+    )
+}
+
+fn call(root: Option<&Path>, session: &Session, tool: &Tool, input: &Map<String, Value>) -> Value {
+    let mut input = input.clone();
+    let mut verbose = false;
+    if brief::BRIEF.contains(&tool.name) {
+        match input.shift_remove(VERBOSE) {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(v)) => verbose = v,
+            Some(_) => return refused("`verbose` is true or false"),
+        }
+    }
+    if let Err(message) = argv(tool, &input) {
+        return refused(message);
+    }
+    match tool.name {
+        "reference" => {
+            let topic = input.get("topic").and_then(text).unwrap_or_default();
+            return match reference::lookup(&topic) {
+                Ok(text) => result(session, text, None, false),
+                Err(message) => refused(message),
+            };
+        }
+        "init" => return init(root, session, &input),
+        _ => {}
+    }
+    if Project::locate(root).is_err() {
+        return refused(no_project(root));
+    }
+    let ran = match argv(tool, &input).and_then(|args| run_with_input(root, &args, &piped(tool, &input))) {
         Ok(ran) => ran,
-        Err(message) => return json!({ "content": [{ "type": "text", "text": message }], "isError": true }),
+        Err(message) => return refused(message),
     };
     let Ran { ok, out, err } = ran;
-    let said = match (out.is_empty(), err.is_empty()) {
-        (false, true) => out.clone(),
-        (true, _) => err,
-        (false, false) => format!("{out}\n{err}"),
-    };
-    let mut result = json!({ "content": [{ "type": "text", "text": said }], "isError": !ok });
-    // What the command printed is JSON; clients that read structured results get it as such.
-    if let Ok(Value::Object(data)) = serde_json::from_str::<Value>(&out) {
-        result["structuredContent"] = Value::Object(data);
+    match serde_json::from_str::<Value>(&out).ok().filter(Value::is_object) {
+        Some(data) => {
+            let mut data = if verbose { data } else { brief::shape(tool.name, &input, data) };
+            words::translate(&mut data);
+            let mut text = brief::headline(tool.name, ok, &data);
+            if !err.is_empty() {
+                text = format!("{text}\n{err}");
+            }
+            result(session, words::in_tool_terms(&text), Some(data), !ok)
+        }
+        None => {
+            let said = match (out.is_empty(), err.is_empty()) {
+                (false, true) => out,
+                (true, _) => err,
+                (false, false) => format!("{out}\n{err}"),
+            };
+            result(session, words::in_tool_terms(&said), None, !ok)
+        }
     }
-    result
+}
+
+/// Start a project where the server works: the one command an agent may
+/// begin from nothing with. What `init` says is told in tool terms.
+fn init(root: Option<&Path>, session: &Session, input: &Map<String, Value>) -> Value {
+    if let Ok(project) = Project::locate(root) {
+        if project.dir().join("app.json").is_file() {
+            return refused(format!(
+                "There is a project here already, at {}; the tools work on it. `status` says what is in it.",
+                project.root.display()
+            ));
+        }
+    }
+    let tool = TOOLS.iter().find(|t| t.name == "init").expect("the init tool");
+    let ran = match argv(tool, input).and_then(|args| run_command(root, &args)) {
+        Ok(ran) => ran,
+        Err(message) => return refused(message),
+    };
+    if !ran.ok {
+        let said = if ran.err.is_empty() { ran.out } else { ran.err };
+        return refused(words::in_tool_terms(said.trim_start_matches("error: ")));
+    }
+    // Each command it suggests, as the tool call that makes it.
+    let mut next = Vec::new();
+    let lines: Vec<String> = ran
+        .out
+        .lines()
+        .map(|line| {
+            // A suggestion may say what it is for, after a wide gap: `highlevel add ui   the app's own pages`.
+            let (command, about) = match line.trim_start().split_once("  ") {
+                Some((command, about)) => (command, format!("   {}", about.trim())),
+                None => (line.trim_start(), String::new()),
+            };
+            match command.strip_prefix("highlevel ").and_then(words::as_call) {
+                Some(call) => {
+                    next.push(call.clone());
+                    format!("  {call}{about}")
+                }
+                None => words::in_tool_terms(line),
+            }
+        })
+        .collect();
+    let base = root.unwrap_or(Path::new("."));
+    let mut created = Vec::new();
+    files_under(base, &base.join(DIR), &mut created);
+    created.sort();
+    let text = format!("{}\n\nThe entry reference: `reference`, or the resources under highlevel://reference.", lines.join("\n").trim_end());
+    result(session, text, Some(json!({ "ok": true, "created": created, "next": next })), false)
+}
+
+fn files_under(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files_under(base, &path, out);
+        } else if let Ok(rel) = path.strip_prefix(base) {
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 fn tool_list() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
         .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.about,
-                "inputSchema": schema(t),
-                "annotations": { "readOnlyHint": t.reads },
-            })
+            let mut tool = json!({ "name": t.name, "description": t.about, "inputSchema": schema(t) });
+            // Not reading is what a client assumes when nothing is said.
+            if t.reads {
+                tool["annotations"] = json!({ "readOnlyHint": true });
+            }
+            tool
         })
         .collect();
     json!({ "tools": tools })
+}
+
+/// The project's entry files are resources too, so that an agent with no
+/// file tools can read one before it writes it back.
+/// The project's entries, by their path under highlevel/: `highlevel://project/models/Order.json`.
+const PROJECT: &str = "highlevel://project/";
+
+fn entries(root: Option<&Path>) -> Vec<Value> {
+    let Ok(files) = Project::locate(root).and_then(|p| p.sources()) else { return Vec::new() };
+    files
+        .iter()
+        .map(|(path, text)| {
+            let title = match serde_json::from_str::<Value>(text) {
+                Ok(Value::Object(e)) => format!(
+                    "{} ({})",
+                    e.get("name").and_then(Value::as_str).unwrap_or(path),
+                    e.get("kind").and_then(Value::as_str).unwrap_or("entry")
+                ),
+                Ok(Value::Array(list)) => format!("{} entries", list.len()),
+                _ => path.clone(),
+            };
+            let under = path.strip_prefix(&format!("{DIR}/")).unwrap_or(path);
+            json!({ "uri": format!("{PROJECT}{under}"), "name": path, "title": title, "mimeType": "application/json", "size": text.len() })
+        })
+        .collect()
+}
+
+fn read_resource(root: Option<&Path>, uri: &str) -> Result<Value, Value> {
+    let not_found = || error(-32002, format!("no resource `{uri}`"));
+    let (text, mime) = if let Some(under) = uri.strip_prefix(PROJECT) {
+        let project = Project::locate(root).map_err(|_| not_found())?;
+        let rel = &format!("{DIR}/{under}");
+        if !Project::is_source(rel) {
+            return Err(not_found());
+        }
+        (project.read(rel).ok_or_else(not_found)?, "application/json")
+    } else {
+        (reference::read(uri).ok_or_else(not_found)?, "text/markdown")
+    };
+    Ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] }))
 }
 
 fn error(code: i64, message: impl Into<String>) -> Value {
@@ -823,14 +1051,14 @@ fn error(code: i64, message: impl Into<String>) -> Value {
 }
 
 /// The answer to one request, or the error it comes to.
-fn answer(root: Option<&Path>, method: &str, params: &Value) -> Result<Value, Value> {
+fn answer(root: Option<&Path>, session: &mut Session, method: &str, params: &Value) -> Result<Value, Value> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
-            let version = if PROTOCOLS.contains(&asked) { asked } else { PROTOCOLS[0] };
+            session.protocol = PROTOCOLS.iter().find(|p| **p == asked).copied().unwrap_or(PROTOCOLS[0]);
             Ok(json!({
-                "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "protocolVersion": session.protocol,
+                "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false } },
                 "serverInfo": { "name": "highlevel", "title": "Highlevel", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": INSTRUCTIONS,
             }))
@@ -848,17 +1076,41 @@ fn answer(root: Option<&Path>, method: &str, params: &Value) -> Result<Value, Va
                 Some(Value::Object(input)) => input,
                 Some(_) => return Err(error(-32602, "`arguments` is an object")),
             };
-            Ok(call(root, tool, input))
+            Ok(call(root, session, tool, input))
+        }
+        "resources/list" => {
+            let mut list = reference::resources();
+            list.extend(entries(root));
+            Ok(json!({ "resources": list }))
+        }
+        "resources/templates/list" => Ok(json!({ "resourceTemplates": [
+            {
+                "uriTemplate": format!("{}/{{topic}}", reference::URI),
+                "name": "reference-topic",
+                "title": "Entry reference: one topic",
+                "description": "One kind of entry (model), step (find, when), standard function (str.slug) or section, as the `reference` tool gives it.",
+                "mimeType": "text/markdown",
+            },
+            {
+                "uriTemplate": format!("{PROJECT}{{path}}"),
+                "name": "entry-file",
+                "title": "An entry file",
+                "description": "One of the project's entry files, by its path under highlevel/: highlevel://project/models/Order.json is highlevel/models/Order.json. Read it before `write`.",
+                "mimeType": "application/json",
+            },
+        ] })),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(Value::as_str).ok_or_else(|| error(-32602, "`uri` is a string"))?;
+            read_resource(root, uri)
         }
         // A client may ask for these whatever the server offers.
-        "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
         _ => Err(error(-32601, format!("unknown method `{method}`"))),
     }
 }
 
 /// Answer one message. A notification has no answer.
-fn handle(root: Option<&Path>, message: &Value) -> Option<Value> {
+fn handle(root: Option<&Path>, session: &mut Session, message: &Value) -> Option<Value> {
     let id = message.get("id").cloned();
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         // A response to something this server never asked; nothing to do.
@@ -868,7 +1120,7 @@ fn handle(root: Option<&Path>, message: &Value) -> Option<Value> {
     };
     let id = id?;
     let params = message.get("params").cloned().unwrap_or(Value::Null);
-    Some(match answer(root, method, &params) {
+    Some(match answer(root, session, method, &params) {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error }),
     })
@@ -878,6 +1130,7 @@ fn handle(root: Option<&Path>, message: &Value) -> Option<Value> {
 pub fn serve(root: Option<&Path>) -> u8 {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut session = Session { protocol: PROTOCOLS[0] };
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -885,10 +1138,10 @@ pub fn serve(root: Option<&Path>) -> u8 {
         }
         let reply = match serde_json::from_str::<Value>(&line) {
             Ok(Value::Array(batch)) => {
-                let replies: Vec<Value> = batch.iter().filter_map(|m| handle(root, m)).collect();
+                let replies: Vec<Value> = batch.iter().filter_map(|m| handle(root, &mut session, m)).collect();
                 (!replies.is_empty()).then_some(Value::Array(replies))
             }
-            Ok(message) => handle(root, &message),
+            Ok(message) => handle(root, &mut session, &message),
             Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": error(-32700, format!("not JSON: {e}")) })),
         };
         if let Some(reply) = reply {
@@ -978,14 +1231,76 @@ mod tests {
 
     #[test]
     fn the_handshake_and_the_tool_list() {
-        let hello = handle(None, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
+        let mut session = Session { protocol: PROTOCOLS[0] };
+        let hello = handle(None, &mut session, &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).unwrap();
         assert_eq!(hello["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(session.protocol, "2025-06-18");
         assert_eq!(hello["result"]["serverInfo"]["name"], "highlevel");
+        assert!(hello["result"]["capabilities"]["resources"].is_object());
+        // The rules that matter come first, one to a line.
+        let instructions = hello["result"]["instructions"].as_str().unwrap();
+        assert!(instructions.lines().nth(1).unwrap().starts_with("1. "), "{instructions}");
+        assert!(instructions.len() < 1200, "{}", instructions.len());
         // A notification is never answered.
-        assert!(handle(None, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
-        let list = handle(None, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+        assert!(handle(None, &mut session, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
+        let list = handle(None, &mut session, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
-        let unknown = handle(None, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } })).unwrap();
+        // What every agent pays once, kept in bounds.
+        assert!(list["result"].to_string().len() < 35_000, "tools/list is {} bytes", list["result"].to_string().len());
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let named = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
+        assert_eq!(named("status")["inputSchema"]["properties"]["verbose"]["type"], "boolean");
+        assert!(named("check")["inputSchema"]["properties"].get("verbose").is_none());
+        assert!(named("add_model")["annotations"].is_null() && named("check")["annotations"]["readOnlyHint"] == true);
+        let unknown = handle(None, &mut session, &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } })).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn with_no_project_the_answer_is_init() {
+        let empty = std::env::temp_dir().join(format!("highlevel-mcp-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let session = Session { protocol: PROTOCOLS[0] };
+        let said = call(Some(&empty), &session, tool("status"), &Map::new());
+        assert_eq!(said["isError"], true);
+        let text = said["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("has no highlevel/ folder. Call `init` to start one."), "{text}");
+        assert!(!text.contains("highlevel init"), "{text}");
+        // `verbose` belongs to the tools whose answers are summarised.
+        let said = call(Some(&empty), &session, tool("check"), &input(json!({ "verbose": true })));
+        assert!(said["content"][0]["text"].as_str().unwrap().contains("takes no `verbose`"), "{said}");
+        // The reference needs no project.
+        let said = call(Some(&empty), &session, tool("reference"), &input(json!({ "topic": "find" })));
+        assert_eq!(said["isError"], false);
+        assert!(said["content"][0]["text"].as_str().unwrap().starts_with("## The `find` step"));
+        assert!(said.get("structuredContent").is_none());
+        let _ = std::fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn the_reference_is_a_resource() {
+        let mut session = Session { protocol: PROTOCOLS[0] };
+        let none = Some(Path::new("/nonexistent-highlevel-project"));
+        let list = handle(none, &mut session, &json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list" })).unwrap();
+        let resources = list["result"]["resources"].as_array().unwrap();
+        assert!(resources.iter().any(|r| r["uri"] == "highlevel://reference/steps" && r["mimeType"] == "text/markdown"));
+        let read = handle(none, &mut session, &json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": { "uri": "highlevel://reference/policy" } })).unwrap();
+        assert!(read["result"]["contents"][0]["text"].as_str().unwrap().starts_with("## policy"));
+        let missing = handle(none, &mut session, &json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": { "uri": "highlevel://project/../etc/passwd" } })).unwrap();
+        assert_eq!(missing["error"]["code"], -32002);
+        let templates = handle(none, &mut session, &json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/templates/list" })).unwrap();
+        assert_eq!(templates["result"]["resourceTemplates"][0]["uriTemplate"], "highlevel://reference/{topic}");
+    }
+
+    #[test]
+    fn an_older_client_reads_the_data_in_the_text() {
+        let old = Session { protocol: "2025-03-26" };
+        let data = json!({ "ok": true, "routes": [] });
+        let said = result(&old, "0 routes".into(), Some(data.clone()), false);
+        assert!(said.get("structuredContent").is_none());
+        assert_eq!(said["content"][0]["text"], format!("0 routes\n\n{data}"));
+        let new = Session { protocol: "2025-11-25" };
+        let said = result(&new, "0 routes".into(), Some(data.clone()), false);
+        assert_eq!((said["content"][0]["text"].as_str(), &said["structuredContent"]), (Some("0 routes"), &data));
     }
 }

@@ -180,11 +180,21 @@ fn kit_fix(root: &Path, lang: &str) -> String {
 /// What the pages still need from the folder before they can be drawn, if anything:
 /// said when they are turned on, as `doctor` says it.
 pub fn pages_wait(root: &Path, lang: &str) -> Option<String> {
-    let found = detect(root);
+    let found = detect(root).filter(|kit| kit.lang == lang);
+    let react = root.join(crate::kit::START).is_file();
     match &found {
-        Some(kit) if kit.lang == lang && kit.components => None,
-        Some(kit) if kit.lang == lang => Some(format!("The pages are drawn with the {} kit's components, which this app does not have yet. {}", kit_name(lang), kit_fix(root, lang))),
-        _ => Some(app_item(lang, found.as_ref()).fix),
+        Some(kit) if kit.components => None,
+        Some(_) if react => Some(format!(
+            "The pages are drawn with the {} kit's components, which this app does not have yet. {} `highlevel doctor` checks it again.",
+            kit_name(lang),
+            kit_fix(root, lang)
+        )),
+        _ => Some(format!(
+            "There is no starter kit here{}, and the pages are drawn into one: `apply` would write pages nothing shows. Make the app with `highlevel new <name>{}`, which starts from the {} kit, and move this highlevel/ folder into it; `highlevel doctor` checks it again.",
+            if react { String::new() } else { format!(" ({} is missing)", crate::kit::START) },
+            if lang == "php" { String::new() } else { format!(" --lang {lang}") },
+            kit_name(lang)
+        )),
     }
 }
 

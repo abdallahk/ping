@@ -1417,7 +1417,9 @@ pub fn render(result: &Value) -> String {
         _ => format!("event {} for {} #{}", entry["event"].as_str().unwrap_or_default(), entry["model"].as_str().unwrap_or_default(), entry["id"]),
     };
     let caller = result["scenario"]["as"]["name"].as_str().map(|name| format!("as {name}")).unwrap_or_else(|| "as nobody signed in".to_string());
-    out.push_str(&format!("{title}   {caller}\n"));
+    // A request's status leads, for a reader scanning down the runs.
+    let status = result["outcome"]["status"].as_u64().filter(|_| entry["kind"] == "http").map(|s| format!("{s} ")).unwrap_or_default();
+    out.push_str(&format!("{status}{title}   {caller}\n"));
     let sent = &result["scenario"]["data"];
     if sent.as_object().is_some_and(|map| !map.is_empty()) {
         out.push_str(&format!("  with {sent}\n"));

@@ -86,6 +86,39 @@ fn init_finds_the_kit_and_its_language() {
 }
 
 #[test]
+fn an_agent_starts_the_project_in_the_kits_language() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let dir = folder("mcp-init");
+    write(&dir, GO_KIT);
+    let calls = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"init","arguments":{"lang":"rust"}}}"#,
+    ];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(format!("{}\n", calls.join("\n")).as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let said: serde_json::Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap()).unwrap();
+    let result = &said["result"];
+    assert_eq!(result["isError"], false, "{said}");
+    // The language asked for, over the kit's own.
+    let app: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/app.json")).unwrap()).unwrap();
+    assert_eq!(app["targets"], serde_json::json!(["rust"]));
+    // Each suggestion is a tool call, the pages among them.
+    let next = result["structuredContent"]["next"].as_array().unwrap();
+    assert!(next.iter().any(|n| n == "add_ui"), "{said}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("  add_ui   the app's own pages, on the kit"), "{text}");
+}
+
+#[test]
 fn targets_are_added_and_removed_by_command() {
     let dir = folder("targets");
     assert_eq!(highlevel(&dir, &["init"]).code, 0);
@@ -235,7 +268,8 @@ fn add_ui_says_when_the_kit_is_not_there() {
     assert_eq!(highlevel(&bare, &["add", "api", "v1"]).code, 0);
     let added = highlevel(&bare, &["add", "ui"]);
     assert_eq!(added.code, 0, "{}", added.err);
-    assert!(added.out.contains("Note: This folder holds no app for the generated code to run in. Make one with `highlevel new <name>`"), "{}", added.out);
+    assert!(added.out.contains("Note: There is no starter kit here (resources/js/app.tsx is missing), and the pages are drawn into one"), "{}", added.out);
+    assert!(added.out.contains("Make the app with `highlevel new <name>`, which starts from the php-react kit"), "{}", added.out);
     assert!(added.out.contains("`highlevel doctor` checks it again."), "{}", added.out);
 
     // The kit, without the UI SDK's components: the command that adds them.
