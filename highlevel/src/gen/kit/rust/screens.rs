@@ -12,7 +12,7 @@ use laravel::inertia;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
-use super::blocks::route_link;
+use super::blocks::{link, route_link};
 use super::check::Invalid;
 use super::input::{Ordered, Sent, read_query};
 use super::web::{FailedError, answer, failure, message, refuse};
@@ -20,8 +20,8 @@ use super::web::{FailedError, answer, failure, message, refuse};
 /// Where a button sends its form, and how; nothing when the user may not
 /// use it, or the app does not serve it.
 pub fn target(allowed: bool, method: &str, name: &str, params: &[(&str, &str)]) -> Value {
-    let action = route_link(name, params);
-    if !allowed || action.is_null() {
+    let action = link(allowed, name, params);
+    if action.is_null() {
         return Value::Null;
     }
     json!({ "action": action, "method": method })
@@ -30,8 +30,8 @@ pub fn target(allowed: bool, method: &str, name: &str, params: &[(&str, &str)]) 
 /// Where a form is sent, how, and what it starts with; nothing when the user
 /// may not send it, or the app does not serve it.
 pub fn form(allowed: bool, method: &str, values: Value, name: &str, params: &[(&str, &str)]) -> Value {
-    let action = route_link(name, params);
-    if !allowed || action.is_null() {
+    let action = link(allowed, name, params);
+    if action.is_null() {
         return Value::Null;
     }
     let values = if values.is_null() { json!({}) } else { values };
