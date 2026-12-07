@@ -5,6 +5,7 @@
 //! checks and answers, written as Laravel PHP writes it, so that the apps
 //! of every language Highlevel writes answer alike.
 
+pub mod bell;
 pub mod boot;
 pub mod cell;
 pub mod check;
@@ -14,17 +15,20 @@ pub mod input;
 pub mod list;
 pub mod moment;
 pub mod named;
+pub mod notices;
 pub mod pages;
 pub mod password;
 pub mod records;
 pub mod richtext;
 pub mod routes;
 pub mod schedule;
+pub mod services;
 pub mod sheet;
 pub mod tokens;
 pub mod values;
 pub mod web;
 
+pub use self::bell::{bell_count, bell_forget, bell_list, bell_mark, bell_read_all};
 pub use self::cell::{Record, cell, cell_named, row_object};
 pub use self::check::{Invalid, Kind, Records, Rule, Table, Unique, accepts_file, check, number, number_text};
 pub use self::decimal::{
@@ -34,6 +38,7 @@ pub use self::email::is_email;
 pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_json, read_query, tidy};
 pub use self::list::{searched, sorted};
 pub use self::moment::{Day, Moment, day_of, moment_text, read_moment, stored_text};
+pub use self::notices::{Letter, Notice, Notices, Notifiable, Recipient, keep_notice};
 pub use self::pages::{
     Asked, Links, Meta, Page, PageLink, asked_in_order, link_query, paginate, raw_url_encode, window,
 };
@@ -42,6 +47,10 @@ pub use self::records::{by_id, children, file_link};
 pub use self::richtext::clean_html;
 pub use self::routes::{Named, route, route_path, route_to};
 pub use self::schedule::{cron_due, cron_in, cron_utc};
+pub use self::services::{
+    FOREVER, cache_forget, cache_get, cache_put, http_get, http_post, send_mail, storage_delete, storage_exists,
+    storage_get, storage_put,
+};
 pub use self::sheet::{ExportCell, Sheet, csv_line, csv_text};
 pub use self::tokens::{
     PersonalAccessToken, TOKEN_OWNER, Tokens, current_token, end_token, issue_token, new_token_text, plain_token,

@@ -90,13 +90,46 @@ fn handlers(app: &AppManifest) -> GenFile {
     let look = app.ui.as_ref().map(|u| &u.appearance);
     let modes: Vec<String> = look.map(|l| l.modes().iter().map(|m| format!("{m:?}")).collect()).unwrap_or_default();
     let start = look.map(|l| l.start().to_string()).unwrap_or_else(|| "system".to_string());
-    let content = SHELL_RS.replace("{count}", &modes.len().to_string()).replace("{modes}", &modes.join(", ")).replace("{start}", &format!("{start:?}"));
+    // With a bell, every page is also given where the user's notifications
+    // are and how many are unread, as PHP's provider and Go's shell share them.
+    let (bell_use, share_said, bell) = if super::screens::has_bell(app) {
+        (BELL_USE, SHARE_SAID_BELL, BELL_SHARE)
+    } else {
+        ("", SHARE_SAID, "")
+    };
+    let content = SHELL_RS
+        .replace("{count}", &modes.len().to_string())
+        .replace("{modes}", &modes.join(", "))
+        .replace("{start}", &format!("{start:?}"))
+        .replace("{bell_use}", bell_use)
+        .replace("{share_said}", share_said)
+        .replace("{bell}", bell);
     GenFile::new(SHELL, format!("{TS_HEADER}{content}")).of("ui", "shell")
 }
 
+/// What the shared props are, without a bell.
+const SHARE_SAID: &str = "/// The props every page is given beside the kit's own, as the PHP kit shares them: the user signed in, and whether the
+/// sidebar is open. The root view is given the mode the page opens in.";
+
+/// What the shared props are, with a bell.
+const SHARE_SAID_BELL: &str = "/// The props every page is given beside the kit's own, as the PHP kit shares them: the user signed in, whether the
+/// sidebar is open, and, for the bell, where the user's notifications are and how many are unread (nothing for a guest).
+/// The root view is given the mode the page opens in.";
+
+/// What the bell's share needs.
+const BELL_USE: &str = "use crate::highlevel::{Notifiable, bell_count};\n";
+
+/// The bell's count, counted only for a response that has it, as PHP's
+/// closure and Go's lazy prop are.
+const BELL_SHARE: &str = "    let to = user.as_ref().map(Notifiable::notified);
+    let notifications = inertia::lazy(async move || bell_count(to.as_ref()).await);
+    let props = props.with(\"notifications\", notifications);
+";
+
 /// The shell's handlers, as php-react's controllers and Fortify serve them.
 /// `{count}`, `{modes}` and `{start}` are the app's modes and the one a
-/// visitor starts in.
+/// visitor starts in; `{bell_use}`, `{share_said}` and `{bell}` are the
+/// bell's share, for an app with one.
 const SHELL_RS: &str = r#"//! The starter kit's shell around the app's pages, as the PHP kit serves it with Fortify: signing in and out, the
 //! dashboard, and the settings of a profile, a password and light and dark. Signing up, email verification, two-factor
 //! sign-in and passkeys, which the PHP kit also has, are not served.
@@ -112,7 +145,7 @@ use laravel::time::Timestamp;
 use laravel::validation::{Field, RuleError, ValidRequest, ValidationRule, invalid};
 use serde::Serialize;
 
-use crate::models::User;
+{bell_use}use crate::models::User;
 
 /// The modes the app has (highlevel/ui.json).
 const MODES: [&str; {count}] = [{modes}];
@@ -146,11 +179,10 @@ pub fn routes(route: &mut Router) {
         });
 }
 
-/// The props every page is given beside the kit's own, as the PHP kit shares them: the user signed in, and whether the
-/// sidebar is open. The root view is given the mode the page opens in.
+{share_said}
 pub async fn share(request: &Request, props: Props) -> laravel::Result<Props> {
     let user: Option<User> = request.user().await?;
-    let open = request.cookie("sidebar_state").is_none_or(|state| state == "true");
+{bell}    let open = request.cookie("sidebar_state").is_none_or(|state| state == "true");
     let chosen = request.cookie("appearance");
     let appearance = chosen.as_deref().filter(|mode| MODES.contains(mode)).unwrap_or(START);
     laravel::view::share("appearance", appearance);
@@ -410,5 +442,29 @@ mod tests {
         let shell = generate(&app).into_iter().find(|f| f.path == SHELL).unwrap();
         assert!(shell.content.contains("const MODES: [&str; 1] = [\"light\"];\n"), "{}", shell.content);
         assert!(shell.content.contains("const START: &str = \"light\";\n"), "{}", shell.content);
+    }
+
+    #[test]
+    fn the_bells_count_is_shared_only_by_an_app_with_a_bell() {
+        let mut app = AppManifest::default();
+        app.ui = Some(serde_json::from_value(serde_json::json!({ "kit": "react", "api": "v1" })).unwrap());
+        let shell = generate(&app).into_iter().find(|f| f.path == SHELL).unwrap();
+        assert!(!shell.content.contains("bell_count") && !shell.content.contains("\"notifications\""), "{}", shell.content);
+        assert!(shell.content.contains(&format!("{SHARE_SAID}\npub async fn share(")), "{}", shell.content);
+        assert!(shell.content.contains("use serde::Serialize;\n\nuse crate::models::User;\n"), "{}", shell.content);
+
+        // The shop tells a user of an order shipped, with a notice for the bell.
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let shop = crate::app::from_source(&source).unwrap();
+        assert!(super::super::screens::has_bell(&shop));
+        let shell = generate(&shop).into_iter().find(|f| f.path == SHELL).unwrap();
+        assert!(shell.content.contains("use crate::highlevel::{Notifiable, bell_count};\nuse crate::models::User;\n"), "{}", shell.content);
+        let share = format!("{SHARE_SAID_BELL}\npub async fn share(request: &Request, props: Props) -> laravel::Result<Props> {{\n    let user: Option<User> = request.user().await?;\n{BELL_SHARE}    let open = ");
+        assert!(shell.content.contains(&share), "{}", shell.content);
+        for slot in ["{bell_use}", "{share_said}", "{bell}"] {
+            assert!(!shell.content.contains(slot), "{slot}");
+        }
     }
 }
