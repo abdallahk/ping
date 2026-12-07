@@ -10,9 +10,9 @@
 //! version order, a list across lines once it is wider than rustfmt keeps on
 //! one, a call's arguments one a line once they are.
 
-use super::go::{field_rule, list_rules, on_record, relations, GoRule, Loaded, HEADER, USER};
+use super::go::{field_rule, input_rule, list_rules, on_record, relations, GoRule, Loaded, HEADER, USER};
 use super::GenFile;
-use crate::app::{self, Allow, AppManifest, ApiInfo, ControllerInfo, EntityInfo, FieldInfo, ResourceInfo, Route};
+use crate::app::{self, Allow, AppManifest, ApiInfo, ControllerInfo, EntityInfo, FieldInfo, ParamInfo, ResourceInfo, Route};
 use crate::names::{snake, table_name, words};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -982,6 +982,71 @@ pub(super) fn kept_files(entity: &EntityInfo, used: &mut BTreeSet<String>) -> St
     )
 }
 
+/// Names a handler holds already, or calls, which an input does not take.
+const HANDLER_NAMES: [&str; 28] = [
+    "request", "user", "key", "asked", "record", "sent", "passed", "wrong", "result", "shaped", "error", "records", "logic", "policies",
+    "text", "text_or_nil", "integer", "integer_or_nil", "boolean", "boolean_or_nil", "given", "data", "failure", "as_fixed", "written", "id",
+    "refused", "done",
+];
+
+/// An endpoint's input as its action takes it, from what passed the check,
+/// in a line of its own: the name it is passed by. A record is found first,
+/// and one that is not there is answered so.
+pub(super) fn input_value(
+    app: &AppManifest,
+    input: &ParamInfo,
+    body: &mut String,
+    used: &mut BTreeSet<String>,
+    models: &mut BTreeSet<String>,
+    steps: &mut BTreeSet<String>,
+) -> String {
+    let mut name = snake(&input.name);
+    if HANDLER_NAMES.contains(&name.as_str()) || super::rust_steps::is_reserved(&name) {
+        name.push_str("_sent");
+    }
+    used.insert("given".into());
+    let sent = format!("given(&passed.values, {})", lit(&input.name));
+    let maybe = input.optional;
+    let call = |f: &str, used: &mut BTreeSet<String>| {
+        used.insert(f.into());
+        format!("{f}({sent})")
+    };
+    let value = match input.kind.as_str() {
+        "integer" if maybe => call("integer_or_nil", used),
+        "integer" => call("integer", used),
+        "boolean" if maybe => call("boolean_or_nil", used),
+        "boolean" => call("boolean", used),
+        "text" | "longtext" | "email" if maybe => call("text_or_nil", used),
+        "text" | "longtext" | "email" => call("text", used),
+        // A decimal keeps the text it was sent as, as PHP's string parameter does.
+        "decimal" | "money" => {
+            steps.insert("as_fixed".into());
+            format!("as_fixed({sent})")
+        }
+        "date" => call("day_from", used),
+        "datetime" => call("moment_from", used),
+        model => {
+            models.insert(model.to_string());
+            let query = query_of(app, model, used);
+            if maybe {
+                used.insert("key_or_nil".into());
+                steps.insert("related".into());
+                body.push_str(&format!("    let mut {name} = related({query}, key_or_nil({sent})).await?;\n"));
+                return format!("{name}.as_mut()");
+            }
+            steps.insert("find_or_fail".into());
+            used.insert("failure".into());
+            body.push_str(&format!(
+                "    let mut {name} = match find_or_fail({query}, {}, {sent}).await {{\n        Ok(found) => found,\n        Err(error) => return Ok(failure(error)),\n    }};\n",
+                lit(model)
+            ));
+            return format!("&mut {name}");
+        }
+    };
+    body.push_str(&format!("    let {name} = {value};\n"));
+    name
+}
+
 fn shaped(shape: &str, status: u16, used: &mut BTreeSet<String>) -> String {
     used.insert("data".into());
     format!("    let shaped = {shape}(&[record]).await?;\n    Ok(data({status}, &shaped[0]))\n")
@@ -1134,6 +1199,106 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
         body.push_str("    record.delete().await?;\n    Ok(answer(204, &()))\n");
         funcs.push_str(&format!("\n/// Deletes {a} {one}.\npub async fn destroy(request: Request) -> laravel::Result<Response> {{\n{body}}}\n"));
     }
+    // The endpoints of the controller's own, each served by an action: the
+    // record found, the caller allowed, the input checked, then the action,
+    // whose failure is answered as Laravel renders it.
+    let mut uses_logic = false;
+    let mut shapes: BTreeSet<String> = set([shape.as_str()]);
+    let mut steps_used: BTreeSet<String> = BTreeSet::new();
+    for e in &c.endpoints {
+        let Some(action) = app.action(&e.action) else { continue };
+        let Some(route) =
+            app.routes.iter().find(|r| r.api == c.api && r.controller == c.name && r.action.is_some() && r.operation == e.name)
+        else {
+            continue;
+        };
+        uses_logic = true;
+        let on_record = e.on == "record";
+        let func = snake(&e.name);
+        let inputs: Vec<&ParamInfo> = action.params.iter().skip(usize::from(on_record)).collect();
+        let mut body = caller(route, &mut used, &mut models);
+        // The steps that ask who the user is are told.
+        if super::rust_steps::asks_user(&action.steps) {
+            steps_used.insert("runs_for".into());
+            body.push_str("    runs_for(user.as_ref().map(|user| user.id));\n");
+        }
+        if on_record {
+            body.push_str(&found(app, name, true, &mut used));
+        }
+        body.push_str(&allowed(name, &e.name, on_record, &mut used));
+        let mut args = Vec::new();
+        if on_record {
+            args.push("&mut record".to_string());
+        }
+        if !inputs.is_empty() {
+            let checks: Vec<GoRule> = inputs.iter().map(|p| input_rule(app, p)).collect();
+            let rules_name = format!("{}_RULES", func.to_uppercase());
+            rules.push_str(&rules_static(&rules_name, &format!("What `{}` is sent with.", e.name), &checks, &mut used));
+            body.push_str(&checked(&format!("&{rules_name}"), &mut used));
+            for input in &inputs {
+                args.push(input_value(app, input, &mut body, &mut used, &mut models, &mut steps_used));
+            }
+        }
+        let call = super::rust_expr::R::call(
+            format!("logic::{}", super::rust_steps::action_fn(&action.name)),
+            args.iter().map(super::rust_expr::R::atom).collect(),
+        )
+        .method("await", vec![]);
+        // `.await` is a field, not a call: written as one.
+        let call = match call {
+            super::rust_expr::R::Method(x, _, _) => super::rust_expr::R::Await(x),
+            other => other,
+        };
+        used.insert("failure".into());
+        // What the action gives back is answered in the shape its type has in
+        // this API, at 200 whatever the action did.
+        match &action.returns {
+            None => {
+                used.insert("answer".into());
+                body.push_str(&super::rust_expr::opening("if let Err(error) =", &call, 4));
+                body.push_str("        return Ok(failure(error));\n    }\n    Ok(answer(204, &()))\n");
+            }
+            Some(ty) => {
+                body.push_str(&super::rust_expr::opening("let result = match", &call, 4));
+                body.push_str("        Ok(result) => result,\n        Err(error) => return Ok(failure(error)),\n    };\n");
+                used.insert("data".into());
+                let resource = app.resources.iter().find(|x| x.api == c.api && x.entity == ty.kind && (x.entity != c.entity || x.name == c.resource));
+                let record = ty.kind == USER || app.entity(&ty.kind).is_some();
+                match resource {
+                    Some(res) if ty.list => {
+                        let shape = resource_fn(&res.name);
+                        body.push_str(&format!("    let shaped = {shape}(&result).await?;\n    Ok(data(200, &shaped))\n"));
+                        shapes.insert(shape);
+                    }
+                    Some(res) => {
+                        let shape = resource_fn(&res.name);
+                        if ty.optional {
+                            body.push_str("    let Some(result) = result else {\n        return Ok(data(200, &()));\n    };\n");
+                        }
+                        body.push_str(&format!("    let shaped = {shape}(&[result]).await?;\n    Ok(data(200, &shaped[0]))\n"));
+                        shapes.insert(shape);
+                    }
+                    // A record no resource shapes is answered with every column, as Laravel answers a model.
+                    None if record && ty.list => {
+                        body.push_str("    let records: Vec<_> = result.iter().map(|record| record.record()).collect();\n    Ok(data(200, &records))\n");
+                    }
+                    None if record => {
+                        if ty.optional {
+                            body.push_str("    let Some(result) = result else {\n        return Ok(data(200, &()));\n    };\n");
+                        }
+                        body.push_str("    Ok(data(200, &result.record()))\n");
+                    }
+                    None => body.push_str("    Ok(data(200, &result))\n"),
+                }
+            }
+        }
+        let doc = match super::php::term(app, &action.name) {
+            Some(text) => format!("`{} {}`: {}", route.method.to_uppercase(), route.path, super::go::lower_first(&text)),
+            None => format!("`{} {}`, served by the action `{}`.", route.method.to_uppercase(), route.path, action.name),
+        };
+        let request = if inputs.is_empty() { "request" } else { "mut request" };
+        funcs.push_str(&format!("\n{}pub async fn {func}({request}: Request) -> laravel::Result<Response> {{\n{body}}}\n", comment(&doc, "", "/// ")));
+    }
     if funcs.is_empty() {
         return None;
     }
@@ -1144,13 +1309,21 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
     }
     let http = set(["Request", "Response"]);
     outside.push(("laravel::http", &http));
-    let policies = set(["policies"]);
-    let shape_set = set([shape.as_str()]);
+    let policies = if uses_logic { set(["logic", "policies"]) } else { set(["policies"]) };
     let imports = uses(
         &outside,
-        &[("crate::highlevel", &used), ("crate::models", &models), ("crate", &policies), ("super::resources", &shape_set)],
+        &[
+            ("crate::highlevel", &used),
+            ("crate::highlevel::steps", &steps_used),
+            ("crate::models", &models),
+            ("crate", &policies),
+            ("super::resources", &shapes),
+        ],
     );
-    let ops: Vec<&str> = routes.iter().map(|r| r.operation.as_str()).collect();
+    let mut ops: Vec<&str> = routes.iter().map(|r| r.operation.as_str()).collect();
+    if uses_logic {
+        ops.push("endpoints");
+    }
     let content = format!(
         "{HEADER}{}\n{imports}{consts}{funcs}{rules}",
         comment(
@@ -1250,8 +1423,15 @@ fn served(app: &AppManifest, api: &ApiInfo, route: &Route) -> Option<(String, St
         };
         return Some((format!("{v}::signing::{func}"), format!("highlevel.api.{v}.auth.{func}")));
     }
+    // An endpoint an action serves: the handler named by it, as PHP names its route.
     if route.action.is_some() {
-        return None;
+        let c = app.controllers.iter().find(|c| c.api == *v && c.name == route.controller)?;
+        let e = c.endpoints.iter().find(|e| e.name == route.operation)?;
+        app.action(&e.action)?;
+        return Some((
+            format!("{v}::{}::{}", handler_module(&route.entity), snake(&route.operation)),
+            format!("highlevel.api.{v}.{}.{}", table_name(&route.entity), route.operation),
+        ));
     }
     let (func, named) = match route.operation.as_str() {
         "list" => ("index", "index"),

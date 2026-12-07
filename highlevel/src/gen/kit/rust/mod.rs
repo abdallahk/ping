@@ -28,6 +28,7 @@ pub mod schedule;
 pub mod screens;
 pub mod services;
 pub mod sheet;
+pub mod steps;
 pub mod table;
 pub mod tokens;
 pub mod values;

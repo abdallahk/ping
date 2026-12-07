@@ -14,9 +14,11 @@
 //! by, on the port's schema builder. `wire` then makes the few one-line
 //! edits to the kit's own files that declare it all.
 //!
-//! Not written yet: the endpoints a controller serves with an action, the
-//! app's actions, jobs, notifications, events and schedules, and its pages'
-//! handlers.
+//! The app's actions are written from their steps in `src/logic/`
+//! (`rust_steps`), and the endpoints a controller serves with one call them.
+//! Not written yet: queuing the jobs they dispatch, sending the
+//! notifications they send, and the app's events, listeners, commands and
+//! schedules.
 
 use super::rust_kit::{BRIDGES, HOST};
 use super::GenFile;
@@ -55,6 +57,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     out.extend(super::rust_api::generate(app));
     // The pages' handlers, block endpoints and routes.
     out.extend(super::rust_pages::generate(app));
+    out.extend(super::rust_steps::generate(app));
     // The pages' front end; its module is the bridges' own, written above.
     out.extend(super::rust_front::generate(app).into_iter().filter(|f| f.path != super::rust_front::MODULE));
     out
@@ -167,7 +170,12 @@ pub fn wire(project: &Project, app: &AppManifest) -> Result<Vec<String>, String>
     };
     edit("src/lib.rs", "Declared the modules Highlevel writes the app's Rust in", &|text| {
         let text = with_module(text, "pub mod highlevel;").unwrap_or_else(|| text.to_string());
-        Ok(Some(with_module(&text, "pub mod policies;").unwrap_or(text)))
+        let text = with_module(&text, "pub mod policies;").unwrap_or(text);
+        // The logic, where the app has actions or jobs to write in it.
+        if app.actions.is_empty() && app.jobs.is_empty() {
+            return Ok(Some(text));
+        }
+        Ok(Some(with_module(&text, "pub mod logic;").unwrap_or(text)))
     })?;
     edit("src/models/mod.rs", "Declared the app's models beside the kit's", &|text| {
         let text = with_module(text, "mod highlevel;").unwrap_or_else(|| text.to_string());

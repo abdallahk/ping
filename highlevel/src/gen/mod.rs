@@ -16,6 +16,8 @@ mod php_tests;
 pub mod php_tidy;
 pub mod rust;
 mod rust_api;
+mod rust_expr;
+mod rust_steps;
 mod rust_kit;
 mod rust_pages;
 pub mod rust_front;
@@ -96,7 +98,7 @@ pub fn stub_marker(lang: &str) -> &'static str {
 pub fn stub(lang: &str, app: &AppManifest, n: &ServiceInfo) -> String {
     match lang {
         "go" => go::native_stub(n),
-        "rust" => rust_stub(n),
+        "rust" => rust_steps::native_stub(n),
         _ => php_tidy::tidy(&php::stub(app, n)),
     }
 }
@@ -160,7 +162,9 @@ fn rust_type(ty: &TypeInfo, param: bool) -> String {
     }
 }
 
-fn rust_stub(n: &ServiceInfo) -> String {
+/// The Rust stub as Highlevel wrote it before the Rust emitter: one still as
+/// it was written is written again as Rust's stubs are now.
+pub fn legacy_rust_stub(n: &ServiceInfo) -> String {
     let params: Vec<String> =
         n.params.iter().map(|p| format!("{}: {}", p.name, rust_type(&p.ty(), true))).collect();
     let ret = match &n.returns {

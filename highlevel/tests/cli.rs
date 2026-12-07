@@ -1732,9 +1732,16 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, r#""targets": ["php", "rust"]"#);
     fs::write(&entries, app).unwrap();
     rust_kit(&dir);
+    // A Rust stub as Highlevel wrote it before Rust was generated is written again; a body that was written is not.
+    let native = dir.join("highlevel/native");
+    let legacy = "// Native function `prune_drafts`, Rust body. Declared in highlevel/ as:\n//   native fn prune_drafts(older_than_days: integer) -> integer\n// Replace the stub line below with the real implementation.\n// The Rust emitter is not part of v0.1, so this signature may still change.\n\npub fn prune_drafts(older_than_days: i64) -> highlevel::Result<i64> {\n    highlevel::not_written(\"prune_drafts\")\n}\n";
+    fs::write(native.join("prune_drafts.rs"), legacy).unwrap();
+    let written = "use crate::models::Order;\n\npub async fn send_receipt(order: &Order) -> laravel::Result<()> {\n    let _ = order;\n    Ok(())\n}\n";
+    fs::write(native.join("send_receipt.rs"), written).unwrap();
     let applied = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert_eq!(read("highlevel/native/send_receipt.rs"), written);
 
     // One module holds the bridges, the app's boot and named routes, and the shell of its pages.
     let module = read("src/highlevel/mod.rs");
@@ -1787,7 +1794,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let signing = read("src/http/handlers/api/v1/signing.rs");
     assert!(signing.contains("wrong.add(\"email\", \"These credentials do not match our records.\");"), "{signing}");
 
-    // The routes: by the path PHP serves, the record named `{record}`, and the endpoints of actions left out.
+    // The routes: by the path PHP serves, the record named `{record}`, the endpoints of actions among them.
     let routes = read("src/routes/highlevel.rs");
     for line in [
         "        route.middleware(Throttle { max: 6, seconds: 60 }).group(|route| {\n            route.post(\"/auth/register\", v1::signing::register);\n",
@@ -1797,7 +1804,48 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     ] {
         assert!(routes.contains(line), "{line}: {routes}");
     }
-    assert!(!routes.contains("pay"), "{routes}");
+    // A path of its own is matched before one that names a record, so `ship-paid` is not an order's key.
+    assert!(routes.contains("            route.post(\"/orders/ship-paid\", v1::orders::ship_paid);\n"), "{routes}");
+    assert!(routes.contains("            route.post(\"/orders/{record}/pay\", v1::orders::pay);\n"), "{routes}");
+    // An endpoint an action serves: the record found, the caller allowed, the input checked, the action's failure answered.
+    for line in [
+        "    let result = match logic::pay_order(&mut record).await {\n        Ok(result) => result,\n        Err(error) => return Ok(failure(error)),\n    };\n",
+        "    let unit_price = as_fixed(given(&passed.values, \"unit_price\"));\n",
+        "    let (passed, wrong) = check(&Database, &ADD_ITEM_RULES, &sent).await?;\n",
+    ] {
+        assert!(orders.contains(line), "{line}: {orders}");
+    }
+
+    // The logic: an action a file, written from its steps, its writes in one transaction.
+    let pay = read("src/logic/pay_order.rs");
+    for line in [
+        "pub async fn pay_order(order: &mut Order) -> laravel::Result<Order> {\n    db::transaction(async move |_| {\n",
+        "            return Err(fail(409, format!(\"Order {} is not a draft.\", order.number)));\n",
+        "        let lines = count_of(OrderItem::query().filter(col(\"order_id\").eq(order.id))).await?;\n",
+        "        order.update().status(\"paid\").await?;\n",
+        "        if let Some(customer) = &customer {\n            OrderPaidNotification { order: order.clone() }.send(customer).await?;\n        }\n",
+        "        SendReceiptJob { order: order.clone() }.dispatch().await?;\n        Ok(order.clone())\n    })\n    .await\n}\n",
+    ] {
+        assert!(pay.contains(line), "{line}: {pay}");
+    }
+    let ship = read("src/logic/ship_paid_orders.rs");
+    assert!(ship.contains("        for order in &mut orders {\n            order.update().status(\"shipped\").await?;\n"), "{ship}");
+    let revenue = read("src/logic/revenue.rs");
+    assert!(revenue.contains("    let total: Money = sum_at(Order::query().filter(col(\"status\").is_in([\"paid\", \"shipped\"])), \"total\").await?;\n    Ok(as_fixed(&total))\n"), "{revenue}");
+    let logic = read("src/logic/mod.rs");
+    assert!(logic.contains("pub mod native;\n") && logic.contains("pub use pay_order::pay_order;\n"), "{logic}");
+    assert!(logic.contains("impl Plain for Order {\n    fn plain(&self) -> Held {\n        Held::Record(\"Order\", self.id)\n    }\n}\n"), "{logic}");
+    // A job runs its steps, which call the native functions; it is not queued in Rust yet.
+    let job = read("src/logic/send_receipt_job.rs");
+    assert!(job.contains("        native::send_receipt(&self.order).await?;\n"), "{job}");
+    // The native functions are modules of the logic, their bodies in highlevel/native/.
+    assert!(read("src/logic/native.rs").contains("#[path = \"../../highlevel/native/send_receipt.rs\"]\nmod send_receipt;\n"));
+    let stub = read("highlevel/native/prune_drafts.rs");
+    assert!(stub.contains("pub async fn prune_drafts(older_than_days: i64) -> laravel::Result<i64> {\n    let _ = older_than_days;\n    Err(not_written(\"prune_drafts\"))\n}\n"), "{stub}");
+    assert!(stub.contains("use crate::highlevel::steps::not_written;\n"), "{stub}");
+    assert!(applied.out.contains("Warning: generated with stubs for: prune_drafts."), "{}", applied.out);
+    assert!(applied.out.contains("Next: Not done in Rust yet: a job dispatched is noted in the log, not queued"), "{}", applied.out);
+    assert!(!applied.out.contains("Not served in Rust yet"), "{}", applied.out);
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");
     // The bell in the header: its routes served for a verified user, named as PHP names them, which its count links to.
@@ -1831,7 +1879,9 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     ] {
         assert!(pages.contains(line), "{line}: {pages}");
     }
-    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/") && !pages.contains("pay"), "{pages}");
+    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/"), "{pages}");
+    // A model's endpoints, each run by its action, where PHP serves them.
+    assert!(pages.contains("            route.post(\"/orders/{record}/pay\", orders::pay);\n"), "{pages}");
     let web = read("src/http/handlers/web/orders.rs");
     for line in [
         "    if !policies::list_orders(user.as_ref()) {\n        return Ok(forbidden());\n    }\n",
@@ -1852,7 +1902,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
 
     // The kit's own files: each told of what is written, a line apiece.
     let lib = read("src/lib.rs");
-    assert!(lib.contains("pub mod events;\npub mod highlevel;\npub mod http;\n") && lib.contains("pub mod models;\npub mod policies;\npub mod routes;\n"), "{lib}");
+    assert!(lib.contains("pub mod events;\npub mod highlevel;\npub mod http;\n") && lib.contains("pub mod logic;\npub mod models;\npub mod policies;\npub mod routes;\n"), "{lib}");
     assert_eq!(read("src/models/mod.rs"), "mod highlevel;\nmod user;\n\npub use highlevel::*;\npub use user::{User, UserFactory};\n");
     assert_eq!(read("src/routes/mod.rs"), "pub mod api;\npub mod channels;\npub mod highlevel;\npub mod highlevel_web;\npub mod web;\n");
     assert_eq!(read("src/http/handlers/mod.rs"), "pub mod api;\npub mod web;\npub mod welcome;\n");

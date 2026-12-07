@@ -377,7 +377,7 @@ fn local(name: &str) -> String {
 }
 
 /// Whether a step, or any it holds, reads a name.
-fn mentions(step: &Step, name: &str) -> bool {
+pub(super) fn mentions(step: &Step, name: &str) -> bool {
     let arg = |a: &Arg| arg_mentions(a, name);
     let args = |list: &[Arg]| list.iter().any(|a| arg_mentions(a, name));
     let conds = |list: &[Cond]| list.iter().any(|c| args(&c.args));
@@ -1631,7 +1631,7 @@ impl<'a> Writer<'a> {
 }
 
 /// The name a step gives what it reads or makes.
-fn result_of(step: &Step) -> Option<&str> {
+pub(super) fn result_of(step: &Step) -> Option<&str> {
     match &step.does {
         Does::Call { result, .. } | Does::Create { result, .. } => result.as_deref(),
         Does::Find { result, .. } | Does::First { result, .. } | Does::Query { result, .. } | Does::Count { result, .. } | Does::Aggregate { result, .. } => {

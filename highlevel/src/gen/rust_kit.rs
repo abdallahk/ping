@@ -6,7 +6,7 @@
 //! are written per app beside them.
 
 /// Each kit file, by the name it has in `src/highlevel/`.
-pub(super) const BRIDGES: [(&str, &str); 27] = [
+pub(super) const BRIDGES: [(&str, &str); 28] = [
     ("ascii.tsv", include_str!("kit/ascii.tsv")),
     ("bell.rs", include_str!("kit/rust/bell.rs")),
     ("blocks.rs", include_str!("kit/rust/blocks.rs")),
@@ -30,6 +30,7 @@ pub(super) const BRIDGES: [(&str, &str); 27] = [
     ("screens.rs", include_str!("kit/rust/screens.rs")),
     ("services.rs", include_str!("kit/rust/services.rs")),
     ("sheet.rs", include_str!("kit/rust/sheet.rs")),
+    ("steps.rs", include_str!("kit/rust/steps.rs")),
     ("table.rs", include_str!("kit/rust/table.rs")),
     ("tokens.rs", include_str!("kit/rust/tokens.rs")),
     ("values.rs", include_str!("kit/rust/values.rs")),
