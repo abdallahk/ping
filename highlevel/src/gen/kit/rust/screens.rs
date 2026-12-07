@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::blocks::{link, route_link};
 use super::check::Invalid;
 use super::input::{Ordered, Sent, read_query};
-use super::web::{FailedError, answer, failure, message, refuse};
+use super::web::{answer, failed, failure, message, refuse};
 
 /// Where a button sends its form, and how; nothing when the user may not
 /// use it, or the app does not serve it.
@@ -74,7 +74,7 @@ pub fn done(sent: Option<&Sent>, message: &str, then: Redirect) -> laravel::Resu
 ///
 /// Fails on a route without Inertia's middleware.
 pub fn refused(error: laravel::Error) -> laravel::Result<Response> {
-    if let Some(failed) = error.downcast_ref::<FailedError>() {
+    if let Some(failed) = failed(&error) {
         toast("error", &failed.message)?;
         return Ok(Redirect::back().into_response());
     }

@@ -94,6 +94,6 @@ pub use self::values::{
 };
 pub use self::web::{
     Database, FailedError, KeepForm, MethodNotAllowed, MissingError, Throttle, answer, answer_errors, broken, data,
-    fail, failure, forbidden, has_connection, list_url, message, missing, not_found, on, page_asked, path_id, path_key,
-    plain, refuse, sent, unauthenticated,
+    fail, failed, failure, forbidden, has_connection, list_url, message, missing, not_found, on, page_asked, path_id,
+    path_key, plain, refuse, sent, unauthenticated,
 };

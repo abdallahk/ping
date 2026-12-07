@@ -5,6 +5,7 @@
 //! Laravel's words and with its statuses, a throttle as Laravel's, and what
 //! a request was sent with, read as PHP reads it.
 
+use std::error::Error as _;
 use std::fmt;
 use std::time::Duration;
 
@@ -91,7 +92,7 @@ pub fn broken(error: impl Into<laravel::Error>) -> Response {
 /// that is not there, what does not pass with 422, anything else as a
 /// server error.
 pub fn failure(error: laravel::Error) -> Response {
-    if let Some(failed) = error.downcast_ref::<FailedError>() {
+    if let Some(failed) = failed(&error) {
         return message(failed.status, &failed.message);
     }
     if let Some(missing_record) = error.downcast_ref::<MissingError>() {
@@ -109,6 +110,11 @@ pub fn failure(error: laravel::Error) -> Response {
 pub struct FailedError {
     pub status: u16,
     pub message: String,
+    /// The same failure, as its cause. Of an error that work run once a
+    /// transaction's writes are kept ends in, laravel-rust's
+    /// `AfterCommitError` lets only its causes be read: this one is how
+    /// [`failed`] still finds the step there.
+    cause: Option<Box<FailedError>>,
 }
 
 impl fmt::Display for FailedError {
@@ -117,17 +123,37 @@ impl fmt::Display for FailedError {
     }
 }
 
-impl std::error::Error for FailedError {}
+impl std::error::Error for FailedError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause
+            .as_deref()
+            .map(|cause| cause as &(dyn std::error::Error + 'static))
+    }
+}
 
 /// Stop the work with a message, and the status an endpoint answers with.
 pub fn fail(status: u16, message: impl Into<String>) -> laravel::Error {
-    laravel::Error::new(
+    let failed = FailedError {
         status,
-        FailedError {
-            status,
-            message: message.into(),
-        },
-    )
+        message: message.into(),
+        cause: None,
+    };
+    let cause = Some(Box::new(failed.clone()));
+    laravel::Error::new(status, FailedError { cause, ..failed })
+}
+
+/// The `fail` step an error is: the error itself, or the step that work run
+/// once a transaction's writes were kept ended in, as a job the `sync`
+/// queue runs then, whose exception Laravel's `DB::transaction` throws on.
+pub fn failed(error: &laravel::Error) -> Option<&FailedError> {
+    error
+        .downcast_ref::<FailedError>()
+        .or_else(|| error.downcast_ref::<db::AfterCommitError>().and_then(failed_after))
+}
+
+/// The `fail` step work run once a transaction's writes were kept ended in.
+fn failed_after(after: &db::AfterCommitError) -> Option<&FailedError> {
+    std::iter::successors(after.source(), |&cause| cause.source()).find_map(|cause| cause.downcast_ref::<FailedError>())
 }
 
 /// A record `find` did not find.
@@ -167,12 +193,15 @@ pub fn not_found(model: impl Into<String>, id: impl Into<String>) -> laravel::Er
 pub fn answer_errors(errors: &mut Errors, debug: bool) {
     errors.render(|wrong: &Invalid, _: &Request, _| Some(refuse(wrong)));
     errors.render(|failed: &FailedError, _: &Request, _| Some(message(failed.status, &failed.message)));
+    errors.render(|after: &db::AfterCommitError, _: &Request, _| {
+        failed_after(after).map(|failed| message(failed.status, &failed.message))
+    });
     errors.render(|record: &MissingError, _: &Request, _| Some(missing(&record.model, &record.id)));
     errors.respond(move |response, error, request| {
         if !(request.path().starts_with("/api/") || request.expects_json()) {
             return response;
         }
-        if error.is::<Invalid>() || error.is::<FailedError>() || error.is::<MissingError>() {
+        if error.is::<Invalid>() || failed(error).is_some() || error.is::<MissingError>() {
             return response;
         }
         let path = route_path(request.path());
@@ -554,6 +583,48 @@ mod tests {
             ),
             (true, 404)
         );
+    }
+
+    fn database_app() -> laravel::Application {
+        laravel::Application::configure()
+            .with_envs([("DATABASE_URL", "sqlite::memory:"), ("QUEUE_CONNECTION", "sync")])
+            .create()
+    }
+
+    /// The writes are kept, then work waiting for them fails, as a job the
+    /// `sync` queue runs then: the transaction gives back the work's failure.
+    async fn kept_then(work: laravel::Error) -> laravel::Error {
+        db::transaction(async move |_| {
+            db::after_commit(move || async move { Err(work) }).await?;
+            Ok(())
+        })
+        .await
+        .unwrap_err()
+    }
+
+    /// A `fail` step in work run once the writes are kept is answered with
+    /// its message and status, as Laravel's `DB::transaction` throws the
+    /// job's exception on, where laravel-rust's `AfterCommitError` would be
+    /// a server error.
+    #[laravel::test(app = database_app)]
+    async fn a_fail_once_the_writes_are_kept_answers_with_its_status() {
+        let error = kept_then(fail(503, "The receipt could not be sent.")).await;
+        assert!(error.is::<db::AfterCommitError>(), "{error:?}");
+        assert_eq!(
+            failed(&error).map(|failed| (failed.status, failed.message.as_str())),
+            Some((503, "The receipt could not be sent."))
+        );
+        let answered = failure(error).into_http();
+        assert_eq!(answered.status().as_u16(), 503);
+        let body = to_bytes(answered.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body, r#"{"message":"The receipt could not be sent."}"#);
+
+        // Work that fails otherwise is not a `fail` step, and a step on its own is read as it is.
+        assert!(failed(&kept_then(laravel::Error::msg("the mail server is down")).await).is_none());
+        let error = fail(409, "Order A-1 is not a draft.");
+        assert_eq!(failed(&error).map(|failed| failed.status), Some(409));
+        assert_eq!(error.to_string(), "Order A-1 is not a draft.");
+        assert_eq!(format!("{error:#}"), "Order A-1 is not a draft.");
     }
 
     #[test]

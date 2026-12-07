@@ -26,7 +26,7 @@ use super::screens::{asked, send_back};
 use super::sheet::{ExportCell, Sheet, csv_line, csv_text};
 use super::table::{TableBlock, Views, blank, lookup, ordered_of, php_int};
 use super::values::{Pairs, Tags, boolean, integer};
-use super::web::{Database, FailedError, answer, forbidden, has_connection, message, missing, on, sent};
+use super::web::{Database, answer, failed, forbidden, has_connection, message, missing, on, sent};
 
 /// What is done to a record, or a record made: work that ends in nothing, or
 /// in why it was not done.
@@ -279,7 +279,7 @@ fn refusal(result: laravel::Result<()>) -> laravel::Result<Option<String>> {
     let Err(error) = result else {
         return Ok(None);
     };
-    if let Some(failed) = error.downcast_ref::<FailedError>() {
+    if let Some(failed) = failed(&error) {
         return Ok(Some(failed.message.clone()));
     }
     if error.downcast_ref::<QueryError>().is_some() {
