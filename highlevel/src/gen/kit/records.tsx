@@ -26,7 +26,15 @@ import {
     TimeChart,
 } from './charts';
 import { Dot, Segmented } from './controls';
-import { link, send, useBlockData, usePageState } from './data';
+import {
+    asked,
+    link,
+    remember,
+    send,
+    useBlockData,
+    usePageState,
+    usePoll,
+} from './data';
 import type { Column, Format, Row } from './format';
 import {
     ago,
@@ -49,7 +57,7 @@ import type {
     StatBlockSpec,
     TimelineBlockSpec,
 } from './page';
-import { Hidden, Panel, rangeText } from './page';
+import { Hidden, Panel, RangeMenu, rangeBefore, rangeName } from './page';
 
 const asFormat = (f: string): Format =>
     f === 'money' || f === 'percent' ? f : 'number';
@@ -148,6 +156,63 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
     );
 }
 
+// -------------------------------------------------------------- ranges
+
+/**
+ * What a block with a range reads: over the page's range when it follows
+ * it, or over the one picked from its own menu, kept in the page's address
+ * so a reload or a link shows the same. Read again every so often when it
+ * polls.
+ */
+function useRanged<T>(block: {
+    id: string;
+    range: string;
+    ranges?: string[];
+    poll?: number | null;
+}) {
+    const page = usePageState();
+    const [range, setRange] = useState(() => {
+        const was = asked(block.id).range;
+        return typeof was === 'string' && block.ranges?.includes(was)
+            ? was
+            : block.range;
+    });
+    const params = block.ranges ? { [block.id]: { range } } : {};
+    const read = useBlockData<T>(block.id, params, block.range === 'page');
+    usePoll(block.poll, () => read.reload(undefined, true));
+    useEffect(() => {
+        if (
+            block.ranges &&
+            read.data &&
+            !read.stale &&
+            read.data !== page.data?.[block.id]
+        ) {
+            remember(
+                block.id,
+                range === block.range ? {} : { range },
+                read.data,
+            );
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [read.data, read.stale]);
+    const menu = (quiet: boolean, label: string) =>
+        block.ranges ? (
+            <RangeMenu
+                ranges={block.ranges}
+                value={range}
+                onValueChange={setRange}
+                label={`${label}: range`}
+                quiet={quiet}
+            />
+        ) : null;
+    return { ...read, menu };
+}
+
+/** What a block's numbers cover, beside them: `Last 30 days`. */
+function over(range: string): string {
+    return rangeName(range);
+}
+
 // ---------------------------------------------------------------- stat
 
 type StatData = {
@@ -169,13 +234,17 @@ function Delta({
     up: string;
     range: string;
 }) {
-    const earlier = `the ${rangeText(range).replace('the last ', '')} before`;
+    const earlier = rangeBefore(range);
     if (now === null || before === null) {
         return <span className="text-muted-foreground">No earlier figure</span>;
     }
     const said = change(now, before);
     if (said === null) {
-        return <span className="text-muted-foreground">None in {earlier}</span>;
+        return (
+            <span className="text-muted-foreground">
+                {range === 'today' ? 'None yesterday' : `None in ${earlier}`}
+            </span>
+        );
     }
     const rose = now > before;
     const flat = now === before;
@@ -198,7 +267,7 @@ function Delta({
                 <Icon aria-hidden="true" className="size-3.5" />
                 {said}
             </span>
-            <span className="text-muted-foreground">on {earlier}</span>
+            <span className="text-muted-foreground">from {earlier}</span>
         </span>
     );
 }
@@ -211,12 +280,9 @@ export function StatBlock({
     block: StatBlockSpec;
     bare?: boolean;
 }) {
-    const { data, stale, error, reload } = useBlockData<StatData>(
-        block.id,
-        {},
-        block.range === 'page',
-    );
+    const { data, stale, error, reload, menu } = useRanged<StatData>(block);
     const format = asFormat(block.format);
+    const own = menu(true, block.label);
     const body = (
         <div
             className={cn(
@@ -224,7 +290,12 @@ export function StatBlock({
                 stale && 'opacity-60',
             )}
         >
-            <span className="text-sm text-muted-foreground">{block.label}</span>
+            <div className="flex min-h-5 items-center justify-between gap-2">
+                <span className="text-sm text-muted-foreground">
+                    {block.label}
+                </span>
+                {own && <span className="-my-1.5 -mr-2">{own}</span>}
+            </div>
             {data === undefined ? (
                 <>
                     <Skeleton className="mt-1 h-7 w-28" />
@@ -247,9 +318,9 @@ export function StatBlock({
                                 up={block.up}
                                 range={data.range}
                             />
-                        ) : data.range === 'all' ? null : (
+                        ) : data.range === 'all' || own ? null : (
                             <span className="text-muted-foreground">
-                                In {rangeText(data.range)}
+                                {over(data.range)}
                             </span>
                         )}
                     </span>
@@ -277,11 +348,8 @@ type ProgressData = { value: number | null; target: number; range: string };
 
 /** A number on its way to a target. */
 export function ProgressBlock({ block }: { block: ProgressBlockSpec }) {
-    const { data, stale } = useBlockData<ProgressData>(
-        block.id,
-        {},
-        block.range === 'page',
-    );
+    const { data, stale, menu } = useRanged<ProgressData>(block);
+    const own = menu(true, block.label);
     const format = asFormat(block.format);
     const value = toNumber(data?.value) ?? 0;
     const target = toNumber(data?.target ?? block.target) ?? 0;
@@ -318,13 +386,13 @@ export function ProgressBlock({ block }: { block: ProgressBlockSpec }) {
                     <MeterPrimitive.MeterTrack className="relative h-2 overflow-hidden rounded-full bg-muted">
                         <MeterPrimitive.MeterIndicator className="absolute inset-y-0 rounded-full bg-(--series-1) transition-[width] duration-500" />
                     </MeterPrimitive.MeterTrack>
-                    <div className="flex justify-between text-sm text-muted-foreground">
+                    <div className="flex min-h-5 items-center justify-between gap-2 text-sm text-muted-foreground">
                         <span className="tabular-nums">{pct}% there</span>
-                        <span>
-                            {data.range === 'all'
-                                ? 'All time'
-                                : `Over ${rangeText(data.range)}`}
-                        </span>
+                        {own ? (
+                            <span className="-my-1.5 -mr-2">{own}</span>
+                        ) : (
+                            <span>{over(data.range)}</span>
+                        )}
                     </div>
                 </MeterPrimitive.Meter>
             )}
@@ -336,11 +404,8 @@ export function ProgressBlock({ block }: { block: ProgressBlockSpec }) {
 
 /** A chart, its legend, and its numbers as a table on the turn of a switch. */
 export function ChartBlock({ block }: { block: ChartBlockSpec }) {
-    const { data, stale } = useBlockData<TimeData | GroupData>(
-        block.id,
-        {},
-        block.range === 'page',
-    );
+    const { data, stale, menu } = useRanged<TimeData | GroupData>(block);
+    const own = menu(false, block.title);
     const [view, setView] = useState('chart');
     const format = asFormat(block.format);
     const label = block.title;
@@ -349,11 +414,7 @@ export function ChartBlock({ block }: { block: ChartBlockSpec }) {
         data && byDate && block.kind !== 'share' ? (
             <Legend items={legendOf(data, label)} format={format} />
         ) : null;
-    const subtitle = data
-        ? data.range === 'all'
-            ? 'All time'
-            : `Over ${rangeText(data.range)}`
-        : null;
+    const subtitle = data && !own ? over(data.range) : null;
     return (
         <Panel
             title={
@@ -367,20 +428,23 @@ export function ChartBlock({ block }: { block: ChartBlockSpec }) {
                 </span>
             }
             aside={
-                <Segmented
-                    label="Show as"
-                    size="sm"
-                    items={[
-                        {
-                            value: 'chart',
-                            label: 'Chart',
-                            icon: ChartColumnIcon,
-                        },
-                        { value: 'table', label: 'Table', icon: TableIcon },
-                    ]}
-                    value={view}
-                    onValueChange={setView}
-                />
+                <div className="flex items-center gap-2">
+                    {own}
+                    <Segmented
+                        label="Show as"
+                        size="sm"
+                        items={[
+                            {
+                                value: 'chart',
+                                label: 'Chart',
+                                icon: ChartColumnIcon,
+                            },
+                            { value: 'table', label: 'Table', icon: TableIcon },
+                        ]}
+                        value={view}
+                        onValueChange={setView}
+                    />
+                </div>
             }
         >
             <div
@@ -465,7 +529,8 @@ function Openable({
 
 /** A few records, a line each: what it is, a word about it, a number. */
 export function ListBlock({ block }: { block: ListBlockSpec }) {
-    const { data, stale } = useBlockData<{ rows: Row[] }>(block.id);
+    const { data, stale, reload } = useBlockData<{ rows: Row[] }>(block.id);
+    usePoll(block.poll, () => reload(undefined, true));
     return (
         <Panel title={block.title} flush={!!data?.rows.length}>
             {data === undefined ? (
@@ -528,7 +593,8 @@ export function ListBlock({ block }: { block: ListBlockSpec }) {
 
 /** What happened, newest first, on a thread. */
 export function TimelineBlock({ block }: { block: TimelineBlockSpec }) {
-    const { data, stale } = useBlockData<{ rows: Row[] }>(block.id);
+    const { data, stale, reload } = useBlockData<{ rows: Row[] }>(block.id);
+    usePoll(block.poll, () => reload(undefined, true));
     return (
         <Panel title={block.title}>
             {data === undefined ? (
@@ -610,12 +676,14 @@ type Lane = { value: string; count: number; rows: Row[] };
  */
 export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
     const { links } = usePageState();
-    const { data, stale } = useBlockData<{ lanes: Lane[] }>(block.id);
+    const { data, stale, reload } = useBlockData<{ lanes: Lane[] }>(block.id);
     const [lanes, setLanes] = useState<Lane[] | null>(null);
     const [dragging, setDragging] = useState<{
         id: Row['id'];
         from: string;
     } | null>(null);
+    // Not while a card is in the user's hand.
+    usePoll(block.poll, () => reload(undefined, true), dragging !== null);
     const [over, setOver] = useState<string | null>(null);
     const url = link(links, `${block.id}.move`);
     useEffect(() => setLanes(data?.lanes ?? null), [data]);

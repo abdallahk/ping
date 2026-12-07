@@ -246,10 +246,21 @@ fn measure(app: &AppManifest, model: &str, m: &str) -> String {
     }
 }
 
-/// What a block that follows the page reads its range from.
+/// The range a block covers: the page's control, for one that follows it;
+/// what the user picked from its own menu, for one with a menu; or its own.
 fn range(page: &PageInfo, b: &Value) -> String {
+    let offered = |list: &[String]| format!("[{}]", list.iter().map(|r| q(r)).collect::<Vec<_>>().join(", "));
+    let own: Vec<String> = b.get("ranges").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     match s(b, "range") {
-        "page" => format!("Blocks::range($request, {})", q(page.range.as_deref().unwrap_or("30d"))),
+        "page" => {
+            let start = q(page.range.as_deref().unwrap_or("30d"));
+            if page.ranges.is_empty() {
+                format!("Blocks::range($request, {start})")
+            } else {
+                format!("Blocks::range($request, {start}, {})", offered(&page.ranges))
+            }
+        }
+        r if !own.is_empty() => format!("Blocks::pick($request, {}, {}, {})", q(s(b, "id")), q(r), offered(&own)),
         "" => q("all"),
         r => q(r),
     }
@@ -1160,6 +1171,9 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
     let mut attrs = vec![format!("title={}", jsx(&page.title))];
     if let Some(range) = &page.range {
         attrs.push(format!("range=\"{range}\""));
+        if !page.ranges.is_empty() {
+            attrs.push(format!("ranges={{[{}]}}", page.ranges.iter().map(|r| format!("'{r}'")).collect::<Vec<_>>().join(", ")));
+        }
     }
     attrs.push("blocks={blocks}".into());
     if !own.is_empty() {

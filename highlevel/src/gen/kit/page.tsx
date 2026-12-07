@@ -4,6 +4,7 @@
 import { Head } from '@inertiajs/react';
 import * as TabsPrimitive from '@ui-sdk/react/tabs';
 import {
+    ChevronDownIcon,
     CircleAlertIcon,
     CircleCheckIcon,
     InfoIcon,
@@ -11,6 +12,14 @@ import {
 } from 'lucide-react';
 import { createContext, useContext, useState } from 'react';
 import type { ComponentType } from 'react';
+import { Button as UiButton } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { Segmented } from './controls';
 import type { FormTarget, Links } from './data';
@@ -99,9 +108,13 @@ export type StatBlockSpec = Base & {
     format: string;
     measure: string;
     range: string;
+    /** The ranges its own menu offers. */
+    ranges?: string[];
     date: string;
     compare: boolean;
     trend: boolean;
+    /** Seconds between reads, while the page is in view. */
+    poll?: number | null;
     /** Whether a number going up is good or bad. */
     up: string;
 };
@@ -113,8 +126,10 @@ export type ProgressBlockSpec = Base & {
     format: string;
     measure: string;
     range: string;
+    ranges?: string[];
     date: string;
     target: number;
+    poll?: number | null;
 };
 export type ChartBlockSpec = Base & {
     type: 'chart';
@@ -134,10 +149,12 @@ export type ChartBlockSpec = Base & {
     /** number, money or percent. */
     format: string;
     range: string;
+    ranges?: string[];
     date: string;
     series?: string;
     series_column?: string;
     series_values?: string[];
+    poll?: number | null;
 };
 /** Something done to a table's rows: from a row's menu, or to many at once. */
 export type TableAction = {
@@ -225,6 +242,7 @@ export type ListBlockSpec = Base & {
     sort: string;
     limit: number;
     link: string | null;
+    poll?: number | null;
 };
 export type TimelineBlockSpec = Base & {
     type: 'timeline';
@@ -236,6 +254,7 @@ export type TimelineBlockSpec = Base & {
     sort: string;
     limit: number;
     link: string | null;
+    poll?: number | null;
 };
 export type KanbanBlockSpec = Base & {
     type: 'kanban';
@@ -249,6 +268,7 @@ export type KanbanBlockSpec = Base & {
     limit: number;
     movable: boolean;
     link: string | null;
+    poll?: number | null;
 };
 export type DetailsBlockSpec = Base & {
     type: 'details';
@@ -359,16 +379,159 @@ export function Hidden() {
     );
 }
 
-export const RANGES: { value: string; label: string; long: string }[] = [
-    { value: '7d', label: '7D', long: 'the last 7 days' },
-    { value: '30d', label: '30D', long: 'the last 30 days' },
-    { value: '90d', label: '90D', long: 'the last 90 days' },
-    { value: '12m', label: '12M', long: 'the last 12 months' },
-    { value: 'all', label: 'All', long: 'all time' },
+/** Every range a block can cover, and how each is said. */
+export const RANGES: {
+    value: string;
+    /** On a page's bar of ranges. */
+    label: string;
+    /** In a menu, and beside what a block shows. */
+    menu: string;
+    /** In a sentence: `In the last 30 days`. */
+    long: string;
+    /** The range before it, that a change is from. */
+    before: string;
+}[] = [
+    {
+        value: 'today',
+        label: 'Today',
+        menu: 'Today',
+        long: 'today',
+        before: 'yesterday',
+    },
+    {
+        value: '7d',
+        label: '7D',
+        menu: 'Last 7 days',
+        long: 'the last 7 days',
+        before: 'the 7 days before',
+    },
+    {
+        value: '30d',
+        label: '30D',
+        menu: 'Last 30 days',
+        long: 'the last 30 days',
+        before: 'the 30 days before',
+    },
+    {
+        value: '90d',
+        label: '90D',
+        menu: 'Last 90 days',
+        long: 'the last 90 days',
+        before: 'the 90 days before',
+    },
+    {
+        value: '12m',
+        label: '12M',
+        menu: 'Last 12 months',
+        long: 'the last 12 months',
+        before: 'the 12 months before',
+    },
+    {
+        value: 'mtd',
+        label: 'MTD',
+        menu: 'Month to date',
+        long: 'this month',
+        before: 'the same days last month',
+    },
+    {
+        value: 'qtd',
+        label: 'QTD',
+        menu: 'Quarter to date',
+        long: 'this quarter',
+        before: 'the same days last quarter',
+    },
+    {
+        value: 'ytd',
+        label: 'YTD',
+        menu: 'Year to date',
+        long: 'this year',
+        before: 'the same days last year',
+    },
+    {
+        value: 'all',
+        label: 'All',
+        menu: 'All time',
+        long: 'all time',
+        before: '',
+    },
 ];
 
+/** What a page's control offers, unless the page names its own. */
+export const PAGE_RANGES = ['7d', '30d', '90d', '12m', 'all'];
+
+function rangeOf(range: string) {
+    return RANGES.find((r) => r.value === range);
+}
+
+/** A range in a sentence: `the last 30 days`, `this month`. */
 export function rangeText(range: string): string {
-    return RANGES.find((r) => r.value === range)?.long ?? range;
+    return rangeOf(range)?.long ?? range;
+}
+
+/** A range as a menu says it: `Last 30 days`, `Month to date`. */
+export function rangeName(range: string): string {
+    return rangeOf(range)?.menu ?? range;
+}
+
+/** The range before one, that a change is from: `the 30 days before`. */
+export function rangeBefore(range: string): string {
+    return rangeOf(range)?.before ?? range;
+}
+
+/**
+ * A menu of ranges: on a block that has its own, or on a page that offers
+ * more than fit on a bar.
+ */
+export function RangeMenu({
+    ranges,
+    value,
+    onValueChange,
+    label = 'Range',
+    quiet = false,
+    className,
+}: {
+    ranges: string[];
+    value: string;
+    onValueChange: (next: string) => void;
+    label?: string;
+    /** A word beside a number, not a button on a bar. */
+    quiet?: boolean;
+    className?: string;
+}) {
+    const shown = rangeName(value);
+    return (
+        <DropdownMenu>
+            <DropdownMenuTrigger
+                render={
+                    <UiButton
+                        variant={quiet ? 'ghost' : 'outline'}
+                        size="sm"
+                        aria-label={`${label}: ${shown}`}
+                        className={cn(
+                            quiet &&
+                                'h-7 gap-1 px-2 font-normal text-muted-foreground',
+                            className,
+                        )}
+                    />
+                }
+            >
+                {shown}
+                <ChevronDownIcon aria-hidden="true" className="opacity-60" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-40">
+                <DropdownMenuRadioGroup
+                    value={value}
+                    onValueChange={(next) => onValueChange(String(next))}
+                >
+                    {ranges.map((r) => (
+                        <DropdownMenuRadioItem key={r} value={r} closeOnSelect>
+                            {rangeName(r)}
+                        </DropdownMenuRadioItem>
+                    ))}
+                </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+        </DropdownMenu>
+    );
 }
 
 function follows(blocks: Block[]): boolean {
@@ -598,9 +761,9 @@ export function Blocks({ blocks }: { blocks: Block[] }) {
     );
 }
 
-function startRange(given?: string): string | undefined {
+function startRange(offered: string[], given?: string): string | undefined {
     const asked = new URLSearchParams(window.location.search).get('range');
-    return asked && RANGES.some((r) => r.value === asked) ? asked : given;
+    return asked && offered.includes(asked) ? asked : given;
 }
 
 /**
@@ -611,6 +774,7 @@ function startRange(given?: string): string | undefined {
 export function BlockPage({
     title,
     range: initial,
+    ranges = PAGE_RANGES,
     blocks,
     record,
     links = {},
@@ -620,10 +784,12 @@ export function BlockPage({
 }: PageProps & {
     title: string;
     range?: string;
+    /** The ranges its control offers. */
+    ranges?: string[];
     blocks: Block[];
     custom?: Custom;
 }) {
-    const [range, setRange] = useState(() => startRange(initial));
+    const [range, setRange] = useState(() => startRange(ranges, initial));
     const [reloading, setReloading] = useState(false);
     const header = blocks.find((b): b is HeaderBlock => b.type === 'header');
     const rest = blocks.filter((b) => b.type !== 'header');
@@ -632,23 +798,30 @@ export function BlockPage({
     const narrow =
         rest.length > 0 &&
         rest.every((b) => b.type === 'form' || b.type === 'callout');
+    const pick = (next: string) => {
+        setRange(next);
+        reloadRange(
+            next,
+            () => setReloading(true),
+            () => setReloading(false),
+        );
+    };
+    // Five ranges fit on a bar; more are a menu.
     const control =
-        range && follows(blocks) ? (
+        !range || !follows(blocks) ? null : ranges.length <= 5 ? (
             <Segmented
                 label="Range"
                 size="sm"
-                items={RANGES}
+                items={ranges.map((r) => ({
+                    value: r,
+                    label: rangeOf(r)?.label ?? r,
+                }))}
                 value={range}
-                onValueChange={(next) => {
-                    setRange(next);
-                    reloadRange(
-                        next,
-                        () => setReloading(true),
-                        () => setReloading(false),
-                    );
-                }}
+                onValueChange={pick}
             />
-        ) : null;
+        ) : (
+            <RangeMenu ranges={ranges} value={range} onValueChange={pick} />
+        );
 
     return (
         <PageContext.Provider

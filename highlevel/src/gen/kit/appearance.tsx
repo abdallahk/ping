@@ -48,7 +48,11 @@ function Modes() {
                 const { label, icon: Icon } = MODES[mode];
 
                 return (
-                    <DropdownMenuRadioItem key={mode} value={mode}>
+                    <DropdownMenuRadioItem
+                        key={mode}
+                        value={mode}
+                        closeOnSelect
+                    >
                         <Icon />
                         {label}
                     </DropdownMenuRadioItem>

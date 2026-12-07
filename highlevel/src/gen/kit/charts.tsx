@@ -62,15 +62,21 @@ function useWidth<T extends HTMLElement>(): [
     return [ref, width];
 }
 
-/** Round steps for an axis: 0, 250, 500, 750, 1K. */
-function ticks(max: number, count = 4): number[] {
+/**
+ * Round steps for an axis: 0, 250, 500, 750, 1K. Whole numbers, such as
+ * counts, step by whole numbers: 0, 1, 2, never 0.25.
+ */
+function ticks(max: number, whole = false, count = 4): number[] {
     if (max <= 0) {
         return [0, 1];
     }
     const raw = max / count;
     const power = 10 ** Math.floor(Math.log10(raw));
     const step =
-        [1, 2, 2.5, 5, 10].map((m) => m * power).find((s) => s >= raw) ?? raw;
+        [1, 2, 2.5, 5, 10]
+            .map((m) => m * power)
+            .filter((s) => !whole || Number.isInteger(s))
+            .find((s) => s >= raw) ?? raw;
     const out: number[] = [];
     for (let v = 0; v <= max + step * 0.001; v += step) {
         out.push(v);
@@ -229,7 +235,10 @@ export function TimeChart({
     const peak = stacked
         ? Math.max(0, ...totals)
         : Math.max(0, ...all.flatMap((l) => l.values.map((v) => v ?? 0)));
-    const steps = ticks(peak);
+    const whole = all.every((l) =>
+        l.values.every((v) => v === null || Number.isInteger(v)),
+    );
+    const steps = ticks(peak, whole);
     const top = steps[steps.length - 1];
     const left = Math.max(
         28,

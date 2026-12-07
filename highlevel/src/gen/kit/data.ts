@@ -433,6 +433,48 @@ export function useBlockData<T>(
     };
 }
 
+/**
+ * Read a block again every so often, while the page is in view and nothing
+ * holds it still: on the interval, and as soon as the page is seen again
+ * after a read was due.
+ */
+export function usePoll(
+    seconds: number | null | undefined,
+    read: () => void,
+    held = false,
+): void {
+    const latest = useRef(read);
+    useEffect(() => {
+        latest.current = read;
+    });
+    useEffect(() => {
+        if (!seconds || held) {
+            return;
+        }
+        let last = Date.now();
+        const tick = () => {
+            if (document.visibilityState === 'visible') {
+                last = Date.now();
+                latest.current();
+            }
+        };
+        const every = setInterval(tick, seconds * 1000);
+        const seen = () => {
+            if (
+                document.visibilityState === 'visible' &&
+                Date.now() - last > seconds * 1000
+            ) {
+                tick();
+            }
+        };
+        document.addEventListener('visibilitychange', seen);
+        return () => {
+            clearInterval(every);
+            document.removeEventListener('visibilitychange', seen);
+        };
+    }, [seconds, held]);
+}
+
 /** Set the page's range: every block that follows it is read again. */
 export function reloadRange(
     range: string,

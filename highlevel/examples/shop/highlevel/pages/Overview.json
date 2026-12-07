@@ -48,7 +48,7 @@
           "id": "customers",
           "label": "New customers",
           "model": "Customer",
-          "range": "page",
+          "ranges": ["mtd", "qtd", "ytd"],
           "compare": true
         }
       ]
@@ -74,7 +74,9 @@
           "title": "Orders by status",
           "model": "Order",
           "kind": "share",
-          "x": "status"
+          "x": "status",
+          "range": "all",
+          "ranges": ["30d", "90d", "all"]
         }
       ]
     },
@@ -90,7 +92,8 @@
           "description": "customer.name",
           "meta": "total",
           "badge": "status",
-          "limit": 6
+          "limit": 6,
+          "poll": "30s"
         },
         {
           "type": "timeline",
@@ -114,7 +117,8 @@
           "id": "board",
           "model": "Order",
           "group": "status",
-          "card": ["number", "customer", "total"]
+          "card": ["number", "customer", "total"],
+          "poll": "1m"
         }
       ]
     },
@@ -126,7 +130,7 @@
       "measure": "sum:total",
       "where": {"status": {"in": ["paid", "shipped"]}},
       "target": 25000,
-      "range": "30d"
+      "range": "mtd"
     }
   ]
 }

@@ -1492,6 +1492,44 @@ mod tests {
     }
 
     #[test]
+    fn blocks_and_pages_offer_the_ranges_they_name() {
+        let today = messages(&format!(r#"[{TICKET}, {{"kind": "page", "name": "Desk", "path": "desk", "range": "today", "blocks": [{{"type": "stat", "model": "Ticket", "label": "A", "range": "page"}}]}}]"#)).join("\n");
+        assert!(today.contains("the page starts at `today`, which its control does not offer | offer it"), "{today}");
+        let page = |more: &str, blocks: &str| format!(r#"[{TICKET}, {{"kind": "page", "name": "Desk", "path": "desk"{more}, "blocks": [{blocks}]}}]"#);
+        let good = messages(&page(
+            r#", "ranges": ["today", "mtd", "qtd", "ytd"]"#,
+            r#"{"type": "stat", "model": "Ticket", "label": "All", "range": "page", "compare": true},
+               {"type": "stat", "model": "Ticket", "label": "Mine", "ranges": ["7d", "30d", "all"], "compare": true, "poll": "1m"},
+               {"type": "chart", "model": "Ticket", "title": "Today", "x": "created_at", "range": "today", "ranges": ["today", "7d"], "poll": "5m"},
+               {"type": "list", "model": "Ticket", "poll": "30s"}"#,
+        ));
+        assert!(good.is_empty(), "{good:?}");
+
+        let all = messages(&page(
+            r#", "range": "7d", "ranges": ["today", "mtd", "mtd", "lastweek"]"#,
+            r#"{"type": "stat", "model": "Ticket", "label": "A", "range": "page", "ranges": ["7d"]},
+               {"type": "stat", "model": "Ticket", "label": "B", "range": "90d", "ranges": ["7d", "30d"]},
+               {"type": "stat", "model": "Ticket", "label": "C", "ranges": ["all", "7d"], "compare": true},
+               {"type": "chart", "model": "Ticket", "title": "D", "x": "created_at", "ranges": [], "poll": "2s"},
+               {"type": "progress", "model": "Ticket", "label": "E", "ranges": ["page"]}"#,
+        ))
+        .join("\n");
+        for expected in [
+            "`mtd` is offered twice",
+            "unknown range `lastweek`",
+            "the page starts at `7d`, which its control does not offer",
+            "this block follows the page's range, so it has no menu of its own",
+            "it starts at `90d`, which its menu does not offer | start at one of 7d, 30d",
+            "a change or a trend is over a range, and this stat covers all dates",
+            "a menu of ranges offers at least one",
+            "unknown poll `2s`",
+            "unknown range `page`",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+    }
+
+    #[test]
     fn a_notice_is_shown_of_what_is_kept() {
         let kept = |more: &str| {
             format!(

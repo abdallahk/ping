@@ -6,7 +6,9 @@ use App\Domains\Sales\Models\Customer;
 use App\Domains\Sales\Models\Order;
 use App\Domains\Sales\Models\OrderItem;
 use App\Domains\Sales\Notifications\OrderShipped;
+use App\Highlevel\Blocks;
 use App\Models\User;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
@@ -468,6 +470,56 @@ class HighlevelPagesTest extends TestCase
         $many = "Number,Customer,Owner\n".str_repeat("X,Ada Lovelace,{$admin->email}\n", 10001);
         $this->import($many, ['number' => 0, 'customer_id' => 1, 'owner_id' => 2])->assertStatus(422)->assertJsonValidationErrors(['file' => '10,001 rows']);
         $this->assertSame(0, Order::count());
+    }
+
+    public function test_calendar_ranges_start_at_the_top_of_the_day_month_quarter_and_year(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-03-14 09:30:00'));
+        $at = fn (string $range, int $back = 0) => array_map(
+            fn (CarbonImmutable $d) => $d->format('Y-m-d H:i'),
+            Blocks::window($range, $back),
+        );
+        $this->assertSame(['2026-03-14 00:00', '2026-03-14 09:30'], $at('today'));
+        // The one before is as far into the day, month, quarter or year before.
+        $this->assertSame(['2026-03-13 00:00', '2026-03-13 09:30'], $at('today', 1));
+        $this->assertSame(['2026-03-01 00:00', '2026-03-14 09:30'], $at('mtd'));
+        $this->assertSame(['2026-02-01 00:00', '2026-02-14 09:30'], $at('mtd', 1));
+        $this->assertSame(['2026-01-01 00:00', '2026-03-14 09:30'], $at('qtd'));
+        $this->assertSame(['2025-10-01 00:00', '2025-12-12 09:30'], $at('qtd', 1));
+        $this->assertSame(['2025-01-01 00:00', '2025-03-14 09:30'], $at('ytd', 1));
+
+        // Today, hour by hour, up to the one it is.
+        $this->orders($this->user());
+        $hours = Blocks::overTime(Order::query(), 'count', 'created_at', 'today');
+        $this->assertSame('hour', $hours['unit']);
+        $this->assertCount(10, $hours['keys']);
+        $this->assertSame('2026-03-14 09:00', $hours['keys'][9]);
+        $this->assertSame(5, $hours['series'][0]['values'][9]);
+
+        // Late in a long month, the one before ends where this one starts.
+        $this->travelTo(CarbonImmutable::parse('2026-03-31 12:00:00'));
+        $this->assertSame(['2026-02-01 00:00', '2026-03-01 00:00'], $at('mtd', 1));
+    }
+
+    public function test_a_block_reads_the_range_picked_from_its_own_menu(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-03-14 09:30:00'));
+        foreach (['2026-03-14 08:00', '2026-03-02 12:00', '2026-02-10 12:00', '2026-01-20 12:00', '2025-12-01 12:00'] as $i => $at) {
+            $customer = Customer::create(['name' => "Customer {$i}", 'email' => "c{$i}@example.com"]);
+            $customer->forceFill(['created_at' => $at])->save();
+        }
+        $this->actingAs($this->user());
+        $read = fn (array $asked = []) => $this->getJson(
+            route('highlevel.pages.overview.data', ['block' => 'customers']).($asked === [] ? '' : '?'.http_build_query($asked)),
+        )->assertOk();
+
+        // It starts on this month so far, against the same days of the last.
+        $read()->assertExactJson(['value' => 2, 'range' => 'mtd', 'previous' => 1]);
+        $read(['customers' => ['range' => 'qtd']])->assertExactJson(['value' => 4, 'range' => 'qtd', 'previous' => 1]);
+        $read(['customers' => ['range' => 'ytd']])->assertExactJson(['value' => 4, 'range' => 'ytd', 'previous' => 0]);
+        // Not what its menu offers, nor the page's range: it starts where it starts.
+        $read(['customers' => ['range' => '12m']])->assertJsonPath('range', 'mtd');
+        $read(['range' => 'ytd'])->assertJsonPath('range', 'mtd');
     }
 
     public function test_the_bell_lists_what_was_kept_of_a_users_notifications(): void

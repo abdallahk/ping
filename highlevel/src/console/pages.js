@@ -9,9 +9,13 @@
 VIEWS.push(['pages', 'Pages']);
 if (sessionStorage.getItem('highlevel-view') === 'pages') S.view = 'pages';
 
+const RANGES = ['today', '7d', '30d', '90d', '12m', 'mtd', 'qtd', 'ytd', 'all'];
 const PAGE_RANGES = ['7d', '30d', '90d', '12m', 'all'];
-const RANGE_LABEL = { page: 'Page', '7d': '7D', '30d': '30D', '90d': '90D', '12m': '12M', all: 'All' };
-const EARLIER = { '7d': 'the 7 days before', '30d': 'the 30 days before', '90d': 'the 90 days before', '12m': 'the 12 months before' };
+const RANGE_LABEL = { page: 'Page', today: 'Today', '7d': '7D', '30d': '30D', '90d': '90D', '12m': '12M', mtd: 'MTD', qtd: 'QTD', ytd: 'YTD', all: 'All' };
+// As a menu says a range, as a sentence does, and the range before it.
+const RANGE_NAME = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', '12m': 'Last 12 months', mtd: 'Month to date', qtd: 'Quarter to date', ytd: 'Year to date', all: 'All time' };
+const OVER = { today: 'today so far', '7d': 'over the last 7 days', '30d': 'over the last 30 days', '90d': 'over the last 90 days', '12m': 'over the last 12 months', mtd: 'this month so far', qtd: 'this quarter so far', ytd: 'this year so far', all: 'over all time' };
+const EARLIER = { today: 'yesterday', '7d': 'the 7 days before', '30d': 'the 30 days before', '90d': 'the 90 days before', '12m': 'the 12 months before', mtd: 'the same days last month', qtd: 'the same days last quarter', ytd: 'the same days last year' };
 const HOLDS = ['grid', 'section', 'tabs'];
 const PAGE_MEASURES = ['count', 'sum', 'avg', 'min', 'max'];
 const VIEW_WORD = { list: 'List', create: 'New', record: 'Record' };
@@ -617,6 +621,8 @@ function PropControl(p, value, eff, ctx) {
           h('span', { class: 'muted' }, off ? 'No search' : value === undefined || value === true ? 'Its text columns, the default' : 'These columns')),
         !off && FieldChips(Array.isArray(value) ? value : undefined, Array.isArray(eff) ? eff : undefined, searchable(ctx.model), (v) => ctx.set(p.name, v.length ? v : true, true), id));
     }
+    case 'ranges':
+      return FieldChips(value, eff, RANGES, (v) => ctx.set(p.name, v.length ? v : undefined, true), id);
     case 'numbers': {
       const now = Array.isArray(value) ? value.join(', ') : '';
       return h('input', { type: 'text', id, value: now, placeholder: Array.isArray(eff) ? eff.join(', ') : '10, 25, 50, 100', 'data-focus': focus, spellcheck: 'false', autocomplete: 'off',
@@ -888,9 +894,9 @@ function Reads(node) {
 }
 
 function readsLine(shown, d) {
-  const span = d.range && d.range !== 'all' ? ', in the last ' + rangeWords(d.range) : '';
+  const span = d.range && d.range !== 'all' ? ', ' + (OVER[d.range] || d.range) : '';
   switch (shown.type) {
-    case 'stat': return pvNumber(d.value, shown.format) + span + (d.previous != null ? '; ' + pvNumber(d.previous, shown.format) + ' in ' + (EARLIER[d.range] || 'the range before') : '') + '.';
+    case 'stat': return pvNumber(d.value, shown.format) + span + (d.previous != null ? '; ' + pvNumber(d.previous, shown.format) + (d.range === 'today' ? ' ' : ' in ') + (EARLIER[d.range] || 'the range before') : '') + '.';
     case 'progress': return pvNumber(d.value, shown.format) + ' of ' + pvNumber(d.target, shown.format) + span + '.';
     case 'chart': return (d.keys || []).length + ' ' + (d.unit ? plural(d.unit) : 'groups') + ', ' + (d.series || []).length + ' series' + span + '.';
     case 'table': return (d.rows || []).length + ' rows on page ' + (d.page || 1) + ' of ' + (d.last_page || 1) + ', ' + (d.total || 0) + ' in all' + (d.views ? '; views ' + Object.entries(d.views).map(([k, n]) => k + ' ' + n).join(', ') : '') + '.';
@@ -899,7 +905,6 @@ function readsLine(shown, d) {
   }
 }
 
-const rangeWords = (r) => ({ '7d': '7 days', '30d': '30 days', '90d': '90 days', '12m': '12 months' }[r] || r);
 
 // ---------------------------------------------------------------- the stage
 
@@ -1050,16 +1055,24 @@ function Badge(v, values) {
 
 const Card = (head, ...body) => h('div', { class: 'pv-card' }, head && h('div', { class: 'pv-card-head' }, head), body);
 
+/** The menu of a block that offers ranges of its own, at the one it starts on. */
+function OwnRange(b, d) {
+  if (!b.ranges || !b.ranges.length) return null;
+  const at = d.range || b.range;
+  return h('span', { class: 'pv-muted', title: 'Its menu offers: ' + b.ranges.map((r) => RANGE_NAME[r] || r).join(', ') }, (RANGE_NAME[at] || at) + ' ▾');
+}
+
 function Delta(value, previous, range, up) {
   if (previous == null) return null;
   const earlier = EARLIER[range] || 'the range before';
-  if (!previous) return h('span', { class: 'pv-delta' }, value ? 'None in ' + earlier : 'None in ' + earlier + ' either');
+  const none = (range === 'today' ? 'None ' : 'None in ') + earlier;
+  if (!previous) return h('span', { class: 'pv-delta' }, value ? none : none + ' either');
   const change = (value - previous) / Math.abs(previous);
   const good = up === 'bad' ? change < 0 : change > 0;
   const pct = Math.abs(change * 100);
   return h('span', { class: 'pv-delta' },
     h('b', { class: change === 0 ? '' : good ? 'good' : 'bad' }, (change > 0 ? '↑ ' : change < 0 ? '↓ ' : '') + pct.toLocaleString('en', { maximumFractionDigits: pct < 10 ? 1 : 0 }) + '%'),
-    ' on ' + earlier);
+    ' from ' + earlier);
 }
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -1153,15 +1166,19 @@ function niceMax(v) {
 const DRAW = {
   header(b, d, ctx) {
     const range = ctx.page.view === 'custom' && (ctx.data.range || ctx.shown.range);
+    // Five ranges fit on a bar, as the app draws them; more are a menu.
+    const offered = ctx.page.ranges && ctx.page.ranges.length ? ctx.page.ranges : PAGE_RANGES;
+    const choose = (r) => { pg().range = r; render(); };
+    const control = !range ? null : offered.length <= 5
+      ? h('span', { class: 'pv-seg live', role: 'radiogroup', 'aria-label': 'Range' }, offered.map((r) => h('button', {
+          type: 'button', role: 'radio', 'aria-checked': r === range ? 'true' : 'false', class: r === range ? 'on' : '',
+          title: 'Read the page as it is ' + (OVER[r] || r),
+          onclick: (e) => { e.stopPropagation(); choose(r); },
+        }, RANGE_LABEL[r])))
+      : select(range, offered.map((r) => [r, RANGE_NAME[r] || r]), choose, { 'aria-label': 'Range', class: 'pv-select', onclick: (e) => e.stopPropagation() });
     return h('div', { class: 'pv-header' },
       h('div', {}, h('h4', {}, fill(b.title || ctx.shown.title, ctx.record)), b.description && h('p', { class: 'pv-muted' }, fill(b.description, ctx.record))),
-      h('div', { class: 'pv-row' },
-        range && h('span', { class: 'pv-seg live', role: 'radiogroup', 'aria-label': 'Range' }, PAGE_RANGES.map((r) => h('button', {
-          type: 'button', role: 'radio', 'aria-checked': r === range ? 'true' : 'false', class: r === range ? 'on' : '',
-          title: 'Read the page as it is over ' + (r === 'all' ? 'all time' : 'the last ' + rangeWords(r)),
-          onclick: (e) => { e.stopPropagation(); pg().range = r; render(); },
-        }, RANGE_LABEL[r]))),
-        pvButtons(b.buttons || [])));
+      h('div', { class: 'pv-row' }, control, pvButtons(b.buttons || [])));
   },
   text: (b, d, ctx) => h('div', { class: 'pv-text' }, String(fill(b.body, ctx.record)).split(/\n\s*\n/).map((p) => h('p', {}, p))),
   callout: (b) => h('div', { class: 'pv-callout tone-' + (b.tone || 'info') },
@@ -1192,17 +1209,17 @@ const DRAW = {
   },
   stat: (b, d) => Card(null,
     h('div', { class: 'pv-stat' },
-      h('span', { class: 'pv-muted' }, b.label),
+      h('div', { class: 'pv-row spread' }, h('span', { class: 'pv-muted' }, b.label), OwnRange(b, d)),
       h('div', { class: 'pv-stat-row' }, h('b', { class: 'pv-big pv-num' }, pvNumber(d.value, b.format)), b.trend && Spark(d.trend)),
       Delta(d.value, d.previous, d.range, b.up))),
   progress(b, d) {
     const pct = d.target ? Math.min(100, (d.value / d.target) * 100) : 0;
     return Card(null, h('div', { class: 'pv-stat' },
-      h('div', { class: 'pv-row spread' }, h('span', {}, b.label), h('span', { class: 'pv-num pv-muted' }, Math.round(pct) + '%')),
+      h('div', { class: 'pv-row spread' }, h('span', {}, b.label), OwnRange(b, d) || h('span', { class: 'pv-num pv-muted' }, Math.round(pct) + '%')),
       h('div', { class: 'pv-track' }, h('i', { style: 'width:' + pct + '%' })),
       h('span', { class: 'pv-muted' }, h('b', { class: 'pv-num pv-ink' }, pvNumber(d.value, b.format)), ' of ', h('span', { class: 'pv-num' }, pvNumber(d.target, b.format)))));
   },
-  chart: (b, d) => Card(h('span', {}, b.title), Chart(b, d)),
+  chart: (b, d) => Card(h('span', { class: 'pv-row spread' }, h('span', {}, b.title), OwnRange(b, d)), Chart(b, d)),
   table(b, d) {
     const cols = (b.columns || []).filter((c) => !c.hidden);
     const rows = d.rows || [];

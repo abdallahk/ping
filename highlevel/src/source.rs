@@ -167,6 +167,8 @@ pub struct PageDecl {
     pub nav: Option<bool>,
     /// The range a date control above the blocks starts at: `7d`, `30d`, `90d`, `12m` or `all`.
     pub range: Option<String>,
+    /// The ranges that control offers, when not the usual five: `["today", "mtd", "qtd", "ytd"]`.
+    pub ranges: Option<Vec<String>>,
     #[serde(default)]
     pub blocks: Vec<Value>,
 }

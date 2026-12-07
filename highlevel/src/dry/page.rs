@@ -18,8 +18,7 @@ use crate::pages::{self, PageInfo};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-/// The ranges a page can be set to, as `Blocks::RANGES`.
-pub const RANGES: [&str; 5] = ["7d", "30d", "90d", "12m", "all"];
+use crate::pages::PAGE_RANGES;
 
 /// Records of every model in the pretend database of a page.
 const SAMPLES: usize = 120;
@@ -66,9 +65,10 @@ pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, St
         Some(text) => parse_date(text).ok_or_else(|| format!("`{text}` is not a moment. Write it as 2026-03-14 or 2026-03-14 09:30"))?,
         None => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0),
     };
+    let offered: Vec<&str> = if page.ranges.is_empty() { PAGE_RANGES.to_vec() } else { page.ranges.iter().map(String::as_str).collect() };
     let range = match scenario.range.as_deref() {
-        Some(r) if RANGES.contains(&r) => Some(r.to_string()),
-        Some(r) => return Err(format!("`{r}` is not a range; ranges: {}", RANGES.join(", "))),
+        Some(r) if offered.contains(&r) => Some(r.to_string()),
+        Some(r) => return Err(format!("`{r}` is not a range the page offers; it offers {}", offered.join(", "))),
         None => page.range.clone(),
     };
     let asked = object(&scenario.query, "--query")?;
@@ -248,7 +248,7 @@ impl Reader<'_> {
                 return out;
             }
         };
-        let range = self.range_of(b);
+        let range = self.range_of(b, asked);
         let data = match kind {
             "stat" => self.stat(run, b, &model, &ids, &range),
             "progress" => {
@@ -336,10 +336,13 @@ impl Reader<'_> {
         run.matching(model, &conds, &sorts, &vars, &at).map_err(|f| f.message)
     }
 
-    /// The range a block covers: its own, or the page's when it follows it.
-    fn range_of(&self, b: &Value) -> String {
+    /// The range a block covers: the page's when it follows it, what the
+    /// user picked from its own menu, or its own.
+    fn range_of(&self, b: &Value, asked: &Map<String, Value>) -> String {
+        let own = strings(b.get("ranges"));
         match s(b, "range") {
             "page" => self.range.clone().or_else(|| self.page.range.clone()).unwrap_or_else(|| "30d".into()),
+            r if !own.is_empty() => asked.get("range").and_then(Value::as_str).filter(|a| own.iter().any(|o| o == a)).unwrap_or(r).to_string(),
             "" => "all".into(),
             r => r.to_string(),
         }
@@ -718,26 +721,52 @@ fn name(value: &Value, yes_no: bool) -> String {
     }
 }
 
-/// Where a range starts and ends, or the one `back` ranges before it. The
-/// moment it is read at is inside it: a record given with no date was made then.
+/// Where a range starts and ends, or the one `back` ranges before it, as
+/// `Blocks::window`. The moment it is read at is inside it: a record given
+/// with no date was made then.
 fn window(range: &str, back: u32, now: i64) -> (Option<i64>, i64) {
     let end = now + 1;
+    let today = now.div_euclid(DAY);
+    let (y, m, _) = civil(today);
     let start = match range {
+        "today" => today * DAY,
         "7d" => now - 7 * DAY,
         "30d" => now - 30 * DAY,
         "90d" => now - 90 * DAY,
-        "12m" => {
-            let (y, m, _) = civil(now.div_euclid(DAY));
-            days_from_civil(y - 1, m, 1) * DAY
-        }
+        "12m" => days_from_civil(y - 1, m, 1) * DAY,
+        "mtd" => days_from_civil(y, m, 1) * DAY,
+        "qtd" => days_from_civil(y, (m - 1) / 3 * 3 + 1, 1) * DAY,
+        "ytd" => days_from_civil(y, 1, 1) * DAY,
         _ => return (None, end),
     };
+    // How a calendar range steps back: a day, or a month, quarter or year.
+    let months = match range {
+        "mtd" => Some(1),
+        "qtd" => Some(3),
+        "ytd" => Some(12),
+        _ => None,
+    };
+    let span = end - start;
     let (mut start, mut end) = (start, end);
     for _ in 0..back {
-        let span = end - start;
-        (start, end) = (start - span, start);
+        let before = match (range, months) {
+            ("today", _) => start - DAY,
+            (_, Some(n)) => months_before(start, n),
+            _ => {
+                (start, end) = (start - span, start);
+                continue;
+            }
+        };
+        (start, end) = (before, (before + span).min(start));
     }
     (Some(start), end)
+}
+
+/// The first of the month `n` months before the first of a month.
+fn months_before(first: i64, n: i64) -> i64 {
+    let (y, m, _) = civil(first.div_euclid(DAY));
+    let months = y * 12 + (m - 1) - n;
+    days_from_civil(months.div_euclid(12), months.rem_euclid(12) + 1, 1) * DAY
 }
 
 /// The ids whose date falls in the window.
@@ -782,8 +811,9 @@ fn measure_of(run: &Run, model: &str, ids: &[u64], measure: &str) -> Value {
 /// How long a bucket of a range is.
 fn unit(range: &str) -> &'static str {
     match range {
-        "7d" | "30d" => "day",
-        "90d" => "week",
+        "today" => "hour",
+        "7d" | "30d" | "mtd" => "day",
+        "90d" | "qtd" => "week",
         _ => "month",
     }
 }
@@ -792,6 +822,11 @@ fn unit(range: &str) -> &'static str {
 fn bucket(at: i64, unit: &str) -> (i64, String) {
     let days = at.div_euclid(DAY);
     match unit {
+        "hour" => {
+            let (y, m, d) = civil(days);
+            let hour = at.rem_euclid(DAY) / 3600;
+            (days * DAY + hour * 3600, format!("{y:04}-{m:02}-{d:02} {hour:02}:00"))
+        }
         "day" => {
             let (y, m, d) = civil(days);
             (days * DAY, format!("{y:04}-{m:02}-{d:02}"))
@@ -811,6 +846,7 @@ fn bucket(at: i64, unit: &str) -> (i64, String) {
 
 fn next_bucket(start: i64, unit: &str) -> i64 {
     match unit {
+        "hour" => start + 3600,
         "day" => start + DAY,
         "week" => start + 7 * DAY,
         _ => {
@@ -821,7 +857,7 @@ fn next_bucket(start: i64, unit: &str) -> i64 {
     }
 }
 
-/// A measure for every day, week or month of a range, as `Blocks::overTime`.
+/// A measure for every hour, day, week or month of a range, as `Blocks::overTime`.
 #[allow(clippy::too_many_arguments)]
 fn over_time(run: &Run, model: &str, ids: &[u64], measure: &str, date: &str, range: &str, series: Option<&str>, values: &[String], now: i64) -> Value {
     let range = if range == "all" { "12m" } else { range };
@@ -1190,6 +1226,56 @@ mod tests {
         assert_eq!(bucket(now, "week").1, "2026-03-09");
         assert_eq!(bucket(now, "month").1, "2026-03");
         assert_eq!(date_text(next_bucket(bucket(now, "month").0, "month")), "2026-04-01 00:00:00");
+
+        // The calendar's ranges start at the top of the day, month, quarter
+        // or year, and the one before is as far into the one before that.
+        let at = |range: &str, back: u32| {
+            let (from, to) = window(range, back, now);
+            (date_text(from.unwrap()), date_text(to))
+        };
+        assert_eq!(at("today", 0).0, "2026-03-14 00:00:00");
+        assert_eq!(at("today", 1), ("2026-03-13 00:00:00".into(), "2026-03-13 09:30:01".into()));
+        assert_eq!(at("mtd", 0).0, "2026-03-01 00:00:00");
+        assert_eq!(at("mtd", 1), ("2026-02-01 00:00:00".into(), "2026-02-14 09:30:01".into()));
+        assert_eq!(at("qtd", 0).0, "2026-01-01 00:00:00");
+        assert_eq!(at("qtd", 1), ("2025-10-01 00:00:00".into(), "2025-12-12 09:30:01".into()));
+        assert_eq!(at("ytd", 1), ("2025-01-01 00:00:00".into(), "2025-03-14 09:30:01".into()));
+        // Late in a long month, the one before ends where this one starts.
+        let late = parse_date("2026-03-31 12:00").unwrap();
+        let (before, end) = window("mtd", 1, late);
+        assert_eq!((date_text(before.unwrap()), date_text(end)), ("2026-02-01 00:00:00".into(), "2026-03-01 00:00:00".into()));
+        assert_eq!(bucket(now, "hour").1, "2026-03-14 09:00");
+        assert_eq!(unit("today"), "hour");
+        assert_eq!(unit("qtd"), "week");
+        assert_eq!(unit("ytd"), "month");
+    }
+
+    #[test]
+    fn a_block_with_a_menu_reads_the_range_picked_from_it() {
+        let app = shop();
+        let records = json!({"Order": [
+            {"id": 1, "number": "A-1", "status": "paid", "total": 100, "customer": 1, "created_at": "2026-03-14 08:00"},
+            {"id": 2, "number": "A-2", "status": "paid", "total": 50, "customer": 2, "created_at": "2026-03-02"},
+            {"id": 3, "number": "A-3", "status": "paid", "total": 25, "customer": 2, "created_at": "2026-01-20"},
+        ]});
+        let mut app = app;
+        let page = app.pages.iter_mut().find(|p| p.name == "Overview").unwrap();
+        page.blocks = vec![
+            json!({"id": "revenue", "type": "stat", "model": "Order", "measure": "sum:total", "date": "created_at", "range": "today", "ranges": ["today", "mtd", "ytd"], "compare": true}),
+            json!({"id": "hours", "type": "chart", "model": "Order", "by": "date", "x": "created_at", "measure": "count", "range": "today"}),
+        ];
+        let read = |query: Value| read(&app, "Overview", |s| (s.records, s.query) = (Some(records.clone()), Some(query)))["blocks"].clone();
+        assert_eq!(read(json!({}))["revenue"]["data"]["value"], json!(100));
+        assert_eq!(read(json!({"revenue": {"range": "mtd"}}))["revenue"]["data"]["value"], json!(150));
+        assert_eq!(read(json!({"revenue": {"range": "ytd"}}))["revenue"]["data"]["value"], json!(175));
+        // What it does not offer is not read: it starts where it starts.
+        assert_eq!(read(json!({"revenue": {"range": "12m"}}))["revenue"]["data"]["range"], json!("today"));
+        // Today, hour by hour, up to the one it is.
+        let hours = read(json!({}))["hours"]["data"].clone();
+        assert_eq!(hours["unit"], "hour");
+        assert_eq!(hours["keys"].as_array().unwrap().len(), 10);
+        assert_eq!(hours["keys"][9], "2026-03-14 09:00");
+        assert_eq!(hours["series"][0]["values"][8], json!(1));
     }
 
     #[test]

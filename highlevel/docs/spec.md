@@ -822,7 +822,8 @@ A page made of blocks, drawn when `ui` is on. One of its own has a `name`; a mod
 | `icon` | | its icon in the sidebar, a lucide-react name. A model's page takes one only on its list |
 | `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. A model's page follows the model's policy |
 | `nav` | `true` | whether a page of its own is in the sidebar |
-| `range` | none | a range control above the blocks, starting here: `7d`, `30d`, `90d`, `12m`, `all` |
+| `range` | none | a range control above the blocks, starting here: `7d`, `30d`, `90d`, `12m`, `all`, or any of `ranges` |
+| `ranges` | `7d`, `30d`, `90d`, `12m`, `all` | the ranges that control offers, of all nine (below): `["today", "mtd", "qtd", "ytd"]`. Five or fewer sit on a bar; more are a menu |
 | `domain` | | files a page of its own under a domain |
 | `blocks` | | the blocks, in order |
 
@@ -838,18 +839,26 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `tabs` | **`tabs`**: `[{"label": "Open", "blocks": […]}]` |
 | `divider` | |
 | `custom` | **`component`** (a React component of your own: `RevenueMap` is `resources/js/components/custom/RevenueMap.tsx`), `props` (what it is given, as JSON) |
-| `stat` | **`label`**, `model`, `measure` (`count`, or `sum:`, `avg:`, `min:`, `max:` a number field), `where`, `range` (default `all`), `date` (default `created_at`), `format` (`number`, `money`, `percent`), `compare` (the change from the range before; needs a range), `trend` (a sparkline), `up` (`good` or `bad`: what a rise is) |
-| `progress` | **`label`**, **`target`**, `model`, `measure`, `where`, `range`, `date`, `format` |
-| `chart` | **`title`**, **`x`** (a date field, by day, week or month as the range calls for; or an enum, a yes/no or a relation), `model`, `kind` (`bar`, `line`, `area`, `share`), `measure`, `series` (a field that splits it), `where`, `range`, `format` |
+| `stat` | **`label`**, `model`, `measure` (`count`, or `sum:`, `avg:`, `min:`, `max:` a number field), `where`, `range` (default `all`), `ranges`, `date` (default `created_at`), `format` (`number`, `money`, `percent`), `compare` (the change from the range before; needs a range), `trend` (a sparkline), `up` (`good` or `bad`: what a rise is), `poll` |
+| `progress` | **`label`**, **`target`**, `model`, `measure`, `where`, `range`, `ranges`, `date`, `format`, `poll` |
+| `chart` | **`title`**, **`x`** (a date field, by hour, day, week or month as the range calls for; or an enum, a yes/no or a relation), `model`, `kind` (`bar`, `line`, `area`, `share`), `measure`, `series` (a field that splits it), `where`, `range`, `ranges`, `format`, `poll` |
 | `table` | `title`, `model`, `columns`, `where`, `views`, `sort` (default `-created_at`), `sortable`, `search` (default true), `filters`, `group`, `groupable`, `actions`, `bulk`, `per_page` (default 25), `page_sizes` (default 10, 25, 50, 100), `poll` (`10s`, `30s`, `1m`, `5m`), `empty`, `import` (default true on the model's own list), `export` (default true), `link` (each row to its record's page). See below |
-| `list` | `title`, `model`, `show`, `description`, `meta`, `badge` (fields), `where`, `sort`, `limit` (default 5), `link` |
-| `timeline` | `title`, `model`, `date`, `show`, `description`, `where`, `limit` (default 10), `link` |
-| `kanban` | **`group`** (an enum: a column for each value), `title`, `model`, `card` (fields), `where`, `sort`, `limit` (default 20), `movable` (default true: a card moves when the user may update it), `link` |
+| `list` | `title`, `model`, `show`, `description`, `meta`, `badge` (fields), `where`, `sort`, `limit` (default 5), `link`, `poll` |
+| `timeline` | `title`, `model`, `date`, `show`, `description`, `where`, `limit` (default 10), `link`, `poll` |
+| `kanban` | **`group`** (an enum: a column for each value), `title`, `model`, `card` (fields), `where`, `sort`, `limit` (default 20), `movable` (default true: a card moves when the user may update it), `link`, `poll` (not while a card is being moved) |
 | `details` | `title`, `columns`. On a record's page only |
 | `form` | `title`, `model`, `mode` (`create`, or `update` the page's record), `fields` (those it asks for, in its order; the model's [form](#form) when left out), `widgets`, `submit` |
 | `action` | **`endpoint`**, `title`, `description`, `widgets`, `submit` |
 
-`model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
+`model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `poll` (`10s`, `30s`, `1m`, `5m`) reads a block again that often while the page is in view, and as soon as it is seen again after a read was due. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
+
+### Ranges
+
+A range ends now. `7d`, `30d` and `90d` reach back that many days, and `12m` to the first of the month a year ago. `today`, `mtd`, `qtd` and `ytd` start at the top of the day, month, quarter or year. `all` has no start. A chart buckets today by hour; up to 30 days, or a month so far, by day; 90 days or a quarter so far by week; and a year, or all of time, by month.
+
+The range before one, that `compare` measures a change from, is as long and ends where it starts; before today or a month, quarter or year so far, it is as far into the day, month, quarter or year before: the first 9 days of this month against the first 9 of the last, and never past its end.
+
+A block covers its own `range`, or the page's with `"range": "page"`. With `ranges` it has a menu of its own, beside its label or title, and starts on its `range` or the first of them: `{"type": "stat", "label": "New customers", "model": "Customer", "ranges": ["mtd", "qtd", "ytd"], "compare": true}`. What the user picks is sent under the block's id and kept in the address (`?customers[range]=qtd`), so a reload or a link shows the same; a range the menu does not offer is not read. A block follows the page or has a menu, not both.
 
 ### Tables
 

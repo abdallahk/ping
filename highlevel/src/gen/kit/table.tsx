@@ -79,6 +79,7 @@ import {
     send,
     useBlockData,
     usePageState,
+    usePoll,
     writeCsv,
 } from './data';
 import type { Column, Row } from './format';
@@ -472,7 +473,7 @@ function Edit({
                     onValueChange={(next) => onChange(next)}
                 >
                     {(column.values ?? []).map((v) => (
-                        <DropdownMenuRadioItem key={v} value={v}>
+                        <DropdownMenuRadioItem key={v} value={v} closeOnSelect>
                             <Dot tone={tone(v, column.values)} />
                             {words(v)}
                         </DropdownMenuRadioItem>
@@ -2301,38 +2302,11 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [data, stale]);
     // Read again every so often, while the page is seen and nothing is chosen.
-    useEffect(() => {
-        if (!block.poll) {
-            return;
-        }
-        let last = Date.now();
-        const tick = () => {
-            if (
-                document.visibilityState === 'visible' &&
-                chosen.length === 0 &&
-                !everything &&
-                asking === null
-            ) {
-                last = Date.now();
-                reload(undefined, true);
-            }
-        };
-        const every = setInterval(tick, block.poll * 1000);
-        const seen = () => {
-            if (
-                document.visibilityState === 'visible' &&
-                Date.now() - last > (block.poll ?? 0) * 1000
-            ) {
-                tick();
-            }
-        };
-        document.addEventListener('visibilitychange', seen);
-        return () => {
-            clearInterval(every);
-            document.removeEventListener('visibilitychange', seen);
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [block.poll, key, chosen.length, everything, asking]);
+    usePoll(
+        block.poll,
+        () => reload(undefined, true),
+        chosen.length > 0 || everything || asking !== null,
+    );
 
     const change = (next: Partial<State>) =>
         setState((now) => ({ ...now, page: 1, ...next }));

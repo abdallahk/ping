@@ -25,46 +25,88 @@ use Symfony\Component\HttpFoundation\StreamedResponse;
  * query to the records a block is about, and these turn it into what the
  * block draws: a number, a series, a page of rows, a board.
  *
- * Every date range ends now. A range of days is bucketed by day, 90 days by
- * week, and twelve months (or all of time) by month.
+ * Every date range ends now. Some reach back a span of time (the last 7,
+ * 30 or 90 days, or 12 months from the first of a month), and some start at
+ * the top of the calendar: today, this month, quarter or year so far. Today
+ * is bucketed by hour; up to a month by day; 90 days or a quarter by week;
+ * and a year, or all of time, by month.
  */
 final class Blocks
 {
-    /** The ranges a page can be set to, and how far back each reaches. */
-    public const RANGES = ['7d', '30d', '90d', '12m', 'all'];
+    /** Every range a block can cover. */
+    public const RANGES = ['today', '7d', '30d', '90d', '12m', 'mtd', 'qtd', 'ytd', 'all'];
+
+    /** The ranges a page's control offers, unless the page names its own. */
+    public const PAGE_RANGES = ['7d', '30d', '90d', '12m', 'all'];
 
     /**
-     * The range a block covers. One that follows the page reads the page's
-     * control from the request, and starts at the page's own range.
+     * The range a block that follows the page covers: what the page's
+     * control is set to, when the page offers it, or the page's own.
+     *
+     * @param  list<string>  $offered
      */
-    public static function range(Request $request, string $start): string
+    public static function range(Request $request, string $start, array $offered = self::PAGE_RANGES): string
     {
         $asked = $request->query('range');
 
-        return is_string($asked) && in_array($asked, self::RANGES, true) ? $asked : $start;
+        return is_string($asked) && in_array($asked, $offered, true) ? $asked : $start;
     }
 
     /**
-     * Where a range starts and ends, or the one just before it.
+     * The range a block with a menu of its own covers: what the user picked
+     * from it, sent under the block's id, or the one it starts at.
+     *
+     * @param  list<string>  $offered
+     */
+    public static function pick(Request $request, string $block, string $start, array $offered): string
+    {
+        $asked = $request->query($block);
+        $asked = is_array($asked) ? ($asked['range'] ?? null) : null;
+
+        return is_string($asked) && in_array($asked, $offered, true) ? $asked : $start;
+    }
+
+    /**
+     * Where a range starts and ends, or the one `back` ranges before it. The
+     * one before a span is as long and ends where it starts; the one before
+     * today, or a month, quarter or year so far, is as far into the day, or
+     * the month, quarter or year, before: this month's first 9 days against
+     * last month's first 9.
      *
      * @return array{0: ?CarbonImmutable, 1: CarbonImmutable}
      */
     public static function window(string $range, int $back = 0): array
     {
         $end = CarbonImmutable::now();
+        $earlier = match ($range) {
+            'today' => fn (CarbonImmutable $at) => $at->subDay(),
+            'mtd' => fn (CarbonImmutable $at) => $at->subMonthNoOverflow(),
+            'qtd' => fn (CarbonImmutable $at) => $at->subMonthsNoOverflow(3),
+            'ytd' => fn (CarbonImmutable $at) => $at->subYearNoOverflow(),
+            default => null,
+        };
         $start = match ($range) {
+            'today' => $end->startOfDay(),
             '7d' => $end->subDays(7),
             '30d' => $end->subDays(30),
             '90d' => $end->subDays(90),
             '12m' => $end->subMonthsNoOverflow(12)->startOfMonth(),
+            'mtd' => $end->startOfMonth(),
+            'qtd' => $end->startOfQuarter(),
+            'ytd' => $end->startOfYear(),
             default => null,
         };
         if ($start === null) {
             return [null, $end];
         }
+        $span = $end->getTimestamp() - $start->getTimestamp();
         for ($i = 0; $i < $back; $i++) {
-            $span = $end->getTimestamp() - $start->getTimestamp();
-            [$start, $end] = [$start->subSeconds($span), $start];
+            if ($earlier === null) {
+                [$start, $end] = [$start->subSeconds($span), $start];
+            } else {
+                $before = $earlier($start);
+                [$start, $end] = [$before, min($before->addSeconds($span), $start)];
+            }
         }
 
         return [$start, $end];
@@ -139,8 +181,9 @@ final class Blocks
     private static function unit(string $range): string
     {
         return match ($range) {
-            '7d', '30d' => 'day',
-            '90d' => 'week',
+            'today' => 'hour',
+            '7d', '30d', 'mtd' => 'day',
+            '90d', 'qtd' => 'week',
             default => 'month',
         };
     }
@@ -148,6 +191,7 @@ final class Blocks
     private static function bucket(CarbonImmutable $at, string $unit): string
     {
         return match ($unit) {
+            'hour' => $at->format('Y-m-d H:00'),
             'day' => $at->format('Y-m-d'),
             'week' => $at->startOfWeek()->format('Y-m-d'),
             default => $at->format('Y-m'),
@@ -155,7 +199,7 @@ final class Blocks
     }
 
     /**
-     * A measure over time: a value for every day, week or month of the range,
+     * A measure over time: a value for every hour, day, week or month of the range,
      * and one series for each value of `series` when it is given. Buckets with
      * nothing in them are there, as nothing: a count of 0, or no average.
      *

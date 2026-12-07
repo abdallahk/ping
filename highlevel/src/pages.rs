@@ -70,7 +70,11 @@ pub struct Component {
     pub props: &'static [Prop],
 }
 
-pub const RANGES: [&str; 5] = ["7d", "30d", "90d", "12m", "all"];
+/// The ranges a block or a page can cover: rolling ones that end now, and
+/// calendar ones from the start of today, this month, quarter or year.
+pub const RANGES: [&str; 9] = ["today", "7d", "30d", "90d", "12m", "mtd", "qtd", "ytd", "all"];
+/// What a page's range control offers when the page does not say.
+pub const PAGE_RANGES: [&str; 5] = ["7d", "30d", "90d", "12m", "all"];
 pub const FORMATS: [&str; 3] = ["number", "money", "percent"];
 pub const TONES: [&str; 4] = ["info", "success", "warning", "danger"];
 pub const CHARTS: [&str; 4] = ["bar", "line", "area", "share"];
@@ -154,7 +158,9 @@ const ENUMS: &[&str] = &["enum"];
 const WHERE: Prop = p("where", "where", "Only the records that meet these conditions, written as a step's `where`. `$record` is the record of a record's page.");
 const MODEL: Prop = p("model", "model", "The model whose records it reads. On a model's own pages, that model.");
 const MEASURE: Prop = p("measure", "measure", "count, or sum, avg, min or max of a number field: `sum:total`.").or("count");
-const RANGE: Prop = p("range", "choice", "The dates it covers, by the date field. `page`: the range the page's control is set to.").of(&["page", "7d", "30d", "90d", "12m", "all"]);
+const RANGE: Prop = p("range", "choice", "The dates it covers, by the date field: the last 7, 30 or 90 days or 12 months, `today`, this month (`mtd`), quarter (`qtd`) or year (`ytd`), or `all`. `page`: the range the page's control is set to.").of(&["page", "today", "7d", "30d", "90d", "12m", "mtd", "qtd", "ytd", "all"]);
+const OWN_RANGES: Prop = p("ranges", "ranges", "Ranges the user can switch it to, from a menu on the block: `[\"7d\", \"30d\", \"90d\"]`. It starts at `range`, or the first of them. Not with `\"range\": \"page\"`.");
+const POLL: Prop = p("poll", "choice", "Read it again every so often, while the page is in view.").of(&POLLS);
 const DATE: Prop = p("date", "field", "The date field the range is over.").kinds(DATES).or("created_at");
 const FORMAT: Prop = p("format", "choice", "How the number is written. Money when the measure is of a money field.").of(&FORMATS);
 const SORT: Prop = p("sort", "sort", "The order, by field; a minus sign sorts downwards: `-created_at`.").or("-created_at");
@@ -247,6 +253,8 @@ pub const CATALOG: &[Component] = &[
             p("compare", "boolean", "Show the change from the range before this one. Needs a range.").or("false"),
             p("trend", "boolean", "Draw how it went over the range, as a sparkline.").or("false"),
             p("up", "choice", "Whether a rise is good news, for the colour of the change.").of(&["good", "bad"]).or("good"),
+            OWN_RANGES,
+            POLL,
         ],
     },
     Component {
@@ -264,7 +272,9 @@ pub const CATALOG: &[Component] = &[
             p("series", "field", "Split each bar or point by an enum or a yes/no field, one colour each. Only with a date `x`.").kinds(&["enum", "boolean"]),
             WHERE,
             RANGE,
+            OWN_RANGES,
             FORMAT,
+            POLL,
         ],
     },
     Component {
@@ -313,6 +323,7 @@ pub const CATALOG: &[Component] = &[
             SORT,
             p("limit", "number", "How many: 1 to 50.").or("5"),
             LINK,
+            POLL,
         ],
     },
     Component {
@@ -331,6 +342,7 @@ pub const CATALOG: &[Component] = &[
             p("limit", "number", "Cards in a column at most: 1 to 100.").or("20"),
             p("movable", "boolean", "Cards can be moved, when the model's update form takes the field.").or("true"),
             LINK,
+            POLL,
         ],
     },
     Component {
@@ -348,6 +360,7 @@ pub const CATALOG: &[Component] = &[
             WHERE,
             p("limit", "number", "How many: 1 to 50.").or("10"),
             LINK,
+            POLL,
         ],
     },
     Component {
@@ -363,8 +376,10 @@ pub const CATALOG: &[Component] = &[
             p("target", "number", "The number it is measured against.").req(),
             WHERE,
             RANGE.or("all"),
+            OWN_RANGES,
             DATE,
             FORMAT,
+            POLL,
         ],
     },
     // A record and input.
@@ -472,6 +487,9 @@ pub struct PageInfo {
     /// The range the page's date control starts at; absent, it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<String>,
+    /// The ranges the control offers, when not the usual five.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<String>,
     pub blocks: Vec<Value>,
 }
 
@@ -877,6 +895,32 @@ fn put(out: &mut Map<String, Value>, key: &str, value: Value) {
     out.insert(key.to_string(), value);
 }
 
+/// How many seconds a block waits before it reads again: `1m` is 60. None
+/// when it does not poll.
+fn poll_of(b: &Map<String, Value>) -> Value {
+    match b.get("poll").and_then(Value::as_str) {
+        Some("10s") => json!(10),
+        Some("30s") => json!(30),
+        Some("1m") => json!(60),
+        Some("5m") => json!(300),
+        _ => Value::Null,
+    }
+}
+
+/// The range a block covers, and the ones the user can switch it to: the
+/// range it starts at is its own `range`, or the first of `ranges`.
+fn ranges_of(out: &mut Map<String, Value>, b: &Map<String, Value>, default: &str) {
+    let own = strings(b.get("ranges")).unwrap_or_default();
+    let start = match b.get("range").and_then(Value::as_str) {
+        Some(r) => r.to_string(),
+        None => own.first().cloned().unwrap_or_else(|| default.to_string()),
+    };
+    put(out, "range", json!(start));
+    if !own.is_empty() {
+        put(out, "ranges", json!(own));
+    }
+}
+
 fn copy(out: &mut Map<String, Value>, b: &Map<String, Value>, keys: &[&str]) {
     for key in keys {
         if let Some(v) = b.get(*key) {
@@ -969,8 +1013,9 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             put(&mut out, "model", json!(model));
             put(&mut out, "format", json!(format_of(app, &model, &measure, b.get("format"))));
             put(&mut out, "measure", json!(measure));
-            put(&mut out, "range", b.get("range").cloned().unwrap_or_else(|| json!("all")));
+            ranges_of(&mut out, b, "all");
             put(&mut out, "date", b.get("date").cloned().unwrap_or_else(|| json!("created_at")));
+            put(&mut out, "poll", poll_of(b));
             copy(&mut out, b, &["where"]);
             if kind == "stat" {
                 for flag in ["compare", "trend"] {
@@ -1006,8 +1051,8 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             }
             put(&mut out, "measure", json!(measure));
             put(&mut out, "format", json!(format_of(app, &model, &measure, b.get("format"))));
-            let range = b.get("range").cloned().unwrap_or_else(|| json!(if by_date { "30d" } else { "all" }));
-            put(&mut out, "range", range);
+            ranges_of(&mut out, b, if by_date { "30d" } else { "all" });
+            put(&mut out, "poll", poll_of(b));
             // A chart by a field is over the records' own dates.
             put(&mut out, "date", json!(if by_date { x.clone() } else { "created_at".to_string() }));
             if let Some(series) = b.get("series").and_then(Value::as_str) {
@@ -1054,6 +1099,7 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
                 put(&mut out, "limit", json!(number(b, "limit", 10, 1, 50)));
             }
             put(&mut out, "link", link_of(ctx, b, &model));
+            put(&mut out, "poll", poll_of(b));
             copy(&mut out, b, &["where"]);
         }
         "kanban" => {
@@ -1077,6 +1123,7 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             let takes = request_fields(app, &model, "update").iter().any(|f| f.name == group);
             put(&mut out, "movable", json!(b.get("movable").and_then(Value::as_bool).unwrap_or(true) && takes));
             put(&mut out, "link", link_of(ctx, b, &model));
+            put(&mut out, "poll", poll_of(b));
             copy(&mut out, b, &["where"]);
         }
         "details" => {
@@ -1369,14 +1416,7 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     sizes.dedup();
     put(out, "per_page", json!(per_page));
     put(out, "page_sizes", json!(sizes));
-    let poll = match b.get("poll").and_then(Value::as_str) {
-        Some("10s") => json!(10),
-        Some("30s") => json!(30),
-        Some("1m") => json!(60),
-        Some("5m") => json!(300),
-        _ => Value::Null,
-    };
-    put(out, "poll", poll);
+    put(out, "poll", poll_of(b));
     copy(out, b, &["empty"]);
     // What a download of its rows can have: each column, and the line under it.
     let export = if b.get("export") == Some(&json!(false)) {
@@ -1609,6 +1649,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
                 nav: view == "list" && decl.and_then(|d| d.nav).unwrap_or(true),
                 written,
                 range: decl.and_then(|d| d.range.clone()),
+                ranges: decl.and_then(|d| d.ranges.clone()).unwrap_or_default(),
             });
         }
     }
@@ -1637,12 +1678,14 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             nav: d.nav.unwrap_or(true),
             written: true,
             range: d.range.clone(),
+            ranges: d.ranges.clone().unwrap_or_default(),
         });
     }
-    // A block that follows the page's range gives the page a range control.
+    // A block that follows the page's range gives the page a range control,
+    // which starts at 30 days, or the first range it offers.
     for page in &mut pages {
         if page.range.is_none() && page.all_blocks().iter().any(|b| b["range"] == json!("page")) {
-            page.range = Some("30d".into());
+            page.range = Some(page.ranges.first().cloned().filter(|_| !page.ranges.iter().any(|r| r == "30d")).unwrap_or_else(|| "30d".into()));
         }
     }
     pages
@@ -1671,6 +1714,7 @@ pub fn describe(app: &AppManifest) -> Value {
                 "nav": p.nav,
                 "written": p.written,
                 "range": p.range,
+                "ranges": p.ranges,
                 "blocks": p.all_blocks().len(),
                 "server": p.server_blocks().iter().filter_map(|b| b["id"].as_str()).collect::<Vec<_>>(),
             })

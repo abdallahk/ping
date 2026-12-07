@@ -196,10 +196,17 @@ export function ago(value: unknown): string {
     return day.format(at);
 }
 
-/** The label of a chart's bucket: a day, a week or a month. */
+/** The label of a chart's bucket: an hour, a day, a week or a month. */
 export function bucket(key: string, unit: string): string {
-    const [y, m, d] = key.split('-').map(Number);
-    const at = new Date(y, (m ?? 1) - 1, d ?? 1);
+    const [day, time = ''] = key.split(' ');
+    const [y, m, d] = day.split('-').map(Number);
+    const hour = unit === 'hour' ? Number(time.slice(0, 2)) || 0 : 0;
+    const at = new Date(y, (m ?? 1) - 1, d ?? 1, hour);
+    if (unit === 'hour') {
+        return new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).format(
+            at,
+        );
+    }
     if (unit === 'month') {
         return new Intl.DateTimeFormat(undefined, { month: 'short' }).format(
             at,

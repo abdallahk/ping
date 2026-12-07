@@ -6,7 +6,7 @@ use super::steps::Body;
 use super::{is_lower_name, is_upper_name, suggest, Ck};
 use crate::app::ParamInfo;
 use crate::diag::{Diagnostic, Span};
-use crate::pages::{component, Component, CATALOG, CHARTS, COLUMN_KEYS, FORMATS, RANGES, SHOWN_AS, SUMMARIES, TONES, VIEWS, WIDGETS};
+use crate::pages::{component, Component, CATALOG, CHARTS, COLUMN_KEYS, FORMATS, PAGE_RANGES, RANGES, SHOWN_AS, SUMMARIES, TONES, VIEWS, WIDGETS};
 use crate::source::{Entry, PageDecl};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -242,9 +242,25 @@ impl<'a> Ck<'a> {
                 self.err_help("page", file, format!("{label}: icon"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `LayoutDashboard`");
             }
         }
+        if let Some(ranges) = &d.ranges {
+            if ranges.is_empty() {
+                self.err_help("page", file, format!("{label}: ranges"), "a date control offers at least one range", "`[\"today\", \"mtd\", \"ytd\"]`, or leave `ranges` out for the usual five");
+            }
+            for (i, r) in ranges.iter().enumerate() {
+                if !RANGES.contains(&r.as_str()) {
+                    self.unknown("page", file, format!("{label}: ranges.{i}"), "range", r, RANGES.to_vec());
+                } else if ranges[..i].contains(r) {
+                    self.err("page", file, format!("{label}: ranges.{i}"), format!("`{r}` is offered twice"));
+                }
+            }
+        }
         if let Some(range) = &d.range {
             if !RANGES.contains(&range.as_str()) {
                 self.unknown("page", file, format!("{label}: range"), "range", range, RANGES.to_vec());
+            } else if let Some(ranges) = d.ranges.as_ref().filter(|r| !r.is_empty() && !r.contains(range)) {
+                self.err_help("page", file, format!("{label}: range"), format!("the page starts at `{range}`, which its control does not offer"), format!("start at one of {}", ranges.join(", ")));
+            } else if d.ranges.is_none() && !PAGE_RANGES.contains(&range.as_str()) {
+                self.err_help("page", file, format!("{label}: range"), format!("the page starts at `{range}`, which its control does not offer"), format!("offer it: `\"ranges\": [\"{range}\", …]`, or start at one of {}", PAGE_RANGES.join(", ")));
             }
         }
         if d.blocks.is_empty() && d.resource.is_some() && d.title.is_none() {
@@ -571,6 +587,23 @@ impl<'a> Ck<'a> {
                     other => self.err_help("page", file, here, format!("`{}` takes a list of actions or false, not {}", prop.name, what_is(other)), "`[\"pay\", \"delete\"]`"),
                 }
             }
+            "ranges" => match value.as_array() {
+                Some(items) if !items.is_empty() => {
+                    for (i, item) in items.iter().enumerate() {
+                        match item.as_str() {
+                            Some(r) if RANGES.contains(&r) => {
+                                if items[..i].contains(item) {
+                                    self.err("page", file, format!("{here}.{i}"), format!("`{r}` is offered twice"));
+                                }
+                            }
+                            Some(r) => self.unknown("page", file, format!("{here}.{i}"), "range", r, RANGES.to_vec()),
+                            None => self.err("page", file, format!("{here}.{i}"), wrong(&format!("one of {}", RANGES.join(", ")))),
+                        }
+                    }
+                }
+                Some(_) => self.err_help("page", file, here, "a menu of ranges offers at least one", "`[\"7d\", \"30d\", \"90d\"]`, or leave `ranges` out"),
+                None => self.err_help("page", file, here, wrong("a list of ranges"), "`[\"7d\", \"30d\", \"90d\"]`"),
+            },
             "numbers" => match value.as_array() {
                 Some(items) if !items.is_empty() => {
                     for (i, item) in items.iter().enumerate() {
@@ -856,7 +889,7 @@ impl<'a> Ck<'a> {
         let s = |key: &str| map.get(key).and_then(Value::as_str);
         match kind {
             "chart" => {
-                let Some(m) = model else { return };
+                let Some(m) = model.clone() else { return };
                 let x_kind = s("x").and_then(|x| self.kind_of(&m, x)).map(|(k, _)| k);
                 let by_date = x_kind.as_deref().is_some_and(|k| k == "date" || k == "datetime");
                 if let Some(k) = &x_kind {
@@ -877,10 +910,25 @@ impl<'a> Ck<'a> {
             }
             "stat" => {
                 let compare = map.get("compare").and_then(Value::as_bool).unwrap_or(false) || map.get("trend").and_then(Value::as_bool).unwrap_or(false);
-                if compare && matches!(s("range"), None | Some("all")) {
-                    self.err_help("page", file, here, "a change or a trend is over a range, and this stat covers all dates", "give it a range: `\"range\": \"30d\"`, or `\"page\"`");
+                let start = s("range").or_else(|| map.get("ranges").and_then(|r| r.get(0)).and_then(Value::as_str));
+                if compare && matches!(start, None | Some("all")) {
+                    self.err_help("page", file, here.clone(), "a change or a trend is over a range, and this stat covers all dates", "give it a range: `\"range\": \"30d\"`, or `\"page\"`");
                 }
             }
+            _ => {}
+        }
+        // A block's own menu of ranges, which it starts on.
+        if let Some(own) = map.get("ranges").and_then(Value::as_array) {
+            match s("range") {
+                Some("page") => self.err_help("page", file, format!("{here}.ranges"), "this block follows the page's range, so it has no menu of its own", "take out `ranges`, or give it a `range` of its own"),
+                Some(r) if !own.iter().any(|o| o.as_str() == Some(r)) && RANGES.contains(&r) => {
+                    let list: Vec<&str> = own.iter().filter_map(Value::as_str).collect();
+                    self.err_help("page", file, format!("{here}.range"), format!("it starts at `{r}`, which its menu does not offer"), format!("start at one of {}", list.join(", ")));
+                }
+                _ => {}
+            }
+        }
+        match kind {
             "form" => {
                 let Some(m) = model else { return };
                 let mode = s("mode").unwrap_or(if place.view == "record" && place.model.as_deref() == Some(m.as_str()) { "update" } else { "create" });
