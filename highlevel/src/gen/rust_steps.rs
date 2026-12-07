@@ -782,7 +782,10 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|part| match part {
                 Part::Lit(text) => Ok(text.clone()),
-                Part::Ref(path) => Err(self.reference(path)),
+                Part::Ref(path) => match self.reference(path) {
+                    value if value.ty == Ty::Nothing => Ok(String::new()),
+                    value => Err(value),
+                },
             })
             .collect();
         self.joined(pieces)
@@ -2174,5 +2177,55 @@ mod tests {
         assert_eq!(action_fn("ShipPaidOrders"), "ship_paid_orders");
         assert_eq!(float_literal("10000"), "10000.0");
         assert_eq!(escaped("{a}"), "{{a}}");
+    }
+
+    fn arg(value: serde_json::Value) -> Arg {
+        let (arg, problems) = crate::logic::parse_arg(&value);
+        assert!(problems.is_empty(), "{problems:?}");
+        arg
+    }
+
+    #[test]
+    fn values_meet_as_php_reads_them() {
+        let app = AppManifest::default();
+        let mut w = Writer::new(&app, "Job", None, &[], 1);
+        w.bind("quantity", R::atom("quantity"), Ty::Int, Hold::Local);
+        w.bind("price", R::atom("price"), Ty::Money, Hold::Local);
+        w.bind("status", R::atom("status"), Ty::Text, Hold::Local);
+        w.bind("total", R::atom("total"), Ty::Float, Hold::Local);
+        let code = |w: &mut Writer, value: serde_json::Value| w.expr(&arg(value)).r.flat();
+        assert_eq!(code(&mut w, serde_json::json!({"call": "num.multiply", "args": ["$quantity", "$price"]})), "quantity as f64 * price.float()");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "num.add", "args": ["$quantity", 1]})), "quantity + 1");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.not", "args": [{"call": "is.equal", "args": ["$status", "draft"]}]})), "status != \"draft\"");
+        // A text that reads as a number is compared as PHP compares one.
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.equal", "args": ["$status", "1"]})), "same(&status, \"1\")");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.greater", "args": ["$total", 10000]})), "total > 10000.0");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.greater", "args": ["$price", 5]})), "compare(&price, &5).is_gt()");
+        assert_eq!(code(&mut w, serde_json::json!({"text": "Paid: {price} for {status}"})), "format!(\"Paid: {} for {}\", text_of(&price), status)");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "str.join", "args": ["Count: ", "$quantity"]})), "format!(\"Count: {}\", quantity)");
+        // A name no step gives reads as nothing, which is empty in a text.
+        assert_eq!(code(&mut w, serde_json::json!({"text": "{a} costs"})), "\" costs\"");
+        let used: Vec<&String> = w.uses.iter().flat_map(|(_, names)| names).collect();
+        assert_eq!(used, ["compare", "same", "text_of"]);
+    }
+
+    #[test]
+    fn a_record_changed_by_a_value_it_holds_reads_the_value_first() {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let app = crate::app::from_source(&source).unwrap();
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"update": "$order", "set": {"note": {"text": "was {order.total}"}}}),
+            serde_json::json!({"call": "num.add", "args": ["$order.total", 1], "as": "more"}),
+            serde_json::json!({"return": "$more", "when": {"call": "is.greater", "args": ["$more", 5]}}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut w = Writer::new(&app, "Bump", Some(Ty::Float), &steps, 1);
+        w.bind("order", R::atom("order"), Ty::Record("Order".into()), Hold::Lent);
+        let body = w.body(&steps, false);
+        let read_first = "    let note = format!(\"was {}\", text_of(&order.total));\n    order.update().note(note).await?;\n";
+        assert!(body.starts_with(read_first), "{body}");
+        assert!(body.contains("    let more = order.total.float() + 1.0;\n    if more > 5.0 {\n        return Ok(more);\n    }\n    Ok(0.0)\n"), "{body}");
     }
 }

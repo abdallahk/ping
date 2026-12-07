@@ -1732,9 +1732,16 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, r#""targets": ["php", "rust"]"#);
     fs::write(&entries, app).unwrap();
     rust_kit(&dir);
+    // A Rust stub as Highlevel wrote it before Rust was generated is written again; a body that was written is not.
+    let native = dir.join("highlevel/native");
+    let legacy = "// Native function `prune_drafts`, Rust body. Declared in highlevel/ as:\n//   native fn prune_drafts(older_than_days: integer) -> integer\n// Replace the stub line below with the real implementation.\n// The Rust emitter is not part of v0.1, so this signature may still change.\n\npub fn prune_drafts(older_than_days: i64) -> highlevel::Result<i64> {\n    highlevel::not_written(\"prune_drafts\")\n}\n";
+    fs::write(native.join("prune_drafts.rs"), legacy).unwrap();
+    let written = "use crate::models::Order;\n\npub async fn send_receipt(order: &Order) -> laravel::Result<()> {\n    let _ = order;\n    Ok(())\n}\n";
+    fs::write(native.join("send_receipt.rs"), written).unwrap();
     let applied = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert_eq!(read("highlevel/native/send_receipt.rs"), written);
 
     // One module holds the bridges, the app's boot and named routes, and the shell of its pages.
     let module = read("src/highlevel/mod.rs");
@@ -1835,7 +1842,9 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(read("src/logic/native.rs").contains("#[path = \"../../highlevel/native/send_receipt.rs\"]\nmod send_receipt;\n"));
     let stub = read("highlevel/native/prune_drafts.rs");
     assert!(stub.contains("pub async fn prune_drafts(older_than_days: i64) -> laravel::Result<i64> {\n    let _ = older_than_days;\n    Err(not_written(\"prune_drafts\"))\n}\n"), "{stub}");
-    assert!(applied.out.contains("Warning: generated with stubs for: prune_drafts, send_receipt."), "{}", applied.out);
+    assert!(stub.contains("use crate::highlevel::steps::not_written;\n"), "{stub}");
+    assert!(applied.out.contains("Warning: generated with stubs for: prune_drafts."), "{}", applied.out);
+    assert!(applied.out.contains("Next: Not done in Rust yet: a job dispatched is noted in the log, not queued"), "{}", applied.out);
     assert!(!applied.out.contains("Not served in Rust yet"), "{}", applied.out);
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");
