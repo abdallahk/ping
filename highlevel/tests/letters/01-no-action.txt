@@ -1,0 +1,10 @@
+Laravel: http://localhost
+
+# Hello!
+
+Order A-1 is on its way.
+
+Regards,
+Laravel
+
+© 2026 Laravel. All rights reserved.

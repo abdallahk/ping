@@ -1,0 +1,15 @@
+Laravel: http://localhost
+
+# Hello!
+
+Write to us.
+
+Write: mailto:ada@example.com
+
+Regards,
+Laravel
+
+If you're having trouble clicking the "Write" button, copy and paste the URL below
+into your web browser: [ada@example.com](mailto:ada@example.com)
+
+© 2026 Laravel. All rights reserved.

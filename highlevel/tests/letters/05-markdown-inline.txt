@@ -1,0 +1,27 @@
+Laravel: http://localhost
+
+# Hello!
+
+a *em* **strong** ***both*** _u_ __uu__ `code & <x>` x_y_z a*b*c snake_case_name
+
+[a link](https://x.test/a?b=1&c=2) and ![an image](https://x.test/i.png) and [![in a link](https://x.test/i.png)](https://y.test/(z))
+
+**Total:** 12.50 *(paid)* and *nested **strong** here* and **bold *em***
+
+unmatched * star and _ underscore and ** two and [bracket] and ]x[ and `tick
+
+[title](https://x.test (a title)) [empty]() [spaced](https://x.test/a b) [js](javascript:alert(1))
+
+*a **b** c* __a *b* c__ *a*b* _a_b_ **a**b **
+
+`` a ` b `` ` x ` `  ` \`not code\`
+
+See *it*: https://shop.test/orders/1
+
+Regards,
+Laravel
+
+If you're having trouble clicking the "See *it*" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)
+
+© 2026 Laravel. All rights reserved.

@@ -1,0 +1,40 @@
+Laravel: http://localhost
+
+# Hello!
+
+# A heading
+
+## Second *level* ##
+
+- first item
+
+- second item
+
+1. one
+
+1. two
+
+---
+
+2) from two
+
+* * *
+
++ plus *em*
+
+- - nested
+
+1. - in an ordered one
+
+####### seven
+
+#notheading
+
+-
+
+3.not a list
+
+Regards,
+Laravel
+
+© 2026 Laravel. All rights reserved.

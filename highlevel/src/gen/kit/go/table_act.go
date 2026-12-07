@@ -728,7 +728,7 @@ func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) 
 				ready++
 				continue
 			}
-			err := db.Transaction(ctx, func(ctx context.Context) error { return in.Make(ctx, passed) })
+			err := Transaction(ctx, func(ctx context.Context) error { return in.Make(ctx, passed) })
 			reason, err := refusal(r, err)
 			if err != nil {
 				return Broken(r, err)

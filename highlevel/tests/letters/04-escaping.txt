@@ -1,0 +1,21 @@
+Fish & Chips <Ltd>: https://fish.test/?a=1&b="2"
+
+# Hello!
+
+Tom & Jerry <b>bold</b> "quoted" 'single' > x < y
+
+Tom &amp; Jerry &copy; &#65; \& \* \\[ x
+
+ends with a backslash \
+
+a	tab
+
+Q&A "now" it's: https://shop.test/a?x=1&y=<2>&z='3'
+
+Regards,
+Fish & Chips <Ltd>
+
+If you're having trouble clicking the "Q&A "now" it's" button, copy and paste the URL below
+into your web browser: [https://shop.test/a?x=1&y=<2>&z='3'](https://shop.test/a?x=1&y=<2>&z='3')
+
+© 2026 Fish & Chips <Ltd>. All rights reserved.

@@ -7,6 +7,7 @@
 //! sent, no job is queued, no file is touched. What would have happened is
 //! written down instead.
 
+use super::letter::{kept_line, letter_html, letter_text, MailLines, Sender};
 use super::values::*;
 use super::world::{id_of, stored, Row, World, USER};
 use crate::app::{AppManifest, FieldInfo, ParamInfo, TypeInfo};
@@ -252,13 +253,9 @@ fn plain(v: &V) -> Value {
     }
 }
 
-/// A line of a notification's email, as Laravel's `MailMessage::line` keeps
-/// it: its own lines joined by a space, each trimmed as PHP's `trim` trims.
-fn mail_line(line: &str) -> String {
-    let trim = |text: &str| text.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B']).to_string();
-    let parts: Vec<String> = line.split("\r\n").flat_map(|part| part.split(['\r', '\n'])).map(trim).collect();
-    trim(&parts.join(" "))
-}
+/// The app a run's email is from, as the conformance hosts set it: its name
+/// (`APP_NAME`) and its address (`APP_URL`).
+pub const MAIL_FROM: (&str, &str) = ("Laravel", "http://localhost");
 
 /// The lines of a plain email's text, as it is sent.
 fn text_lines(text: &str) -> Vec<String> {
@@ -612,7 +609,7 @@ impl<'a> Run<'a> {
             "mail.send" => {
                 // Sent straight away: it does not wait for the writes to be kept.
                 self.told.push(json!({ "mail": true, "to": text(0), "via": ["mail"], "subject": text(1), "lines": [text(2)], "state": "sent", "at": at }));
-                self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null }));
+                self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null, "text": text(2), "html": null }));
                 V::nothing()
             }
             "cache.get" | "http.get" | "http.post" | "storage.get" | "storage.exists" => {
@@ -858,7 +855,7 @@ impl<'a> Run<'a> {
             } else {
                 // A listener hands its job over at once: it does not wait for the writes to be kept.
                 self.say(&format!("{pre}{}", listener.job), "queued", json!({ "kind": "job", "result": "handed to the queue" }));
-                self.hand_over(Queued { job: listener.job.clone(), args, pre: pre.clone(), delay: None });
+                self.hand_over(Queued { job: listener.job.clone(), args, pre: pre.clone(), delay: None })?;
             }
         }
         Ok(())
@@ -880,18 +877,45 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         self.snapshot = None;
-        for held in std::mem::take(&mut self.held) {
-            match held {
+        let mut held = std::mem::take(&mut self.held).into_iter();
+        while let Some(next) = held.next() {
+            let done = match next {
                 // What a listener does in place happens once the writes are kept: if it fails, they stay kept.
-                Held::Announced(model, id, moment, at) => self.announced(&model, id, &moment, &at, "the writes are kept: ")?,
+                Held::Announced(model, id, moment, at) => self.announced(&model, id, &moment, &at, "the writes are kept: "),
+                // A queue that runs the job at once throws its failure to the transaction, as Laravel's
+                // sync queue throws it again: the work fails, and its writes stay kept.
                 Held::Job(queued) => {
                     self.say(&format!("{}{}", queued.pre, queued.job), "queued", json!({ "kind": "job", "result": "the writes are kept: handed to the queue" }));
-                    self.hand_over(queued);
+                    self.hand_over(queued)
                 }
-                Held::Told(told, key) => self.tell(told, &key, "the writes are kept: sent"),
+                Held::Told(told, key) => {
+                    self.tell(told, &key, "the writes are kept: sent");
+                    Ok(())
+                }
+            };
+            if let Err(failure) = done {
+                // Laravel runs what waits for the commit in turn, and stops at the first that throws.
+                for rest in held {
+                    self.cut_off(rest);
+                }
+                return Err(failure);
             }
         }
         Ok(())
+    }
+
+    /// What waited for the writes to be kept and never happens, as what
+    /// ran before it once they were kept failed.
+    fn cut_off(&mut self, held: Held) {
+        const WHY: &str = "what ran before it once the writes were kept failed";
+        match held {
+            Held::Job(queued) => self.say(&format!("{}{}", queued.pre, queued.job), "dropped", json!({ "kind": "job", "result": format!("never started: {WHY}") })),
+            Held::Told(_, key) => self.say(&key, "dropped", json!({ "kind": "notification", "result": format!("never sent: {WHY}") })),
+            Held::Announced(model, _, moment, at) => {
+                let event = self.app.observer_of(&model).and_then(|o| o.announces.get(&moment)).cloned().unwrap_or_default();
+                self.say(&format!("{at}>{event}"), "dropped", json!({ "kind": "event", "step": format!("{model} {moment}"), "result": format!("never announced: {WHY}") }));
+            }
+        }
     }
 
     /// A notification sent to one recipient: told, its mail sent and its row kept.
@@ -1241,7 +1265,7 @@ impl<'a> Run<'a> {
                         self.held.push(Held::Job(queued));
                     } else {
                         done(self, "handed to the queue".to_string());
-                        self.hand_over(queued);
+                        self.hand_over(queued)?;
                     }
                 }
             }
@@ -1283,9 +1307,14 @@ impl<'a> Run<'a> {
                             entry["action"] = action.clone();
                         }
                         // To the address the recipient is reached at, as Laravel's `routeNotificationForMail`
-                        // finds it (with none, no mail is sent), each line as `MailMessage::line` keeps it.
-                        let lines: Vec<String> = lines.iter().map(|line| mail_line(line)).collect();
-                        mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action }));
+                        // finds it (with none, no mail is sent), each line as `MailMessage::line` keeps it, and
+                        // the whole email as Laravel writes it, dated on the run's clock.
+                        let lines: Vec<String> = lines.iter().map(|line| kept_line(line)).collect();
+                        let button = note.action.as_ref().map(|link| (self.text(&link.text, &inner), self.text(&link.url, &inner)));
+                        let from = Sender { name: MAIL_FROM.0, url: MAIL_FROM.1, year: civil(self.now.div_euclid(86_400)).0 as i32 };
+                        let said = MailLines { intro: &lines, action: button.as_ref().map(|(text, url)| (text.as_str(), url.as_str())), outro: &[] };
+                        let (text, html) = (letter_text(&from, &said), letter_html(&from, &said));
+                        mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action, "text": text, "html": html }));
                     }
                     let mut kept = None;
                     if note.via.iter().any(|via| via == "database") {
@@ -1355,17 +1384,19 @@ impl<'a> Run<'a> {
 
     /// Hand a job to the queue.
     pub fn enqueue(&mut self, job: &str, args: Vec<V>, pre: &str) {
-        self.hand_over(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None });
+        let _ = self.hand_over(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None });
     }
 
     /// Give a job to the queue. A queue that runs what it is given at once
-    /// (Laravel's `sync`, as the conformance hosts run) runs it there and then.
-    fn hand_over(&mut self, queued: Queued) {
+    /// (Laravel's `sync`, as the conformance hosts run) runs it there and
+    /// then, and throws what the job throws to whoever handed it over, as
+    /// Laravel's sync queue throws it again once it has failed the job.
+    fn hand_over(&mut self, queued: Queued) -> Res<()> {
         if self.sync_queue {
-            self.run_queued(queued);
-        } else {
-            self.queue.push_back(queued);
+            return self.run_queued(queued);
         }
+        self.queue.push_back(queued);
+        Ok(())
     }
 
     /// Run what was handed to the queue, in the order it was handed over.
@@ -1380,12 +1411,13 @@ impl<'a> Run<'a> {
                 self.queue.clear();
                 break;
             }
-            self.run_queued(queued);
+            let _ = self.run_queued(queued);
         }
     }
 
-    /// Run a job a queue worker took.
-    fn run_queued(&mut self, queued: Queued) {
+    /// Run a job a queue worker took. A record it is given that is gone
+    /// fails it, as Laravel's queue fails it, without throwing.
+    fn run_queued(&mut self, queued: Queued) -> Res<()> {
         let key = format!("{}{}", queued.pre, queued.job);
         // A queued job is given its records by id, and looks them up again when it starts.
         let gone = queued.args.iter().find(|arg| matches!(arg, V::Rec(model, id) if self.world.get(model, *id).is_none())).cloned();
@@ -1393,12 +1425,12 @@ impl<'a> Run<'a> {
             let message = format!("{} is gone by the time the job starts, so it fails before its first step", show(&gone));
             self.say(&key, "failed", json!({ "kind": "job", "step": queued.job, "result": message }));
             self.jobs.push(json!({ "job": queued.job, "how": "on a queue worker", "state": "failed", "message": message, "at": key }));
-            return;
+            return Ok(());
         }
         let how = match queued.delay {
             Some(seconds) => format!("on a queue worker, {seconds} s later"),
             None => "on a queue worker".to_string(),
         };
-        let _ = self.job(&queued.job, queued.args, &queued.pre, &how);
+        self.job(&queued.job, queued.args, &queued.pre, &how).map(drop)
     }
 }
