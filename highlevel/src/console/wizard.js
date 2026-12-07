@@ -86,7 +86,7 @@ function wizardCheck(w) {
 function wizardPlan(w) {
   const steps = [];
   const version = w.api.version || 'v1';
-  if (!S.state.project) steps.push({ label: 'Start the project in highlevel/', command: 'highlevel init --name ' + w.app.name, run: () => tool('init', { name: w.app.name }) });
+  if (!S.state.project) steps.push({ label: 'Start the project in highlevel/', command: 'highlevel init --name ' + w.app.name + ' --lang ' + w.lang, run: () => tool('init', { name: w.app.name, lang: w.lang }) });
   steps.push({
     label: 'Write the app’s settings: ' + LANGS[w.lang].framework + ', its services and its API',
     command: 'highlevel/app.json',
@@ -95,8 +95,9 @@ function wizardPlan(w) {
       const now = ofKind('app')[0];
       const entry = now ? copy(now.entry) : { kind: 'app', name: w.app.name, targets: [w.lang] };
       entry.name = w.app.name;
-      // The first target is the language `apply` generates by default.
-      entry.targets = [w.lang, ...(entry.targets || []).filter((t) => t !== w.lang)];
+      // The language chosen, and no other: each target is an app to make. An
+      // app whose first language stays as it was keeps the others it has.
+      entry.targets = (entry.targets || [])[0] === w.lang ? entry.targets : [w.lang];
       entry.timezone = w.app.timezone || 'UTC';
       entry.connections = { ...(entry.connections || {}), ...w.app.connections };
       entry.primitives = { ...w.prims };

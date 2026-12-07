@@ -266,6 +266,9 @@ impl Server {
             if let Some(app) = input.get("name").and_then(Value::as_str) {
                 args.extend(["--name".to_string(), app.to_string()]);
             }
+            if let Some(lang) = input.get("lang").and_then(Value::as_str) {
+                args.extend(["--lang".to_string(), lang.to_string()]);
+            }
             mcp::run_command(Some(&self.root), &args)
         } else if !self.has_project() {
             Err("There is no project here yet.".to_string())
