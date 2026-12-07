@@ -490,8 +490,18 @@ fn model_own(e: &EntityInfo) -> GenFile {
 /// The kit's own model of a user, as every answer reads it.
 fn user_model(app: &AppManifest) -> GenFile {
     let role = if app.uses_roles() { "            \"role\": self.role,\n" } else { "" };
+    // A user is sent notifications, kept under the class Laravel names a user by.
+    let notified = app.notifications.iter().any(|n| n.to == USER);
+    let (kit, notifiable) = if notified {
+        (
+            "{Notifiable, Recipient, stamp}",
+            "\nimpl Notifiable for User {\n    /// What the user's notifications are kept under, as Laravel names a user.\n    fn notified(&self) -> Recipient {\n        Recipient::new(\"App\\\\Models\\\\User\", self.id)\n    }\n}\n",
+        )
+    } else {
+        ("stamp", "")
+    };
     let content = format!(
-        "{HEADER}use serde_json::{{Value, json}};\n\nuse crate::highlevel::stamp;\nuse crate::models::User;\n\nimpl User {{\n    /// The user as Laravel answers with one, without what is kept secret.\n    pub fn record(&self) -> Value {{\n        json!({{\n            \"id\": self.id,\n            \"name\": self.name,\n            \"email\": self.email,\n            \"email_verified_at\": stamp(self.email_verified_at),\n{role}            \"created_at\": stamp(Some(self.created_at)),\n            \"updated_at\": stamp(Some(self.updated_at)),\n        }})\n    }}\n}}\n"
+        "{HEADER}use serde_json::{{Value, json}};\n\nuse crate::highlevel::{kit};\nuse crate::models::User;\n\nimpl User {{\n    /// The user as Laravel answers with one, without what is kept secret.\n    pub fn record(&self) -> Value {{\n        json!({{\n            \"id\": self.id,\n            \"name\": self.name,\n            \"email\": self.email,\n            \"email_verified_at\": stamp(self.email_verified_at),\n{role}            \"created_at\": stamp(Some(self.created_at)),\n            \"updated_at\": stamp(Some(self.updated_at)),\n        }})\n    }}\n}}\n{notifiable}"
     );
     GenFile::new("src/models/user_gen.rs", content)
 }

@@ -1757,7 +1757,10 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(read("src/models/order.rs").contains("use super::Order;\n\nimpl Order {}\n"));
     assert!(read("src/models/product_gen.rs").contains("        create = create.labels(Tags::of(&json!([])));\n"));
     assert!(read("src/models/highlevel.rs").contains("#[path = \"order_gen.rs\"]\nmod order_gen;\n"));
-    assert!(read("src/models/user_gen.rs").contains("\"role\": self.role,"));
+    let user = read("src/models/user_gen.rs");
+    assert!(user.contains("\"role\": self.role,"), "{user}");
+    // A user is sent notifications: kept under the class Laravel names a user by, as the bell reads them.
+    assert!(user.contains("impl Notifiable for User {\n") && user.contains("Recipient::new(\"App\\\\Models\\\\User\", self.id)"), "{user}");
 
     // Who may do what, read from the record where an operation is on one.
     let policy = read("src/policies/order.rs");
