@@ -543,7 +543,7 @@ fn entries_are_removed_renamed_and_changed() {
     let native = ok(&["remove", "native", "prune_drafts"]);
     assert!(native.out.contains("was kept"), "{}", native.out);
     assert!(dir.join("highlevel/native/prune_drafts.php").exists());
-    assert!(!dir.join("highlevel/native/prune_drafts.go").exists());
+    assert!(dir.join("highlevel/native/prune_drafts.go").exists());
 
     let diff = highlevel(&dir, &["diff"]).out;
     assert!(diff.contains("- models/OrderItem"), "{diff}");
@@ -1628,6 +1628,21 @@ fn go_is_written_with_its_conformance_host() {
     // A new record starts with no tags and no pairs, rather than nothing, as in every language.
     let products = fs::read_to_string(dir.join("handlers/api/v1/products/products_gen.go")).unwrap();
     assert!(products.contains("record := models.Product{Labels: highlevel.Tags{}, Specs: highlevel.Pairs{}}"), "{products}");
+    // The logic is one package: actions behind endpoints, jobs, notifications,
+    // what announces a write and what answers it, commands and the schedule.
+    let orders = fs::read_to_string(dir.join("handlers/api/v1/orders/orders_gen.go")).unwrap();
+    assert!(orders.contains("result, err := logic.PayOrder(r, &record)\n\tif err != nil {\n\t\treturn highlevel.Failure(r, err)\n\t}"), "{orders}");
+    let logic = |file: &str| fs::read_to_string(dir.join("logic").join(file)).unwrap();
+    assert!(logic("order_observer_gen.go").contains("func OrderObserverCreated(ctx context.Context, e model.Created[models.Order]) error {\n\treturn event.Dispatch(ctx, OrderCreatedEvent{Record: &e.Model})\n}"));
+    assert!(logic("send_receipt_on_order_created_gen.go").contains("queue.Dispatch(ctx, SendReceiptJob{Order: e.Record})"));
+    assert!(logic("run_prune_drafts_gen.go").contains("func (*RunPruneDrafts) Name() string { return \"job:prune-drafts\" }"));
+    let schedule = logic("schedule_gen.go");
+    assert!(schedule.contains(".Cron(\"0 2 * * *\").WithoutOverlapping().OnOneRunner()"), "{schedule}");
+    assert!(schedule.contains("Cron(highlevel.CronUTC(\"0 9 * * 1\", \"Europe/London\")).When(highlevel.CronIn(\"0 9 * * 1\", \"Europe/London\"))"), "{schedule}");
+    let wiring = fs::read_to_string(dir.join("bootstrap/highlevel_gen.go")).unwrap();
+    for line in ["options.Jobs = append(options.Jobs, logic.Jobs...)", "options.Listeners = append(options.Listeners, logic.Listeners...)", "options.Commands = append(options.Commands, logic.Commands...)", "logic.Schedule(ctx, s)", "options.NotificationChannels = append(options.NotificationChannels, highlevel.Notices)"] {
+        assert!(wiring.contains(line), "{line}: {wiring}");
+    }
 }
 
 #[test]

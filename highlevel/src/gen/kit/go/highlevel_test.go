@@ -381,3 +381,64 @@ func TestAFailAnswersWithItsStatus(t *testing.T) {
 		t.Errorf("failed as %v", err)
 	}
 }
+
+func TestAScheduleIsDueOnTheClockOfItsZone(t *testing.T) {
+	london, _ := time.LoadLocation("Europe/London")
+	due := func(expression string, at time.Time) bool {
+		ok, err := CronDue(expression, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	monday9 := time.Date(2026, time.July, 6, 9, 0, 0, 0, london)
+	cases := []struct {
+		expression string
+		at         time.Time
+		want       bool
+	}{
+		{"0 9 * * 1", monday9, true},
+		{"0 9 * * 1", monday9.Add(time.Minute), false},
+		{"0 9 * * 1", monday9.UTC(), false},
+		{"*/15 9 * * *", monday9.Add(30 * time.Minute), true},
+		{"0-30/10 9 * * *", monday9.Add(20 * time.Minute), true},
+		{"0 9 * * 0", time.Date(2026, time.July, 5, 9, 0, 0, 0, london), true},
+		{"0 9 * * 7", time.Date(2026, time.July, 5, 9, 0, 0, 0, london), true},
+		{"0 9 * * 1-5", monday9, true},
+		// The day of the month or of the week, whichever matches.
+		{"0 9 15 * 1", monday9, true},
+		{"0 9 6 * 3", monday9, true},
+		{"0 9 15 * 3", monday9, false},
+		{"0 9 * 1,2 *", monday9, false},
+		{"0 9 * JUL MON-FRI", monday9, true},
+		{"0 9 * * SAT,SUN", monday9, false},
+		{"0 9 L * *", time.Date(2026, time.July, 31, 9, 0, 0, 0, london), true},
+		{"0 9 L * *", time.Date(2026, time.July, 30, 9, 0, 0, 0, london), false},
+		{"0 9 1,L * *", time.Date(2026, time.July, 1, 9, 0, 0, 0, london), true},
+	}
+	for _, c := range cases {
+		if got := due(c.expression, c.at); got != c.want {
+			t.Errorf("%s at %s: %v, want %v", c.expression, c.at, got, c.want)
+		}
+	}
+	if _, err := CronDue("0 9 * *", monday9); err == nil {
+		t.Error("four fields are not an expression")
+	}
+	for expression, want := range map[string]string{
+		"0 9 * * 1":   "0 8,9 * * 1",
+		"30 0 * * *":  "30 0,23 * * *",
+		"0 0 * * 1":   "* * * * *",
+		"*/5 9 * * *": "* * * * *",
+	} {
+		if got := CronUTC(expression, "Europe/London"); got != want {
+			t.Errorf("%s in London: %s, want %s", expression, got, want)
+		}
+	}
+	if got := CronUTC("0 9 * * 1", "Asia/Kolkata"); got != "* * * * *" {
+		t.Errorf("a half-hour zone: %s", got)
+	}
+	in := CronIn("0 9 * * 1", "Europe/London")
+	if in == nil {
+		t.Fatal("no check")
+	}
+}

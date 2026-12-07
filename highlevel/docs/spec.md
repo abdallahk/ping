@@ -287,7 +287,7 @@ A job with no parameters can be run by hand through a command entry.
 {"kind": "command", "name": "RunPruneDrafts", "domain": "Sales", "signature": "job:prune-drafts", "job": "PruneDrafts"}
 ```
 
-`php artisan job:prune-drafts` runs the job in place; `--queue` hands it to the queue workers instead. The job must take no parameters. `highlevel add job` writes the command entry with the job when the job has none.
+`php artisan job:prune-drafts` runs the job in place (`go run . job:prune-drafts` in Go); `--queue` hands it to the queue workers instead. The job must take no parameters. `highlevel add job` writes the command entry with the job when the job has none.
 
 ## action
 
@@ -323,6 +323,8 @@ An action is a piece of work with a name. A step calls it like a function (`{"ca
 - An action that returns something must end every path with `return`; `check` says which path does not.
 - Inside the transaction, a job a step starts and a notification it sends wait for the commit. Nothing is said about what is then undone.
 - An action cannot call itself, directly or through another action.
+
+In Go, an action is a function of the package `logic`, with the context first: `logic.PayOrder(ctx, order) (*models.Order, error)`. A `fail` step gives back an error an endpoint answers with its status and message, and a transaction is `db.Transaction`. Jobs (`logic.SendReceiptJob`), notifications (`logic.OrderShippedNotification`), events (`logic.OrderCreatedEvent`), observers, listeners, commands and the schedule are in the same package, as they call, start and send one another.
 
 ## notification
 
