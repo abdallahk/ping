@@ -983,15 +983,16 @@ pub(super) fn kept_files(entity: &EntityInfo, used: &mut BTreeSet<String>) -> St
 }
 
 /// Names a handler holds already, or calls, which an input does not take.
-const HANDLER_NAMES: [&str; 24] = [
+const HANDLER_NAMES: [&str; 28] = [
     "request", "user", "key", "asked", "record", "sent", "passed", "wrong", "result", "shaped", "error", "records", "logic", "policies",
-    "text", "text_or_nil", "integer", "integer_or_nil", "boolean", "boolean_or_nil", "given", "data", "failure", "as_fixed",
+    "text", "text_or_nil", "integer", "integer_or_nil", "boolean", "boolean_or_nil", "given", "data", "failure", "as_fixed", "written", "id",
+    "refused", "done",
 ];
 
 /// An endpoint's input as its action takes it, from what passed the check,
 /// in a line of its own: the name it is passed by. A record is found first,
 /// and one that is not there is answered so.
-fn input_value(
+pub(super) fn input_value(
     app: &AppManifest,
     input: &ParamInfo,
     body: &mut String,

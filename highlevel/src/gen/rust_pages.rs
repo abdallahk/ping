@@ -12,8 +12,8 @@
 //! the same way.
 //!
 //! Not served yet, and left out of the routes: a table's rows acted on,
-//! downloaded or made from a file, a board's card moved, the endpoints of a
-//! model, and the bell's notifications. The links to them are nothing, as a
+//! downloaded or made from a file, a board's card moved, and the bell's
+//! notifications. A model's endpoints run their actions (`endpoints`). The links to them are nothing, as a
 //! link to a route the app does not have is.
 
 use super::go::{field_rule, relations, table_of, GoRule, HEADER, USER};
@@ -30,6 +30,8 @@ use crate::names::{snake, table_name, words};
 use crate::pages::{column_of, component, controller_of, PageInfo};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+mod endpoints;
 
 /// Names a block's function cannot take: Rust's own words, the handlers of
 /// a file of pages, and what the file imports from the bridges.
@@ -288,11 +290,13 @@ struct Gen<'a> {
     rules: String,
     /// What the rules use of the bridges.
     ruled: BTreeSet<String>,
+    /// What the endpoints use of the steps' bridge.
+    steps: BTreeSet<String>,
 }
 
 impl<'a> Gen<'a> {
     fn new(app: &'a AppManifest) -> Gen<'a> {
-        Gen { app, funcs: Vec::new(), written: BTreeSet::new(), rules: String::new(), ruled: BTreeSet::new() }
+        Gen { app, funcs: Vec::new(), written: BTreeSet::new(), rules: String::new(), ruled: BTreeSet::new(), steps: BTreeSet::new() }
     }
 
     fn push(&mut self, name: &str, text: String) {
@@ -349,10 +353,14 @@ impl<'a> Gen<'a> {
         if body.contains("json!(") {
             serde.insert("json".to_string());
         }
-        let policies = if body.contains("policies::") { set(["policies"]) } else { BTreeSet::new() };
+        let mut policies = if body.contains("policies::") { set(["policies"]) } else { BTreeSet::new() };
+        // The actions the endpoints run.
+        if body.contains("logic::") {
+            policies.insert("logic".to_string());
+        }
         let imports = uses(
             &[("laravel::db", &db), ("laravel::http", &http), ("laravel::inertia", &inertia), ("serde_json", &serde)],
-            &[("crate::highlevel", &kit), ("crate::models", &models), ("crate", &policies)],
+            &[("crate::highlevel", &kit), ("crate::highlevel::steps", &self.steps), ("crate::models", &models), ("crate", &policies)],
         );
         GenFile::new(path, format!("{HEADER}{}\n{imports}{body}", comment(about, "", "//! ")))
     }
@@ -1245,6 +1253,7 @@ impl<'a> Gen<'a> {
             );
             self.push("destroy", format!("\n/// Deletes {a_one}.\npub async fn destroy(request: Request) -> laravel::Result<Response> {{\n{body}}}\n"));
         }
+        self.endpoints(c, record_page);
     }
 }
 
@@ -1314,6 +1323,10 @@ fn handler_of(app: &AppManifest, r: &WebRoute) -> Option<(String, String)> {
     }
     let (key, _) = r.name.split_once('.')?;
     let c = served(app).into_iter().find(|c| table_name(&c.entity) == key)?;
+    // An endpoint its action serves, by the handler named for it.
+    if let Some(e) = c.endpoints.iter().find(|e| r.name == format!("{key}.{}", e.name) && app.action(&e.action).is_some()) {
+        return Some((key.to_string(), endpoints::handler_name(&e.name)));
+    }
     let has_page = |view: &str| app.pages.iter().any(|p| p.model.as_deref() == Some(c.entity.as_str()) && p.view == view);
     let served = match method {
         "index" => has_page("list"),
@@ -1529,7 +1542,7 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
     let content = format!(
         "{HEADER}//! The routes of the app's pages, as its entries describe them.\n\n{imports}\n{}pub fn routes(route: &mut Router) {{\n{}{group}        .group(|route| {{\n{lines}        }});\n}}\n",
         comment(
-            "The app's own pages, for signed-in users with a verified email, beside the starter kit's, each named under `highlevel.` as PHP names it in `crate::highlevel::named`. A table's rows acted on, downloaded or made from a file, a board's card moved, the endpoints of a model and the bell's notifications are not served yet.",
+            "The app's own pages, for signed-in users with a verified email, beside the starter kit's, each named under `highlevel.` as PHP names it in `crate::highlevel::named`. A table's rows acted on, downloaded or made from a file, a board's card moved and the bell's notifications are not served yet.",
             "",
             "/// "
         ),
@@ -1607,8 +1620,10 @@ mod tests {
         assert!(named.iter().any(|(_, p)| p == "/overview/data/{block}"), "{named:?}");
         for (name, _) in &named {
             assert!(!name.ends_with(".act") && !name.ends_with(".export") && !name.ends_with(".import"), "{name}");
-            assert!(!name.contains("pay") && !name.contains("revenue") && !name.contains("add_item"), "{name}");
         }
+        // The endpoints, each by its action, as PHP names and places them.
+        assert!(has("highlevel.orders.pay", "/orders/{record}/pay"), "{named:?}");
+        assert!(has("highlevel.orders.ship_paid", "/orders/ship-paid"), "{named:?}");
         assert!(opens_pages(&shop()));
     }
 
@@ -1628,9 +1643,17 @@ mod tests {
             "pub async fn show(request: Request) -> laravel::Result<Response> {\n",
             "    page_answer(index_block(&asked, user.as_ref(), &id).await)\n",
             "static INDEX_RECORDS: TableBlock = TableBlock {\n",
+            // An endpoint: the record found, the user allowed, the form checked, the action run, what it gave back said.
+            "pub async fn add_item(mut request: Request) -> laravel::Result<Response> {\n",
+            "    let (passed, wrong) = check(&Database, &ADD_ITEM_RULES, &sent).await?;\n",
+            "    if let Err(error) = logic::add_item(&mut record, description, quantity, unit_price).await {\n        return refused(error);\n    }\n",
+            "    done(None, &format!(\"Ship paid: {}\", said(&result)), Redirect::back())\n",
+            "    let id = result.id.to_string();\n    done(None, \"Pay: done.\", go_to(\"highlevel.orders.show\", &[(\"record\", &id)]))\n",
+            "        Err(error) => return refused(error),\n    };\n    done(None, &format!(\"Revenue: {}\", said(&result)), Redirect::back())\n",
         ] {
             assert!(orders.contains(line), "{line}: {orders}");
         }
+        assert!(routes.contains("            route.post(\"/orders/ship-paid\", orders::ship_paid);\n"), "{routes}");
         let overview = file("src/http/handlers/web/pages/overview.rs");
         assert!(overview.contains("    if !policies::open_overview(user.as_ref()) {\n"), "{overview}");
         assert!(file("src/http/handlers/web/mod.rs").contains("pub async fn options(request: Request)"));

@@ -258,6 +258,30 @@ pub fn text_of(value: &(impl Plain + ?Sized)) -> String {
     held_text(&value.plain())
 }
 
+/// What an action gave back, as a page's toast says it: `-` for nothing,
+/// as PHP's `(string) ($result ?? '-')`.
+pub fn said(value: &(impl Plain + ?Sized)) -> String {
+    match value.plain() {
+        Held::Nothing => "-".to_string(),
+        held => held_text(&held),
+    }
+}
+
+/// How many records an action gave back, as Laravel's
+/// `trans_choice(':count record|:count records')` says it.
+pub fn counted(count: usize) -> String {
+    if count == 1 {
+        "1 record".to_string()
+    } else {
+        format!("{count} records")
+    }
+}
+
+/// A yes or a no an action gave back, as a page's toast says it.
+pub fn yes_no(value: &(impl Plain + ?Sized)) -> &'static str {
+    if truthy(value) { "yes" } else { "no" }
+}
+
 fn held_text(value: &Held) -> String {
     match value {
         Held::Nothing | Held::Bool(false) => String::new(),
@@ -902,6 +926,18 @@ mod tests {
         assert_eq!(text_of(&Record(4)), "stepOrder #4");
         let at = read_moment("2026-03-14 09:12:30").map(Moment::of).unwrap_or_default();
         assert_eq!(text_of(&at), "2026-03-14 09:12:30");
+    }
+
+    #[test]
+    fn what_an_action_gave_back_is_said_as_a_page_toasts_it() {
+        assert_eq!(said(&money("19.5")), "19.50");
+        assert_eq!(said(&None::<i64>), "-");
+        assert_eq!(said(&false), "");
+        assert_eq!(
+            (counted(1), counted(0), counted(3)),
+            ("1 record".to_string(), "0 records".to_string(), "3 records".to_string())
+        );
+        assert_eq!((yes_no(&true), yes_no(&None::<bool>)), ("yes", "no"));
     }
 
     #[test]

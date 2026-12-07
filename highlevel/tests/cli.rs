@@ -1879,7 +1879,9 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     ] {
         assert!(pages.contains(line), "{line}: {pages}");
     }
-    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/") && !pages.contains("pay"), "{pages}");
+    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/"), "{pages}");
+    // A model's endpoints, each run by its action, where PHP serves them.
+    assert!(pages.contains("            route.post(\"/orders/{record}/pay\", orders::pay);\n"), "{pages}");
     let web = read("src/http/handlers/web/orders.rs");
     for line in [
         "    if !policies::list_orders(user.as_ref()) {\n        return Ok(forbidden());\n    }\n",
