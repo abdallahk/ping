@@ -1,0 +1,15 @@
+Shop: https://shop.test/
+
+# Hello!
+
+Order A-1 is on its way.
+
+See the order: https://shop.test/orders/1
+
+Regards,
+Shop
+
+If you're having trouble clicking the "See the order" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)
+
+© 2026 Shop. All rights reserved.

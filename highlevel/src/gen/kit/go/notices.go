@@ -5,8 +5,10 @@ package highlevel
 
 import (
 	"context"
+	"strings"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -62,7 +64,33 @@ var Notices = notification.NewChannel("database", Notifiable.Notified, func(ctx 
 // app.name and app.url name it, dated on the app's clock.
 func Letter(ctx context.Context, subject string, lines []string, action *MailAction, outro ...string) mail.Message {
 	app := config.From(ctx).App
-	return Sender{Name: app.Name, URL: app.URL, Year: date.Now(ctx).UTC().Year()}.Letter(subject, lines, action, outro...)
+	return Sender{Name: app.Name, URL: AppURL(ctx), Year: date.Now(ctx).UTC().Year()}.Letter(subject, lines, action, outro...)
+}
+
+// Site is the app's address as APP_URL gives it, a last "/" and all: Laravel
+// prints it as it is in an email, where the config keeps it without one.
+type Site struct {
+	URL string
+}
+
+// KeepSite keeps the app's address as APP_URL gives it, for its emails:
+// withHighlevel passes options.Register through it.
+func KeepSite(app *laravel.Registrar) {
+	if env := app.Env(); env != nil {
+		app.Services(&Site{URL: env.String("APP_URL", "http://localhost")})
+	}
+}
+
+// AppURL is the app's address as Laravel's config('app.url') gives it: as
+// APP_URL gives it, a last "/" and all, unless the config was given another.
+func AppURL(ctx context.Context) (url string) {
+	url = config.From(ctx).App.URL
+	// An app that did not keep its site has the config's address.
+	defer func() { _ = recover() }()
+	if site := laravel.ServicesOf[*Site](ctx); strings.TrimRight(site.URL, "/") == url {
+		url = site.URL
+	}
+	return url
 }
 
 // Letter is the email of a notification from an app, as Letter writes it.

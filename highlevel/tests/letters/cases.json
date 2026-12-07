@@ -78,5 +78,12 @@
     "url": "http://localhost",
     "lines": ["Write to us."],
     "action": ["Write", "mailto:ada@example.com"]
+  },
+  {
+    "name": "11-app-url-with-a-last-slash",
+    "app": "Shop",
+    "url": "https://shop.test/",
+    "lines": ["Order A-1 is on its way."],
+    "action": ["See the order", "https://shop.test/orders/1"]
   }
 ]

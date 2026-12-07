@@ -58,7 +58,9 @@ pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_form, read_json, 
 pub use self::letter::{MailLines, Sender, kept_line, letter_html, letter_text};
 pub use self::list::{searched, sorted};
 pub use self::moment::{Day, Moment, day_of, moment_text, read_moment, stored_text};
-pub use self::notices::{Letter, MailAction, Notice, Notices, Notifiable, Recipient, Wrote, keep_notice};
+pub use self::notices::{
+    Letter, MailAction, Notice, Notices, Notifiable, Recipient, Site, Wrote, app_url, keep_notice, keep_site,
+};
 pub use self::pages::{
     Asked, Links, Meta, Page, PageLink, asked_in_order, link_query, paginate, raw_url_encode, window,
 };

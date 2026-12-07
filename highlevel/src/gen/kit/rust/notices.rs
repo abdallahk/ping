@@ -6,6 +6,7 @@
 //! and its recipient, so the app reads the same rows whichever language
 //! wrote them.
 
+use laravel::config::{Config, Env};
 use laravel::db::{self, Values};
 use laravel::mail::{Mailable, Message, TransportOption};
 use laravel::notification;
@@ -201,7 +202,7 @@ impl Mailable for Letter {
         let config = laravel::config();
         let from = Sender {
             name: &config.app.name,
-            url: &config.app.url,
+            url: app_url(&config),
             year: i32::from(laravel::now().year()),
         };
         Ok(Message::new()
@@ -209,6 +210,30 @@ impl Mailable for Letter {
             .html(self.html(&from))
             .text(self.text(&from))
             .with(self.wrote()))
+    }
+}
+
+/// The app's address as `APP_URL` gives it, a last `/` and all: Laravel prints it as it is in an email, where
+/// laravel-rust's `app.url` keeps it without one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    pub url: String,
+}
+
+/// Keeps the app's address as `APP_URL` gives it, for its emails: `with_highlevel` calls it from `with_config`.
+pub fn keep_site(config: &mut Config, env: &Env) {
+    let url = env
+        .get::<String>("APP_URL")
+        .unwrap_or_else(|| "http://localhost".to_string());
+    config.set(Site { url });
+}
+
+/// The app's address as Laravel's `config('app.url')` gives it: as `APP_URL` gives it, a last `/` and all, unless
+/// the config was given another.
+pub fn app_url(config: &Config) -> &str {
+    match config.get::<Site>() {
+        Some(site) if site.url.trim_end_matches('/') == config.app.url => &site.url,
+        _ => &config.app.url,
     }
 }
 
@@ -335,6 +360,36 @@ mod tests {
             let page = letter.html(&from);
             assert_eq!((page.len(), hash(&page)), (length, html), "{name} {url}\n{page}");
         }
+    }
+
+    #[test]
+    fn an_email_names_the_apps_address_as_app_url_gives_it() {
+        for address in ["https://shop.test/", "https://shop.test", "http://localhost/a//"] {
+            let env = Env::from_iter([("APP_URL", address)]);
+            let mut config = Config::from_env(&env);
+            assert_eq!(config.app.url, address.trim_end_matches('/'));
+            keep_site(&mut config, &env);
+            assert_eq!(app_url(&config), address);
+            let from = Sender {
+                name: "Shop",
+                url: app_url(&config),
+                year: 2026,
+            };
+            let letter = Letter::new("Subject").line("Hi");
+            assert!(letter.text(&from).starts_with(&format!("Shop: {address}\n")));
+            assert!(letter.html(&from).contains(&format!("<a href=\"{address}\" style=")));
+        }
+        // An address the config was given in place of `APP_URL`'s is the config's.
+        let env = Env::from_iter([("APP_URL", "https://shop.test/")]);
+        let mut config = Config::from_env(&env);
+        keep_site(&mut config, &env);
+        config.app.url = "https://elsewhere.test".into();
+        assert_eq!(app_url(&config), "https://elsewhere.test");
+        // With none kept, it is the config's.
+        assert_eq!(
+            app_url(&Config::from_env(&Env::from_iter([("APP_URL", "https://shop.test/")]))),
+            "https://shop.test"
+        );
     }
 
     #[test]

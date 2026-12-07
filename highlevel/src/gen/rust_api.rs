@@ -1651,11 +1651,15 @@ fn boot(app: &AppManifest) -> GenFile {
     let forget = if holders.is_empty() { BTreeSet::new() } else { set(["forget_held", "forget_replaced"]) };
     let imports = uses(
         &outside,
-        &[("crate::models", &holders), ("super::files", &forget), ("super::web", &set(["MethodNotAllowed", "answer_errors"]))],
+        &[
+            ("crate::models", &holders),
+            ("super::files", &forget),
+            ("super::notices", &set(["keep_site"])),
+            ("super::web", &set(["MethodNotAllowed", "answer_errors"])),
+        ],
     );
-    let config_args = if named.is_empty() { "config, _" } else { "config, env" };
     let content = format!(
-        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|{config_args}| {{\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n{events}        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n        }})\n}}\n{connect_fn}",
+        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|config, env| {{\n            // The app's address as `APP_URL` gives it, which its emails print as it is.\n            keep_site(config, env);\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n{events}        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n        }})\n}}\n{connect_fn}",
         comment("What the app's entries add to the starter kit's application. The kit's `configure()` passes its builder through `with_highlevel`.", "", "//! "),
         comment("The kit's application with what the entries add: the named connections, every connection keeping moments to the second as the app does in every language, the routes of the APIs, and the answers Laravel PHP gives to what goes wrong, a method a route does not take among them.", "", "/// "),
     );
