@@ -148,6 +148,95 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     Ok(out)
 }
 
+/// go-react's root view, in place of php-react's Blade one.
+pub const GO_ROOT: &str = "resources/views/app.html";
+/// go-react's link to its icon, in its root view's head.
+const GO_KIT_ICON: &str = "<link rel=\"icon\" href=\"/favicon.ico\">";
+const GO_ICONS: &str = "{{template \"highlevel.icons\" .}}";
+
+/// Wire the pages into a Go app (go-react), whose shell Highlevel writes
+/// from php-react's: its start becomes php-react's, its root view opens a
+/// page in the mode the app keeps and links the brand's icon, and then the
+/// shell is wired as `wire` wires php-react's.
+pub fn wire_go(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
+    let mut out = Wired::default();
+    change(files, &mut out, START, "Drew the pages in the kit's shell, as php-react draws them", go_start)?;
+    change(files, &mut out, GO_ROOT, "Opened each page in the mode the app keeps", go_root)?;
+    if crate::gen::brand::favicon_ready(ui) {
+        change(files, &mut out, GO_ROOT, "Linked the app's icon in the page head", |t| Ok(go_icons(t, GO_KIT_ICON, GO_ICONS)))?;
+    } else {
+        change(files, &mut out, GO_ROOT, "Linked the kit's icon in the page head again", |t| Ok(go_icons(t, GO_ICONS, GO_KIT_ICON)))?;
+    }
+    let shell = wire(files, ui)?;
+    out.done.extend(shell.done);
+    out.notes.extend(shell.notes);
+    Ok(out)
+}
+
+/// go-react's start, which draws a page alone, as php-react's, which draws
+/// it in the shell's layouts with the toasts.
+fn go_start(text: &str) -> Change {
+    if text.contains("layout:") {
+        return Ok(None);
+    }
+    if !text.contains("createInertiaApp(") {
+        return Err(format!("Draw the pages in the kit's shell: give `createInertiaApp` in {START} php-react's layouts, title and `<Toaster />`."));
+    }
+    Ok(Some(crate::gen::go_front::start()))
+}
+
+/// The root view's `<html>` dark when the page opens dark, and the script
+/// and colours php-react's Blade view has for a visitor's own mode.
+fn go_root(text: &str) -> Change {
+    if text.contains(".Data.appearance") {
+        return Ok(None);
+    }
+    let hand = || format!("Open each page in its mode: give the `<html>` of {GO_ROOT} `{{{{if eq (print .Data.appearance) \"dark\"}}}} class=\"dark\"{{{{end}}}}`.");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some(html) = lines.iter().position(|l| l.trim_start().starts_with("<html") && l.trim_end().ends_with('>')) else { return Err(hand()) };
+    let line = lines[html].trim_end().trim_end_matches('>').to_string();
+    lines[html] = format!("{line}{{{{if eq (print .Data.appearance) \"dark\"}}}} class=\"dark\"{{{{end}}}}>");
+    let Some(meta) = lines.iter().position(|l| l.trim_start().starts_with("<meta name=\"viewport\"")) else { return Err(hand()) };
+    let indent = indent_of(&lines[meta]).to_string();
+    let head: Vec<String> = GO_HEAD.lines().map(|l| if l.is_empty() { String::new() } else { format!("{indent}{l}") }).collect();
+    lines.splice(meta + 1..meta + 1, std::iter::once(String::new()).chain(head));
+    Ok(Some(joined(text, &lines)))
+}
+
+/// What php-react's Blade view has in its head for light and dark.
+const GO_HEAD: &str = "<script>
+    (function () {
+        const appearance = {{or .Data.appearance \"system\"}};
+
+        if (appearance === 'system') {
+            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+            if (prefersDark) {
+                document.documentElement.classList.add('dark');
+            }
+        }
+    })();
+</script>
+
+<style>
+    html {
+        background-color: oklch(1 0 0);
+    }
+
+    html.dark {
+        background-color: oklch(0.145 0 0);
+    }
+</style>
+";
+
+/// One icon link in the root view's head made another.
+fn go_icons(text: &str, from: &str, to: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let at = lines.iter().position(|l| l.trim() == from)?;
+    lines[at] = format!("{}{to}", indent_of(&lines[at]));
+    Some(joined(text, &lines))
+}
+
 /// The brand where the kit draws its logo, or the kit's logo again.
 fn brand(files: &dyn Files, out: &mut Wired, logo: bool, mark: bool, icons: bool) -> Result<(), String> {
     let (said_on, said_off) = ("Drew the app's mark where the kit draws its logo", "Gave the kit back its own logo");

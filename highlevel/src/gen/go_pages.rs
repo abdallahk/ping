@@ -1702,6 +1702,7 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         }
     }
     imports.push(("shared".into(), "app/handlers/web/shared".into()));
+    imports.push(("shell".into(), "app/handlers/web/shell".into()));
     lines.push_str("\n\t// The records a combobox chooses from, as the user types.\n");
     line(&mut lines, "Get", "_options/{model}", "shared.Options", "options");
     if has_bell(app) {
@@ -1728,7 +1729,8 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         None => format!("route.Middleware({middleware})"),
     };
     let content = format!(
-        "{HEADER}package routes\n\nimport (\n\t\"go.laravel.com/auth\"\n\t\"go.laravel.com/routing\"\n\n{own})\n\n// HighlevelWeb adds the app's own pages, for signed-in users with a verified\n// email, beside the starter kit's. Each is named under `highlevel.`, so no\n// route of your own takes its name.\nfunc HighlevelWeb(route *routing.Router) {{\n\tpages := {group}\n{lines}}}\n"
+        "{HEADER}package routes\n\nimport (\n\t\"go.laravel.com/auth\"\n\t\"go.laravel.com/middleware\"\n\t\"go.laravel.com/routing\"\n\n{own})\n\n// HighlevelWeb adds the app's own pages, for signed-in users with a verified\n// email, beside the starter kit's, and the shell the PHP kit has around\n// them. Each page is named under `highlevel.`, so no route of your own\n// takes its name.\nfunc HighlevelWeb(route *routing.Router) {{\n\tpages := {group}\n{lines}{shell}}}\n",
+        shell = super::go_front::shell_routes()
     );
     GenFile::new("routes/highlevel_web_gen.go", content).of("ui", "routes")
 }

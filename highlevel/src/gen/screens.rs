@@ -547,10 +547,32 @@ fn controller(app: &AppManifest, s: &Screen) -> GenFile {
 
 // -------------------------------------------------------------- routes
 
-fn routes(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
-    let mut uses: Vec<String> = screens.iter().map(|s| format!("use {};", s.controller_class())).collect();
-    uses.push("use App\\Http\\Controllers\\Web\\Highlevel\\OptionsController;".into());
-    uses.push("use Illuminate\\Support\\Facades\\Route;".into());
+/// One route of the app's pages, as PHP declares it in routes/highlevel/web.php.
+pub struct WebRoute {
+    pub verb: String,
+    /// Its path under the prefix, as Laravel writes it: `orders/{record}`.
+    pub path: String,
+    /// The controller's class: `App\Domains\Sales\Http\Controllers\Web\OrderController`.
+    pub class: String,
+    /// Its method, or none for a controller with one: `OptionsController::class`.
+    pub method: Option<String>,
+    /// Its name under `highlevel.`: `orders.show`.
+    pub name: String,
+    /// What goes before it in the file: a blank line, with a comment or without.
+    pub before: &'static str,
+}
+
+const OPTIONS: &str = "App\\Http\\Controllers\\Web\\Highlevel\\OptionsController";
+const NOTIFICATIONS: &str = "App\\Http\\Controllers\\Web\\Highlevel\\NotificationsController";
+
+/// Every route of the app's pages, in the order PHP declares them: every
+/// model's, then the pages of the app's own, then what every page asks.
+pub fn web_routes(app: &AppManifest) -> Vec<WebRoute> {
+    let Some(ui) = &app.ui else { return Vec::new() };
+    route_table(app, &screens(app, ui))
+}
+
+fn route_table(app: &AppManifest, screens: &[Screen]) -> Vec<WebRoute> {
     let page_routes = |model: &str, view: &str| -> Vec<(String, String, String, String)> {
         app.pages
             .iter()
@@ -559,68 +581,80 @@ fn routes(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
             .flatten()
             .collect()
     };
-    fn line(lines: &mut String, verb: &str, path: &str, action: &str, name: &str) {
-        lines.push_str(&format!("        Route::{verb}('{path}', {action})->name('{name}');\n"));
-    }
-    let mut lines = String::new();
+    let mut out: Vec<WebRoute> = Vec::new();
+    let mut push = |verb: &str, path: String, class: &str, method: Option<&str>, name: String, before: &'static str| {
+        out.push(WebRoute { verb: verb.into(), path, class: class.into(), method: method.map(String::from), name, before });
+    };
+    // A page's own routes name their method as PHP calls it: `[OrderController::class, 'indexData']`.
+    let method_of = |action: &str| action.rsplit(", '").next().unwrap_or_default().trim_end_matches("']").to_string();
     for s in screens {
-        let c = s.c.name.as_str();
+        let class = s.controller_class();
         let p = &s.segment;
         let k = &s.key;
-        let add = |lines: &mut String, verb: &str, path: String, method: &str, name: &str| line(lines, verb, &path, &format!("[{c}::class, '{method}']"), &format!("{k}.{name}"));
+        let mut add = |verb: &str, path: String, method: &str, name: &str| push(verb, path, &class, Some(method), format!("{k}.{name}"), "");
         // Paths without a record come first, so `/orders/create` is not read as an order.
         if s.has("list") {
-            add(&mut lines, "get", p.clone(), "index", "index");
+            add("get", p.clone(), "index", "index");
         }
         if s.has("create") {
-            add(&mut lines, "get", format!("{p}/create"), "create", "create");
-            add(&mut lines, "post", p.clone(), "store", "store");
+            add("get", format!("{p}/create"), "create", "create");
+            add("post", p.clone(), "store", "store");
         }
         for e in s.c.endpoints.iter().filter(|e| e.on == "collection") {
-            let name = super::php::camel(&e.name);
-            add(&mut lines, "post", format!("{p}/{}", e.name.replace('_', "-")), &name, &e.name);
+            add("post", format!("{p}/{}", e.name.replace('_', "-")), &super::php::camel(&e.name), &e.name);
         }
         for (verb, path, action, name) in page_routes(&s.c.entity, "list").into_iter().chain(page_routes(&s.c.entity, "create")) {
-            line(&mut lines, &verb, &path, &action, &name);
+            add(&verb, path, &method_of(&action), &name[k.len() + 1..]);
         }
         if s.has_record_page() {
-            add(&mut lines, "get", format!("{p}/{{record}}"), "show", "show");
+            add("get", format!("{p}/{{record}}"), "show", "show");
         }
         if s.has("update") {
-            add(&mut lines, "patch", format!("{p}/{{record}}"), "update", "update");
+            add("patch", format!("{p}/{{record}}"), "update", "update");
         }
         if s.has("delete") {
-            add(&mut lines, "delete", format!("{p}/{{record}}"), "destroy", "destroy");
+            add("delete", format!("{p}/{{record}}"), "destroy", "destroy");
         }
         for e in s.c.endpoints.iter().filter(|e| e.on == "record") {
-            let name = super::php::camel(&e.name);
-            add(&mut lines, "post", format!("{p}/{{record}}/{}", e.name.replace('_', "-")), &name, &e.name);
+            add("post", format!("{p}/{{record}}/{}", e.name.replace('_', "-")), &super::php::camel(&e.name), &e.name);
         }
         for (verb, path, action, name) in page_routes(&s.c.entity, "record") {
-            line(&mut lines, &verb, &path, &action, &name);
+            add(&verb, path, &method_of(&action), &name[k.len() + 1..]);
         }
     }
     // Pages of their own, each with a controller of its own.
     let custom: Vec<_> = app.pages.iter().filter(|p| p.is_custom()).filter_map(|p| pages::place(app, p).map(|place| (p, place))).collect();
-    if !custom.is_empty() {
-        lines.push('\n');
-    }
-    for (page, place) in &custom {
-        uses.push(format!("use {};", place.class));
-        for (verb, path, action, name) in pages::routes(page, place) {
-            line(&mut lines, &verb, &path, &action, &name);
+    for (i, (page, place)) in custom.iter().enumerate() {
+        for (j, (verb, path, action, name)) in pages::routes(page, place).into_iter().enumerate() {
+            let before = if i == 0 && j == 0 { "\n" } else { "" };
+            push(&verb, path, &place.class, Some(&method_of(&action)), name, before);
         }
     }
-    lines.push_str("\n        // The records a combobox chooses from, as the user types.\n");
-    line(&mut lines, "get", "_options/{model}", "OptionsController::class", "options");
+    push("get", "_options/{model}".into(), OPTIONS, None, "options".into(), "\n        // The records a combobox chooses from, as the user types.\n");
     if has_bell(app) {
-        uses.push("use App\\Http\\Controllers\\Web\\Highlevel\\NotificationsController;".into());
-        lines.push_str("\n        // The signed-in user's notifications, for the bell in the header.\n");
-        let n = "NotificationsController::class";
-        line(&mut lines, "get", "_notifications", &format!("[{n}, 'index']"), "notifications.index");
-        line(&mut lines, "patch", "_notifications", &format!("[{n}, 'readAll']"), "notifications.read");
-        line(&mut lines, "patch", "_notifications/{notification}", &format!("[{n}, 'update']"), "notifications.update");
-        line(&mut lines, "delete", "_notifications/{notification}", &format!("[{n}, 'destroy']"), "notifications.destroy");
+        let before = "\n        // The signed-in user's notifications, for the bell in the header.\n";
+        push("get", "_notifications".into(), NOTIFICATIONS, Some("index"), "notifications.index".into(), before);
+        push("patch", "_notifications".into(), NOTIFICATIONS, Some("readAll"), "notifications.read".into(), "");
+        push("patch", "_notifications/{notification}".into(), NOTIFICATIONS, Some("update"), "notifications.update".into(), "");
+        push("delete", "_notifications/{notification}".into(), NOTIFICATIONS, Some("destroy"), "notifications.destroy".into(), "");
+    }
+    out
+}
+
+fn routes(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
+    let table = route_table(app, screens);
+    let mut uses: Vec<String> = screens.iter().map(|s| format!("use {};", s.controller_class())).collect();
+    uses.extend(table.iter().map(|r| format!("use {};", r.class)));
+    uses.push("use Illuminate\\Support\\Facades\\Route;".into());
+    let mut lines = String::new();
+    for r in &table {
+        let short = r.class.rsplit('\\').next().unwrap_or(&r.class);
+        let action = match &r.method {
+            Some(method) => format!("[{short}::class, '{method}']"),
+            None => format!("{short}::class"),
+        };
+        lines.push_str(r.before);
+        lines.push_str(&format!("        Route::{}('{}', {action})->name('{}');\n", r.verb, r.path, r.name));
     }
     uses.sort();
     uses.dedup();
