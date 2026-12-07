@@ -25,6 +25,8 @@ use crate::app::UiInfo;
 pub const CSS: &str = "resources/css/app.css";
 pub const SIDEBAR: &str = "resources/js/components/app-sidebar.tsx";
 pub const HEADER: &str = "resources/js/components/app-header.tsx";
+/// The bar above a page in the sidebar layout.
+pub const SIDEBAR_HEADER: &str = "resources/js/components/app-sidebar-header.tsx";
 pub const LAYOUT: &str = "resources/js/layouts/app-layout.tsx";
 pub const START: &str = "resources/js/app.tsx";
 pub const TABS: &str = "resources/js/components/appearance-tabs.tsx";
@@ -39,6 +41,7 @@ pub const BLADE: &str = "resources/views/app.blade.php";
 const NAV: &str = "@/components/highlevel/nav";
 const HEADER_NAV: &str = "@/components/highlevel/header-nav";
 const SWITCH: &str = "@/components/highlevel/appearance";
+const BELL: &str = "@/components/highlevel/notifications";
 const MODES: &str = "@/components/highlevel/modes";
 const KIT_LOGO: &str = "@/components/app-logo";
 const KIT_MARK: &str = "@/components/app-logo-icon";
@@ -118,6 +121,8 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     let said = format!("Set the sidebar to `variant=\"{variant}\" collapsible=\"{collapsible}\"`");
     change(files, &mut out, SIDEBAR, &said, |t| sidebar_look(t, variant, collapsible))?;
     change(files, &mut out, HEADER, "Added the app's pages and the light and dark switch to the header", header)?;
+    change(files, &mut out, HEADER, "Added the notification bell to the header", header_bell)?;
+    change(files, &mut out, SIDEBAR_HEADER, "Added the notification bell to the bar above each page", sidebar_bell)?;
     for (path, name, folder) in KIT_LINKS {
         let said = "Took out the kit's links to its own repository and documentation";
         change(files, &mut out, path, said, |t| Ok(links_off(t, name, folder)))?;
@@ -203,14 +208,17 @@ fn icons_off(text: &str) -> Option<String> {
 /// layout and the sidebar's look stay as they are: both are the kit's own.
 pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     let mut out = Wired::default();
-    let steps: [(&str, &str, fn(&str) -> String); 6] = [
+    let steps: [(&str, &str, fn(&str) -> String); 7] = [
         (CSS, "Took the design tokens out of the stylesheet", |t| without_lines(t, |l| l.contains("highlevel.css"))),
         (SIDEBAR, "Took the app's pages out of the sidebar", |t| {
             without_lines(&without_import(t, NAV), |l| l.trim() == "<HighlevelNav />")
         }),
         (HEADER, "Took the app's pages out of the header", |t| {
-            let t = without_import(&without_import(t, HEADER_NAV), SWITCH);
-            without_lines(&t, |l| ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"].contains(&l.trim()))
+            let t = without_import(&without_import(&without_import(t, HEADER_NAV), SWITCH), BELL);
+            without_lines(&t, |l| ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"].contains(&l.trim()) || l.trim().starts_with("<NotificationBell"))
+        }),
+        (SIDEBAR_HEADER, "Took the notification bell out of the bar above each page", |t| {
+            without_lines(&without_import(t, BELL), |l| l.trim().starts_with("<NotificationBell"))
         }),
         (START, "Took the app's modes out of the kit's start", |t| {
             without_lines(&without_import(t, MODES), |l| l.trim() == "settleAppearance();")
@@ -378,6 +386,33 @@ fn header(text: &str) -> Change {
     };
     let text = with_import(&text, &["HighlevelMenus", "HighlevelSheetNav"], HEADER_NAV);
     Ok(Some(with_import(&text, &["AppearanceMenu"], SWITCH)))
+}
+
+/// The bell, among the buttons on the right of the header: after the switch
+/// between light and dark.
+fn header_bell(text: &str) -> Change {
+    if text.contains("<NotificationBell") {
+        return Ok(None);
+    }
+    let new = after_line(text, |l| l.trim() == "<AppearanceMenu />", 0, "<NotificationBell />")
+        .or_else(|| after_line(text, |l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">", 4, "<NotificationBell />"));
+    let Some(new) = new else {
+        return Err(format!("Add `<NotificationBell />` from '{BELL}' among the buttons on the right of the header ({HEADER}), for the user's notifications."));
+    };
+    Ok(Some(with_import(&new, &["NotificationBell"], BELL)))
+}
+
+/// The bell, at the right end of the bar above a page in the sidebar layout.
+fn sidebar_bell(text: &str) -> Change {
+    if text.contains("<NotificationBell") {
+        return Ok(None);
+    }
+    let Some(new) = in_block_end(text, |l| l.trim_start().starts_with("<header "), "<NotificationBell className=\"ml-auto\" />") else {
+        return Err(format!(
+            "Add `<NotificationBell className=\"ml-auto\" />` from '{BELL}' at the end of the bar above each page ({SIDEBAR_HEADER}), for the user's notifications."
+        ));
+    };
+    Ok(Some(with_import(&new, &["NotificationBell"], BELL)))
 }
 
 fn layout(text: &str, layout: &str) -> Change {
@@ -590,7 +625,7 @@ mod tests {
     /// The kit's own files, when its repository is at hand; or the sidebar alone.
     fn kit() -> Memory {
         let mut files = BTreeMap::new();
-        for path in [CSS, SIDEBAR, HEADER, LAYOUT, START, TABS, SETTINGS] {
+        for path in [CSS, SIDEBAR, HEADER, SIDEBAR_HEADER, LAYOUT, START, TABS, SETTINGS] {
             if let Ok(text) = std::fs::read_to_string(format!("{KIT}/{path}")) {
                 files.insert(path.to_string(), text);
             }
@@ -634,9 +669,13 @@ mod tests {
             assert!(sidebar.contains("const footerNavItems: NavItem[] = [];"));
         }
         if let Some(header) = wired.get(HEADER) {
-            for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"] {
+            for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />", "<NotificationBell />"] {
                 assert_eq!(header.matches(tag).count(), 1, "{tag}");
             }
+            assert!(header.contains("<AppearanceMenu />\n                        <NotificationBell />\n"), "the bell after the switch");
+            let bar = &wired[SIDEBAR_HEADER];
+            assert!(bar.contains("            <NotificationBell className=\"ml-auto\" />\n        </header>"), "{bar}");
+            assert!(bar.contains("import { NotificationBell } from '@/components/highlevel/notifications';"), "{bar}");
             assert!(wired[LAYOUT].contains("'@/layouts/app/app-header-layout'"));
             assert!(wired[START].contains("    settleAppearance();\n") || wired[START].contains("\nsettleAppearance();\ninitializeTheme();"));
             assert!(wired[TABS].contains("{offered(tabs).map("));

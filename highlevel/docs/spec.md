@@ -311,6 +311,7 @@ An action is a piece of work with a name. A step calls it like a function (`{"ca
   "lines": ["Hello {recipient.name},", "Order {order.number} is on its way."],
   "action": {"text": "See the order", "url": "https://shop.test/orders/{order.id}"},
   "data": {"order_id": "$order.id", "number": "$order.number"},
+  "notice": {"tone": "success"},
   "queued": true
 }
 ```
@@ -324,10 +325,13 @@ A notification is a message the app sends when a `notify` step says so.
 | `via` | `["mail"]` (the default), `["database"]`, or both. `mail` needs the app's `mail` primitive. |
 | `subject`, `lines` | the mail: its subject and its paragraphs. `{order.number}` puts a value in; `{recipient.name}` reads from whoever it is sent to. A real brace is written twice: `{{`. |
 | `action` | a button under the lines: its `text` and the `url` it leads to |
-| `data` | what is kept with a notification stored in the app, by name. Needed with `database`. |
+| `data` | what is kept with a notification stored in the app, by name: single values, such as `$order.id` |
+| `notice` | what the bell in the app's header shows of one stored in the app: its `title`, `body`, `url` and `tone` (`info`, `success`, `warning`, `danger`), each a text like the lines. Every key is optional; see below. |
 | `queued` | `true` sends it from a queue worker, after the caller's transaction commits |
 
-A notification kept in the app is a row of Laravel's `notifications` table, which `apply` creates when a notification asks for it, and the model it is sent to is `Notifiable`: `$user->notifications`.
+A notification kept in the app is a row of Laravel's `notifications` table, which `apply` creates when a notification asks for it, and the model it is sent to is `Notifiable`: `$user->notifications`. It is kept with its `data` and, under the name `notice`, what the bell shows of it. What `notice` leaves out comes from the mail: the title is the `subject` (else the notification's name in words: `Order shipped`), the body is the `lines` without a greeting such as `Hello {recipient.name},`, and the link is the `action`'s, else the page of the first record the notification is given, when the app has pages and that record has one.
+
+When the app has pages and keeps notifications for its users, the header has a bell. It counts what is unread and lists the signed-in user's notifications, newest first, twenty at a time: all or only the unread, each read or unread again, dismissed, or all marked read at once. Choosing one marks it read and opens its link. While a page is in view the bell looks for new ones every half minute and on coming back to the tab, and what arrived shows as a toast with an Open button: up to three, else one that counts them. A user reaches only their own notifications. `check` refuses a notice on a notification not kept in the app, a tone the app does not have, a `data` key called `notice`, and a model whose table would be `notifications`.
 
 ## Steps
 

@@ -42,6 +42,16 @@ pub fn plural(s: &str) -> String {
     format!("{s}s")
 }
 
+/// `OrderItem` -> `Order item`, `unit_price` -> `Unit price`.
+pub fn words(name: &str) -> String {
+    let text = snake(name).replace('_', " ");
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 /// `OrderItem` -> `order_items`
 pub fn table_name(entity: &str) -> String {
     plural(&snake(entity))

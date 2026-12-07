@@ -296,6 +296,12 @@ impl Rename<'_> {
             for text in e.get_mut("action").and_then(Value::as_object_mut).into_iter().flat_map(|link| link.values_mut()) {
                 self.text(source, &types, text);
             }
+            // The bell's texts; its tone is a word, not a text.
+            for (key, text) in e.get_mut("notice").and_then(Value::as_object_mut).into_iter().flat_map(|notice| notice.iter_mut()) {
+                if key != "tone" {
+                    self.text(source, &types, text);
+                }
+            }
             for value in e.get_mut("data").and_then(Value::as_object_mut).into_iter().flat_map(|data| data.values_mut()) {
                 self.arg(source, &types, value);
             }
@@ -475,9 +481,11 @@ mod tests {
     fn a_notification_follows_a_field_in_its_texts() {
         let entry = json!({"kind": "notification", "name": "Shipped", "to": "Customer", "params": [{"name": "order", "type": "Order"}],
             "subject": "Hello {recipient.name}", "lines": ["Order of {order.total}."],
-            "action": {"text": "See it", "url": "https://shop.test/{order.total}"}, "data": {"total": "$order.total"}});
+            "action": {"text": "See it", "url": "https://shop.test/{order.total}"}, "data": {"total": "$order.total"},
+            "notice": {"title": "{order.total} paid", "body": "By {recipient.name}.", "tone": "success"}});
         let now = after(Rename { field: Some(("Order", "total", "amount")), ..Rename::default() }, entry.clone());
         assert_eq!(now["lines"][0], "Order of {order.amount}.");
+        assert_eq!(now["notice"], json!({"title": "{order.amount} paid", "body": "By {recipient.name}.", "tone": "success"}));
         assert_eq!(now["action"]["url"], "https://shop.test/{order.amount}");
         assert_eq!(now["data"], json!({"total": "$order.amount"}));
         let now = after(Rename { field: Some(("Customer", "name", "full_name")), model: Some(("Customer", "Buyer")), ..Rename::default() }, entry);

@@ -321,9 +321,23 @@ pub struct NotificationDecl {
     /// What the database channel stores, by name.
     #[serde(default)]
     pub data: serde_json::Map<String, Value>,
+    /// What the bell in the app's header shows of it, once it is stored.
+    pub notice: Option<NoticeDecl>,
     /// Sent by a queue worker instead of in place.
     #[serde(default)]
     pub queued: bool,
+}
+
+/// A notification as the app's bell lists it. Every key has a default:
+/// the mail's subject, its lines, its button's link.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeDecl {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub url: Option<String>,
+    /// `info`, `success`, `warning` or `danger`.
+    pub tone: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

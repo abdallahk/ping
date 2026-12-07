@@ -5,11 +5,13 @@ namespace Tests\Feature;
 use App\Domains\Sales\Models\Customer;
 use App\Domains\Sales\Models\Order;
 use App\Domains\Sales\Models\OrderItem;
+use App\Domains\Sales\Notifications\OrderShipped;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 
@@ -251,7 +253,7 @@ class HighlevelPagesTest extends TestCase
     {
         if (! class_exists(\Inertia\Inertia::class)) {
             // A bare Laravel has no Inertia: the toast a page flashes is not what this test reads.
-            eval('namespace Inertia; class Inertia { public static function flash(...$given): void {} }');
+            eval('namespace Inertia; class Inertia { public static function flash(...$given): void {} public static function share(...$given): void {} }');
         }
         $owner = $this->user();
         $this->orders($owner);
@@ -468,6 +470,88 @@ class HighlevelPagesTest extends TestCase
         $this->assertSame(0, Order::count());
     }
 
+    public function test_the_bell_lists_what_was_kept_of_a_users_notifications(): void
+    {
+        $owner = $this->user();
+        $other = $this->user();
+        $this->orders($owner);
+        $this->travelTo(now()->subMinute());
+        $owner->notify(new OrderShipped($this->orders['A-1']));
+        $this->travelBack();
+        $owner->notify(new OrderShipped($this->orders['A-2']));
+        $this->actingAs($owner);
+
+        // Newest first, each as the entry's subject and lines say, leading to the order's page.
+        $page = $this->getJson(route('highlevel.notifications.index'))->assertOk()
+            ->assertJsonPath('unread', 2)
+            ->assertJsonCount(2, 'items')
+            ->assertJsonPath('next', null)
+            ->assertJsonPath('items.0.title', 'Order A-2 has shipped')
+            ->assertJsonPath('items.0.body', 'Order A-2 is on its way to Ada Lovelace.')
+            ->assertJsonPath('items.0.url', route('highlevel.orders.show', $this->orders['A-2'], false))
+            ->assertJsonPath('items.0.tone', 'success')
+            ->assertJsonPath('items.0.read', false)
+            ->assertJsonPath('items.1.title', 'Order A-1 has shipped');
+        $newest = $page->json('items.0.id');
+
+        // Read, and unread again; then everything read at once.
+        $this->patchJson(route('highlevel.notifications.update', $newest), ['read' => true])->assertOk()->assertJsonPath('unread', 1);
+        $this->getJson(route('highlevel.notifications.index', ['unread' => 1]))
+            ->assertJsonCount(1, 'items')
+            ->assertJsonPath('items.0.title', 'Order A-1 has shipped');
+        $this->getJson(route('highlevel.notifications.index'))->assertJsonPath('items.0.read', true);
+        $this->patchJson(route('highlevel.notifications.update', $newest), ['read' => false])->assertJsonPath('unread', 2);
+        $this->patchJson(route('highlevel.notifications.update', $newest), ['read' => 'maybe'])->assertUnprocessable();
+        $this->patchJson(route('highlevel.notifications.read'))->assertOk()->assertJsonPath('unread', 0);
+        $this->assertSame(0, $owner->unreadNotifications()->count());
+
+        // Someone else's are not there to be read, marked or dismissed.
+        $this->actingAs($other);
+        $this->getJson(route('highlevel.notifications.index'))->assertOk()->assertJsonPath('items', [])->assertJsonPath('unread', 0);
+        $this->patchJson(route('highlevel.notifications.update', $newest), ['read' => true])->assertNotFound();
+        $this->deleteJson(route('highlevel.notifications.destroy', $newest))->assertNotFound();
+
+        $this->actingAs($owner);
+        $this->deleteJson(route('highlevel.notifications.destroy', $newest))->assertOk()->assertJsonPath('unread', 0);
+        $this->assertSame(1, $owner->notifications()->count());
+    }
+
+    public function test_the_bell_pages_and_shows_only_what_is_safe(): void
+    {
+        $owner = $this->user();
+        $kept = fn (array $data, int $minutes) => $owner->notifications()->create([
+            'id' => (string) Str::uuid(),
+            'type' => 'App\\Notifications\\StockRanLow',
+            'data' => $data,
+            'created_at' => now()->subMinutes($minutes),
+        ]);
+        for ($i = 0; $i < 23; $i++) {
+            $kept(['sku' => "S-{$i}"], 30 + $i);
+        }
+        $kept(['notice' => ['title' => 'Look here', 'url' => 'javascript:alert(1)', 'tone' => 'loud']], 1);
+        $kept(['notice' => ['title' => ' ', 'url' => '/orders/1', 'tone' => 'danger']], 2);
+        $this->actingAs($owner);
+
+        $first = $this->getJson(route('highlevel.notifications.index'))->assertOk()
+            ->assertJsonCount(20, 'items')
+            ->assertJsonPath('unread', 25)
+            // Nothing that runs, and only the tones the app has.
+            ->assertJsonPath('items.0.title', 'Look here')
+            ->assertJsonPath('items.0.url', null)
+            ->assertJsonPath('items.0.tone', null)
+            // Stored without a notice, or with an empty title: called after its class.
+            ->assertJsonPath('items.1.title', 'Stock ran low')
+            ->assertJsonPath('items.1.url', '/orders/1')
+            ->assertJsonPath('items.1.tone', 'danger')
+            ->assertJsonPath('items.2.title', 'Stock ran low')
+            ->assertJsonPath('items.2.body', null);
+        $next = $first->json('next');
+        $this->assertNotNull($next);
+        $this->getJson(route('highlevel.notifications.index', ['cursor' => $next]))->assertOk()
+            ->assertJsonCount(5, 'items')
+            ->assertJsonPath('next', null);
+    }
+
     public function test_a_guest_reads_and_acts_on_nothing(): void
     {
         $admin = $this->user('admin');
@@ -477,6 +561,8 @@ class HighlevelPagesTest extends TestCase
         $this->act(['action' => 'delete', 'ids' => [$this->orders['A-1']->id]])->assertUnauthorized();
         $this->getJson(route('highlevel.orders.index.export', ['block' => 'records']).'?format=csv')->assertUnauthorized();
         $this->import("Number\nB-1\n", ['number' => 0])->assertUnauthorized();
+        $this->getJson(route('highlevel.notifications.index'))->assertUnauthorized();
+        $this->patchJson(route('highlevel.notifications.read'))->assertUnauthorized();
         $this->assertSame(5, Order::count());
     }
 }

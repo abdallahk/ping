@@ -772,6 +772,18 @@ enum Add {
         /// What is kept with a stored notification, as key=value: `order_id=order.id`
         #[arg(long = "data", value_name = "KEY=VALUE")]
         data: Vec<String>,
+        /// The title the app's bell shows of a stored one (default: the subject)
+        #[arg(long)]
+        notice_title: Option<String>,
+        /// The line or two under it (default: the mail's lines)
+        #[arg(long)]
+        notice_body: Option<String>,
+        /// Where it leads (default: the button's link, else the page of the record it is given)
+        #[arg(long)]
+        notice_url: Option<String>,
+        /// Its tone in the bell: info, success, warning or danger
+        #[arg(long)]
+        tone: Option<String>,
         /// Send it from a queue worker instead of in place
         #[arg(long)]
         queued: bool,
@@ -2464,7 +2476,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
                 steps,
             },
         ),
-        Add::Notification { name, to, params, via, subject, lines, action_text, action_url, data, queued, domain } => ops::add_notification(
+        Add::Notification { name, to, params, via, subject, lines, action_text, action_url, data, notice_title, notice_body, notice_url, tone, queued, domain } => ops::add_notification(
             ctx,
             &ops::NotificationArgs {
                 name,
@@ -2476,6 +2488,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
                 lines,
                 action: action_text.as_deref().zip(action_url.as_deref()),
                 data,
+                notice: [notice_title.as_deref(), notice_body.as_deref(), notice_url.as_deref(), tone.as_deref()],
                 queued: *queued,
             },
         ),

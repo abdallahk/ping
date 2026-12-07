@@ -564,6 +564,8 @@ pub struct NotificationArgs<'a> {
     pub action: Option<(&'a str, &'a str)>,
     /// What is kept with a stored notification, as key=value.
     pub data: &'a [String],
+    /// What the bell shows of a stored one: title, body, link and tone.
+    pub notice: [Option<&'a str>; 4],
     pub queued: bool,
 }
 
@@ -608,6 +610,15 @@ pub fn add_notification(ctx: &Ctx, args: &NotificationArgs) -> Result<Edit, Fail
             data.insert(key.trim().to_string(), value);
         }
         entry["data"] = Value::Object(data);
+    }
+    let mut notice = Map::new();
+    for (key, value) in ["title", "body", "url", "tone"].into_iter().zip(args.notice) {
+        if let Some(value) = value {
+            notice.insert(key.to_string(), json!(value));
+        }
+    }
+    if !notice.is_empty() {
+        entry["notice"] = Value::Object(notice);
     }
     if args.queued {
         entry["queued"] = json!(true);

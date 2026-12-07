@@ -1431,7 +1431,10 @@ fn notification_class(app: &AppManifest, n: &NotificationInfo) -> GenFile {
         ));
     }
     if n.via.iter().any(|v| v == "database") {
-        let rows: String = n.data.iter().map(|set| format!("            {} => {},\n", q(&set.field), w.arg(&set.value).0)).collect();
+        let mut rows: String = n.data.iter().map(|set| format!("            {} => {},\n", q(&set.field), w.arg(&set.value).0)).collect();
+        if let Some(notice) = &n.notice {
+            rows.push_str(&notice_rows(app, n, notice, &mut w));
+        }
         methods.push_str(&format!(
             "\n    /** @return array<string, mixed> */\n    public function toArray(object $notifiable): array\n    {{\n        return [\n{rows}        ];\n    }}\n"
         ));
@@ -1449,6 +1452,30 @@ fn notification_class(app: &AppManifest, n: &NotificationInfo) -> GenFile {
         ],
     );
     GenFile::new(format!("{dir}/Notifications/{}.php", n.name), content)
+}
+
+/// What the bell in the app's header lists of a stored notification.
+fn notice_rows(app: &AppManifest, n: &NotificationInfo, notice: &app::NoticeInfo, w: &mut Writer) -> String {
+    let mut keys = vec![("title", w.text(&notice.title).0)];
+    if !notice.body.is_empty() {
+        keys.push(("body", w.text(&notice.body).0));
+    }
+    if !notice.url.is_empty() {
+        keys.push(("url", w.text(&notice.url).0));
+    } else if let Some((param, route)) = n
+        .params
+        .iter()
+        .filter(|p| !p.optional && !p.list)
+        .find_map(|p| super::screens::record_page(app, &p.kind).map(|route| (&p.name, route)))
+    {
+        // The page of the record it is about, as a path: the bell is on the same site.
+        keys.push(("url", format!("route({}, $this->{param}, false)", q(&route))));
+    }
+    if let Some(tone) = &notice.tone {
+        keys.push(("tone", q(tone)));
+    }
+    let keys: String = keys.iter().map(|(k, v)| format!("                {} => {v},\n", q(k))).collect();
+    format!("            // What the bell in the app's header shows.\n            'notice' => [\n{keys}            ],\n")
 }
 
 fn command(app: &AppManifest, c: &CommandInfo) -> GenFile {
@@ -1606,6 +1633,12 @@ fn provider(app: &AppManifest) -> GenFile {
             modes.join(", "),
             q(look.start())
         ));
+    }
+    if super::screens::has_bell(app) {
+        uses.push("use Inertia\\Inertia;".into());
+        uses.sort();
+        uses.dedup();
+        boot.push_str("\n        // The bell in the header: where the signed-in user's notifications are,\n        // and how many of them are unread.\n        if (class_exists(Inertia::class)) {\n            Inertia::share('notifications', fn () => request()->user() === null ? null : [\n                'url' => route('highlevel.notifications.index', [], false),\n                'unread' => request()->user()->unreadNotifications()->count(),\n            ]);\n        }\n");
     }
     let register = if app.named_connections().is_empty() {
         ""

@@ -199,7 +199,24 @@ pub struct NotificationInfo {
     /// What the database channel stores.
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub data: Vec<logic::Set>,
+    /// What the bell shows of it, when it is stored.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub notice: Option<NoticeInfo>,
     pub queued: bool,
+}
+
+/// A stored notification as the bell lists it: a title, a line or two, where
+/// it leads and its tone. With no `url`, it leads to the page of the first
+/// record it is given, when that record has one.
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct NoticeInfo {
+    pub title: Vec<Part>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub body: Vec<Part>,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub url: Vec<Part>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tone: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -976,6 +993,7 @@ fn build(source: &Source) -> AppManifest {
                 .iter()
                 .map(|(field, value)| logic::Set { field: field.clone(), value: logic::parse_arg(value).0 })
                 .collect(),
+            notice: n.via.iter().any(|v| v == "database").then(|| notice_of(n)),
             queued: n.queued,
         })
         .collect();
@@ -1163,6 +1181,45 @@ fn build(source: &Source) -> AppManifest {
 /// checked, so nothing is left out.
 fn steps_of(steps: &[Value]) -> Vec<Step> {
     logic::parse(steps).0
+}
+
+/// What the bell shows of a stored notification: what the entry's `notice`
+/// says, and for what it leaves out, the mail's subject and lines (without a
+/// greeting such as "Hello {recipient.name},") and its button's link.
+fn notice_of(n: &crate::source::NotificationDecl) -> NoticeInfo {
+    let text = |text: &str| logic::parse_text(text).0;
+    let given = n.notice.as_ref();
+    let title = match given.and_then(|g| g.title.as_deref()).or(n.subject.as_deref()) {
+        Some(title) => text(title),
+        None => vec![Part::Lit(crate::names::words(&n.name))],
+    };
+    let body = match given.and_then(|g| g.body.as_deref()) {
+        Some(body) => text(body),
+        None => {
+            let greets = |line: &str| line.trim_end().ends_with(',') && !line.contains('.');
+            let lines: Vec<&String> = n.lines.iter().enumerate().filter(|(i, l)| !(*i == 0 && greets(l))).map(|(_, l)| l).collect();
+            let mut parts: Vec<Part> = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                if i > 0 {
+                    parts.push(Part::Lit(" ".into()));
+                }
+                parts.extend(text(line));
+            }
+            // One piece of text where the lines meet, not three.
+            parts.into_iter().fold(Vec::new(), |mut out: Vec<Part>, part| {
+                match (out.last_mut(), part) {
+                    (Some(Part::Lit(last)), Part::Lit(more)) => last.push_str(&more),
+                    (_, part) => out.push(part),
+                }
+                out
+            })
+        }
+    };
+    let url = match given.and_then(|g| g.url.as_deref()).or(n.action.as_ref().map(|a| a.url.as_str())) {
+        Some(url) => text(url),
+        None => Vec::new(),
+    };
+    NoticeInfo { title, body, url, tone: given.and_then(|g| g.tone.clone()) }
 }
 
 /// Writes share a transaction unless the entry says otherwise.

@@ -1492,6 +1492,44 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_is_shown_of_what_is_kept() {
+        let kept = |more: &str| {
+            format!(
+                r#"[{NOTE}, {{"kind": "notification", "name": "Noted", "params": [{{"name": "note", "type": "Note"}}], "via": ["database"]{more}}}]"#
+            )
+        };
+        // Kept with nothing more said: the bell calls it after its name.
+        let good = messages_in(MAILING, &kept(""));
+        assert!(good.is_empty(), "{good:?}");
+        let good = messages_in(MAILING, &kept(r#", "notice": {"title": "Note {note.id}", "body": "{note.body}", "url": "/notes/{note.id}", "tone": "success"}"#));
+        assert!(good.is_empty(), "{good:?}");
+
+        let all = messages_in(
+            MAILING,
+            &kept(r#", "data": {"notice": "$note.id"}, "notice": {"title": "Note {note.colour}", "tone": "loud"}"#),
+        )
+        .join("\n");
+        for expected in [
+            "`notice` is where the bell's title, body and link are kept",
+            "unknown tone `loud` | tones: info, success, warning, danger",
+            "colour",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+        let mailed = messages_in(
+            MAILING,
+            &format!(
+                r#"[{NOTE}, {{"kind": "notification", "name": "Noted", "subject": "Noted", "lines": ["Noted."], "notice": {{"tone": "info"}}}}]"#
+            ),
+        )
+        .join("\n");
+        assert!(mailed.contains("has a notice for the bell, but is not kept in the app | add `\"database\"` to `via`"), "{mailed}");
+        let clash = messages_in(MAILING, &kept("").replace(r#""name": "Note","#, r#""name": "Notification","#).replace(r#""type": "Note""#, r#""type": "Notification""#))
+            .join("\n");
+        assert!(clash.contains("Laravel's `notifications` table, which a model of the app already has"), "{clash}");
+    }
+
+    #[test]
     fn a_form_lays_out_what_its_requests_take() {
         let good = messages(&format!(
             r#"[{TICKET}, {{"kind": "form", "model": "Ticket", "columns": 1, "sections": [

@@ -512,8 +512,24 @@ function NotificationLane(ref) {
         h('div', { class: 'mail-subject' }, templateText(n.subject)),
         (n.lines || []).map((line) => h('p', {}, templateText(line))),
         n.action && h('span', { class: 'fake-btn' }, templateText(n.action.text))))],
-      via.includes('database') && [Arrow('kept as'), Frame(via.includes('mail') ? 2 : 1, 'In the app', target,
-        h('table', { class: 'fields' }, h('tbody', {}, Object.entries(n.data || {}).map(([key, value]) => h('tr', {}, h('td', {}, key), h('td', {}, argText(value)))))))]));
+      via.includes('database') && [Arrow('kept as'), Frame(via.includes('mail') ? 2 : 1, 'In the app', target, [
+        BellNotice(n),
+        Object.keys(n.data || {}).length ? h('table', { class: 'fields' }, h('tbody', {}, Object.entries(n.data).map(([key, value]) => h('tr', {}, h('td', {}, key), h('td', {}, argText(value)))))) : '',
+      ])]));
+}
+
+/// What the bell in the app's header shows of a stored notification: what
+/// its notice says, else the mail's subject and lines.
+function BellNotice(n) {
+  const notice = n.notice || {};
+  const greets = (line) => /,\s*$/.test(line) && !line.includes('.');
+  const lines = (n.lines || []).filter((line, i) => !(i === 0 && greets(line)));
+  const body = notice.body != null ? notice.body : lines.join(' ');
+  const leads = notice.url || (n.action && n.action.url);
+  return h('div', { class: 'mail bell-notice' },
+    h('div', { class: 'mail-subject' }, notice.tone && h('span', { class: 'tone-dot tone-' + notice.tone, title: notice.tone }), templateText(notice.title || n.subject || title(words(n.name).toLowerCase()))),
+    body && h('p', {}, templateText(body)),
+    h('p', { class: 'muted' }, leads ? ['Opens ', templateText(leads)] : 'Opens the page of the record it is given, when it has one'));
 }
 
 /// The buttons a model has beyond the usual five: its endpoints, each running an action.
@@ -755,6 +771,12 @@ function NotificationForm(n, redraw) {
           input(row.value, (v) => { row.value = v; }, { placeholder: 'a value, or $name' }),
           h('button', { class: 'x', title: 'Remove', onclick: () => { n.data.splice(i, 1); redraw(); } }, '×'))),
         button('+ Value', () => { n.data.push({ field: '', value: '' }); redraw(); }, 'small'))),
+    via.includes('database') && sec('In the bell', para('What the bell in the app\'s header lists. Left empty, the mail\'s subject, its lines and its button\'s link say it.'),
+      h('div', { class: 'row2' },
+        field('Title', input(n.noticeTitle, (v) => { n.noticeTitle = v; }, { placeholder: n.subject || title(words(n.name || 'Notification').toLowerCase()) })),
+        field('Tone', select(n.tone, [['', 'None'], ['info', 'Info'], ['success', 'Success'], ['warning', 'Warning'], ['danger', 'Danger']], (v) => { n.tone = v; }))),
+      field('Body', input(n.noticeBody, (v) => { n.noticeBody = v; }, { placeholder: 'the mail\'s lines' })),
+      field('Leads to', input(n.noticeUrl, (v) => { n.noticeUrl = v; }, { placeholder: 'the page of the record it is given' }))),
     check('Send it from the queue, not while the caller waits', n.queued, (v) => { n.queued = v; }),
   ];
 }
@@ -762,6 +784,7 @@ function NotificationForm(n, redraw) {
 const notificationDraft = (e) => ({
   to: e.to || 'User', params: copy(e.params || []), via: (e.via || []).length ? [...e.via] : ['mail'], subject: e.subject || '', lines: (e.lines || []).join('\n'),
   actionText: e.action ? e.action.text : '', actionUrl: e.action ? e.action.url : '', queued: !!e.queued,
+  noticeTitle: (e.notice && e.notice.title) || '', noticeBody: (e.notice && e.notice.body) || '', noticeUrl: (e.notice && e.notice.url) || '', tone: (e.notice && e.notice.tone) || '',
   data: Object.entries(e.data || {}).map(([key, value]) => ({ field: key, value: argShown(value) })),
 });
 
@@ -778,8 +801,10 @@ function notificationEntry(base, n) {
   if (n.via.includes('mail') && n.actionText.trim() && n.actionUrl.trim()) next.action = { text: n.actionText.trim(), url: n.actionUrl.trim() }; else delete next.action;
   const data = Object.fromEntries(n.data.filter((r) => r.field).map((r) => [r.field, argRead(r.value)]));
   if (n.via.includes('database') && Object.keys(data).length) next.data = data; else delete next.data;
+  const notice = Object.fromEntries([['title', n.noticeTitle], ['body', n.noticeBody], ['url', n.noticeUrl], ['tone', n.tone]].map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+  if (n.via.includes('database') && Object.keys(notice).length) next.notice = notice; else delete next.notice;
   if (n.queued) next.queued = true; else delete next.queued;
-  return ordered(next, ['kind', 'name', 'domain', 'to', 'params', 'via', 'subject', 'lines', 'action', 'data', 'queued']);
+  return ordered(next, ['kind', 'name', 'domain', 'to', 'params', 'via', 'subject', 'lines', 'action', 'data', 'notice', 'queued']);
 }
 
 DRAWERS.notification = (d) => {

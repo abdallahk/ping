@@ -950,13 +950,35 @@ impl<'a> Ck<'a> {
                     );
                 }
             }
-            if stores && n.data.is_empty() {
+            if let Some(notice) = &n.notice {
+                if !stores {
+                    self.err_help(
+                        "notification",
+                        file,
+                        format!("{}: notice", n.name),
+                        format!("`{}` has a notice for the bell, but is not kept in the app", n.name),
+                        "add `\"database\"` to `via`",
+                    );
+                }
+                if let Some(tone) = notice.tone.as_deref().filter(|t| !["info", "success", "warning", "danger"].contains(t)) {
+                    self.err_help("notification", file, format!("{}: notice.tone", n.name), format!("unknown tone `{tone}`"), "tones: info, success, warning, danger");
+                }
+            }
+            if stores && n.data.contains_key("notice") {
+                self.err(
+                    "notification",
+                    file,
+                    format!("{}: data.notice", n.name),
+                    "`notice` is where the bell's title, body and link are kept; call this another name",
+                );
+            }
+            if stores && self.src.models.iter().any(|m| crate::names::table_name(&m.name) == "notifications") {
                 self.err_help(
                     "notification",
                     file,
-                    format!("{}: data", n.name),
-                    format!("`{}` is kept in the database, but `data` says nothing to keep", n.name),
-                    "for example `\"data\": {\"order_id\": \"$order.id\"}`",
+                    format!("{}: via", n.name),
+                    format!("`{}` is kept in Laravel's `notifications` table, which a model of the app already has", n.name),
+                    "rename the model, or send it by mail only",
                 );
             }
             if n.queued && !self.src.primitive("queue") {
@@ -980,6 +1002,11 @@ impl<'a> Ck<'a> {
             if let Some(link) = &n.action {
                 texts.push(("action.text".to_string(), &link.text));
                 texts.push(("action.url".to_string(), &link.url));
+            }
+            if let Some(notice) = &n.notice {
+                for (key, text) in [("title", &notice.title), ("body", &notice.body), ("url", &notice.url)] {
+                    texts.extend(text.iter().map(|text| (format!("notice.{key}"), text.as_str())));
+                }
             }
             for (key, text) in texts {
                 let at = format!("{}: {key}", n.name);

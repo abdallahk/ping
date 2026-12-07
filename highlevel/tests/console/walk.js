@@ -243,18 +243,18 @@ async function main() {
   await page.click('#note-OrderPaid .frame >> nth=0');
   await page.fill(labelled('Subject') + ' input', 'Thank you for order {order.number}');
   await page.check('.drawer >> text=kept in the app');
-  await page.click('.drawer .actions button:text-is("Save")');
-  await settled();
-  check('a notification kept in the app with nothing to keep is refused', await page.isVisible('.refused'));
   await press('+ Value');
   const keptRow = '.drawer .field-row:has(input[placeholder="a value, or $name"]) input';
   await page.fill(keptRow + ' >> nth=0', 'order_id');
   await page.fill(keptRow + ' >> nth=1', '$order.id');
+  await page.fill(labelled('Title') + ' input', 'Paid: {order.number}');
+  await page.selectOption(labelled('Tone') + ' select', 'success');
   await shot('notification');
   await page.click('.drawer .actions button:text-is("Save")');
   await settled();
   const paid = entry(shop, 'domains/sales/notifications/OrderPaid.json');
   check('a notification is changed: what it says and how it goes out', paid.subject === 'Thank you for order {order.number}' && paid.via.includes('database') && paid.via.includes('mail') && paid.data.order_id === '$order.id');
+  check('and what the bell shows of it', JSON.stringify(paid.notice) === JSON.stringify({ title: 'Paid: {order.number}', tone: 'success' }));
   await page.locator('#note-OrderPaid').scrollIntoViewIfNeeded();
   await shot('notification-lane');
 

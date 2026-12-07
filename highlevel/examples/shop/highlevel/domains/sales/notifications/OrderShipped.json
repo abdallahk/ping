@@ -9,5 +9,6 @@
   "subject": "Order {order.number} has shipped",
   "lines": ["Order {order.number} is on its way to {order.customer.name}."],
   "data": {"order_id": "$order.id", "number": "$order.number"},
+  "notice": {"tone": "success"},
   "queued": true
 }
