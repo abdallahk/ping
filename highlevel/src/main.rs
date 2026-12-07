@@ -3015,6 +3015,8 @@ fn serve_rust(l: &Loaded, say: bool) -> Result<(String, std::process::Child), St
         .env("PORT", port.to_string())
         .env("HIGHLEVEL_DIR", &dir)
         .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        // Where the app tells the jobs it starts and the events it announces, as the host reads them.
+        .env("HIGHLEVEL_TOLD", dir.join("told.jsonl"))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
