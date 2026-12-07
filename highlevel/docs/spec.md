@@ -244,7 +244,7 @@ An operation that is not listed is denied to everyone. A model has at most one p
 {"kind": "listener", "name": "SendReceiptOnOrderCreated", "domain": "Sales", "event": "OrderCreated", "job": "SendReceipt"}
 ```
 
-An event is announced when a record of the model is `created`, `updated` or `deleted`. The model's observer is worked out from its events; it is not an entry.
+An event is announced when a record of the model is `created`, `updated` or `deleted`. The model's observer is worked out from its events; it is not an entry. A write inside an action's transaction is announced once the writes are kept, after the action's last step, and not at all if they are undone, so a listener never starts work for a record that never was. A searched record goes to its search engine on the same terms.
 
 A listener starts a job when the event happens. The job must take exactly one parameter, of the model's type. `"run": "sync"` or `"run": "async"` overrides the job's own run mode. Code of your own can listen to the same event.
 

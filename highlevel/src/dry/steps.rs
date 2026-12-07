@@ -78,6 +78,8 @@ struct Queued {
 enum Held {
     Job(Queued),
     Told(Value, String),
+    /// A write announced inside a transaction: its model, its id, which write, and where.
+    Announced(String, u64, String, String),
 }
 
 pub struct Run<'a> {
@@ -787,12 +789,25 @@ impl<'a> Run<'a> {
     }
 
     /// What a write sets off: the model's observer announces it, and each
-    /// listener starts its job, in place or on the queue.
+    /// listener starts its job, in place or on the queue. A write inside a
+    /// transaction is announced once the writes are kept, and not at all if
+    /// they are undone, as in every language Highlevel writes.
     fn announce(&mut self, model: &str, id: u64, moment: &str, at: &str) -> Res<()> {
+        if self.app.observer_of(model).and_then(|o| o.announces.get(moment)).is_none() {
+            return Ok(());
+        }
+        if self.tx > 0 {
+            self.held.push(Held::Announced(model.to_string(), id, moment.to_string(), at.to_string()));
+            return Ok(());
+        }
+        self.announced(model, id, moment, at, "")
+    }
+
+    fn announced(&mut self, model: &str, id: u64, moment: &str, at: &str, when: &str) -> Res<()> {
         let app = self.app;
         let Some(event) = app.observer_of(model).and_then(|o| o.announces.get(moment)) else { return Ok(()) };
         let key = format!("{at}>{event}");
-        self.say(&key, "done", json!({ "kind": "event", "step": format!("{model} {moment}"), "result": format!("{model} #{id}") }));
+        self.say(&key, "done", json!({ "kind": "event", "step": format!("{model} {moment}"), "result": format!("{when}{model} #{id}") }));
         let pre = format!("{key}>");
         for listener in app.listeners.iter().filter(|l| l.event == *event) {
             let args = vec![V::Rec(model.to_string(), id)];
@@ -817,14 +832,16 @@ impl<'a> Run<'a> {
         self.tx += 1;
     }
 
-    fn commit(&mut self) {
+    fn commit(&mut self) -> Res<()> {
         self.tx -= 1;
         if self.tx > 0 {
-            return;
+            return Ok(());
         }
         self.snapshot = None;
         for held in std::mem::take(&mut self.held) {
             match held {
+                // What a listener does in place happens once the writes are kept: if it fails, they stay kept.
+                Held::Announced(model, id, moment, at) => self.announced(&model, id, &moment, &at, "the writes are kept: ")?,
                 Held::Job(queued) => {
                     self.say(&format!("{}{}", queued.pre, queued.job), "queued", json!({ "kind": "job", "result": "the writes are kept: handed to the queue" }));
                     self.queue.push_back(queued);
@@ -836,6 +853,7 @@ impl<'a> Run<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     fn rollback(&mut self) {
@@ -860,6 +878,10 @@ impl<'a> Run<'a> {
                     entry["state"] = json!("dropped");
                     self.told.push(entry);
                     self.say(&key, "dropped", json!({ "kind": "notification", "result": "never sent: the writes were undone" }));
+                }
+                Held::Announced(model, _, moment, at) => {
+                    let event = self.app.observer_of(&model).and_then(|o| o.announces.get(&moment)).cloned().unwrap_or_default();
+                    self.say(&format!("{at}>{event}"), "dropped", json!({ "kind": "event", "step": format!("{model} {moment}"), "result": "never announced: the writes were undone" }));
                 }
             }
         }
@@ -898,7 +920,7 @@ impl<'a> Run<'a> {
         match out {
             Ok(flow) => {
                 if transaction {
-                    self.commit();
+                    self.commit()?;
                 }
                 self.say(&region, "done", json!({ "kind": kind }));
                 Ok(match flow {

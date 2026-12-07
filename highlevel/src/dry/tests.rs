@@ -315,19 +315,28 @@ fn a_scenario_that_cannot_be_played_says_why() {
 }
 
 #[test]
-fn a_queued_job_whose_record_was_undone_fails_when_it_starts() {
-    // A listener hands its job to the queue at once, without waiting for the
-    // transaction. When the transaction is then undone, the job is left with
-    // a record that never was.
+fn a_write_inside_a_transaction_is_announced_once_it_is_kept() {
+    // A write inside an action's transaction is announced once the writes are
+    // kept, as in every language Highlevel writes: when they are undone, its
+    // listeners never hear of it, and start no job for a record that never was.
     let mut app = shop();
     app.events.push(serde_json::from_value(json!({"name": "OrderItemCreated", "model": "OrderItem", "domain": "Sales", "on": "created"})).unwrap());
     app.observers.push(serde_json::from_value(json!({"name": "OrderItemObserver", "model": "OrderItem", "domain": "Sales", "announces": {"created": "OrderItemCreated"}})).unwrap());
     app.listeners.push(serde_json::from_value(json!({"name": "CountLines", "domain": "Sales", "event": "OrderItemCreated", "job": "PruneDrafts", "run": "async"})).unwrap());
     let over = tried(&app, "POST /api/v1/orders/1/add-item", None, Some(json!({"description": "Gold", "quantity": 1, "unit_price": 9990})));
     assert_eq!(status(&over), 422);
-    let job = &over["effects"]["jobs"][0];
-    assert_eq!(job["state"], "failed");
-    assert_eq!(job["message"], "OrderItem #4 is gone by the time the job starts, so it fails before its first step");
+    assert!(over["effects"]["jobs"].as_array().unwrap().is_empty(), "{}", over["effects"]["jobs"]);
+    let dropped: Vec<&Value> = over["trace"].as_array().unwrap().iter().filter(|e| e["kind"] == "event").collect();
+    assert_eq!((dropped.len(), dropped[0]["state"].as_str(), dropped[0]["result"].as_str()), (1, Some("dropped"), Some("never announced: the writes were undone")));
+
+    // When they are kept, it is announced after the action's last step, and its job is queued then.
+    let kept = tried(&app, "POST /api/v1/orders/1/add-item", None, Some(json!({"description": "Tea", "quantity": 1, "unit_price": 5})));
+    assert_eq!(status(&kept), 200, "{}", kept["outcome"]);
+    let trace = kept["trace"].as_array().unwrap();
+    let announced = trace.iter().position(|e| e["kind"] == "event").unwrap();
+    assert_eq!(trace[announced]["result"], "the writes are kept: OrderItem #4");
+    assert!(trace[..announced].iter().any(|e| e["state"] == "returned"), "after the action's last step: {trace:?}");
+    assert_eq!(kept["effects"]["jobs"][0]["job"], "PruneDrafts");
 }
 
 #[test]

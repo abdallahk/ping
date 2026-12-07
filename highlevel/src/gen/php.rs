@@ -711,10 +711,12 @@ fn observer(app: &AppManifest, o: &ObserverInfo) -> GenFile {
             o.entity
         ));
     }
+    uses.push("use Illuminate\\Contracts\\Events\\ShouldHandleEventsAfterCommit;".to_string());
     uses.sort();
     let content = format!(
-        "{HEADER}namespace {ns}\\Observers;\n\n{}\n\nclass {}\n{{\n{}}}\n",
+        "{HEADER}namespace {ns}\\Observers;\n\n{}\n\n/**\n * Announces writes to {} records. A write inside a transaction is announced\n * once the writes are kept, and not at all if they are undone, as in every\n * language Highlevel writes.\n */\nclass {} implements ShouldHandleEventsAfterCommit\n{{\n{}}}\n",
         uses.join("\n"),
+        o.entity,
         o.name,
         methods.join("\n")
     );
@@ -1832,10 +1834,17 @@ fn provider(app: &AppManifest) -> GenFile {
         uses.dedup();
         boot.push_str("\n        // The bell in the header: where the signed-in user's notifications are,\n        // and how many of them are unread.\n        if (class_exists(Inertia::class)) {\n            Inertia::share('notifications', fn () => request()->user() === null ? null : [\n                'url' => route('highlevel.notifications.index', [], false),\n                'unread' => request()->user()->unreadNotifications()->count(),\n            ]);\n        }\n");
     }
-    let register = if app.named_connections().is_empty() {
-        ""
+    let mut registers = Vec::new();
+    if !app.named_connections().is_empty() {
+        registers.push("        // Add the app's named database connections to Laravel's own list.\n        foreach (config('highlevel.connections', []) as $name => $connection) {\n            config([\"database.connections.{$name}\" => $connection]);\n        }\n");
+    }
+    if app.entities.iter().any(|e| !e.searchable.is_empty()) {
+        registers.push("        // A record goes to the search engine once its writes are kept, as in every language.\n        config(['scout.after_commit' => true]);\n");
+    }
+    let register = if registers.is_empty() {
+        String::new()
     } else {
-        "    public function register(): void\n    {\n        // Add the app's named database connections to Laravel's own list.\n        foreach (config('highlevel.connections', []) as $name => $connection) {\n            config([\"database.connections.{$name}\" => $connection]);\n        }\n    }\n\n"
+        format!("    public function register(): void\n    {{\n{}    }}\n\n", registers.join("\n"))
     };
     let content = format!(
         "{HEADER}namespace App\\Providers;\n\n{}\n\n/**\n * Wires everything Highlevel generates into the app.\n * Register it once in bootstrap/providers.php.\n */\nclass HighlevelServiceProvider extends ServiceProvider\n{{\n{register}    public function boot(): void\n    {{\n{boot}    }}\n}}\n",

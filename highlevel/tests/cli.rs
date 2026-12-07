@@ -1576,6 +1576,10 @@ fn the_conformance_host_is_generated_beside_the_tests() {
     for line in ["$query->paginate($perPage)->appends('query', null)->withQueryString()", "if ($sorted || ! $search) {"] {
         assert!(orders.contains(line), "{line}: {orders}");
     }
+    // A write inside a transaction is announced, and sent to the search engine, once it is kept.
+    let observer = fs::read_to_string(dir.join("app/Domains/Sales/Observers/OrderObserver.php")).unwrap();
+    assert!(observer.contains("class OrderObserver implements ShouldHandleEventsAfterCommit"), "{observer}");
+    assert!(provider.contains("config(['scout.after_commit' => true]);"), "{provider}");
     let config = fs::read_to_string(dir.join("config/highlevel.php")).unwrap();
     assert!(config.contains("'sortableAttributes' => ['total', 'created_at', 'id'],"), "{config}");
     let request = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Analytics/Http/Requests/Api/V1/StorePageViewRequest.php")).unwrap();
