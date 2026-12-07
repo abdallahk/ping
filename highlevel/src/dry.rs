@@ -12,6 +12,7 @@
 //! app) is stood in for, and the report says so.
 
 mod fns;
+pub mod bell;
 pub mod page;
 mod paginator;
 mod steps;

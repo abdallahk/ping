@@ -10,8 +10,8 @@ use laravel::http::{Request, Response};
 use laravel::str::Uuid;
 use serde_json::{Value, json};
 
-use super::check::{Kind, Rule, check};
-use super::input::{Ordered, Sent, read_query};
+use super::check::{Invalid, Kind, Rule, check};
+use super::input::{Ordered, read_query};
 use super::moment::{Moment, read_moment, stored_text};
 use super::notices::{Recipient, now_kept};
 use super::routes::route_path;
@@ -27,9 +27,6 @@ const PER_PAGE: usize = 20;
 /// The model a stored notification is named by in its messages, as the PHP
 /// app names a model: `No query results for model [DatabaseNotification] …`.
 const STORED: &str = "DatabaseNotification";
-
-/// What the list is asked.
-static LIST_RULES: [Rule; 1] = [Rule::new("unread", Kind::Boolean)];
 
 /// What marking one is sent.
 static MARK_RULES: [Rule; 1] = [Rule {
@@ -93,14 +90,14 @@ fn at_bound(at: &str) -> DbValue<'static> {
 /// renders it; or the notifications can't be read.
 pub async fn bell_list(request: &Request, to: &Recipient) -> laravel::Result<Response> {
     let asked = read_query(request.uri().query().unwrap_or_default());
-    let (passed, wrong) = check(&Database, &LIST_RULES, &Sent::of(asked.clone())).await?;
-    if let Some(wrong) = wrong {
-        return Err(wrong.into_error());
+    let unread = asked.get("unread");
+    if unread.is_some_and(|unread| !laravel_boolean(unread)) {
+        return Err(not_boolean("unread").into_error());
     }
     let mut query = mine(to)
         .order_by(db::col("created_at").desc())
         .order_by(db::col("id").desc());
-    if passed.get("unread").is_some_and(boolean) {
+    if unread.is_some_and(boolean) {
         query = query.filter(db::col("read_at").is_null());
     }
     if let Some((at, id)) = asked.get("cursor").and_then(Value::as_str).and_then(read_cursor) {
@@ -129,6 +126,9 @@ pub async fn bell_mark(request: &mut Request, to: &Recipient, id: &str) -> larav
     let (passed, wrong) = check(&Database, &MARK_RULES, &sent).await?;
     if let Some(wrong) = wrong {
         return Err(wrong.into_error());
+    }
+    if passed.get("read").is_some_and(|read| !laravel_boolean(read)) {
+        return Err(not_boolean("read").into_error());
     }
     let found = one_of(to, id).await?;
     let now = now_kept();
@@ -225,6 +225,26 @@ fn item(row: &Kept) -> Value {
         "read": !row.read_at.is_none(),
         "at": at,
     })
+}
+
+/// What Laravel's `boolean` rule takes, which the bell's PHP controller
+/// holds `read` and `unread` to: true or false, and 1 or 0 as a whole number
+/// or as text. The words `true` and `false`, which `Kind::Boolean` takes as a
+/// list's filter takes them, are refused, and so is nothing.
+fn laravel_boolean(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::Number(n) => matches!(n.as_i64(), Some(0 | 1)),
+        Value::String(text) => text == "0" || text == "1",
+        _ => false,
+    }
+}
+
+/// A field refused by Laravel's `boolean` rule.
+fn not_boolean(field: &str) -> Invalid {
+    let mut wrong = Invalid::default();
+    wrong.add(field, &format!("The {field} field must be true or false."));
+    wrong
 }
 
 /// A text with something in it, else nothing; space is what PHP's `trim`
@@ -472,6 +492,28 @@ mod tests {
         }
         assert_eq!(filled(Some(&json!(5))), None);
         assert_eq!(filled(Some(&json!("\u{a0}"))).as_deref(), Some("\u{a0}"));
+    }
+
+    #[test]
+    fn a_yes_or_no_is_held_to_laravels_boolean() {
+        // PHP's own: in_array($value, [true, false, 0, 1, '0', '1'], true).
+        let takes = [json!(true), json!(false), json!(1), json!(0), json!("1"), json!("0")];
+        let refuses = [
+            json!("true"),
+            json!("false"),
+            json!("1.0"),
+            json!(1.0),
+            json!(2),
+            json!(""),
+            json!(null),
+            json!(["1"]),
+        ];
+        assert!(takes.iter().all(laravel_boolean));
+        assert!(!refuses.iter().any(laravel_boolean));
+        assert_eq!(
+            json_text(&json!(not_boolean("unread"))),
+            r#"{"message":"The unread field must be true or false.","errors":{"unread":["The unread field must be true or false."]}}"#
+        );
     }
 
     #[test]
