@@ -22,6 +22,7 @@ mod rust_kit;
 mod rust_pages;
 pub mod rust_front;
 pub mod screens;
+pub mod user_command;
 
 #[derive(Debug, Clone)]
 pub struct GenFile {

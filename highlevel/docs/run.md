@@ -133,7 +133,7 @@ A dry run of one way into the app: what it would check, do, set off (its side ef
 | A job, as a schedule or a command starts it | `job <Name>` |
 | An action, called directly | `action <Name>` |
 | A record changing | `event <Name> [id]`: the jobs that listen are played |
-| A command, as artisan runs it | `command <name> [-- --queue]`, by the name artisan knows it by (`job:prune-drafts`) or its entry's name |
+| A command, as artisan runs it | `command <name> [-- --queue]`, by the name artisan knows it by (`job:prune-drafts`) or its entry's name; also `command highlevel:user <email> [-- --role=<role> …]`, which every app has (see [users and roles](users-and-roles.md)) |
 | The scheduler, at a minute | `schedule`, at `--now`: each task due then runs its job in place, or hands it to the queue, as `schedule:run` does; a task whose job fails there fails, and the scheduler goes on to the next |
 
 A task's minute is read on the clock of its own time zone, as Laravel's `->timezone()` reads it. So a task kept in London moves when the clocks change:

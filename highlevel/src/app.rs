@@ -709,6 +709,20 @@ impl AppManifest {
             .any(|p| p.rules.values().flatten().any(|a| matches!(a, Allow::Role { .. })))
     }
 
+    /// The roles the policies name, in alphabetical order: the ones a user may be given.
+    pub fn roles(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for allow in self.policies.iter().flat_map(|p| p.rules.values().flatten()) {
+            if let Allow::Role { role } = allow {
+                if !out.contains(role) {
+                    out.push(role.clone());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// One registry as (name, what it is) rows, for listing.
     pub fn registry(&self, kind: &str) -> Option<Vec<RegistryRow>> {
         let row = |name: &str, domain: &Option<String>, about: String| RegistryRow {
