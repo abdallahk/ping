@@ -408,9 +408,10 @@ final class Blocks
             'view' => $view,
             'views' => $views,
             'group' => $group,
-            'groups' => $groups,
-            'facets' => $facets,
-            'summaries' => $summaries,
+            // A map is sent as an object, an empty one too, as in every language.
+            'groups' => $groups === null ? null : (object) $groups,
+            'facets' => (object) array_map(fn (array $counts) => (object) $counts, $facets),
+            'summaries' => (object) $summaries,
         ];
     }
 
@@ -1025,7 +1026,7 @@ final class Blocks
      *
      * @param  list<Model>  $records
      * @param  array<string, array{0: string, 1: string}>  $summaries
-     * @return array<string, array{count: int, summaries: array<string, float|int|null>}>
+     * @return array<string, array{count: int, summaries: object}>
      */
     private static function groups(Builder $query, string $column, bool $yesNo, array $records, array $summaries): array
     {
@@ -1053,7 +1054,7 @@ final class Blocks
         foreach ($base->groupBy($column)->get() as $row) {
             $out[self::name($row->{$column}, $yesNo)] = [
                 'count' => (int) $row->aggregate,
-                'summaries' => array_map(fn (string $alias) => $row->{$alias} === null ? null : $row->{$alias} + 0, $aliases),
+                'summaries' => (object) array_map(fn (string $alias) => $row->{$alias} === null ? null : $row->{$alias} + 0, $aliases),
             ];
         }
 

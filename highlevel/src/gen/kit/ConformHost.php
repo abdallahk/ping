@@ -7,12 +7,14 @@
  *
  *   POST /__highlevel/start     empty every table, put the given rows in,
  *                               hold the clock, and give each user a token
+ *                               and the version of the app's assets
  *   POST /__highlevel/records   the rows of the given tables
  *   X-Highlevel-As: <id>        act as that user on the web pages
  *
  *   php -S 127.0.0.1:8765 -t public tests/Highlevel/host.php
  */
 
+use App\Http\Middleware\HandleInertiaRequests;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Http\Kernel;
@@ -94,7 +96,7 @@ function hold(?string $now): void
 
 /**
  * Start again: every table emptied, the given rows put in as they are, the
- * clock held, and a token for each user.
+ * clock held, a token for each user, and the version of the app's assets.
  *
  * @param  array<string, mixed>  $asked
  * @param  list<string>  $connections
@@ -148,7 +150,10 @@ function start(array $asked, array $connections, string $state): array
         }
     }
 
-    return ['tokens' => $tokens];
+    // The version a page is asked for at, as Inertia asks once the app is loaded.
+    $version = class_exists(HandleInertiaRequests::class) ? (string) app(HandleInertiaRequests::class)->version(request()) : '';
+
+    return ['tokens' => $tokens, 'version' => $version];
 }
 
 /**

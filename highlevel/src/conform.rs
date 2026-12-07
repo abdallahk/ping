@@ -22,14 +22,47 @@ pub struct Case {
     pub path: String,
     /// The user it is sent as; none for a guest.
     pub who: Option<u64>,
+    /// How the user is known: by a token, or signed in on the web pages.
+    pub by: By,
     /// What is sent: the body, or the query of a `GET`.
     pub data: Value,
     pub status: u64,
-    pub body: Value,
+    pub body: Want,
     /// The records afterwards, model by model.
     pub records: Value,
     /// The functions the dry run stood in for: the app runs them for real.
     pub pretended: Vec<String>,
+    /// The records it starts from: the sample, or the pages' larger one.
+    pub from: From,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum By {
+    /// A token, as the API is called.
+    Token,
+    /// Signed in, as a page and its blocks are asked for.
+    Web,
+    /// Signed in, and asked for as the browser asks for a page once the app is loaded.
+    Page,
+}
+
+/// What the body must be.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Want {
+    /// What the dry run gives, as `fits` holds it.
+    Body(Value),
+    /// Nothing: a block the user may not see.
+    Empty,
+    /// Anything: only the status is held.
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum From {
+    /// Three records of every model.
+    Sample,
+    /// The records the pages' tests start from: more of them, made over a year.
+    Pages,
 }
 
 impl Case {
@@ -85,11 +118,71 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
         path: path.to_string(),
         who: played["scenario"]["as"]["id"].as_u64(),
         data: played["scenario"]["data"].clone(),
+        by: By::Token,
         status: outcome["status"].as_u64()?,
-        body: outcome["body"].clone(),
+        body: Want::Body(outcome["body"].clone()),
         records: played["records"].clone(),
         pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
+        from: From::Sample,
     })
+}
+
+/// Every page and each of its blocks: a guest is let in nowhere, and each
+/// user of the sample is let in or refused as `page data` says, and reads
+/// what it reads.
+pub fn page_cases(app: &AppManifest) -> Vec<Case> {
+    let records = crate::dry::page::test_records(app);
+    let read = |page: &str, who: Option<String>| {
+        let scenario = crate::dry::page::PageScenario { page: page.to_string(), who, records: Some(records.clone()), now: Some(TEST_MOMENT.to_string()), ..Default::default() };
+        crate::dry::page::page_data(app, &scenario)
+    };
+    let get = |name: String, path: &str, who: Option<u64>, by: By, status: u64, body: Want| Case {
+        name,
+        method: "GET".into(),
+        path: path.to_string(),
+        who,
+        by,
+        data: Value::Null,
+        status,
+        body,
+        records: Value::Null,
+        pretended: Vec::new(),
+        from: From::Pages,
+    };
+    let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
+    let mut out = Vec::new();
+    for page in &app.pages {
+        let Ok(first) = read(&page.name, None) else { continue };
+        let Some(url) = first["url"].as_str().map(str::to_string) else { continue };
+        let component = crate::gen::pages::place(app, page).map(|p| p.page).unwrap_or_default();
+        let blocks: Vec<String> = page.server_blocks().iter().filter_map(|b| b["id"].as_str()).map(str::to_string).collect();
+        out.push(get(format!("page {} as a guest", page.name), &url, None, By::Web, 401, unauthenticated()));
+        for block in &blocks {
+            out.push(get(format!("page {}, block {block}, as a guest", page.name), &format!("{url}/data/{block}"), None, By::Web, 401, unauthenticated()));
+        }
+        for user in first["scenario"]["users"].as_array().into_iter().flatten() {
+            let (Some(id), Some(name)) = (user["id"].as_u64(), user["name"].as_str()) else { continue };
+            let seen = read(&page.name, Some(id.to_string())).unwrap_or(Value::Null);
+            let label = |what: &str| format!("page {}{what} as {name}", page.name);
+            if seen["opens"] != true {
+                out.push(get(label(""), &url, Some(id), By::Page, 403, Want::Any));
+                for block in &blocks {
+                    out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 403, Want::Any));
+                }
+                continue;
+            }
+            let mut drawn = json!({"component": component});
+            if !seen["record"].is_null() {
+                drawn["props"] = json!({"record": seen["record"]});
+            }
+            out.push(get(label(""), &url, Some(id), By::Page, 200, Want::Body(drawn)));
+            for (block, read) in seen["blocks"].as_object().into_iter().flatten() {
+                let want = if read.get("hidden").is_some() { Want::Empty } else { Want::Body(read["data"].clone()) };
+                out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 200, want));
+            }
+        }
+    }
+    out
 }
 
 fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
@@ -179,6 +272,8 @@ fn empty(value: &Value) -> bool {
 pub struct Host {
     pub address: String,
     tokens: Map<String, Value>,
+    /// The version of the app's assets, as Inertia asks for it.
+    version: String,
 }
 
 impl Host {
@@ -187,7 +282,7 @@ impl Host {
         let until = Instant::now() + wait;
         loop {
             match TcpStream::connect(address) {
-                Ok(_) => return Ok(Host { address: address.to_string(), tokens: Map::new() }),
+                Ok(_) => return Ok(Host { address: address.to_string(), tokens: Map::new(), version: String::new() }),
                 Err(e) if Instant::now() >= until => return Err(format!("{address} did not answer: {e}")),
                 Err(_) => std::thread::sleep(Duration::from_millis(100)),
             }
@@ -202,7 +297,9 @@ impl Host {
         if answer.status != 200 {
             return Err(format!("the host could not start (it answered {}): {}", answer.status, short(&answer.json())));
         }
-        self.tokens = answer.json()["tokens"].as_object().cloned().unwrap_or_default();
+        let answer = answer.json();
+        self.tokens = answer["tokens"].as_object().cloned().unwrap_or_default();
+        self.version = answer["version"].as_str().unwrap_or_default().to_string();
         Ok(())
     }
 
@@ -220,10 +317,17 @@ impl Host {
 
     /// One case, sent as the dry run sent it.
     pub fn send(&self, case: &Case) -> Result<Answer, String> {
-        let token = case.who.and_then(|id| self.tokens.get(&id.to_string())).and_then(Value::as_str).map(|t| format!("Bearer {t}"));
+        let token = case.who.filter(|_| case.by == By::Token).and_then(|id| self.tokens.get(&id.to_string())).and_then(Value::as_str).map(|t| format!("Bearer {t}"));
+        let user = case.who.filter(|_| case.by != By::Token).map(|id| id.to_string());
         let mut headers: Vec<(&str, &str)> = Vec::new();
         if let Some(token) = &token {
             headers.push(("Authorization", token));
+        }
+        if let Some(user) = &user {
+            headers.push(("X-Highlevel-As", user));
+        }
+        if case.by == By::Page {
+            headers.extend([("X-Inertia", "true"), ("X-Inertia-Version", self.version.as_str()), ("X-Requested-With", "XMLHttpRequest")]);
         }
         if case.writes() {
             headers.push(("Content-Type", "application/json"));
@@ -244,22 +348,34 @@ impl Host {
 /// Play every case against the host, and hold each to its dry run. `only`
 /// keeps the cases whose name has it; `told` hears of each case as it ends.
 pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, mut told: impl FnMut(&Value)) -> Result<Value, String> {
-    let sample = crate::dry::sample_records(app);
-    let cases: Vec<Case> = cases(app).into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
-    host.start(app, &sample, true)?;
+    let mut all = cases(app);
+    all.extend(page_cases(app));
+    let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
+    let mut started: Option<From> = None;
     let mut changed = false;
     let mut results = Vec::new();
-    for case in &cases {
-        if changed {
-            host.start(app, &sample, false)?;
+    for case in &all {
+        if started != Some(case.from) || changed {
+            let records = match case.from {
+                From::Sample => crate::dry::sample_records(app),
+                From::Pages => crate::dry::page::test_records(app),
+            };
+            host.start(app, &records, started.is_none())?;
+            started = Some(case.from);
+            changed = false;
         }
         let mut problems = Vec::new();
         match host.send(case) {
             Ok(answer) => {
+                let got = answer.json();
                 if answer.status != case.status {
-                    problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&answer.json())));
+                    problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&got)));
                 } else {
-                    difference(&case.body, &answer.json(), "", &mut problems);
+                    match &case.body {
+                        Want::Body(want) => difference(want, &got, "", &mut problems),
+                        Want::Empty if !(got.is_null() || empty(&got)) => problems.push(format!("it read {} where the block was to be hidden", short(&got))),
+                        Want::Empty | Want::Any => {}
+                    }
                 }
             }
             Err(e) => problems.push(e),
@@ -552,6 +668,44 @@ fn short(value: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn shop() -> AppManifest {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        crate::app::from_source(&source).unwrap()
+    }
+
+    #[test]
+    fn every_endpoint_and_page_is_a_case_for_each_caller() {
+        let app = shop();
+        let cases = cases(&app);
+        let named = |name: &str| cases.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        // A guest is turned away, the owner is let in, a user who is neither is refused.
+        assert_eq!(named("POST /api/v1/orders/1/pay as a guest").status, 401);
+        assert_eq!(named("POST /api/v1/orders/1/pay as Ada Lovelace (admin)").status, 200);
+        assert_eq!(named("POST /api/v1/orders/1/pay as Grace Hopper (staff)").status, 403);
+        let missing = named("GET /api/v1/orders/999, which is not there");
+        assert_eq!((missing.status, missing.who), (404, Some(1)));
+        assert_eq!(missing.body, Want::Body(json!({"message": "No query results for model [Order] 999"})));
+        let empty = named("POST /api/v1/orders with nothing sent");
+        assert_eq!((empty.status, &empty.data), (422, &json!({})));
+        assert!(cases.iter().all(|c| c.by == By::Token && c.from == From::Sample));
+
+        let pages = page_cases(&app);
+        let named = |name: &str| pages.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        let guest = named("page Order.list as a guest");
+        assert_eq!((guest.path.as_str(), guest.status), ("/orders", 401));
+        let drawn = named("page Order.list as Ada Lovelace (admin)");
+        assert_eq!((drawn.by, drawn.status), (By::Page, 200));
+        assert_eq!(drawn.body, Want::Body(json!({"component": "highlevel/orders/index"})));
+        let read = named("page Order.list, block records, as Ada Lovelace (admin)");
+        assert_eq!((read.path.as_str(), read.by), ("/orders/data/records", By::Web));
+        assert!(matches!(&read.body, Want::Body(data) if data["total"].is_u64()));
+        // A block the user may not see reads nothing.
+        assert_eq!(named("page Overview, block visits, as Grace Hopper (staff)").body, Want::Empty);
+        assert!(pages.iter().all(|c| c.from == From::Pages && !c.writes()));
+    }
 
     #[test]
     fn a_moment_fits_however_a_language_writes_it() {
