@@ -22,6 +22,7 @@ mod project;
 mod schema;
 mod source;
 mod stdlib;
+mod textdiff;
 mod ui;
 mod wiring;
 
@@ -93,6 +94,9 @@ enum Cmd {
         /// Overwrite generated files that were edited by hand
         #[arg(long)]
         force: bool,
+        /// List every file written, not only how many
+        #[arg(long, short)]
+        verbose: bool,
     },
     /// Check the stored state in highlevel/state, and rebuild it if asked
     State {
@@ -123,8 +127,14 @@ enum Cmd {
         #[arg(long, conflicts_with = "content", requires = "file")]
         delete: bool,
     },
-    /// Show how the entries differ from the app as last applied
-    Diff,
+    /// Show how the entries differ from the app as last applied; or, given a
+    /// file Highlevel writes, how the file differs from what Highlevel writes
+    Diff {
+        /// A file Highlevel writes, edited by hand or ejected
+        file: Option<String>,
+        #[command(flatten)]
+        target: Target,
+    },
     /// List the API endpoints the app defines
     Routes,
     /// Dry-run one way into the app: an endpoint, a job, an action, an event, a command or the schedule
@@ -265,6 +275,9 @@ struct DevArgs {
     /// Open the console in the browser
     #[arg(long)]
     open: bool,
+    /// List every file each apply writes, not only how many
+    #[arg(long, short)]
+    verbose: bool,
 }
 
 #[derive(Args)]
@@ -1031,10 +1044,10 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Check => with(cli, |l| check_cmd(cli, l)),
         Cmd::Status => with(cli, |l| status(cli, l)),
         Cmd::Plan(target) => with(cli, |l| plan_cmd(cli, l, target)),
-        Cmd::Apply { target, allow_destructive, allow_stubs, allow_breaking, force } => {
+        Cmd::Apply { target, allow_destructive, allow_stubs, allow_breaking, force, verbose } => {
             let consent =
                 Consent { destructive: *allow_destructive, stubs: *allow_stubs, breaking: *allow_breaking, force: *force };
-            with(cli, |l| apply(cli, l, target, consent))
+            with(cli, |l| apply(cli, l, target, consent, *verbose))
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Eject { targets, all, yes, base } => with(cli, |l| eject(cli, l, targets, *all, *yes, *base)),
@@ -1084,7 +1097,8 @@ fn run(cli: &Cli) -> u8 {
         }),
         Cmd::Write { file, content, delete } => with(cli, |l| write_cmd(cli, l, file.as_deref(), content.as_deref(), *delete)),
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
-        Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
+        Cmd::Diff { file: None, .. } => with(cli, |l| diff_cmd(cli, l)),
+        Cmd::Diff { file: Some(file), target } => with(cli, |l| diff_file(cli, l, file, target)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Conform { host, only, lang } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref(), lang.as_deref())),
         Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
@@ -1305,20 +1319,62 @@ fn page_show(cli: &Cli, l: &Loaded, name: &str) -> u8 {
         for b in blocks {
             let kind = pages::ty(b);
             let c = pages::component(kind);
-            let what = b.get("title").or_else(|| b.get("label")).or_else(|| b.get("component")).and_then(Value::as_str).unwrap_or_default();
+            let named = ["title", "label", "component"].into_iter().find(|k| b.get(*k).is_some_and(Value::is_string));
+            let what = named.and_then(|k| b[k].as_str()).unwrap_or_default();
             let model = b.get("model").and_then(Value::as_str).map(|m| format!(" of {m}")).unwrap_or_default();
             let server = if c.is_some_and(|c| c.server) { "  [reads records]" } else { "" };
-            println!("{}{:<10} {:<14} {what}{model}{server}", "  ".repeat(depth + 1), kind, b["id"].as_str().unwrap_or_default());
+            let indent = "  ".repeat(depth + 1);
+            println!("{indent}{:<10} {:<14} {what}{model}{server}", kind, b["id"].as_str().unwrap_or_default());
+            // Its props, under its id, with every default filled in.
+            let skip = ["type", "id", "blocks", "model", named.unwrap_or("type")];
+            print_props(b, &skip, &format!("{indent}{}", " ".repeat(11)));
             for inner in pages::children(b) {
                 tree(inner, depth + 1);
-            }
-            for tab in b.get("tabs").and_then(Value::as_array).into_iter().flatten() {
-                let _ = tab;
             }
         }
     }
     tree(&page.blocks, 0);
     OK
+}
+
+/// A block's props as `change block` takes them, `name=value`, a few to a
+/// line: a word as it is, other text in quotes, and a list or an object as
+/// JSON in single quotes. Tabs are given without the blocks in them, which
+/// follow as blocks.
+fn print_props(block: &Value, skip: &[&str], indent: &str) {
+    fn shown(value: &Value) -> String {
+        match value {
+            Value::String(s) if !s.is_empty() && !s.contains(|c: char| c.is_whitespace() || "'\"".contains(c)) && serde_json::from_str::<Value>(s).is_err() => {
+                s.clone()
+            }
+            Value::Array(_) | Value::Object(_) => format!("'{value}'"),
+            other => other.to_string(),
+        }
+    }
+    let Some(props) = block.as_object() else { return };
+    let mut line = String::new();
+    for (key, value) in props.iter().filter(|(k, _)| !skip.contains(&k.as_str())) {
+        let value = match (key.as_str(), value) {
+            ("tabs", Value::Array(tabs)) => Value::Array(
+                tabs.iter()
+                    .map(|t| t.as_object().map(|t| Value::Object(t.iter().filter(|(k, _)| *k != "blocks").map(|(k, v)| (k.clone(), v.clone())).collect())).unwrap_or_else(|| t.clone()))
+                    .collect(),
+            ),
+            _ => value.clone(),
+        };
+        let prop = format!("{key}={}", shown(&value));
+        if !line.is_empty() && line.chars().count() + 2 + prop.chars().count() > 96 {
+            println!("{indent}{line}");
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push_str("  ");
+        }
+        line.push_str(&prop);
+    }
+    if !line.is_empty() {
+        println!("{indent}{line}");
+    }
 }
 
 fn components(cli: &Cli, name: Option<&str>) -> u8 {
@@ -1908,6 +1964,52 @@ fn print_plan(l: &Loaded, plan: &Plan, own: bool) {
     }
 }
 
+/// What `apply` did. With `verbose`, the whole plan; otherwise how many
+/// files, each schema change, how much of the API changed, and the files
+/// with something to say.
+fn print_applied(l: &Loaded, plan: &Plan, verbose: bool) {
+    if verbose {
+        print_plan(l, plan, false);
+        if !plan.is_empty() {
+            println!("Applied.");
+        }
+        return;
+    }
+    let noted: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Unchanged && f.note.is_some()).collect();
+    if plan.is_empty() {
+        println!("Nothing to do. The generated code matches the app's entries.");
+    } else {
+        let done: Vec<String> = [(Action::Create, "created"), (Action::Update, "updated"), (Action::Delete, "deleted")]
+            .iter()
+            .filter(|(action, _)| plan.count(*action) > 0)
+            .enumerate()
+            .map(|(i, (action, word))| {
+                let n = plan.count(*action);
+                // The first says what is counted.
+                if i == 0 { format!("{} {word}", count(n, "file", "files")) } else { format!("{n} {word}") }
+            })
+            .collect();
+        println!("Applied for {} ({}): {}, {} unchanged.", app_name(l), plan.lang, done.join(", "), plan.count(Action::Unchanged));
+    }
+    if !plan.changes.is_empty() {
+        let changes: Vec<String> =
+            plan.changes.iter().map(|c| if c.destructive() { format!("{} (loses data)", c.describe()) } else { c.describe() }).collect();
+        println!("Schema, batch {}: {}.", plan.state.batch, changes.join("; "));
+    }
+    if !plan.api_changes.is_empty() {
+        let breaking = plan.api_changes.iter().filter(|c| c.breaking).count();
+        let of_them = if breaking == 0 { String::new() } else { format!(", {breaking} of them breaking existing clients") };
+        println!("API: {}{of_them}.", count(plan.api_changes.len(), "change", "changes"));
+    }
+    for f in &noted {
+        println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+    }
+    // Said once per apply by hand; `dev` says it when it starts.
+    if !plan.is_empty() && std::env::var_os(dev::CONSOLE).is_none() {
+        println!("(`highlevel apply --verbose` lists every file.)");
+    }
+}
+
 fn make_plan(cli: &Cli, l: &Loaded, target: &Target, force: bool) -> Result<Plan, u8> {
     valid(cli, l)?;
     let lang = lang_for(l, target).map_err(|e| fail(cli, &e))?;
@@ -1947,7 +2049,7 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
 
 /// What `apply` says once the Go code is written: how it was wired into the
 /// kit, and what is left to do.
-fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
+fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool) -> u8 {
     // The shell Highlevel writes from php-react's follows the pages, as the
     // kit's own does in PHP: wired in while there are pages.
     let (wired, mut next) = match wiring::wire(&l.project, &l.app, "go") {
@@ -1994,10 +2096,7 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
         println!("{out}");
         return OK;
     }
-    print_plan(l, plan, false);
-    if !plan.is_empty() {
-        println!("Applied.");
-    }
+    print_applied(l, plan, verbose);
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
@@ -2013,7 +2112,7 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
 
 /// After the Rust app is written: the kit's own files declare it, the
 /// kit's shell follows the pages, and what is left to do is said.
-fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
+fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool) -> u8 {
     // The app's own modules first: the shell's wiring finds them declared.
     let (wired, mut next) = match wiring::wire(&l.project, &l.app, "rust") {
         Ok(w) => (w.done, w.notes),
@@ -2063,10 +2162,7 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
         println!("{out}");
         return OK;
     }
-    print_plan(l, plan, false);
-    if !plan.is_empty() {
-        println!("Applied.");
-    }
+    print_applied(l, plan, verbose);
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
@@ -2097,7 +2193,7 @@ struct Consent {
     force: bool,
 }
 
-fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
+fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool) -> u8 {
     let Consent { destructive, stubs, breaking, force } = consent;
     if let Err(code) = valid(cli, l) {
         return code;
@@ -2159,23 +2255,14 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
             });
             println!("{out}");
         } else {
-            print_plan(l, &plan, true);
-            if conflicts > 0 {
-                eprintln!(
-                    "\nerror: {} (marked `!`) and would be overwritten. Move your changes out of generated files, or pass --force to overwrite them.",
-                    count(conflicts, "file has been edited by hand", "files have been edited by hand")
-                );
+            if verbose {
+                print_plan(l, &plan, true);
+                eprintln!();
             }
-            if !losing.is_empty() && !destructive {
-                eprintln!("\nerror: this would lose data: {}. Pass --allow-destructive to go ahead.", losing.join(", "));
+            refuse(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken });
+            if !verbose {
+                eprintln!("(`highlevel plan` shows the whole plan.)");
             }
-            if !unbroken {
-                eprintln!(
-                    "\nerror: this would break clients of the API as it was last applied: {}. Pass --allow-breaking to go ahead.",
-                    broken.join("; ")
-                );
-            }
-            eprintln!("Nothing was changed.");
         }
         return FAILED;
     }
@@ -2183,10 +2270,10 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         return fail(cli, &e);
     }
     if lang == "go" {
-        return applied_go(cli, l, &plan, &new_stubs, &unwritten);
+        return applied_go(cli, l, &plan, &new_stubs, &unwritten, verbose);
     }
     if lang == "rust" {
-        return applied_rust(cli, l, &plan, &new_stubs, &unwritten);
+        return applied_rust(cli, l, &plan, &new_stubs, &unwritten, verbose);
     }
     // The provider registered, and the kit's own files following the pages.
     let (kit_wired, kit_notes) = match wiring::wire(&l.project, &l.app, &lang) {
@@ -2272,10 +2359,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
         println!("{out}");
         return OK;
     }
-    print_plan(l, &plan, false);
-    if !plan.is_empty() {
-        println!("Applied.");
-    }
+    print_applied(l, &plan, verbose);
     for path in &new_stubs {
         println!("Wrote stub {path}");
     }
@@ -3481,6 +3565,141 @@ fn diff_cmd(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
+/// The class of yours over a generated base, when the file is one.
+fn yours_over<'a>(plan: &'a Plan, path: &str) -> Option<&'a str> {
+    plan.files.iter().find(|f| f.owned && project::base_of(&f.path).as_deref() == Some(path)).map(|f| f.path.as_str())
+}
+
+/// How a file Highlevel writes differs from what it writes: a hand edit, or
+/// an ejected file Highlevel would now write otherwise. `-` lines are
+/// Highlevel's, `+` lines the file's as it is.
+fn diff_file(cli: &Cli, l: &Loaded, file: &str, target: &Target) -> u8 {
+    let plan = match make_plan(cli, l, target, false) {
+        Ok(plan) => plan,
+        Err(code) => return code,
+    };
+    let path = file.trim_start_matches("./");
+    let Some(planned) = plan.files.iter().find(|f| f.path == path) else {
+        let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        let near: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).filter(|p| p.to_lowercase().contains(&name)).take(6).collect();
+        let hint = if near.is_empty() { String::new() } else { format!(": {}", near.join(", ")) };
+        return fail(cli, &format!("`{path}` is not a file Highlevel writes in {}{hint}", plan.lang));
+    };
+    let Some(on_disk) = l.project.read(path) else {
+        return fail(cli, &format!("{path} is not there yet: `highlevel apply` writes it"));
+    };
+    let Some(generated) = planned.content.as_deref() else {
+        return fail(cli, &format!("Highlevel no longer writes {path}: {}", planned.note.as_deref().unwrap_or("the app does not call for it")));
+    };
+    let manifest = l.project.manifest().unwrap_or_default();
+    let written = manifest.files.get(path).is_some_and(|m| m.hash == project::hash(generated));
+    // What it is compared with, said plainly.
+    let theirs = if planned.ejected {
+        "as Highlevel would write it now; it is ejected, so Highlevel leaves it as it is"
+    } else if planned.owned {
+        "as Highlevel wrote it first; it is yours"
+    } else if written {
+        "as Highlevel wrote it"
+    } else {
+        "as Highlevel would write it now"
+    };
+    let hunks = textdiff::unified(generated, &on_disk, 3);
+    let escaped = planned.action == Action::Conflict && manifest.files.contains_key(path);
+    if cli.json {
+        println!(
+            "{}",
+            json!({ "ok": true, "path": path, "compared_with": theirs, "same": hunks.is_empty(), "escaped": escaped, "ejected": planned.ejected, "diff": hunks })
+        );
+        return OK;
+    }
+    if hunks.is_empty() {
+        println!("{path} is as Highlevel writes it.");
+        return OK;
+    }
+    println!("--- {path}   ({theirs})");
+    println!("+++ {path}   (as it is)");
+    for line in &hunks {
+        println!("{line}");
+    }
+    if escaped {
+        println!("\n{}", ways_on(&[path], &plan));
+    }
+    OK
+}
+
+/// What to do about generated files edited by hand, which `apply` will
+/// not overwrite: the three ways on, and where to see each change.
+fn ways_on(paths: &[&str], plan: &Plan) -> String {
+    let file = if paths.len() == 1 { paths[0].to_string() } else { "<file>".to_string() };
+    let mut keep = String::from("into the entries or a native function");
+    let owners: Vec<String> = paths.iter().filter_map(|p| yours_over(plan, p).map(|own| format!("{own}, the class of yours over {p}"))).collect();
+    if !owners.is_empty() {
+        keep = format!("into {}; or {keep}", owners.join("; "));
+    }
+    // A base under a class of yours is ejected only when asked for by name.
+    let base = if owners.is_empty() { "" } else { " (a generated base also takes --base, and then no longer follows the entries)" };
+    let see = if paths.len() == 1 { format!("`highlevel diff {file}` shows the change.") } else { "`highlevel diff <file>` shows each change.".to_string() };
+    format!(
+        "{see} Then one of:\n  - move the change where Highlevel does not write, {keep}, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {file}`{base};\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
+    )
+}
+
+/// Why `apply` stops: each problem with what is in the way, one to a line,
+/// and the ways on.
+fn refuse(plan: &Plan, losing: &[String], broken: &[&str]) {
+    let conflicts: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Conflict).collect();
+    if !conflicts.is_empty() {
+        let n = conflicts.len();
+        eprintln!("error: {} changed by hand {} in the way (marked `!`):", count(n, "file", "files"), if n == 1 { "stands" } else { "stand" });
+        for f in &conflicts {
+            eprintln!("  ! {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+        }
+        // A generated file edited by hand: the three ways on.
+        let edited: Vec<&str> =
+            conflicts.iter().filter(|f| f.content.is_some() && f.note.as_deref().is_some_and(|n| n.starts_with("escaped: edited by hand"))).map(|f| f.path.as_str()).collect();
+        if !edited.is_empty() {
+            eprintln!("{}", ways_on(&edited, plan));
+        }
+        if conflicts.iter().any(|f| f.note.as_deref().is_some_and(|n| n.starts_with("already exists"))) {
+            eprintln!("A file Highlevel did not write: move or rename it if it is yours, or overwrite it with what Highlevel writes: `highlevel apply --force`.");
+        }
+    }
+    if !losing.is_empty() {
+        eprintln!("error: this would lose data:");
+        for c in losing {
+            eprintln!("  {c}");
+        }
+        eprintln!("{}", consent("--allow-destructive", "Drop the tables and columns listed, and the data in them"));
+    }
+    if !broken.is_empty() {
+        eprintln!("error: this would break clients of the API as it was last applied:");
+        for c in broken {
+            eprintln!("  {c}");
+        }
+        eprintln!("{}", consent("--allow-breaking", "Change the API in ways that break existing clients"));
+    }
+    eprintln!("Nothing was changed.");
+}
+
+/// How to give a consent `apply` asks for: the flag, or, under `dev`,
+/// which a flag cannot reach, the console's Review or another terminal.
+fn consent(flag: &str, tick: &str) -> String {
+    let Ok(console) = std::env::var(dev::CONSOLE) else {
+        return format!("Pass {flag} to go ahead.");
+    };
+    let migrates = std::env::var_os(dev::MIGRATES).is_some();
+    let by_hand = if migrates { format!("`highlevel apply {flag}`, then `php artisan migrate`,") } else { format!("`highlevel apply {flag}`") };
+    let review = if console.is_empty() {
+        String::new()
+    } else {
+        let then = if migrates { ", which migrates the database too" } else { "" };
+        format!("in the console's Review ({console}), tick \"{tick}\" and press Apply{then}; or ")
+    };
+    // `dev` takes only this consent as a flag of its own; it gives the others.
+    let restart = if flag == "--allow-destructive" { format!(" Or restart dev with {flag} to allow it as you go.") } else { String::new() };
+    format!("`highlevel dev` asks first. To go ahead, {review}run {by_hand} in another terminal.{restart}")
+}
+
 /// Rewrite every source file the way `add` writes them.
 fn format_cmd(cli: &Cli, l: &Loaded) -> u8 {
     let mut changed = Vec::new();
@@ -3708,6 +3927,7 @@ fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
         destructive: args.allow_destructive,
         console: (!args.no_console).then_some(args.console_port),
         open: args.open,
+        verbose: args.verbose,
     };
     match dev::run(&l.project.root, &l.project.dir(), &opts) {
         Ok(()) => OK,

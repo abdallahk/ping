@@ -86,7 +86,14 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: false,
     },
-    Tool { name: "diff", about: "How the entries differ from the app as last applied, entry by entry.", command: &["diff"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "diff",
+        about: "How the entries differ from the app as last applied, entry by entry. Given a `file` Highlevel writes, how that file differs from what Highlevel writes: a hand edit that blocks `apply`, or an ejected file Highlevel would now write otherwise (`-` lines are Highlevel's, `+` lines the file's).",
+        command: &["diff"],
+        args: &[Arg::Pos("file", "A file Highlevel writes, such as one `apply` refused to overwrite.")],
+        required: &[],
+        reads: true,
+    },
     Tool {
         name: "eject",
         about: "Take generated files out of Highlevel's hands, for code that cannot be said in the entries: it stops writing them, their header goes, and `plan` notes when what it would write for them changes. Prefer the class of the developer's own beside each generated one (models, policies, requests, resources) and the `custom` page block: neither needs ejecting. With `all` and `yes`, leave Highlevel altogether.",

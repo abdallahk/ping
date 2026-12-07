@@ -17,6 +17,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// Set for the `apply` that `dev` runs when `dev` migrates afterwards.
 pub const MIGRATES: &str = "HIGHLEVEL_DEV_MIGRATES";
 
+/// Set for every `apply` that `dev` runs: the console's address, or empty
+/// when `dev` serves none. `apply` says how to give a consent from there.
+pub const CONSOLE: &str = "HIGHLEVEL_DEV_CONSOLE";
+
 pub struct Options {
     pub host: String,
     pub port: u16,
@@ -32,6 +36,8 @@ pub struct Options {
     pub console: Option<u16>,
     /// Open the console in the browser.
     pub open: bool,
+    /// List every file each apply writes.
+    pub verbose: bool,
 }
 
 /// Every source file with when it was written and its size. The state and
@@ -186,7 +192,7 @@ fn artisan(root: &Path, args: &[&str]) -> Command {
 
 /// Apply the entries, then migrate. What goes wrong is printed, and the app
 /// stays as it was last applied.
-fn apply(root: &Path, opts: &Options, paint: &Paint) {
+fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint) {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
@@ -199,9 +205,13 @@ fn apply(root: &Path, opts: &Options, paint: &Paint) {
     if opts.destructive {
         command.arg("--allow-destructive");
     }
+    if opts.verbose {
+        command.arg("--verbose");
+    }
     if opts.migrate {
         command.env(MIGRATES, "1");
     }
+    command.env(CONSOLE, console.unwrap_or_default());
     match finish(command, "apply", paint) {
         Ok(true) => {}
         Ok(false) => {
@@ -244,7 +254,8 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         None => None,
     };
 
-    apply(root, opts, &paint);
+    let console_url = console.as_ref().map(|c| c.url.clone());
+    apply(root, opts, console_url.as_deref(), &paint);
     let mut seen = snapshot(dir);
 
     let port = opts.port.to_string();
@@ -273,6 +284,9 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         thread::spawn(move || console.run());
     }
     println!("{}Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.", paint.label("dev"));
+    if !opts.verbose {
+        println!("{}Each apply is summed up; `highlevel dev --verbose` lists every file it writes.", paint.label("dev"));
+    }
 
     let mut failure = None;
     while !stopping.load(Ordering::SeqCst) {
@@ -299,7 +313,7 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             now = again;
         }
         println!("{}{} changed", paint.label("dev"), changed(dir, &seen, &now));
-        apply(root, opts, &paint);
+        apply(root, opts, console_url.as_deref(), &paint);
         // Applying may itself write here: a stub for a new native function.
         seen = snapshot(dir);
     }

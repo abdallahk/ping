@@ -119,9 +119,25 @@ Checks the stored state in `highlevel/state/`:
 
 Exits with code 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
-### `highlevel diff` — v0.1
+### `highlevel diff [<file>]` — v0.1
 
 Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. `plan` shows what those differences do to files, the schema and the API.
+
+Given a file Highlevel writes, it shows how the file differs from what Highlevel writes, as `diff -u` does: `-` lines are Highlevel's, `+` lines the file's as it is. It is how to see a hand edit that `apply` refuses to overwrite, or what Highlevel would now write in an ejected file. The heading says what the file is compared with: what Highlevel wrote, or, once the entries have changed, what it would write now. For an edited file it ends with the ways on that `apply` names. `--lang` picks the language; with `--json` the answer holds `same`, `escaped`, `ejected`, `compared_with` and the `diff` lines.
+
+```
+$ highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php
+--- app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as Highlevel wrote it)
++++ app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as it is)
+@@ -28,6 +28,7 @@
+ #[ObservedBy(OrderObserver::class)]
+ abstract class Order extends Model
+ {
++    // mine
+     use HasFactory, Searchable;
+ 
+     protected $table = 'orders';
+```
 
 ### `highlevel routes` — v0.1
 
@@ -334,6 +350,32 @@ Generates code. In order:
 
 A file that is yours once written (your class over each generated model, policy, request and resource, and each `custom` component) is written when it is missing and otherwise left alone. The plan marks it `yours from now on` the first time.
 
+Once done, it sums up in a few lines: how many files it created, updated and deleted, each schema change, how many API changes and how many of them break clients, and the files with something to say (ejected ones, `·`, and those of yours it edited, `≈`). `--verbose` prints the whole plan instead, file by file, as `plan` does.
+
+```
+$ highlevel apply
+Applied for shop (php): 2 files created, 23 updated, 140 unchanged.
+Schema, batch 2: add column orders.gift.
+API: 5 changes.
+(`highlevel apply --verbose` lists every file.)
+```
+
+When it stops, it says why, one problem to a line, and changes nothing:
+
+```
+$ highlevel apply
+error: 1 file changed by hand stands in the way (marked `!`):
+  ! app/Highlevel/Generated/Domains/Sales/Models/Order.php   (escaped: edited by hand since it was generated)
+`highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change. Then one of:
+  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over app/Highlevel/Generated/Domains/Sales/Models/Order.php; or into the entries or a native function, and apply again;
+  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php` (a generated base also takes --base, and then no longer follows the entries);
+  - overwrite the change with what Highlevel writes: `highlevel apply --force`.
+Nothing was changed.
+(`highlevel plan` shows the whole plan.)
+```
+
+A change that loses data, or one that breaks clients of the API, is listed a change to a line, followed by the flag that allows it.
+
 | Option | Meaning |
 | --- | --- |
 | `--lang <php\|go\|rust>` | Language to generate. Default: the first of the app's targets. |
@@ -341,6 +383,7 @@ A file that is yours once written (your class over each generated model, policy,
 | `--allow-destructive` | Allow changes that drop a table or a column. |
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
+| `--verbose`, `-v` | Print the whole plan, file by file, not only the summary. |
 
 #### Files of yours that `apply` edits
 
@@ -575,7 +618,15 @@ It serves the [console](#the-console), and it starts three of Laravel's own proc
 
 Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking` and then `php artisan migrate --force`. Nothing is restarted: the three processes read the code afresh for every request, job and minute.
 
-When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called.
+When the entries are invalid, or a change would lose data, the problem is printed under `apply` and the app keeps running as it was last applied, until the next change. A stub is allowed here; it fails with "not written yet" when called. Each apply is summed up in a few lines, as `apply` sums up; `--verbose` lists every file.
+
+A change that loses data waits for consent, and since a flag cannot reach a running `dev`, it says where to give it:
+
+```
+apply | error: this would lose data:
+apply |   drop column orders.note
+apply | `highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878/), tick "Drop the tables and columns listed, and the data in them" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.
+```
 
 The console served by `dev` knows where the app runs and shows it. A change made there is applied like any other. A change that waits for consent, such as a dropped column, is listed under its Review button; applying it there with the consent ticked also migrates the database.
 
@@ -590,6 +641,7 @@ The console served by `dev` knows where the app runs and shows it. A change made
 | `--no-console` | Do not serve the console. |
 | `--console-port <n>` | Port the console listens on. Default `7878`; `0` picks a free one. |
 | `--open` | Open the console in the browser. |
+| `--verbose`, `-v` | List every file each apply writes, not only the summary. |
 
 Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with code 1. It needs PHP and the Laravel app around the entries.
 
@@ -655,7 +707,7 @@ It is at `/overview` unless `path` says otherwise, opens for signed-in users unl
 | --- | --- |
 | `components [name]` | the components, by group; with a name, its props |
 | `page list` | every page: each model's three and the custom ones, with its address, its blocks, how many of them read records, and whether they are written or the defaults |
-| `page show <Page>` | a page and its blocks, with every default filled in and every id |
+| `page show <Page>` | a page and its blocks, with every id, and under each block its props with every default filled in, written as `change block` takes them (`range=page  compare=true  where='{…}'`) |
 | `page data <Page>` | what each block would read (below) |
 | `add page`, `add block`, `change block`, `remove page`, `remove block` | change a page, block by block; see `add`, `change` and `remove` |
 

@@ -11,10 +11,16 @@ struct Run {
 }
 
 fn highlevel(dir: &Path, args: &[&str]) -> Run {
+    highlevel_with(dir, args, &[])
+}
+
+/// The binary run with these environment variables set, as `dev` runs it.
+fn highlevel_with(dir: &Path, args: &[&str], vars: &[(&str, &str)]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_highlevel"))
         .arg("-C")
         .arg(dir)
         .args(args)
+        .envs(vars.iter().copied())
         .output()
         .expect("the binary runs");
     Run {
@@ -2471,7 +2477,7 @@ fn your_classes_follow_a_rename_and_older_apps_move_in() {
     fs::write(dir.join(old), format!("{}// an edit\n", read(base))).unwrap();
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
-    assert!(refused.out.contains(&format!("! {old}   (escaped")), "{}", refused.out);
+    assert!(refused.err.contains(&format!("! {old}   (escaped")), "{}", refused.err);
     fs::write(dir.join(old), read(base)).unwrap();
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     assert!(read(old).contains("class Customer extends Generated\n{\n    //\n}"));
@@ -2522,7 +2528,7 @@ fn a_page_draws_a_component_of_your_own() {
     fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
     let kept = highlevel(&dir, &["apply"]);
     assert_eq!(kept.code, 1);
-    assert!(kept.out.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.out);
+    assert!(kept.err.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.err);
 
     // A component's name is its file's, and cannot be one the page's imports go by.
     let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
@@ -2538,6 +2544,87 @@ fn a_page_draws_a_component_of_your_own() {
     ] {
         assert!(checked.err.contains(said) || checked.out.contains(said), "{said}: {}{}", checked.out, checked.err);
     }
+}
+
+#[test]
+fn apply_sums_up_and_a_refusal_names_every_way_on() {
+    let dir = project("ways_on");
+    write_bodies(&dir);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
+
+    // By default apply sums up what it did; --verbose lists every file.
+    let first = highlevel(&dir, &["apply"]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    assert!(first.out.starts_with("Applied for shop (php): ") && first.out.contains(" files created, 0 unchanged.\n"), "{}", first.out);
+    assert!(first.out.contains("\nSchema, batch 1: add column users.role; create table customers; ") && first.out.contains("\nAPI: 30 changes.\n"), "{}", first.out);
+    assert!(first.out.contains("(`highlevel apply --verbose` lists every file.)\n") && !first.out.contains("  + app/"), "{}", first.out);
+    assert_eq!(highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]).code, 0);
+    let verbose = highlevel(&dir, &["apply", "--verbose"]);
+    assert_eq!(verbose.code, 0, "{}", verbose.err);
+    assert!(verbose.out.starts_with("Plan for shop (php)\n") && verbose.out.contains("  + database/migrations/2026_01_01_000002_highlevel_batch_2.php\n"), "{}", verbose.out);
+    assert!(verbose.out.contains("\nSchema, batch 2 (Laravel's migrator runs it):\n  add column orders.gift\n") && verbose.out.contains("\nApplied.\n"), "{}", verbose.out);
+    assert!(highlevel(&dir, &["apply"]).out.starts_with("Nothing to do. The generated code matches the app's entries.\n"));
+
+    // A generated file edited by hand: apply stops, says what is in the way
+    // and every way on; `diff <file>` shows the edit.
+    let base = "app/Highlevel/Generated/Domains/Sales/Models/Order.php";
+    let generated = read(base);
+    let edited = generated.replacen("\nabstract class Order extends Model\n{\n", "\nabstract class Order extends Model\n{\n    // mine\n", 1);
+    assert_ne!(edited, generated);
+    fs::write(dir.join(base), &edited).unwrap();
+    let refused = highlevel(&dir, &["apply"]);
+    assert_eq!(refused.code, 1);
+    let said = format!(
+        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n`highlevel diff {base}` shows the change. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base}` (a generated base also takes --base, and then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`.\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
+    );
+    assert_eq!(refused.err, said);
+    let diff = highlevel(&dir, &["diff", base]);
+    assert_eq!(diff.code, 0, "{}", diff.err);
+    assert!(diff.out.starts_with(&format!("--- {base}   (as Highlevel wrote it)\n+++ {base}   (as it is)\n@@ -")), "{}", diff.out);
+    assert!(diff.out.contains("\n abstract class Order extends Model\n {\n+    // mine\n"), "{}", diff.out);
+    assert!(diff.out.contains("\n`highlevel diff") && diff.out.contains("`highlevel eject "), "{}", diff.out);
+    let as_json = json(&highlevel(&dir, &["--json", "diff", base]));
+    assert_eq!((as_json["same"].as_bool(), as_json["escaped"].as_bool()), (Some(false), Some(true)), "{as_json}");
+    assert!(as_json["diff"].as_array().unwrap().iter().any(|l| l == "+    // mine"), "{as_json}");
+    let routes = "routes/highlevel/api_v1.php";
+    assert_eq!(highlevel(&dir, &["diff", routes]).out, format!("{routes} is as Highlevel writes it.\n"));
+    let unknown = highlevel(&dir, &["diff", "app/Nope.php"]);
+    assert!(unknown.code == 1 && unknown.err.contains("`app/Nope.php` is not a file Highlevel writes in php"), "{}", unknown.err);
+    fs::write(dir.join(base), &generated).unwrap();
+
+    // A change that loses data and breaks clients: each listed on a line of its own.
+    assert_eq!(highlevel(&dir, &["remove", "field", "Order", "gift"]).code, 0);
+    let losing = highlevel(&dir, &["apply"]);
+    assert_eq!(losing.code, 1);
+    assert!(losing.err.starts_with("error: this would lose data:\n  drop column orders.gift\nPass --allow-destructive to go ahead.\nerror: this would break clients of the API as it was last applied:\n  "), "{}", losing.err);
+    let broken = losing.err.split("as it was last applied:\n").nth(1).unwrap();
+    assert!(broken.lines().take_while(|l| l.starts_with("  ")).count() > 1, "{}", losing.err);
+    assert!(losing.err.contains("\nPass --allow-breaking to go ahead.\nNothing was changed.\n"), "{}", losing.err);
+
+    // Under `dev`, which a flag cannot reach, it says where to consent.
+    let dev = [("HIGHLEVEL_DEV_CONSOLE", "http://127.0.0.1:7878"), ("HIGHLEVEL_DEV_MIGRATES", "1")];
+    let under_dev = highlevel_with(&dir, &["apply", "--allow-stubs", "--allow-breaking"], &dev);
+    assert_eq!(under_dev.code, 1);
+    assert!(
+        under_dev.err.contains("error: this would lose data:\n  drop column orders.gift\n`highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878), tick \"Drop the tables and columns listed, and the data in them\" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.\n"),
+        "{}",
+        under_dev.err
+    );
+    let applied = highlevel_with(&dir, &["apply", "--allow-stubs", "--allow-breaking", "--allow-destructive"], &dev);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    assert!(applied.out.contains("\nSchema, batch 3: drop column orders.gift (loses data).\n") && !applied.out.contains("--verbose"), "{}", applied.out);
+}
+
+#[test]
+fn page_show_says_each_blocks_props_with_the_defaults_filled_in() {
+    let dir = project("page_show");
+    let shown = highlevel(&dir, &["page", "show", "Overview"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    // Under each block, its props as `change block` takes them, the defaults among them.
+    let revenue = "    stat       revenue        Revenue of Order  [reads records]\n               format=money  measure=sum:total  range=page  date=created_at  poll=null\n               where='{\"status\":{\"in\":[\"paid\",\"shipped\"]}}'  compare=true  trend=true  up=good\n";
+    assert!(shown.out.contains(revenue), "{}", shown.out);
+    assert!(shown.out.contains("  header     header         Overview\n             description=\"How the shop is doing: "), "{}", shown.out);
+    assert!(shown.out.contains("  grid       grid           \n             columns=4\n    stat "), "{}", shown.out);
 }
 
 #[test]
