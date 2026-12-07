@@ -8,7 +8,8 @@
 
 use serde_json::Value;
 
-use super::pages::asked_in_order;
+use super::files::{file_extension, read_upload};
+use super::pages::{asked_in_order, raw_url_encode};
 
 /// An object that keeps the order its names were sent in, as a PHP array
 /// does, and is written back in that order.
@@ -24,9 +25,6 @@ pub struct Upload {
     pub name: String,
     /// What it holds.
     pub content: Vec<u8>,
-    /// What it is, told by what it holds, not by its name; `""` where what it
-    /// holds has no extension.
-    pub guessed: String,
 }
 
 impl Upload {
@@ -36,11 +34,7 @@ impl Upload {
     ///
     /// Fails when the file the framework kept can't be read.
     pub async fn read(file: &laravel::http::UploadedFile) -> std::io::Result<Self> {
-        Ok(Self {
-            name: file.client_name().to_string(),
-            content: file.bytes().await?,
-            guessed: file.extension().unwrap_or_default().to_ascii_lowercase(),
-        })
+        Ok(read_upload(file.client_name(), file.bytes().await?))
     }
 
     /// The file's size, as Laravel's rules measure one.
@@ -55,10 +49,205 @@ impl Upload {
     }
 
     /// What the file is, told by what it holds, as Laravel's
-    /// `guessExtension` tells it.
-    pub fn extension(&self) -> &str {
-        &self.guessed
+    /// `guessExtension` tells it; `""` where what it holds has no extension.
+    pub fn extension(&self) -> &'static str {
+        file_extension(&self.content, self.client_extension())
     }
+}
+
+/// A form with files read as PHP reads one: its fields as a query is read,
+/// in the order they were sent, and its files by name. A file field with no
+/// file chosen is nothing, and a later field of a name is in place of an
+/// earlier one.
+pub fn read_form(body: &[u8], content_type: &str) -> Sent {
+    let boundary = params(content_type)
+        .skip(1)
+        .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
+        .map(|(_, boundary)| boundary)
+        .unwrap_or_default();
+    let parts = form_parts(body, &boundary);
+    let fields: Vec<String> = parts
+        .iter()
+        .filter(|part| part.filename.is_none())
+        .map(|part| {
+            let value = String::from_utf8_lossy(&part.content);
+            format!("{}={}", raw_url_encode(&part.name), raw_url_encode(&value))
+        })
+        .collect();
+    let mut sent = Sent::of(read_query(&fields.join("&")));
+    for part in parts {
+        let Some(filename) = part.filename else {
+            continue;
+        };
+        sent.files.retain(|(name, _)| *name != part.name);
+        if filename.is_empty() {
+            sent.values.insert(part.name, Value::Null);
+        } else {
+            sent.values.retain(|name, _| *name != part.name);
+            sent.files.push((part.name, read_upload(&filename, part.content)));
+        }
+    }
+    sent
+}
+
+/// A part of a form with files, as it was sent.
+#[derive(Debug, PartialEq, Eq)]
+struct FormPart {
+    /// The name of its field.
+    name: String,
+    /// The name of the file it is, as it was sent: nothing where it is a
+    /// field of text, and `""` where it is a file field with no file chosen.
+    filename: Option<String>,
+    /// What it holds.
+    content: Vec<u8>,
+}
+
+/// A form with files read part by part, in the order it was sent: a part
+/// not of the form, or with no name, is passed over, and a body that stops
+/// making sense is read up to there.
+fn form_parts(body: &[u8], boundary: &str) -> Vec<FormPart> {
+    let mut parts = Vec::new();
+    if boundary.is_empty() {
+        return parts;
+    }
+    let delimiter = format!("--{boundary}");
+    let Some(first) = find(body, delimiter.as_bytes(), 0) else {
+        return parts;
+    };
+    let mut at = first + delimiter.len();
+    loop {
+        if body[at..].starts_with(b"--") {
+            return parts;
+        }
+        // The rest of the delimiter's line is passed over.
+        let Some(line_end) = find(body, b"\n", at) else {
+            return parts;
+        };
+        let headers_at = line_end + 1;
+        let Some((headers_end, content_at)) = blank_line(body, headers_at) else {
+            return parts;
+        };
+        let Some(next) = next_delimiter(body, delimiter.as_bytes(), content_at) else {
+            return parts;
+        };
+        let content_end = if next > content_at && body[next - 1] == b'\r' {
+            next - 1
+        } else {
+            next
+        };
+        let headers = String::from_utf8_lossy(&body[headers_at..headers_end]);
+        if let Some((name, filename)) = disposition(&headers).filter(|(name, _)| !name.is_empty()) {
+            parts.push(FormPart {
+                name,
+                filename,
+                content: body[content_at..content_end.max(content_at)].to_vec(),
+            });
+        }
+        at = next + 1 + delimiter.len();
+    }
+}
+
+/// Where a run of bytes is first found, from an offset on.
+fn find(within: &[u8], wanted: &[u8], from: usize) -> Option<usize> {
+    within
+        .get(from..)?
+        .windows(wanted.len())
+        .position(|window| window == wanted)
+        .map(|at| from + at)
+}
+
+/// Where a part's headers end, at an empty line, and where what it holds
+/// starts, after it.
+fn blank_line(body: &[u8], from: usize) -> Option<(usize, usize)> {
+    if body[from..].starts_with(b"\r\n") {
+        return Some((from, from + 2));
+    }
+    if body[from..].starts_with(b"\n") {
+        return Some((from, from + 1));
+    }
+    let crlf = find(body, b"\r\n\r\n", from).map(|at| (at, at + 4));
+    let lf = find(body, b"\n\n", from).map(|at| (at, at + 2));
+    match (crlf, lf) {
+        (Some(crlf), Some(lf)) => Some(if lf.0 < crlf.0 { lf } else { crlf }),
+        (crlf, lf) => crlf.or(lf),
+    }
+}
+
+/// Where the line break before the next delimiter is.
+fn next_delimiter(body: &[u8], delimiter: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    loop {
+        let found = find(body, delimiter, at)?;
+        if found > 0 && body[found - 1] == b'\n' {
+            return Some(found - 1);
+        }
+        at = found + 1;
+    }
+}
+
+/// The name of a part's field and the name of the file it is, from its
+/// `Content-Disposition`; nothing where it is not a part of a form.
+fn disposition(headers: &str) -> Option<(String, Option<String>)> {
+    let line = headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim().eq_ignore_ascii_case("content-disposition").then_some(value)
+    })?;
+    let mut params = params(line);
+    if !params.next()?.0.eq_ignore_ascii_case("form-data") {
+        return None;
+    }
+    let (mut name, mut filename) = (None, None);
+    for (key, value) in params {
+        if key.eq_ignore_ascii_case("name") {
+            name = Some(value);
+        } else if key.eq_ignore_ascii_case("filename") {
+            filename = Some(value);
+        }
+    }
+    Some((name?, filename))
+}
+
+/// The words of a header's value, split at `;`, each as a name and its
+/// value, a quoted one unquoted as PHP unquotes it: `\\` and `\"` are the
+/// sign they escape, and any other `\` is itself.
+fn params(value: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    let mut rest = value.trim();
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches([';', ' ', '\t']);
+        if rest.is_empty() {
+            return None;
+        }
+        let key_end = rest.find(['=', ';']).unwrap_or(rest.len());
+        let key = rest[..key_end].trim().to_string();
+        rest = &rest[key_end..];
+        let Some(after) = rest.strip_prefix('=') else {
+            return Some((key, String::new()));
+        };
+        let after = after.trim_start();
+        let mut value = String::new();
+        if let Some(quoted) = after.strip_prefix('"') {
+            let mut chars = quoted.char_indices().peekable();
+            let mut end = quoted.len();
+            while let Some((at, c)) = chars.next() {
+                match c {
+                    '\\' if matches!(chars.peek(), Some((_, '\\' | '"'))) => {
+                        value.extend(chars.next().map(|(_, escaped)| escaped));
+                    }
+                    '"' => {
+                        end = at + 1;
+                        break;
+                    }
+                    c => value.push(c),
+                }
+            }
+            rest = &quoted[end..];
+        } else {
+            let end = after.find(';').unwrap_or(after.len());
+            value = after[..end].trim().to_string();
+            rest = &after[end..];
+        }
+        Some((key, value))
+    })
 }
 
 /// What a request was sent with: its values, and its files by name.
@@ -224,19 +413,78 @@ mod tests {
 
     #[test]
     fn an_upload_is_told_by_its_name_and_what_it_holds() {
-        let upload = Upload {
-            name: "photo.PDF".into(),
-            content: vec![0; 2048],
-            guessed: "png".into(),
-        };
+        let mut content = b"\x89PNG\r\n\x1a\n".to_vec();
+        content.resize(2048, 0);
+        let upload = read_upload(r"photos\photo.PDF", content);
         assert_eq!(
-            (upload.client_extension(), upload.extension(), upload.kilobytes()),
-            ("PDF", "png", 2.0)
+            (
+                upload.name.as_str(),
+                upload.client_extension(),
+                upload.extension(),
+                upload.kilobytes()
+            ),
+            ("photo.PDF", "PDF", "png", 2.0)
         );
         let sent = Sent {
             values: Ordered::new(),
             files: vec![("photo".into(), upload)],
         };
         assert!(sent.has("photo") && !sent.has("name"));
+    }
+
+    #[test]
+    fn a_form_with_files_is_read_part_by_part_in_its_order() {
+        let body = b"preamble\r\n--XyZ\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\n  Lamp \r\n\
+            --XyZ\r\ncontent-disposition: form-data; name=\"photo\"; filename=\"C:\\Users\\\\a \\\"b\\\".png\"\r\n\
+            Content-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\n\r\n\
+            --XyZ\r\nContent-Disposition: form-data; name=\"manual\"; filename=\"\"\r\n\
+            Content-Type: application/octet-stream\r\n\r\n\r\n\
+            --XyZ\r\nContent-Disposition: attachment; name=\"skipped\"\r\n\r\nx\r\n\
+            --XyZ\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nline one\r\nline two\r\n\
+            --XyZ--\r\nepilogue";
+        let parts = form_parts(body, "XyZ");
+        let read: Vec<(&str, Option<&str>, &[u8])> = parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.filename.as_deref(), part.content.as_slice()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("name", None, &b"  Lamp "[..]),
+                ("photo", Some(r#"C:\Users\a "b".png"#), &b"\x89PNG\r\n\x1a\n"[..]),
+                ("manual", Some(""), &b""[..]),
+                ("note", None, &b"line one\r\nline two"[..]),
+            ]
+        );
+        assert_eq!(
+            form_parts(b"--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\ncut", "XyZ"),
+            []
+        );
+        assert_eq!(form_parts(b"not a form", "XyZ"), []);
+        assert_eq!(form_parts(body, ""), []);
+
+        let sent = read_form(body, "multipart/form-data; charset=utf-8; boundary=\"XyZ\"");
+        assert_eq!(
+            Value::Object(sent.values.clone()),
+            json!({"name":"Lamp","manual":null,"note":"line one\r\nline two"})
+        );
+        assert_eq!(sent.values.keys().collect::<Vec<_>>(), ["name", "note", "manual"]);
+        let photo = sent.file("photo").unwrap();
+        assert_eq!((photo.name.as_str(), photo.extension()), (r#"a "b".png"#, "png"));
+
+        let again = b"--b\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.txt\"\r\n\r\nfirst\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"tags[]\"\r\n\r\nred\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"b.txt\"\r\n\r\nsecond\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"tags[]\"\r\n\r\n blue \r\n\
+            --b\r\nContent-Disposition: form-data; name=\"manual\"; filename=\"m.txt\"\r\n\r\nkept\r\n\
+            --b\r\nContent-Disposition: form-data; name=\"manual\"; filename=\"\"\r\n\r\n\r\n--b--\r\n";
+        let sent = read_form(again, "multipart/form-data; boundary=b");
+        assert_eq!(
+            Value::Object(sent.values.clone()),
+            json!({"tags":["red","blue"],"manual":null})
+        );
+        assert_eq!(sent.files.len(), 1);
+        assert_eq!(sent.file("photo").unwrap().content, b"second");
+        assert_eq!(read_form(again, "multipart/form-data"), Sent::default());
     }
 }
