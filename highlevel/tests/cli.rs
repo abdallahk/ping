@@ -1571,6 +1571,13 @@ fn the_conformance_host_is_generated_beside_the_tests() {
     // A sum of money is written at its places on every database, as in every language.
     let revenue = fs::read_to_string(dir.join("app/Domains/Sales/Actions/Revenue.php")).unwrap();
     assert!(revenue.contains("$total = Decimal::at($total, 2);") && revenue.contains("use App\\Highlevel\\Decimal;"), "{revenue}");
+    // A link to a page keeps what was asked, and a tie after a sort is broken by id, in a search too.
+    let orders = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/OrderController.php")).unwrap();
+    for line in ["$query->paginate($perPage)->appends('query', null)->withQueryString()", "if ($sorted || ! $search) {"] {
+        assert!(orders.contains(line), "{line}: {orders}");
+    }
+    let config = fs::read_to_string(dir.join("config/highlevel.php")).unwrap();
+    assert!(config.contains("'sortableAttributes' => ['total', 'created_at', 'id'],"), "{config}");
     let request = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Analytics/Http/Requests/Api/V1/StorePageViewRequest.php")).unwrap();
     for line in ["$this->merge(Moment::kept($this->all(), ['seen_at' => 'datetime']));", "'seen_at' => ['required', new Moment],"] {
         assert!(request.contains(line), "{line}: {request}");

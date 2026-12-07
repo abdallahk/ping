@@ -13,6 +13,7 @@
 
 mod fns;
 pub mod page;
+mod paginator;
 mod steps;
 mod rich;
 mod values;
@@ -948,10 +949,15 @@ impl<'r, 'a> Http<'r, 'a> {
                 }
                 let sort = passed.get("sort").and_then(Value::as_str).unwrap_or_default();
                 let column = sort.trim_start_matches('-');
-                if search.is_none() {
-                    rows.sort_by_key(|row| id_of(row));
+                let sorted = route.sorts.iter().any(|s| s == column);
+                // Records come in the order of their ids, and a tie after a sort is broken by id.
+                // A search with no sort comes in the order its engine gives: Scout's collection
+                // engine, which the tests use, gives the newest first.
+                rows.sort_by_key(|row| id_of(row));
+                if search.is_some() && !sorted {
+                    rows.reverse();
                 }
-                if route.sorts.iter().any(|s| s == column) {
+                if sorted {
                     rows.sort_by(|a, b| {
                         let value = |row: &world::Row| V::J(row.get(column).cloned().unwrap_or(Value::Null));
                         let found = values::compare(&value(a), &value(b)).unwrap_or(std::cmp::Ordering::Equal);
@@ -973,16 +979,10 @@ impl<'r, 'a> Http<'r, 'a> {
                     read.push_str(", by a plain match on the text: the app asks its search engine");
                 }
                 self.gate("work", "Reads a page", read);
-                let meta = json!({
-                    "current_page": page,
-                    "from": if ids.is_empty() { Value::Null } else { json!((page - 1) * per_page + 1) },
-                    "last_page": total.div_ceil(per_page).max(1),
-                    "per_page": per_page,
-                    "to": if ids.is_empty() { Value::Null } else { json!((page - 1) * per_page + ids.len()) },
-                    "total": total,
-                });
+                let path = format!("/{}", self.route.path.trim_matches('/'));
+                let (links, meta) = paginator::paginated(&path, &self.sent, page, per_page, ids.len(), total);
                 let count = data.len();
-                self.answer(200, &format!("{count} on this page"), json!({ "data": data, "meta": meta }))
+                self.answer(200, &format!("{count} on this page"), json!({ "data": data, "links": links, "meta": meta }))
             }
             "show" => {
                 let id = self.id.unwrap_or(0);

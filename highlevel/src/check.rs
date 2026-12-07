@@ -1173,6 +1173,16 @@ impl<'a> Ck<'a> {
                         "leave the tags out of `filters`, or the model's `searchable` out",
                     );
                 }
+                // Nor can it ask for the records of a day: a search engine filters by a value it holds, as it is.
+                if model.field(name).is_some_and(|f| matches!(f.kind.as_str(), "date" | "datetime")) && !model.searchable.is_empty() {
+                    self.err_help(
+                        "api",
+                        file,
+                        format!("{}: filters", c.name),
+                        format!("`{name}` is a date, and `{}` is searched: a search cannot filter by a day", c.entity),
+                        "leave the date out of `filters`, or the model's `searchable` out",
+                    );
+                }
                 if !model.field(name).is_some_and(filterable) {
                     let options: Vec<&str> = model.fields.iter().filter(|f| filterable(f)).map(|f| f.name.as_str()).collect();
                     self.unknown("api", file, format!("{}: filters", c.name), "filterable field", name, options);
@@ -1439,6 +1449,24 @@ mod tests {
         assert!(msgs.iter().any(|m| m.contains("`Doc.labels` is `text[]` and cannot be sorted by")), "{msgs:?}");
         assert!(msgs.iter().any(|m| m.contains("`soon` is not a value of `Doc.labels`")), "{msgs:?}");
         assert!(msgs.iter().any(|m| m.contains("`never` is not a value of `Doc.labels`")), "{msgs:?}");
+    }
+
+    #[test]
+    fn a_searched_list_is_filtered_only_by_what_an_engine_can_filter_by() {
+        let entries = |searchable: &str| {
+            format!(
+                r#"[{{"kind": "model", "name": "Doc", "fields": [{{"name": "title", "type": "text"}}, {{"name": "labels", "type": "tags", "values": ["a"]}}, {{"name": "due", "type": "date"}}, {{"name": "done", "type": "boolean"}}], "searchable": {searchable}}},
+                {{"kind": "policy", "name": "DocPolicy", "model": "Doc", "rules": {{"list": ["public"]}}}},
+                {{"kind": "resource", "name": "DocResource", "api": "v1", "model": "Doc", "fields": ["id", "title"]}},
+                {{"kind": "controller", "name": "DocController", "api": "v1", "model": "Doc", "operations": ["list"], "resource": "DocResource", "filters": ["labels", "due", "done"]}}]"#
+            )
+        };
+        let app = r#"{"kind": "app", "name": "shop", "primitives": {"search": "database"}, "apis": [{"version": "v1", "auth": "token"}]}"#;
+        assert!(messages_in(app, &entries("[]")).is_empty(), "{:?}", messages_in(app, &entries("[]")));
+        let msgs = messages_in(app, &entries(r#"["title"]"#));
+        assert_eq!(msgs.len(), 2, "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("`labels` is tags, and `Doc` is searched: a search cannot filter by a tag")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("`due` is a date, and `Doc` is searched: a search cannot filter by a day")), "{msgs:?}");
     }
 
     #[test]

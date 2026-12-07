@@ -193,7 +193,7 @@ A field whose type, optionality, default or uniqueness changes is changed in pla
 {"kind": "model", "name": "Order", "fields": […], "searchable": ["number", "note"]}
 ```
 
-The model gets Laravel Scout's `Searchable` trait, and every list of it in the API takes `?search=`. A search takes the list's filters, sorts and pages: `GET /api/v1/orders?search=gift&status=paid&sort=-total`. Without a sort, the best match comes first.
+The model gets Laravel Scout's `Searchable` trait, and every list of it in the API takes `?search=`. A search takes the list's filters, sorts and pages: `GET /api/v1/orders?search=gift&status=paid&sort=-total`. Without a sort, the best match comes first (the newest first, with the collection engine); with one, a tie is broken by id, as in a list that is not searched. A link to another page keeps the search, the filters and the sort. A searched model's list is not filtered by tags or by a day, which a search engine cannot filter by: `check` refuses either.
 
 The engine is the app's `search` primitive, and `SCOUT_DRIVER` in `.env` picks it at run time.
 

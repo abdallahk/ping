@@ -342,7 +342,11 @@ fn config(app: &AppManifest) -> GenFile {
     if indexed(app).next().is_some() {
         let mut indexes = String::new();
         for e in indexed(app) {
-            let (filters, sorts) = search_columns(app, e);
+            let (filters, mut sorts) = search_columns(app, e);
+            // A tie after a sort is broken by id, which the engine sorts by too.
+            if !sorts.is_empty() && !sorts.iter().any(|s| s == "id") {
+                sorts.push("id".to_string());
+            }
             let quoted = |names: &[String]| list(&names.iter().map(|n| q(n)).collect::<Vec<_>>());
             indexes.push_str(&format!(
                 "        \\{}::class => [\n            'searchableAttributes' => {},\n            'filterableAttributes' => {},\n            'sortableAttributes' => {},\n            // A sort the caller asks for comes before how well a record matches.\n            'rankingRules' => ['sort', 'words', 'typo', 'proximity', 'attribute', 'exactness'],\n        ],\n",
@@ -1042,20 +1046,23 @@ pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) ->
     } else {
         format!("\n        $request->validate([\n{checks}        ]);\n")
     };
-    // With a search, records come best match first unless a sort is asked for.
-    let by_id = if searchable {
-        "        if (! $search) {\n            $query->orderBy('id');\n        }\n"
-    } else {
-        "        $query->orderBy('id');\n"
-    };
-    let sort = if res.sorts.is_empty() {
-        by_id.to_string()
-    } else {
-        let allowed: Vec<String> = res.sorts.iter().map(|s| q(s)).collect();
-        format!(
-            "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        if (in_array($column, {}, true)) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n{by_id}",
-            list(&allowed)
-        )
+    // Records come in the order of their ids, and a tie after a sort is broken by id, in
+    // every language. With a search and no sort, they come in the order the engine gives.
+    let sort = match (res.sorts.is_empty(), searchable) {
+        (true, false) => "        $query->orderBy('id');\n".to_string(),
+        (true, true) => "        if (! $search) {\n            $query->orderBy('id');\n        }\n".to_string(),
+        (false, _) => {
+            let allowed: Vec<String> = res.sorts.iter().map(|s| q(s)).collect();
+            let by_id = if searchable {
+                "        // A tie is broken by id, in every language. A search with no sort keeps the order\n        // its engine gives: how well a record matches.\n        if ($sorted || ! $search) {\n            $query->orderBy('id');\n        }\n"
+            } else {
+                "        // A tie is broken by id, in every language.\n        $query->orderBy('id');\n"
+            };
+            format!(
+                "        $sort = (string) $request->query('sort', '');\n        $column = ltrim($sort, '-');\n        $sorted = in_array($column, {}, true);\n        if ($sorted) {{\n            $query->orderBy($column, str_starts_with($sort, '-') ? 'desc' : 'asc');\n        }}\n{by_id}",
+                list(&allowed)
+            )
+        }
     };
     let start = if searchable {
         let eager = if with.is_empty() {
@@ -1155,13 +1162,21 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
     let mut extra_uses: Vec<String> = Vec::new();
     if has("list") {
         let ListQuery { validate, start, filters, sort, rule_class: uses_rule, moment } = list_query(app, res, &with);
+        // A link to another page keeps what was asked (the search, the filters, the sort), in
+        // every language. Scout's own links put the search in `query` and leave the rest out.
+        let searched = app.entity(&res.entity).is_some_and(|e| !e.searchable.is_empty());
+        let page = if searched {
+            "$query->paginate($perPage)->appends('query', null)->withQueryString()"
+        } else {
+            "$query->paginate($perPage)->withQueryString()"
+        };
         rule_class |= uses_rule;
         if moment {
             extra_uses.push("use App\\Highlevel\\Moment;".to_string());
         }
         methods.push(fill(
-            "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n{{validate}}\n{{start}}{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection($query->paginate($perPage));\n    }\n",
-            &[("model", model), ("shape", shape), ("validate", &validate), ("start", &start), ("filters", &filters), ("sort", &sort)],
+            "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n{{validate}}\n{{start}}{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection({{page}});\n    }\n",
+            &[("model", model), ("shape", shape), ("validate", &validate), ("start", &start), ("filters", &filters), ("sort", &sort), ("page", &page)],
         ));
     }
     if has("show") {

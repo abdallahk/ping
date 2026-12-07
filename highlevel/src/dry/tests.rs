@@ -171,7 +171,11 @@ fn the_usual_five_read_and_write_the_records() {
     let list = tried(&app, "GET /api/v1/orders?status=paid", None, None);
     assert_eq!(status(&list), 200);
     assert_eq!(list["outcome"]["body"]["data"].as_array().unwrap().len(), 1);
-    assert_eq!(list["outcome"]["body"]["meta"], json!({"current_page": 1, "from": 1, "last_page": 1, "per_page": 25, "to": 1, "total": 1}));
+    let meta = &list["outcome"]["body"]["meta"];
+    assert_eq!((&meta["current_page"], &meta["from"], &meta["last_page"], &meta["per_page"], &meta["to"], &meta["total"]), (&json!(1), &json!(1), &json!(1), &json!(25), &json!(1), &json!(1)));
+    // A link keeps what was asked, as Laravel writes it with its query kept.
+    assert_eq!(list["outcome"]["body"]["links"]["first"], "/api/v1/orders?status=paid&page=1");
+    assert_eq!((meta["path"].as_str(), meta["links"].as_array().map(Vec::len)), (Some("/api/v1/orders"), Some(3)));
     let sorted = tried(&app, "GET /api/v1/orders?sort=-total&per_page=2", None, None);
     let totals: Vec<&str> = sorted["outcome"]["body"]["data"].as_array().unwrap().iter().map(|o| o["total"].as_str().unwrap()).collect();
     assert_eq!(totals, ["1299.00", "120.00"]);

@@ -155,9 +155,36 @@ pub fn list_asks(app: &AppManifest, route: &crate::app::Route) -> Vec<(String, V
         if let Some(term) = entity.and_then(|e| e.searchable.iter().find_map(|f| word(&second[f]))) {
             out.push((format!("searched for {term}"), json!({"search": term})));
         }
+        // A search that finds several records: in the engine's order, sorted with a tie broken
+        // by id, and a page at a time, with links that keep the search.
+        if let Some(term) = entity.and_then(|e| records[&route.entity].as_array().and_then(|rows| shared_term(&e.searchable, rows))) {
+            out.push((format!("searched for {term}, which several hold"), json!({"search": term})));
+            if let Some(sort) = route.sorts.first() {
+                out.push((format!("searched for {term}, sorted by {sort}, last first"), json!({"search": term, "sort": format!("-{sort}")})));
+            }
+            out.push((format!("searched for {term}, 1 a page, the second"), json!({"search": term, "per_page": 1, "page": 2})));
+        }
     }
     out.push(("2 a page, the second".into(), json!({"per_page": 2, "page": 2})));
     out
+}
+
+/// Three letters or digits that more than one record holds in a field it is
+/// searched by, held by the most; none where no two records share any.
+fn shared_term(searchable: &[String], rows: &[Value]) -> Option<String> {
+    let texts: Vec<Vec<String>> = rows.iter().map(|row| searchable.iter().filter_map(|f| row[f].as_str().map(str::to_lowercase)).collect()).collect();
+    let mut best: Option<(usize, String)> = None;
+    for text in texts.iter().flatten() {
+        let chars: Vec<char> = text.chars().collect();
+        for three in chars.windows(3).filter(|w| w.iter().all(|c| c.is_alphanumeric())) {
+            let term: String = three.iter().collect();
+            let holders = texts.iter().filter(|held| held.iter().any(|t| t.contains(&term))).count();
+            if holders > 1 && best.as_ref().is_none_or(|(most, _)| holders > *most) {
+                best = Some((holders, term));
+            }
+        }
+    }
+    best.map(|(_, term)| term)
 }
 
 /// What a write is sent in place of what fits, where a language could read
