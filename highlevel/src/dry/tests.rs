@@ -211,6 +211,43 @@ fn the_usual_five_read_and_write_the_records() {
 }
 
 #[test]
+fn formatted_text_tags_pairs_and_files_are_taken_as_the_app_takes_them() {
+    let app = shop();
+    // What has to be sent is made up, and passes.
+    let made = tried(&app, "POST /api/v1/products", None, None);
+    assert_eq!(status(&made), 201, "{}", render(&made));
+    let sent = json!({"name": "Rug", "labels": ["new"], "specs": {"size": "Large"}, "body": "<h1 onclick=\"x()\">Wool</h1><script>x()</script>", "photo": "My Rug.JPG"});
+    let rug = tried(&app, "POST /api/v1/products", None, Some(sent));
+    let data = &rug["outcome"]["body"]["data"];
+    assert_eq!(status(&rug), 201, "{}", render(&rug));
+    // Formatted text is cleaned, and a file is kept in a folder of its own under a plain name.
+    assert_eq!(data["body"], "<h2>Wool</h2>");
+    assert_eq!((data["labels"].clone(), data["specs"].clone()), (json!(["new"]), json!({"size": "Large"})));
+    assert_eq!(data["photo"], json!({"name": "my-rug.jpg", "url": "/highlevel/files/products/photo/dry-run/my-rug.jpg"}));
+
+    let wrong = tried(&app, "PATCH /api/v1/products/1", None, Some(json!({"manual": {"name": "notes.html", "size": 3}, "labels": ["old", "new", "new"], "specs": {"a": 5}})));
+    assert_eq!(
+        wrong["outcome"]["body"]["errors"],
+        json!({
+            "labels.0": ["The selected labels.0 is invalid."],
+            "labels.1": ["The labels.1 field has a duplicate value."],
+            "labels.2": ["The labels.2 field has a duplicate value."],
+            "specs.a": ["The specs.a field must be a string."],
+            "manual": ["The manual field must be a file of type: pdf."],
+        })
+    );
+    let big = tried(&app, "POST /api/v1/products", None, Some(json!({"name": "x", "labels": ["new", "sale", "gift"], "photo": {"name": "big.png", "size": 4000}})));
+    assert_eq!(big["outcome"]["body"]["errors"], json!({"photo": ["The photo field must not be greater than 2048 kilobytes."]}));
+
+    // An empty value takes a file or the pairs away; tags that must be there stay.
+    let emptied = tried(&app, "PATCH /api/v1/products/1", None, Some(json!({"photo": "", "specs": ""})));
+    assert_eq!(status(&emptied), 200, "{}", render(&emptied));
+    assert_eq!((record(&emptied, "Product", 1)["photo"].clone(), record(&emptied, "Product", 1)["specs"].clone()), (Value::Null, Value::Null));
+    let untagged = tried(&app, "PATCH /api/v1/products/1", None, Some(json!({"labels": ""})));
+    assert_eq!(untagged["outcome"]["body"]["errors"], json!({"labels": ["The labels field is required."]}));
+}
+
+#[test]
 fn jobs_actions_and_events_are_played_by_name() {
     let app = shop();
     let pruned = tried(&app, "job PruneDrafts", None, None);

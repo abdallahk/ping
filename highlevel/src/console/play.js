@@ -212,6 +212,8 @@ function sentValue(text, type) {
   if (t === '') return undefined;
   if (type === 'boolean' && (t === 'true' || t === 'false')) return t === 'true';
   if (/^(integer|decimal|money|id|\w+ id)$/.test(type || '') && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+  // Tags are typed as words with commas between them.
+  if (type === 'tags' && !t.startsWith('[')) return t.split(',').map((x) => x.trim()).filter(Boolean);
   if (/^[[{]/.test(t)) {
     try { return JSON.parse(t); } catch (e) { /* sent as it is typed */ }
   }
@@ -232,8 +234,10 @@ function formOf(item, run) {
   const form = { as: '', id: '', data: {}, pretend: {}, now: run.args.now || '', records: null };
   if (item.play.kind === 'http') form.as = run.args.as || (sc.as ? String(sc.as.id) : 'guest');
   form.id = run.args.id != null && run.args.id !== '' ? String(run.args.id) : r && r.entry.id != null ? String(r.entry.id) : '';
+  const typeOf = (name) => (((r && r.entry.inputs) || []).find((i) => i.name === name) || {}).type;
   for (const [name, value] of Object.entries(sc.data || {})) {
-    if (!(item.play.kind === 'event' && name === 'id')) form.data[name] = asText(value);
+    if (item.play.kind === 'event' && name === 'id') continue;
+    form.data[name] = typeOf(name) === 'tags' && Array.isArray(value) && value.every((x) => typeof x === 'string' && !x.includes(',')) ? value.join(', ') : asText(value);
   }
   for (const p of (r && r.pretended) || []) {
     const given = run.args.pretend && p.function in run.args.pretend ? run.args.pretend[p.function] : p.returns;
@@ -291,9 +295,11 @@ function InputControl(input, form, records) {
   if (input.type === 'boolean') return select(value, withOdd([['', 'Not sent'], ['true', 'Yes'], ['false', 'No']]), set, more);
   const of = /^(\w+) id$/.exec(input.type || '');
   if (of && records[of[1]]) return select(value, withOdd([['', 'Not sent'], ...records[of[1]].map((row) => [String(row.id), recordLabel(of[1], row)])]), set, more);
-  return input.type === 'longtext'
-    ? h('textarea', { rows: 2, spellcheck: 'false', oninput: (e) => set(e.target.value), ...more }, value)
-    : h('input', { type: 'text', value, spellcheck: 'false', autocomplete: 'off', placeholder: input.type, oninput: (e) => set(e.target.value), ...more });
+  // What each kind is typed as: a file by its name, pairs as JSON.
+  const hint = { tags: 'new, sale', keyvalue: '{"color": "Oak"}', file: 'guide.pdf', image: 'photo.jpg', richtext: '<p>Formatted text</p>' }[input.type] || input.type;
+  return input.type === 'longtext' || input.type === 'richtext'
+    ? h('textarea', { rows: 2, spellcheck: 'false', placeholder: input.type === 'richtext' ? hint : null, oninput: (e) => set(e.target.value), ...more }, value)
+    : h('input', { type: 'text', value, spellcheck: 'false', autocomplete: 'off', placeholder: hint, oninput: (e) => set(e.target.value), ...more });
 }
 
 function ScenarioForm(item, run) {

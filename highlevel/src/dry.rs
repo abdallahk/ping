@@ -14,6 +14,7 @@
 mod fns;
 pub mod page;
 mod steps;
+mod rich;
 mod values;
 mod world;
 
@@ -209,6 +210,15 @@ enum Kind {
     Date,
     OneOf(Vec<String>),
     Exists(String),
+    /// Formatted text, cleaned when it is kept.
+    Html,
+    /// A list of words, from these if any are given.
+    Tags(Vec<String>),
+    /// Names, each with a text.
+    Pairs,
+    /// An upload: sent here as its name, or as `{"name", "size"}` in kilobytes.
+    /// It is kept under `{table}/{field}/`, and takes only these extensions.
+    File { accept: Vec<String>, folder: String },
 }
 
 struct Rule {
@@ -245,17 +255,23 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
     let mut errors = Map::new();
     for rule in rules {
         let attr = rule.name.replace('_', " ");
-        // An empty text is sent as nothing, as Laravel takes it.
-        let value = sent.get(&rule.name).filter(|v| !matches!(v, Value::String(s) if s.trim().is_empty()));
+        // An empty text is sent as nothing at all, as Laravel's middleware makes it.
+        static NOTHING: Value = Value::Null;
+        let value = sent.get(&rule.name).map(|v| if matches!(v, Value::String(s) if s.trim().is_empty()) { &NOTHING } else { v });
         let mut wrong: Vec<String> = Vec::new();
+        // What is kept when it differs from what was sent, and what is wrong with each item of a list.
+        let mut kept: Option<Value> = None;
+        let mut items_wrong: Vec<(String, String)> = Vec::new();
+        let empty_list = matches!(value, Some(Value::Array(items)) if items.is_empty());
         match value {
             None | Some(Value::Null) if rule.required => wrong.push(format!("The {attr} field is required.")),
+            _ if empty_list && (rule.required || !rule.nullable) => wrong.push(format!("The {attr} field is required.")),
             None => {}
-            Some(Value::Null) => {
-                if sent.contains_key(&rule.name) && rule.nullable {
-                    passed.insert(rule.name.clone(), Value::Null);
-                }
+            // Sent as nothing: kept as nothing where that is allowed.
+            Some(Value::Null) if rule.nullable => {
+                passed.insert(rule.name.clone(), Value::Null);
             }
+            Some(Value::Null) => wrong.push(format!("The {attr} field is required.")),
             Some(value) => {
                 let number = match value {
                     Value::Number(n) => n.as_f64(),
@@ -306,6 +322,77 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                         Some(id) if run.world.get(model, id as u64).is_none() => wrong.push(format!("The selected {attr} is invalid.")),
                         Some(_) => {}
                     },
+                    Kind::Html => match text {
+                        None => wrong.push(format!("The {attr} field must be a string.")),
+                        Some(html) => kept = Some(Value::String(rich::clean(html))),
+                    },
+                    Kind::Tags(values) => match value {
+                        Value::Array(items) => {
+                            let count = items.len() as f64;
+                            if let Some(min) = rule.min.filter(|min| count < *min) {
+                                wrong.push(format!("The {attr} field must have at least {} items.", as_text(&V::num(min))));
+                            }
+                            if let Some(max) = rule.max.filter(|max| count > *max) {
+                                wrong.push(format!("The {attr} field must not have more than {} items.", as_text(&V::num(max))));
+                            }
+                            for (n, item) in items.iter().enumerate() {
+                                let at = format!("{}.{n}", rule.name);
+                                let shown = format!("{attr}.{n}");
+                                match item.as_str() {
+                                    None => items_wrong.push((at, format!("The {shown} field must be a string."))),
+                                    Some(tag) => {
+                                        if items.iter().filter(|other| other.as_str() == Some(tag)).count() > 1 {
+                                            items_wrong.push((at.clone(), format!("The {shown} field has a duplicate value.")));
+                                        }
+                                        if tag.chars().count() > 50 {
+                                            items_wrong.push((at.clone(), format!("The {shown} field must not be greater than 50 characters.")));
+                                        }
+                                        if !values.is_empty() && !values.iter().any(|v| v == tag) {
+                                            items_wrong.push((at, format!("The selected {shown} is invalid.")));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Value::Object(_) => wrong.push(format!("The {attr} field must be a list.")),
+                        _ => wrong.push(format!("The {attr} field must be an array.")),
+                    },
+                    Kind::Pairs => {
+                        let pairs: Vec<(String, &Value)> = match value {
+                            Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v)).collect(),
+                            Value::Array(items) => items.iter().enumerate().map(|(n, v)| (n.to_string(), v)).collect(),
+                            _ => {
+                                wrong.push(format!("The {attr} field must be an array."));
+                                Vec::new()
+                            }
+                        };
+                        for (key, v) in pairs {
+                            let shown = format!("{attr}.{key}");
+                            match v {
+                                Value::Null => {}
+                                Value::String(t) if t.chars().count() > 255 => items_wrong.push((format!("{}.{key}", rule.name), format!("The {shown} field must not be greater than 255 characters."))),
+                                Value::String(_) => {}
+                                _ => items_wrong.push((format!("{}.{key}", rule.name), format!("The {shown} field must be a string."))),
+                            }
+                        }
+                    }
+                    Kind::File { accept, folder } => match upload(value) {
+                        None => wrong.push(format!("The {attr} field must be a file.")),
+                        Some((name, kilobytes)) => {
+                            let (stem, ext) = match name.rsplit_once('.') {
+                                Some((stem, ext)) if !ext.is_empty() => (stem, ext.to_lowercase()),
+                                _ => (name.as_str(), String::new()),
+                            };
+                            if !accept.is_empty() && !accept.iter().any(|a| a.eq_ignore_ascii_case(&ext)) {
+                                wrong.push(format!("The {attr} field must be a file of type: {}.", accept.join(", ")));
+                            }
+                            size = Some((kilobytes, " kilobytes"));
+                            let stem = slug(stem);
+                            let stem = if stem.is_empty() { "file".to_string() } else { stem.chars().take(80).collect() };
+                            // Kept in a folder of its own, which the app names at random.
+                            kept = Some(json!(if ext.is_empty() { format!("{folder}/dry-run/{stem}") } else { format!("{folder}/dry-run/{stem}.{ext}") }));
+                        }
+                    },
                 }
                 if let (true, Some((size, unit))) = (wrong.is_empty(), size) {
                     if let Some(min) = rule.min.filter(|min| size < *min) {
@@ -321,13 +408,21 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
                         wrong.push(format!("The {attr} has already been taken."));
                     }
                 }
-                if wrong.is_empty() {
-                    passed.insert(rule.name.clone(), value.clone());
+                if wrong.is_empty() && items_wrong.is_empty() {
+                    passed.insert(rule.name.clone(), kept.take().unwrap_or_else(|| value.clone()));
                 }
             }
         }
         if !wrong.is_empty() {
             errors.insert(rule.name.clone(), json!(wrong));
+        }
+        for (at, message) in items_wrong {
+            match errors.get_mut(&at).and_then(Value::as_array_mut) {
+                Some(list) => list.push(json!(message)),
+                None => {
+                    errors.insert(at, json!([message]));
+                }
+            }
         }
     }
     if errors.is_empty() {
@@ -335,6 +430,32 @@ fn validate(run: &Run, rules: &[Rule], sent: &Map<String, Value>) -> Result<Map<
     } else {
         Err(errors)
     }
+}
+
+/// A file as a dry run is sent one: its name, or its name and size in kilobytes.
+fn upload(value: &Value) -> Option<(String, f64)> {
+    match value {
+        Value::String(name) => Some((name.rsplit(['/', '\\']).next().unwrap_or(name).to_string(), 1.0)),
+        Value::Object(file) => {
+            let name = file.get("name")?.as_str()?;
+            let size = file.get("size").and_then(Value::as_f64).unwrap_or(1.0);
+            Some((name.rsplit(['/', '\\']).next().unwrap_or(name).to_string(), size))
+        }
+        _ => None,
+    }
+}
+
+/// A name as `Str::slug` writes it: lowercase words joined by hyphens.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_string()
 }
 
 fn invalid(errors: Map<String, Value>) -> (u16, Value) {
@@ -348,7 +469,7 @@ fn invalid(errors: Map<String, Value>) -> (u16, Value) {
 }
 
 /// The rule a field of a model is held to when it is sent to `create` or `update`.
-fn field_rule(model: &str, field: &FieldInfo, update: Option<u64>) -> Option<Rule> {
+fn field_rule(model: &str, table: &str, field: &FieldInfo, update: Option<u64>) -> Option<Rule> {
     let column = field.column.as_deref()?;
     let (shown, kind) = match field.kind.as_str() {
         "enum" => ("enum".to_string(), Kind::OneOf(field.values.clone())),
@@ -362,18 +483,28 @@ fn field_rule(model: &str, field: &FieldInfo, update: Option<u64>) -> Option<Rul
         "text" => ("text".into(), Kind::Text(Some(255))),
         "boolean" => ("boolean".into(), Kind::Boolean),
         "date" | "datetime" => (field.kind.clone(), Kind::Date),
+        "richtext" => ("richtext".into(), Kind::Html),
+        "tags" => ("tags".into(), Kind::Tags(field.values.clone())),
+        "keyvalue" => ("keyvalue".into(), Kind::Pairs),
+        "file" | "image" => {
+            (field.kind.clone(), Kind::File { accept: field.accepts(), folder: format!("{table}/{column}") })
+        }
         _ => (field.kind.clone(), Kind::Text(None)),
     };
-    let scalar = !matches!(field.kind.as_str(), "enum" | "belongs_to");
+    let scalar = !matches!(field.kind.as_str(), "enum" | "belongs_to" | "richtext" | "keyvalue");
     let bound = |text: &Option<String>| text.as_ref().filter(|_| scalar).and_then(|n| n.parse::<f64>().ok());
+    // Ten megabytes for a file unless the field says.
+    let max = if field.is_file() { bound(&field.max).or(Some(10240.0)) } else { bound(&field.max) };
+    // Tags or pairs that start with something may be emptied.
+    let emptied = matches!(field.kind.as_str(), "tags" | "keyvalue") && field.default.is_some();
     Some(Rule {
         name: column.to_string(),
         shown,
         required: update.is_none() && !field.optional && field.default.is_none(),
-        nullable: field.optional,
+        nullable: field.optional || emptied,
         kind,
         min: bound(&field.min),
-        max: bound(&field.max),
+        max,
         unique: field.unique.then(|| (model.to_string(), field.name.clone(), update)),
     })
 }
@@ -590,7 +721,7 @@ impl<'r, 'a> Http<'r, 'a> {
             op @ ("create" | "update") => {
                 let request = controller.and_then(|c| c.requests.get(op)).and_then(|name| app.requests.iter().find(|r| r.api == route.api && r.name == *name));
                 let own = if op == "update" { Some(self.id.unwrap_or(0)) } else { None };
-                request.map(|r| r.fields.iter().filter_map(|name| field_rule(&route.entity, entity?.field(name)?, own)).collect()).unwrap_or_default()
+                request.map(|r| r.fields.iter().filter_map(|name| field_rule(&route.entity, &entity?.table, entity?.field(name)?, own)).collect()).unwrap_or_default()
             }
             _ => Vec::new(),
         }
@@ -626,6 +757,11 @@ impl<'r, 'a> Http<'r, 'a> {
         let fresh = |rule: &Rule| -> Value {
             if let Kind::Exists(model) = &rule.kind {
                 return first_id(model);
+            }
+            // A file is sent as its name, with a kind the field takes.
+            if let Kind::File { accept, .. } = &rule.kind {
+                let ext = accept.first().map(String::as_str).unwrap_or(if rule.shown == "image" { "jpg" } else { "pdf" });
+                return json!(format!("{}.{ext}", rule.name.replace('_', "-")));
             }
             let field = field_of(&rule.name);
             let (name, kind, values) = match field {

@@ -821,7 +821,8 @@ function paintPreviews() {
 
 /// Sample rows for the first page, from its model's fields.
 function sampleRows(model) {
-  const fields = storedFields(model).filter((f) => f.type !== 'longtext').slice(0, 3);
+  // The design preview shows short values: long text, pairs and files are left to the pages.
+  const fields = storedFields(model).filter((f) => !['longtext', 'richtext', 'keyvalue', 'file', 'image'].includes(f.type)).slice(0, 3);
   const names = ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'];
   const sample = (f, i) => {
     switch (f.type) {
@@ -833,6 +834,7 @@ function sampleRows(model) {
       case 'datetime': return ['2026-03-14 09:30', '2026-03-12 16:05', '2026-02-28 11:00'][i];
       case 'email': return ['ada@example.com', 'grace@example.com', 'alan@example.com'][i];
       case 'belongs_to': return names[i];
+      case 'tags': return { badge: (f.values && f.values.length ? f.values : ['new', 'sale', 'gift'])[i % 3] || 'new' };
       default: return [names[i], 'Second ' + f.name, 'Third ' + f.name][i];
     }
   };

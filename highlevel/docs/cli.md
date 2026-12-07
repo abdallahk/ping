@@ -149,6 +149,8 @@ Each of the three JSON options also takes `@file`.
 
 **What is stood in for.** Native functions are written by hand in PHP, which a dry run does not run, and `cache.get`, `http.get`, `http.post`, `storage.get` and `storage.exists` reach outside the app. Each returns a plain value of its type unless `--pretend` says otherwise, and the report lists them.
 
+**Files and formatted text.** A file is sent as its name, `{"photo": "front.jpg"}`, or as its name and size in kilobytes, `{"photo": {"name": "front.jpg", "size": 3000}}`, and is checked for its kind and size as an upload would be. It is kept at `{table}/{field}/dry-run/{name}`. Formatted text is cleaned as the app cleans it, so the answer and the records show what would be kept. An empty text takes a value away where the field may be empty, as Laravel reads it.
+
 **What it catches beyond refusals.** Where the generated code would throw, the answer is a 500 with the reason: a required field nothing sets, a value that must be unique and is not, a relation to a record that does not exist, a delete of a record others still point to.
 
 With `--json` the answer holds `entry` (with the `inputs` it takes), `scenario` (who called, what was sent, the moment, the records it started from), `outcome` (the status and body, or `done`, `returned`, `failed`), `trace` (one line per check and step, each with the place `at` which it happened and its `state`), `effects` (`writes`, `told`, `jobs`, `logs`, `other`), `pretended` and the `records` as they would be afterwards.
@@ -308,6 +310,8 @@ Each `add` builds the new or changed entry, checks the whole app with it, and wr
 ```
 highlevel add model Order number:text:unique total:money status:enum(draft,paid)=draft customer:Customer --domain Sales
 highlevel add field Order note:longtext?
+highlevel add field Product labels:tags(new,sale,gift):max(3)
+highlevel add field Product manual:file?:accept(pdf):max(4096)
 highlevel add policy Order list,show=authenticated delete=role:admin
 highlevel add resource Order --fields id,number,total --filter status --sort total
 highlevel add native send_receipt --param order:Order --uses mail
@@ -328,7 +332,7 @@ highlevel add block Overview stat model=Order measure=sum:total format=money lab
 
 `--domain Sales` files the entry under that domain: the JSON goes to `highlevel/domains/sales/`, and the code is generated under `app/Domains/Sales/`.
 
-Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`.
+Fields are written `name:type`, then any rules, then an optional default: `sku:text:unique`, `quantity:integer:min(1)=1`, `note:text?`. A capitalised type is a relation: `customer:Customer`, `items:OrderItem[]`. `tags(a,b)` is tags that may only be those words; `accept(pdf,docx)` names the kinds of file a `file` or `image` takes. For tags `min` and `max` count them; for a file `max` is its size in kilobytes. A file field needs the `storage` primitive.
 
 A step that calls a function can be written as a call: `fn(a, b)`, `result = fn(a)` to name what it returns, and `fn(a) when result` to run it only when an earlier result is true. A bare word is a reference to a parameter or an earlier result (`order`, `order.customer.email`); numbers, `true`, `false` and quoted text are values. Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `fail` and the rest) is given as its JSON, exactly as the entry holds it; the steps are described in `highlevel/skills/spec.md`. A `--do` that starts with `{` is read as JSON.
 

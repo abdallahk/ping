@@ -37,19 +37,41 @@ const modelPath = (name, domain) => folderOf(domain) + 'models/' + name + '.json
 const isNumber = (f) => ['integer', 'decimal', 'money'].includes(f.type);
 const isText = (f) => ['text', 'longtext', 'email'].includes(f.type);
 const isRelation = (f) => f.type === 'belongs_to' || f.type === 'has_many';
+const isFile = (f) => f.type === 'file' || f.type === 'image';
+// Stored and shown, but not unique and not passed to logic: formatted text, tags, pairs, files.
+const isRich = (f) => ['richtext', 'tags', 'keyvalue', 'file', 'image'].includes(f.type);
+/// Whether the app keeps files; a file field needs it.
+const storageOn = () => !!((ofKind('app')[0] || { entry: {} }).entry.primitives || {}).storage;
+/// The app entry with local storage turned on, written beside a new file field.
+function withStorage(files) {
+  const app = ofKind('app')[0];
+  if (app && !storageOn()) files[app.file] = fileWith(app, { ...app.entry, primitives: { ...(app.entry.primitives || {}), storage: 'local' } });
+  return files;
+}
+const commaList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 
 /// A field as it is written in an entry: only the keys its type takes, in the usual order.
 function tidy(f) {
   const out = { name: (f.name || '').trim(), type: f.type };
   if (f.type === 'enum') out.values = f.values || [];
+  if (f.type === 'tags' && commaList(f.values).length) out.values = commaList(f.values);
   if (isRelation(f)) out.model = f.model || '';
   if (f.optional && f.type !== 'has_many') out.optional = true;
-  if (f.unique && !isRelation(f) && f.type !== 'boolean') out.unique = true;
-  if (isNumber(f) || isText(f)) {
+  if (f.unique && !isRelation(f) && !isRich(f) && f.type !== 'boolean') out.unique = true;
+  if (isFile(f) && commaList(f.accept).length) out.accept = commaList(f.accept).map((k) => k.replace(/^\./, '').toLowerCase());
+  // Tags count them; a file's `max` is its size in kilobytes and it has no `min`.
+  if (isNumber(f) || isText(f) || f.type === 'tags') {
     if (f.min !== undefined && f.min !== '') out.min = Number(f.min);
+  }
+  if (isNumber(f) || isText(f) || f.type === 'tags' || isFile(f)) {
     if (f.max !== undefined && f.max !== '') out.max = Number(f.max);
   }
-  if (!isRelation(f) && f.default !== undefined && f.default !== '') {
+  if (f.type === 'tags') {
+    if (commaList(f.default).length) out.default = commaList(f.default);
+  } else if (f.type === 'keyvalue') {
+    // Pairs to start with are written in the entry itself; the form keeps them.
+    if (f.default && typeof f.default === 'object' && Object.keys(f.default).length) out.default = f.default;
+  } else if (!isRelation(f) && !isFile(f) && f.default !== undefined && f.default !== '') {
     out.default = isNumber(f) ? Number(f.default) : f.type === 'boolean' ? (f.default === true || /^(true|yes|1)$/i.test(String(f.default))) : String(f.default);
   }
   return out;
@@ -59,6 +81,7 @@ function FieldForm(f, redraw) {
   const others = [...new Set([...modelNames(), 'User'])];
   const relation = isRelation(f);
   const bounded = isNumber(f) || isText(f);
+  const note = (text) => h('p', { class: 'hint' }, text);
   return h('div', { class: 'field-form' },
     h('div', { class: 'row2' },
       field('Name', input(f.name, (v) => { f.name = v; }, { placeholder: 'total' })),
@@ -69,14 +92,26 @@ function FieldForm(f, redraw) {
     bounded && h('div', { class: 'row2' },
       field(isNumber(f) ? 'Smallest' : 'Shortest', input(f.min, (v) => { f.min = v; }, { inputmode: 'decimal' })),
       field(isNumber(f) ? 'Largest' : 'Longest', input(f.max, (v) => { f.max = v; }, { inputmode: 'decimal' }))),
-    !relation && field('Starts as', f.type === 'boolean'
+    f.type === 'tags' && field('Allowed tags', input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'new, sale, gift' }),
+      'Separate them with commas. Leave it empty to take any words.'),
+    f.type === 'tags' && h('div', { class: 'row2' },
+      field('Fewest tags', input(f.min, (v) => { f.min = v; }, { inputmode: 'numeric' })),
+      field('Most tags', input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric' }))),
+    isFile(f) && h('div', { class: 'row2' },
+      field('Kinds of file', input(commaList(f.accept).join(', '), (v) => { f.accept = commaList(v); }, { placeholder: f.type === 'image' ? 'jpg, png, webp' : 'pdf, docx' }),
+        f.type === 'image' ? 'Leave it empty for jpg, png, gif, webp and avif.' : 'Extensions, separated by commas. Leave it empty to take any file.'),
+      field('Largest, in KB', input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric', placeholder: '10240' }), 'Up to 10 MB unless you say.')),
+    isFile(f) && !storageOn() && note('The app has no storage yet. Saving this field keeps files on the local disk; change it under App.'),
+    !relation && !isFile(f) && f.type !== 'keyvalue' && field('Starts as', f.type === 'boolean'
       ? select(f.default === undefined ? '' : String(f.default), [['', 'Nothing'], ['true', 'Yes'], ['false', 'No']], (v) => { f.default = v === '' ? undefined : v; })
       : f.type === 'enum'
         ? select(f.default === undefined ? '' : f.default, [['', 'Nothing'], ...(f.values || [])], (v) => { f.default = v === '' ? undefined : v; })
-        : input(f.default === undefined ? '' : String(f.default), (v) => { f.default = v; }), 'The value a new record starts with, if any.'),
+        : f.type === 'tags'
+          ? input(commaList(f.default).join(', '), (v) => { f.default = commaList(v); }, { placeholder: f.values && f.values.length ? commaList(f.values)[0] : '' })
+          : input(f.default === undefined ? '' : String(f.default), (v) => { f.default = v; }), f.type === 'tags' ? 'The tags a new record starts with, if any.' : 'The value a new record starts with, if any.'),
     f.type !== 'has_many' && h('div', { class: 'checks' },
       check('May be empty', f.optional, (v) => { f.optional = v; }),
-      !relation && f.type !== 'boolean' && check('No two records alike', f.unique, (v) => { f.unique = v; })));
+      !relation && !isRich(f) && f.type !== 'boolean' && check('No two records alike', f.unique, (v) => { f.unique = v; })));
 }
 
 // ---------------------------------------------------------------- entity
@@ -121,6 +156,7 @@ DRAWERS.entity = (d) => {
         entry.fields = entry.fields.map((f) => (f.name === next.name ? next : f));
       }
       files[now.file] = fileWith(now, entry);
+      if (isFile(next)) withStorage(files);
       return writeFiles(files);
     });
     return act(sequence(steps), () => { d.edit = null; d.draft = null; });
@@ -140,7 +176,7 @@ DRAWERS.entity = (d) => {
         }
       }, 'danger')));
 
-  const textFields = fs.filter(isText);
+  const textFields = fs.filter((f) => isText(f) || f.type === 'richtext');
   const searchable = m.searchable || [];
   const setSearch = (name, on) => {
     const next = on ? [...searchable, name] : searchable.filter((x) => x !== name);
@@ -207,7 +243,9 @@ function FieldRows(fields, redraw, entityNames) {
       select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }, { 'aria-label': 'Type' }),
       f.type === 'enum'
         ? input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped', 'aria-label': 'Values' })
-        : isRelation(f)
+        : f.type === 'tags'
+          ? input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'any words, or: new, sale', 'aria-label': 'Allowed tags' })
+          : isRelation(f)
           ? select(f.model || '', [['', 'which entity…'], ...others], (v) => { f.model = v; }, { 'aria-label': 'Entity' })
           : h('span', { class: 'spacer' }),
       f.type !== 'has_many' ? check('may be empty', f.optional, (v) => { f.optional = v; }) : h('span', { class: 'spacer' }),
@@ -223,6 +261,7 @@ function createEntities(specs, api) {
     if (spec.domain) entry.domain = spec.domain;
     entry.fields = spec.fields.filter((f) => (f.name || '').trim()).map(tidy);
     files[modelPath(spec.name, spec.domain)] = entry;
+    if (entry.fields.some(isFile)) withStorage(files);
   }
   const steps = [() => writeFiles(files)];
   for (const spec of specs) {

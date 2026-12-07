@@ -131,19 +131,45 @@ Every model gets `id`, `created_at` and `updated_at`. `User` is built in; relate
 | `money` | amount with two decimal places |
 | `text` | up to 255 characters |
 | `longtext` | text of any length |
+| `richtext` | formatted text, kept as HTML and cleaned when it is written |
 | `boolean` | `true` or `false` |
 | `date`, `datetime` | a day; a moment |
 | `email` | a checked email address |
 | `enum` | one of `values` |
+| `tags` | a list of words; only `values`, when it lists some |
+| `keyvalue` | names, each with a text: `{"color": "Oak", "size": "Large"}` |
+| `file` | an uploaded file; only the extensions in `accept`, when it lists some |
+| `image` | an uploaded picture: `jpg`, `jpeg`, `png`, `gif`, `webp` or `avif` unless `accept` narrows it |
 | `belongs_to` | one record of `model` |
 | `has_many` | many records of `model`; that model must point back with a `belongs_to` |
 
 | Key | Meaning |
 | --- | --- |
 | `optional` | the field may be empty |
-| `unique` | no two records share a value |
-| `min`, `max` | bound a number's value or a text's length |
-| `default` | the value a new record starts with |
+| `unique` | no two records share a value; not for the last five types above |
+| `min`, `max` | bound a number's value or a text's length; count a field's tags; `max` is a file's size in kilobytes (10240 when left out), and a file has no `min` |
+| `values` | the words an `enum` is one of, or the tags a `tags` field may hold |
+| `accept` | the extensions a `file` or `image` takes, without a dot: `["pdf", "docx"]` |
+| `default` | the value a new record starts with: a list for `tags`, an object for `keyvalue`; a file has none |
+
+### Formatted text, tags, pairs and files
+
+```json
+{"kind": "model", "name": "Product", "fields": [
+  {"name": "name", "type": "text"},
+  {"name": "body", "type": "richtext", "optional": true},
+  {"name": "labels", "type": "tags", "values": ["new", "sale", "gift"], "max": 3},
+  {"name": "specs", "type": "keyvalue", "optional": true},
+  {"name": "manual", "type": "file", "optional": true, "accept": ["pdf"]},
+  {"name": "photo", "type": "image", "optional": true, "max": 2048}
+]}
+```
+
+- **Formatted text** keeps paragraphs, two sizes of heading, bold, italic, underline, strikethrough, lists, quotes, code and links. Anything else is taken out as it is written, whoever writes it: scripts and styles with what they hold, other tags with their content left in place, and every attribute but a link's address. A link goes only to the web, to mail, or to a page of the app, and opens with `rel="noopener noreferrer nofollow"`. So it is shown as it is wherever it is read. A search reads its words; a download gives its plain text.
+- **Tags** are sent as a list, `["new", "sale"]`. Each is at most 50 characters and listed once. A table filters by them, matching any of those asked for, and counts each.
+- **Pairs** are sent as an object; each value is a text of up to 255 characters, or nothing.
+- **Files and images** need `storage` among the app's primitives; they are kept on Laravel's default disk, at `{table}/{field}/{a random folder}/{the name it was sent with}`. A request that sends one is `multipart/form-data`; one that changes a record posts and sends `_method=PATCH`. An empty value takes the file away, and a file that is replaced or taken away is deleted. What a record gives back is `{"name": "manual.pdf", "url": "…"}`: the link is signed and lasts an hour, served by the app on a local disk and by the disk itself on S3. Pictures and PDFs are shown in the browser; anything else is downloaded, and nothing is sniffed for its kind.
+- Tags and pairs with no value read as `[]` and `{}`. Tags or pairs that start with a `default` may be emptied.
 
 ### Renames and changes
 
@@ -161,7 +187,7 @@ A field whose type, optionality, default or uniqueness changes is changed in pla
 
 ### Search
 
-`"searchable"` lists the text fields a search looks in: `text`, `longtext`, `email` or `enum` fields.
+`"searchable"` lists the text fields a search looks in: `text`, `longtext`, `richtext`, `email` or `enum` fields.
 
 ```json
 {"kind": "model", "name": "Order", "fields": […], "searchable": ["number", "note"]}
@@ -882,7 +908,7 @@ A table is searched, filtered, sorted, grouped and paged on the server, and keep
  "poll": "30s"}
 ```
 
-- **Columns** are a field, or an object: `field`, `label`, `as` (`text`, `badge`, `icon`, `number`, `money`, `percent`, `progress`, `date`, `datetime`, `since`, `email`, `url`, `image`, as the field's kind allows), `description` (a field shown under it), `limit` (characters, the rest on hover), `wrap`, `copyable`, `align`, `hidden` (off until the user turns it on), `toggleable` (default true), `summary` (`sum`, `avg`, `min`, `max` of a number, or `count`, over every record that matches and each group) and `editable` (an enum or a yes/no the user changes in the cell, when the update request takes it and the policy lets them).
+- **Columns** are a field, or an object: `field`, `label`, `as` (`text`, `badge`, `icon`, `number`, `money`, `percent`, `progress`, `date`, `datetime`, `since`, `email`, `url`, `image` (a picture, from an `image` field or an address), `file` (a link by its name), `tags` (chips), `pairs`, as the field's kind allows; a field of the new kinds is shown in its own way when `as` is left out), `description` (a field shown under it), `limit` (characters, the rest on hover), `wrap`, `copyable`, `align`, `hidden` (off until the user turns it on), `toggleable` (default true), `summary` (`sum`, `avg`, `min`, `max` of a number, or `count`, over every record that matches and each group) and `editable` (an enum or a yes/no the user changes in the cell, when the update request takes it and the policy lets them).
 - **Views** are tabs over the records, after "All", each with how many it holds as the table is searched and filtered.
 - **Search** is true (the text, email and enum columns), false, or the columns to search, one relation away.
 - **Filters**: an enum's values (each counted with the other filters on), yes or no, a range of dates or of numbers, one or more records of a relation, or text it contains.

@@ -626,7 +626,8 @@ enum Add {
     /// Add a model: `add model Order total:money status:enum(draft,paid)=draft customer:Customer`
     Model {
         name: String,
-        /// Fields as name:type[:rule…][=default]
+        /// Fields as name:type[:rule…][=default]: `labels:tags(new,sale):max(3)`,
+        /// `manual:file?:accept(pdf):max(2048)`, `body:richtext?`, `specs:keyvalue?`
         fields: Vec<String>,
         /// File the model under a domain, for example Sales
         #[arg(long)]

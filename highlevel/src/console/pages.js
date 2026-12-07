@@ -736,7 +736,7 @@ function kindOf(model, path) {
 }
 
 /// The columns a table can search: text, email and enum, its own or one relation away.
-const searchable = (model) => fieldPaths(model).filter((f) => ['text', 'longtext', 'email', 'enum'].includes(kindOf(model, f)));
+const searchable = (model) => fieldPaths(model).filter((f) => ['text', 'longtext', 'richtext', 'email', 'enum'].includes(kindOf(model, f)));
 
 /// The endpoints run on one record of a model, which a table can run on its rows.
 function recordEndpoints(model) {
@@ -1010,11 +1010,39 @@ function pvDate(v, kind) {
   return kind === 'date' ? day : day + ', ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
 }
 
+/// A stored file as the page links it: a picture's thumbnail, or a file's name.
+function PvFile(v, picture) {
+  if (!v || typeof v !== 'object' || !v.name) return h('span', { class: 'pv-none' }, '—');
+  return h('span', { class: 'pv-file', title: v.name }, picture ? h('i', { class: 'pv-thumb' }) : h('i', { class: 'pv-doc' }), !picture && h('span', { class: 'pv-file-name' }, v.name));
+}
+
+/// Tags as chips, the first few and how many more.
+function PvTags(v, most) {
+  const tags = Array.isArray(v) ? v : [];
+  if (!tags.length) return h('span', { class: 'pv-none' }, '—');
+  const shown = most ? tags.slice(0, most) : tags;
+  return h('span', { class: 'pv-tags' }, shown.map((t) => h('span', { class: 'pv-tag' }, String(t))), tags.length > shown.length && h('span', { class: 'pv-muted' }, '+' + (tags.length - shown.length)));
+}
+
+/// Pairs inline: `color Oak · size Large`.
+function PvPairs(v) {
+  const pairs = v && typeof v === 'object' ? Object.entries(v) : [];
+  if (!pairs.length) return h('span', { class: 'pv-none' }, '—');
+  return h('span', {}, pairs.map(([k, x], i) => [i ? h('span', { class: 'pv-muted' }, ' · ') : '', h('span', { class: 'pv-muted' }, k + ' '), String(x ?? '')]));
+}
+
+/// Formatted text read as plain words, the way an excerpt shows it.
+const pvPlain = (html) => String(html).replace(/<(br|hr|\/(p|h2|h3|li|blockquote|pre))\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+
 /// One value of a record, as the kit's cell for its kind draws it.
 function Cell(row, col) {
   const v = dig(row, col.key);
-  if (v == null || v === '') return h('span', { class: 'pv-none' }, '—');
+  if (v == null || v === '' || (Array.isArray(v) && !v.length)) return h('span', { class: 'pv-none' }, '—');
   switch (col.as) {
+    case 'image': return typeof v === 'object' ? PvFile(v, true) : h('span', { class: 'pv-thumb' });
+    case 'file': return PvFile(v, false);
+    case 'tags': return PvTags(v, 3);
+    case 'pairs': return PvPairs(v);
     case 'since': return h('span', { class: 'pv-date', title: pvDate(v, 'datetime') }, pvSince(v));
     case 'money': return h('span', { class: 'pv-num' }, pvNumber(v, 'money'));
     case 'number': return h('span', { class: 'pv-num' }, pvNumber(v));
@@ -1024,8 +1052,16 @@ function Cell(row, col) {
     case 'date': return h('span', { class: 'pv-date' }, pvDate(v, 'date'));
     default: break;
   }
+  if (col.kind === 'richtext') {
+    const words = pvPlain(v);
+    return col.limit && words.length > col.limit ? words.slice(0, col.limit) + '…' : words || h('span', { class: 'pv-none' }, '—');
+  }
   if (col.limit && typeof v === 'string' && v.length > col.limit) return v.slice(0, col.limit) + '…';
   switch (col.kind) {
+    case 'image': return PvFile(v, true);
+    case 'file': return PvFile(v, false);
+    case 'tags': return PvTags(v, 3);
+    case 'keyvalue': return PvPairs(v);
     case 'money': return h('span', { class: 'pv-num' }, pvNumber(v, 'money'));
     case 'integer': case 'decimal': return h('span', { class: 'pv-num' }, pvNumber(v));
     case 'boolean': return v ? 'Yes' : 'No';
@@ -1327,6 +1363,30 @@ const DRAW = {
 function Widget(f, v) {
   const shown = v == null || v === '' ? null : typeof v === 'object' ? v.name || v.label || JSON.stringify(v) : String(v);
   switch (f.widget) {
+    case 'richtext':
+      return h('span', { class: 'pv-input tall pv-rich' + (shown ? ' filled' : '') }, h('span', { class: 'pv-rich-tools' }, 'B  I  H  •  1.  “  ⌁'),
+        h('span', {}, shown ? pvPlain(shown) : (f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder)) || ''));
+    case 'tags': {
+      const chosen = Array.isArray(v) ? v.map(String) : [];
+      if ((f.values || []).length) {
+        return h('span', { class: 'pv-tags' }, f.values.map((x) => h('span', { class: 'pv-tag pick' + (chosen.includes(x) ? ' on' : '') }, (chosen.includes(x) ? '✓ ' : '') + x)),
+          f.max && h('span', { class: 'pv-muted' }, chosen.length + ' of ' + f.max));
+      }
+      return h('span', { class: 'pv-input pv-tags' + (chosen.length ? ' filled' : '') }, chosen.map((x) => h('span', { class: 'pv-tag' }, x + ' ×')), h('span', { class: 'pv-muted' }, f.placeholder || 'Add a tag…'));
+    }
+    case 'keyvalue': {
+      const pairs = v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : [];
+      return h('span', { class: 'pv-pairs' }, (pairs.length ? pairs : [['', '']]).map(([k, x]) => [
+        h('span', { class: 'pv-input' + (k ? ' filled' : '') }, k || 'Name'), h('span', { class: 'pv-input' + (x ? ' filled' : '') }, x || 'Value')]),
+        h('span', { class: 'pv-muted pv-pair-add' }, '+ Add a pair'));
+    }
+    case 'file':
+    case 'image': {
+      const has = v && typeof v === 'object' && v.name;
+      return h('span', { class: 'pv-drop' }, f.widget === 'image' ? h('i', { class: 'pv-thumb' + (has ? '' : ' empty') }) : h('i', { class: 'pv-doc' }),
+        h('span', { class: has ? '' : 'pv-muted' }, has ? v.name : f.widget === 'image' ? 'No image' : 'No file'),
+        h('span', { class: 'pv-btn outline' }, has ? 'Replace' : f.widget === 'image' ? 'Choose an image' : 'Choose a file'));
+    }
     case 'toggle':
     case 'radio':
       return h('span', { class: 'pv-seg' }, (f.values || []).map((x) => h('span', { class: x === v ? 'on' : '' }, title(x))));

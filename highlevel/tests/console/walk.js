@@ -739,6 +739,15 @@ async function main() {
   await page.click('.pg-nav-switch');
   check('and it can be drawn alone', (await page.locator('.pg-frame .sh').count()) === 0);
   await page.click('.pg-nav-switch');
+  // Fields that hold more than a word: tags as chips, files as links, pairs and formatted text in their own controls.
+  await page.click('.pg-link[data-page="Product.list"]');
+  await page.waitForSelector('.pv-page .pv-tag');
+  check('a table shows tags as chips, a picture as a thumbnail, a file by its name, and formatted text as words',
+    (await page.locator('.pv-page .pv-tr .pv-tag').count()) > 0 && (await page.locator('.pv-page .pv-tr .pv-thumb').count()) > 0
+    && (await page.locator('.pv-page .pv-tr .pv-file-name').count()) > 0 && !(await page.innerText('.pv-page')).includes('<p>'));
+  await page.click('.pg-link[data-page="Product.record"]');
+  await page.waitForSelector('.pv-page .pv-tag.pick.on');
+  check('a form asks for them with their own controls', (await page.locator('.pv-page .pv-pairs .pv-input').count()) >= 2 && (await page.locator('.pv-page .pv-drop').count()) === 2 && (await page.locator('.pv-page .pv-tag.pick.on').count()) >= 1);
   await page.click('.pg-link[data-page="Customer.list"]');
   await page.waitForSelector('.pg-note');
   await page.click('.pg-row[data-id="records"]');

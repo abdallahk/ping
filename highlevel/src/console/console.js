@@ -6,10 +6,11 @@ const TOKEN = document.querySelector('meta[name="highlevel-token"]').content;
 const root = document.getElementById('app');
 
 const OPS = ['list', 'show', 'create', 'update', 'delete'];
-const TYPES = ['text', 'longtext', 'integer', 'decimal', 'money', 'boolean', 'date', 'datetime', 'email', 'enum', 'belongs_to', 'has_many'];
+const TYPES = ['text', 'longtext', 'richtext', 'integer', 'decimal', 'money', 'boolean', 'date', 'datetime', 'email', 'enum', 'tags', 'keyvalue', 'file', 'image', 'belongs_to', 'has_many'];
 const TYPE_WORDS = {
-  text: 'Text', longtext: 'Long text', integer: 'Whole number', decimal: 'Decimal', money: 'Money', boolean: 'Yes / no',
-  date: 'Date', datetime: 'Date and time', email: 'Email', enum: 'One of a list', belongs_to: 'Belongs to', has_many: 'Has many',
+  text: 'Text', longtext: 'Long text', richtext: 'Formatted text', integer: 'Whole number', decimal: 'Decimal', money: 'Money', boolean: 'Yes / no',
+  date: 'Date', datetime: 'Date and time', email: 'Email', enum: 'One of a list', tags: 'Tags', keyvalue: 'Names and values', file: 'File', image: 'Image',
+  belongs_to: 'Belongs to', has_many: 'Has many',
 };
 
 // S is everything the page knows. `state` is the server's answer; the rest is
@@ -252,6 +253,14 @@ function sample(model, path, row) {
   if (f.type === 'date') return ['14 Mar 2026', '2 Apr 2026', '19 May 2026'][row % 3];
   if (f.type === 'datetime') return ['14 Mar, 09:12', '2 Apr, 16:40', '19 May, 11:05'][row % 3];
   if (f.type === 'email') return ['ada@example.com', 'grace@example.com', 'alan@example.com'][row % 3];
+  if (f.type === 'tags') {
+    const vs = f.values && f.values.length ? f.values : ['new', 'sale', 'gift'];
+    return [vs.slice(0, 2), vs.slice(1, 2), vs.slice(-1)][row % 3].join(', ');
+  }
+  if (f.type === 'keyvalue') return ['color Oak · size Large', 'color Walnut', '—'][row % 3];
+  if (f.type === 'file') return [f.name + '-1001.pdf', f.name + '-1002.pdf', '—'][row % 3];
+  if (f.type === 'image') return [f.name + '-1001.jpg', '—', f.name + '-1003.jpg'][row % 3];
+  if (f.type === 'richtext') return ['Leave at the side door.', 'Gift wrapped, please.', 'Call on arrival.'][row % 3];
   if (/name$/.test(f.name)) return ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'][row % 3];
   if (/(number|code|sku|ref|slug)$/.test(f.name)) return ['A-1001', 'A-1002', 'A-1003'][row % 3];
   if (f.type === 'longtext') return ['Leave at the side door.', 'Gift wrapped, please.', 'Call on arrival.'][row % 3];
@@ -414,6 +423,10 @@ function Control(model, f) {
   else if (f.type === 'enum') box = h('span', { class: 'box pick' }, String(f.default !== undefined ? f.default : (f.values || [''])[0]));
   else if (f.type === 'belongs_to') box = h('span', { class: 'box pick' }, 'Choose ' + lower(f.model) + '…');
   else if (f.type === 'longtext') box = h('span', { class: 'box tall' });
+  else if (f.type === 'richtext') box = h('span', { class: 'box tall rich' }, h('span', { class: 'rich-tools' }, 'B  I  H  •  1.  “  ⌁'));
+  else if (f.type === 'tags') box = h('span', { class: 'box chips-box' }, (f.values && f.values.length ? f.values.slice(0, 4) : ['Add a tag…']).map((v) => h('span', { class: f.values && f.values.length ? 'mini-chip' + ([].concat(f.default || []).includes(v) ? ' on' : '') : '' }, v)));
+  else if (f.type === 'keyvalue') box = h('span', { class: 'pair-box' }, h('span', { class: 'box' }, 'Name'), h('span', { class: 'box' }, 'Value'));
+  else if (f.type === 'file' || f.type === 'image') box = h('span', { class: 'box drop' }, f.type === 'image' ? 'Choose an image' : 'Choose a file');
   else if (f.type === 'date' || f.type === 'datetime') box = h('span', { class: 'box when' }, f.type === 'date' ? 'dd / mm / yyyy' : 'dd / mm / yyyy, --:--');
   else box = h('span', { class: 'box' + (['money', 'integer', 'decimal'].includes(f.type) ? ' num' : '') }, f.default !== undefined ? String(f.default) : '');
   return h('div', { class: 'ctl' }, label, box);
