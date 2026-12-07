@@ -2,7 +2,9 @@
 //! running app in any language. Every case starts from the same records at
 //! the same moment, and what the app answers, the records it keeps, and what
 //! a write sets off (the mail it sends, the jobs it starts and the events it
-//! announces) are held to what the dry run answers, keeps and sets off.
+//! announces) are held to what the dry run answers, keeps and sets off. The
+//! app's commands are run through the host, and its scheduler is asked what
+//! is due at moments that show when each task runs, in its own time zone.
 
 use crate::app::AppManifest;
 use crate::dry::bell::{self, STORED};
@@ -15,6 +17,13 @@ use std::time::{Duration, Instant};
 
 /// The users every app has: not an entity of the app's own.
 const USERS: &str = "User";
+
+/// Where a host runs one of the app's commands: `{"name", "args"}`, answered
+/// with `{"exit", "output"}`.
+pub const COMMAND: &str = "/__highlevel/command";
+/// Where a host runs the scheduler at a minute: `{"at"}`, answered with the
+/// tasks that started, `{"due": [name, …]}`.
+pub const DUE: &str = "/__highlevel/due";
 
 /// One request, and what the dry run answers it with.
 #[derive(Debug, Clone)]
@@ -82,6 +91,9 @@ pub enum From {
     Sample,
     /// The records the pages' tests start from: more of them, made over a year.
     Pages,
+    /// The sample as it is at another moment, the clock held there: the
+    /// scheduler is asked about a minute with records made just before it.
+    At(i64),
 }
 
 impl Case {
@@ -819,6 +831,80 @@ pub fn nested(key: &str, value: &Value) -> String {
     out.join("&")
 }
 
+/// Each of the app's commands, run through the host as artisan runs it, by
+/// the name artisan knows it by: as it is, and with `--queue`. What it exits
+/// with and what it prints (as plain text) must fit, and so must the records
+/// afterwards and what it set off. A command whose job is given values,
+/// which a command does not give, is not played.
+pub fn command_cases(app: &AppManifest) -> Vec<Case> {
+    let mut out = Vec::new();
+    for command in &app.commands {
+        if app.job(&command.job).is_none_or(|job| !job.params.is_empty()) {
+            continue;
+        }
+        for args in [vec![], vec!["--queue"]] {
+            let mut entry = vec!["command".to_string(), command.signature.clone()];
+            entry.extend(args.iter().map(|arg| arg.to_string()));
+            let Ok(played) = play(app, &scenario(&entry, None, None)) else { continue };
+            let outcome = &played["outcome"];
+            // A command that fails prints what its language prints of the failure: only its exit is held.
+            let body = match outcome["output"].as_str() {
+                Some(output) => json!({"exit": outcome["exit"], "output": output}),
+                None => json!({"exit": outcome["exit"]}),
+            };
+            let data = json!({"name": command.signature, "args": args});
+            out.push(control(format!("command {}", entry[1..].join(" ")), COMMAND, data, body, &played, From::Sample));
+        }
+    }
+    out
+}
+
+/// The scheduler, asked what is due at the minutes that show when each task
+/// runs (see `schedule::moments`): the first minute each is due after the
+/// test moment, the hour before and after it and the same minute the next
+/// day; and where a task's zone changes its clocks, the same around the last
+/// minute it is due before the change and the first after it. The host runs
+/// the scheduler at that minute, as `schedule:run` does, from the sample as
+/// it is then: the tasks that start must fit, and so must the records
+/// afterwards and what their jobs set off.
+pub fn schedule_cases(app: &AppManifest) -> Vec<Case> {
+    let Some(from) = crate::dry::schedule::parse_date(TEST_MOMENT) else { return Vec::new() };
+    let mut out = Vec::new();
+    for at in crate::dry::schedule::moments(app, from) {
+        let now = crate::dry::schedule::date_text(at);
+        let played = play(app, &Scenario { entry: vec!["schedule".into()], now: Some(now.clone()), sync_queue: true, ..Scenario::default() });
+        let Ok(played) = played else { continue };
+        let body = json!({"due": played["outcome"]["due"]});
+        let day = played["scenario"]["today"].as_str().and_then(crate::dry::schedule::parse_date).map(|day| WEEKDAYS[(day / 86_400 + 4).rem_euclid(7) as usize]).unwrap_or_default();
+        out.push(control(format!("the scheduler at {day} {} UTC", &now[..16]), DUE, json!({"at": now}), body, &played, From::At(at)));
+    }
+    out
+}
+
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// A case asked of the host itself: what it is sent, what it must answer,
+/// and what the dry run kept and set off.
+fn control(name: String, path: &str, data: Value, body: Value, played: &Value, from: From) -> Case {
+    Case {
+        name,
+        method: "POST".into(),
+        path: path.into(),
+        who: None,
+        by: By::Token,
+        data,
+        status: 200,
+        body: Want::Body(body),
+        records: played["records"].clone(),
+        pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
+        from,
+        action: false,
+        form: None,
+        file: None,
+        set_off: Some(played["set_off"].clone()),
+    }
+}
+
 /// A request played as a host plays it: at the test moment, each job handed
 /// to the queue run as it is handed over, as on Laravel's `sync` queue.
 fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
@@ -936,7 +1022,12 @@ impl Host {
     /// Start again from the given records at the test moment: from an empty
     /// database the first time, from emptied tables after.
     pub fn start(&mut self, app: &AppManifest, records: &Value, fresh: bool) -> Result<(), String> {
-        let asked = json!({"now": TEST_MOMENT, "fresh": fresh, "tables": tables(app, records)});
+        self.start_at(app, records, fresh, TEST_MOMENT)
+    }
+
+    /// Start again from the given records, the clock held at `now`.
+    pub fn start_at(&mut self, app: &AppManifest, records: &Value, fresh: bool, now: &str) -> Result<(), String> {
+        let asked = json!({"now": now, "fresh": fresh, "tables": tables(app, records)});
         let answer = self.post("/__highlevel/start", &asked)?;
         if answer.status != 200 {
             return Err(format!("the host could not start (it answered {}): {}", answer.status, short(&answer.json())));
@@ -1055,6 +1146,8 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     all.extend(page_cases(app));
     all.extend(table_cases(app));
     all.extend(bell_cases(app));
+    all.extend(command_cases(app));
+    all.extend(schedule_cases(app));
     let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     // Why cases were set aside, each reason with how many it kept from being played.
     let mut set_aside: Vec<(String, usize)> = Vec::new();
@@ -1076,18 +1169,25 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     let mut results = Vec::new();
     for case in &all {
         if started != Some(case.from) || changed {
-            let records = match case.from {
-                From::Sample => crate::dry::sample_records(app),
-                From::Pages => page_records(app),
-            };
-            host.start(app, &records, started.is_none())?;
+            match case.from {
+                From::Sample => host.start(app, &crate::dry::sample_records(app), started.is_none())?,
+                From::Pages => host.start(app, &page_records(app), started.is_none())?,
+                From::At(at) => host.start_at(app, &crate::dry::schedule::sample_at(app, at), started.is_none(), &crate::dry::schedule::date_text(at))?,
+            }
             started = Some(case.from);
             changed = false;
         }
         let mut problems = Vec::new();
         match host.send(case) {
             Ok(answer) => {
-                let got = answer.json();
+                let mut got = answer.json();
+                // Tasks due at once start at once in Go and in Rust: they are held in any order.
+                if case.path == DUE {
+                    if let (Want::Body(want), Some(due)) = (&case.body, got["due"].as_array_mut()) {
+                        let order = |name: &Value| want["due"].as_array().and_then(|want| want.iter().position(|w| w == name)).unwrap_or(usize::MAX);
+                        due.sort_by_key(order);
+                    }
+                }
                 if answer.status != case.status {
                     problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&got)));
                 } else {
@@ -1778,6 +1878,35 @@ mod tests {
         let last = tables.as_array().unwrap().last().unwrap();
         assert_eq!((last["table"].as_str(), last["rows"].as_array().map(Vec::len)), (Some("notifications"), Some(start.len())));
         assert_eq!(last["rows"][0], start[0]);
+    }
+
+    #[test]
+    fn each_command_is_run_and_the_scheduler_asked_when_each_task_runs() {
+        let app = shop();
+        let commands = command_cases(&app);
+        let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["command job:prune-drafts", "command job:prune-drafts --queue"]);
+        assert_eq!((commands[1].path.as_str(), &commands[1].data), (COMMAND, &json!({"name": "job:prune-drafts", "args": ["--queue"]})));
+        assert_eq!(commands[0].body, Want::Body(json!({"exit": 0, "output": "PruneDrafts ran.\n"})));
+        assert_eq!(commands[1].set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
+
+        let due = schedule_cases(&app);
+        assert_eq!(due.len(), 16);
+        let at = |name: &str| due.iter().find(|c| c.name == format!("the scheduler at {name} UTC")).unwrap_or_else(|| panic!("{name}"));
+        // Monday at 09:00 in London: 09:00 UTC in the winter, 08:00 in the summer, the week the clocks change.
+        let summer = at("Monday 2026-03-30 08:00");
+        assert_eq!((summer.path.as_str(), &summer.data), (DUE, &json!({"at": "2026-03-30 08:00:00"})));
+        assert_eq!(summer.body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"]})));
+        assert_eq!(summer.set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
+        assert!(matches!(summer.from, From::At(_)));
+        assert_eq!(at("Monday 2026-03-23 09:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"]})));
+        for idle in ["Monday 2026-03-23 08:00", "Monday 2026-03-30 09:00", "Tuesday 2026-03-31 08:00", "Friday 2026-01-16 01:00"] {
+            assert_eq!(at(idle).body, Want::Body(json!({"due": []})), "{idle}");
+        }
+        assert_eq!(at("Friday 2026-01-16 02:00").set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
+        // Each starts from the sample as it is then.
+        let records = summer.records["Order"].as_array().unwrap();
+        assert!(records.iter().all(|order| order["created_at"].as_str().is_some_and(|made| made.starts_with("2026-03-2"))), "{records:?}");
     }
 
     #[test]
