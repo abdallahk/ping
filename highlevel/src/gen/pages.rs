@@ -127,7 +127,7 @@ pub fn place(app: &AppManifest, page: &PageInfo) -> Option<Place> {
 // ------------------------------------------------------------- php text
 
 /// A value as a PHP literal, on one line when it fits.
-fn php(v: &Value, indent: usize, used: usize) -> String {
+pub(super) fn php(v: &Value, indent: usize, used: usize) -> String {
     let one = php_inline(v);
     let big = matches!(v, Value::Array(a) if !a.is_empty()) || matches!(v, Value::Object(o) if !o.is_empty()) || matches!(v, Value::String(t) if t.starts_with(RAW));
     if used + one.len() + 2 <= WIDTH || !big {

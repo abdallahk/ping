@@ -12,7 +12,7 @@ use super::steps::{Run, Vars};
 use super::values::{civil, date_text, days_from_civil, number_json, parse_date, V};
 use super::world::{self, id_of, sample_of, Row, World, USER};
 use super::{caller_of, lets_in, object, person, sent_value, who_text};
-use crate::app::{Allow, AppManifest, FieldInfo};
+use crate::app::{Allow, AppManifest, EntityInfo, FieldInfo};
 use crate::logic::{self, Does};
 use crate::pages::{self, PageInfo};
 use serde_json::{json, Map, Value};
@@ -557,7 +557,14 @@ impl Reader<'_> {
                             .filter_map(|f| f["name"].as_str())
                             .map(|column| {
                                 let name = field_name(app, model, column);
-                                (column.to_string(), plain(run, model, *id, &name, app.entity(model).and_then(|e| e.field(&name))))
+                                let field = app.entity(model).and_then(|e| e.field(&name));
+                                // A relation is the key of the record it points to, as the form sends it.
+                                let value = if field.is_some_and(|f| f.kind == "belongs_to") {
+                                    run.world.get(model, *id).and_then(|r| r.get(&name)).cloned().unwrap_or(Value::Null)
+                                } else {
+                                    plain(run, model, *id, &name, field)
+                                };
+                                (column.to_string(), value)
                             })
                             .collect();
                         row["_values"] = Value::Object(values);
@@ -1008,7 +1015,7 @@ fn noise(model: &str, n: usize, salt: &str) -> f64 {
 /// A value for record `n` that varies as real records do. `old` is how old
 /// the record is, from 0 (made now) to 1 (a year ago); `made` is when.
 #[allow(clippy::too_many_arguments)]
-fn varied(app: &AppManifest, model: &str, field: &FieldInfo, n: usize, old: f64, made: i64, now: i64, users: usize) -> Value {
+fn varied(app: &AppManifest, model: &str, field: &FieldInfo, n: usize, old: f64, made: i64, now: i64, users: usize, per: usize) -> Value {
     let r = noise(model, n, &field.name);
     match field.kind.as_str() {
         "belongs_to" => {
@@ -1018,8 +1025,8 @@ fn varied(app: &AppManifest, model: &str, field: &FieldInfo, n: usize, old: f64,
                 return json!((r * many as f64) as usize % many.max(1) + 1);
             }
             // A record belongs to one made before it, most often not long before.
-            let parents = count_of(app, target);
-            let mine = count_of(app, model);
+            let parents = count_of(app, target, per);
+            let mine = count_of(app, model, per);
             let before = ((n + 1) as f64 / mine as f64 * parents as f64).ceil().max(1.0);
             json!((before * r.sqrt()).ceil().clamp(1.0, parents as f64) as usize)
         }
@@ -1041,12 +1048,12 @@ fn varied(app: &AppManifest, model: &str, field: &FieldInfo, n: usize, old: f64,
 
 /// How many records of a model there are: twice as many of one that
 /// belongs to another, so that each of those has a few.
-fn count_of(app: &AppManifest, model: &str) -> usize {
+fn count_of(app: &AppManifest, model: &str, per: usize) -> usize {
     let child = app.entity(model).is_some_and(|e| e.fields.iter().any(|f| f.kind == "belongs_to" && f.target.as_deref().is_some_and(|t| t != model && app.entity(t).is_some())));
     if child {
-        SAMPLES * 2
+        per * 2
     } else {
-        SAMPLES
+        per
     }
 }
 
@@ -1054,10 +1061,26 @@ fn count_of(app: &AppManifest, model: &str) -> usize {
 /// of every model, made over the past year, more of them lately, with ids
 /// in the order they were made.
 pub fn sample(app: &AppManifest, now: i64) -> World {
+    sized(app, now, SAMPLES)
+}
+
+/// How many records of each model the generated tests of pages start from,
+/// and twice that of one that belongs to another: enough that what a block
+/// counts tells its records apart.
+const TEST_SAMPLES: usize = 8;
+
+/// The records the generated tests of pages start from, at the moment tests
+/// are played: the page's sample, smaller.
+pub fn test_records(app: &AppManifest) -> Value {
+    sized(app, parse_date(super::TEST_MOMENT).unwrap_or(0), TEST_SAMPLES).to_json()
+}
+
+/// The sample of a page, with this many records of every model.
+fn sized(app: &AppManifest, now: i64, per: usize) -> World {
     let mut world = world::sample(app, now);
     let users = world.rows(USER).len();
     for entity in &app.entities {
-        let mut ages: Vec<f64> = (0..count_of(app, &entity.name)).map(|n| noise(&entity.name, n, "created_at").powf(1.8)).collect();
+        let mut ages: Vec<f64> = (0..count_of(app, &entity.name, per)).map(|n| noise(&entity.name, n, "created_at").powf(1.8)).collect();
         ages.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         let rows: Vec<Row> = ages
             .iter()
@@ -1067,7 +1090,7 @@ pub fn sample(app: &AppManifest, now: i64) -> World {
                 let mut row = Row::new();
                 row.insert("id".into(), json!(n + 1));
                 for field in entity.fields.iter().filter(|f| f.column.is_some()) {
-                    row.insert(field.name.clone(), varied(app, &entity.name, field, n, *old, made, now, users));
+                    row.insert(field.name.clone(), varied(app, &entity.name, field, n, *old, made, now, users, per));
                 }
                 let touched = (made + (noise(&entity.name, n, "updated_at") * 6.0 * DAY as f64) as i64).min(now);
                 row.insert("created_at".into(), json!(date_text(made)));
@@ -1075,9 +1098,30 @@ pub fn sample(app: &AppManifest, now: i64) -> World {
                 row
             })
             .collect();
-        world.tables.insert(entity.name.clone(), rows);
+        world.tables.insert(entity.name.clone(), distinct(entity, rows));
     }
     world
+}
+
+/// A unique field's value made once: a text that comes round again is told
+/// apart by the record's place, as a database would want it.
+fn distinct(entity: &EntityInfo, mut rows: Vec<Row>) -> Vec<Row> {
+    for field in entity.fields.iter().filter(|f| f.unique && f.column.is_some()) {
+        let mut seen = std::collections::HashSet::new();
+        for (n, row) in rows.iter_mut().enumerate() {
+            let Some(Value::String(text)) = row.get(&field.name).cloned() else { continue };
+            if seen.insert(text.clone()) {
+                continue;
+            }
+            let made = match text.split_once('@') {
+                Some((name, host)) => format!("{name}+{}@{host}", n + 1),
+                None => format!("{text} {}", n + 1),
+            };
+            seen.insert(made.clone());
+            row.insert(field.name.clone(), json!(made));
+        }
+    }
+    rows
 }
 
 // ---------------------------------------------------------------- in words
@@ -1531,7 +1575,7 @@ mod tests {
         let now = parse_date(NOW).unwrap();
         let world = sample(&app, now);
         let orders = world.rows("Order");
-        assert_eq!(orders.len(), count_of(&app, "Order"));
+        assert_eq!(orders.len(), count_of(&app, "Order", SAMPLES));
         let made: Vec<i64> = orders.iter().map(|r| parse_date(r["created_at"].as_str().unwrap()).unwrap()).collect();
         assert!(made.windows(2).all(|w| w[0] <= w[1]), "ids follow when records were made");
         let recent = made.iter().filter(|at| **at > now - 30 * DAY).count();

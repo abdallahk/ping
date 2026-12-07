@@ -225,6 +225,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     files.extend(super::php_tests::generate(app));
     files.extend(super::php_fn_tests::generate(app));
+    files.extend(super::php_page_tests::generate(app));
     files.extend(super::screens::generate(app));
     if app.stores_notifications() {
         files.push(GenFile::new("database/migrations/2026_01_01_000000_highlevel_notifications.php", NOTIFICATIONS_TABLE));
@@ -520,6 +521,18 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
         ));
     }
     body.push_str(&relations);
+    // Laravel looks for a related record on this model's connection when its
+    // own model names none; one on the default connection is not there.
+    let across = e.named_connection().is_some()
+        && e.fields.iter().filter(|f| matches!(f.kind.as_str(), "belongs_to" | "has_many")).any(|f| {
+            let target = f.target.as_deref().unwrap_or_default();
+            app.entity(target).is_none_or(|t| t.connection != e.connection)
+        });
+    if across {
+        body.push_str(
+            "\n    /**\n     * A related record is looked for on its own model's connection: one that\n     * names none is on the app's default connection, not on this model's.\n     */\n    protected function newRelatedInstance($class)\n    {\n        return new $class;\n    }\n",
+        );
+    }
     // Made-up records for tests and seeders come from the model's factory.
     let (factory_ns, _, factory) = super::php_tests::factory_home(e);
     body.push_str(&format!(

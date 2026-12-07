@@ -157,7 +157,7 @@ php artisan migrate
 - **Components**: pages are made of blocks: layout (header, grid, section, tabs, text, callout, divider), data (stat, progress, chart, table, list, timeline, kanban) and input (details, form, action). A model's pages are default compositions of them, changed block by block, and pages of their own hold whatever they are given: `highlevel add page Overview --range 30d`, `add block Overview chart model=Order x=created_at series=status`. A block that reads records is a server component: a method of its page's controller, under the model's policy, read as a deferred prop, with its search, sort, page, range and moved cards answered by endpoints that follow from it. `highlevel page data Overview` is a dry run of a page on sample records. Their look is design tokens in shadcn's registry format, laid over the kit's: `highlevel ui token primary "oklch(0.55 0.22 263)"`, `ui import` for a shadcn theme, `ui export` for a registry item `npx shadcn add` takes.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 
-Not yet: the kit's Vue and Svelte versions; PHPUnit tests of the pages; the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
+Not yet: the kit's Vue and Svelte versions; the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
 
 ## Documents
 

@@ -19,10 +19,14 @@ const USER: &str = "User";
 
 pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let tested: Vec<&ActionInfo> = app.actions.iter().filter(|a| !a.tests.is_empty()).collect();
-    if tested.is_empty() {
-        return Vec::new();
+    let mut files = Vec::new();
+    // The tests of pages are held to a dry run too.
+    if !tested.is_empty() || !app.pages.is_empty() {
+        files.push(dry_run_base(app));
     }
-    let mut files = vec![base(app)];
+    if !tested.is_empty() {
+        files.push(action_base(app));
+    }
     for action in tested {
         files.push(action_file(app, action).of("actions", &action.name));
     }
@@ -30,52 +34,19 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
 }
 
 /// The last part of a class name.
-fn short(class: &str) -> &str {
+pub(super) fn short(class: &str) -> &str {
     class.rsplit('\\').next().unwrap_or(class)
 }
 
-// ------------------------------------------------------------ the base
+// ------------------------------------------------------------ the bases
 
-fn base(app: &AppManifest) -> GenFile {
-    let natives = app.services.iter().any(|s| s.kind == "native");
-    let mut uses: BTreeSet<String> = [
-        "Closure",
-        "Highlevel\\Failed",
-        "Illuminate\\Database\\Eloquent\\Model",
-        "Illuminate\\Notifications\\Events\\NotificationSending",
-        "Illuminate\\Queue\\Events\\JobProcessing",
-        "Illuminate\\Support\\Carbon",
-        "Illuminate\\Support\\Collection",
-        "Illuminate\\Support\\Facades\\Cache",
-        "Illuminate\\Support\\Facades\\Event",
-        "Illuminate\\Support\\Facades\\Queue",
-        "Illuminate\\Support\\Facades\\Storage",
-        "Illuminate\\Support\\Str",
-        "Mockery",
-        "Ramsey\\Uuid\\Uuid",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    if natives {
-        uses.insert("App\\Highlevel\\Native".into());
-    }
-    // The app's jobs and notifications, by class, under the names the entries give them.
-    let mut named: Vec<(String, String)> = Vec::new();
-    for job in &app.jobs {
-        named.push((job_class_name(job), job.name.clone()));
-    }
-    for n in &app.notifications {
-        named.push((notification_class_name(n), n.name.clone()));
-    }
-    for (class, _) in &named {
-        uses.insert(class.clone());
-    }
-    let names = if named.is_empty() {
-        "[]".to_string()
-    } else {
-        format!("[\n{}    ]", named.iter().map(|(class, name)| format!("        {}::class => {},\n", short(class), q(name))).collect::<String>())
-    };
+/// What every test held to a dry run starts from, and how what the code does
+/// is held to what the dry run did.
+pub(super) fn dry_run_base(app: &AppManifest) -> GenFile {
+    let mut uses: BTreeSet<String> = ["Illuminate\\Database\\Eloquent\\Model", "Illuminate\\Support\\Carbon", "Illuminate\\Support\\Collection"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     // The records every test starts from, but for the ones it gives.
     let sample = crate::dry::sample_records(app);
     let sample = sample.as_object().cloned().unwrap_or_default();
@@ -86,58 +57,23 @@ fn base(app: &AppManifest) -> GenFile {
         tables.push_str(&table_php(app, &model, &class, &rows_of(&sample, &model), "        "));
     }
     let moment = crate::dry::TEST_MOMENT;
-    let forget = if natives { "\n    protected function tearDown(): void\n    {\n        Native::forget();\n\n        parent::tearDown();\n    }\n" } else { "" };
     let uses: String = uses.iter().map(|u| format!("use {u};\n")).collect();
     let content = format!(
         r#"{HEADER}namespace Tests\Feature\Highlevel;
 
 {uses}
 /**
- * What the tests of actions start from: the records their dry run starts
- * from, at the moment it is played. The jobs they start and the
- * notifications they send are recorded as they happen.
+ * What the tests held to a dry run start from: the records the dry run
+ * starts from, at the moment it is played. What the code gives back is held
+ * to what the dry run gave back, in the same terms: of a record, the fields
+ * named; a number however it is written; a moment either way.
  */
-abstract class ActionTestCase extends HighlevelTestCase
+abstract class DryRunTestCase extends HighlevelTestCase
 {{
-    /** The app's jobs and notifications, as the entries name them. */
-    private const NAMES = {names};
-
     /** The records a test starts from, but for the ones it gives: the dry run's, at {moment}. */
     private const SAMPLE = [
 {tables}    ];
 
-    /** @var list<string> */
-    private array $started = [];
-
-    /** @var list<string> */
-    private array $told = [];
-
-    /** @var list<string> */
-    private array $sent = [];
-
-    protected function setUp(): void
-    {{
-        parent::setUp();
-
-        Storage::fake();
-        Queue::before(function (JobProcessing $event): void {{
-            $name = self::NAMES[$event->job->resolveName()] ?? null;
-            if ($name !== null) {{
-                $this->started[] = $name;
-            }}
-        }});
-        // A notification goes once to each recipient, by every channel it uses.
-        Event::listen(function (NotificationSending $event): void {{
-            $name = self::NAMES[$event->notification::class] ?? null;
-            $who = $event->notifiable instanceof Model ? $event->notifiable->getKey() : spl_object_id($event->notifiable);
-            $once = $event->notification->id.'@'.$who;
-            if ($name !== null && ! in_array($once, $this->sent, true)) {{
-                $this->sent[] = $once;
-                $this->told[] = $name;
-            }}
-        }});
-    }}
-{forget}
     /**
      * Start from the sample records, with these in place of theirs, at this moment.
      *
@@ -177,6 +113,204 @@ abstract class ActionTestCase extends HighlevelTestCase
         }}
     }}
 
+    /** That what was given back is what was expected: of a record, the fields named. */
+    protected function assertFits(mixed $want, mixed $got): void
+    {{
+        $got = $this->plain($got);
+        $this->check($this->fits($want, $got), 'It gave back '.$this->shown($got).', where '.$this->shown($want).' was expected.');
+    }}
+
+    /** An assertion that fails in its own words alone. */
+    protected function check(bool $holds, string $message): void
+    {{
+        if (! $holds) {{
+            $this->fail($message);
+        }}
+        $this->addToAssertionCount(1);
+    }}
+
+    /** A value as plain data: a record as its fields, a moment as text. */
+    protected function plain(mixed $value): mixed
+    {{
+        if ($value instanceof Model) {{
+            $fields = [];
+            foreach (array_keys($value->getAttributes()) as $key) {{
+                $fields[$key] = $this->plain($value->getAttribute($key));
+            }}
+
+            return $fields;
+        }}
+        if ($value instanceof Collection) {{
+            return $value->map(fn ($item) => $this->plain($item))->values()->all();
+        }}
+        if ($value instanceof \DateTimeInterface) {{
+            return Carbon::instance($value)->toIso8601String();
+        }}
+        if (is_array($value)) {{
+            return array_map(fn ($item) => $this->plain($item), $value);
+        }}
+
+        return $value;
+    }}
+
+    /** Whether a value is what was expected, as the dry run holds it: a number however it is written, a moment either way. */
+    protected function fits(mixed $want, mixed $got): bool
+    {{
+        if (is_array($want) && $want !== [] && ! array_is_list($want)) {{
+            if (! is_array($got)) {{
+                return false;
+            }}
+            foreach ($want as $key => $value) {{
+                $found = array_key_exists($key, $got) ? $got[$key] : ($got[$key.'_id'] ?? null);
+                if (! $this->fits($value, $found)) {{
+                    return false;
+                }}
+            }}
+
+            return true;
+        }}
+        if (is_array($want)) {{
+            if (! is_array($got) || count($want) !== count($got)) {{
+                return false;
+            }}
+            $got = array_values($got);
+            foreach (array_values($want) as $at => $value) {{
+                if (! $this->fits($value, $got[$at])) {{
+                    return false;
+                }}
+            }}
+
+            return true;
+        }}
+        if (is_string($want) && is_string($got)) {{
+            return $want === $got || $this->sameMoment($want, $got) || $this->samePlace($want, $got);
+        }}
+        if (is_int($want) || is_float($want) || is_int($got) || is_float($got)) {{
+            return is_numeric($want) && is_numeric($got) && abs((float) $want - (float) $got) < 1e-9;
+        }}
+
+        return $want === $got;
+    }}
+
+    private function sameMoment(string $one, string $other): bool
+    {{
+        $moment = '/^\d{{4}}-\d{{2}}-\d{{2}}/';
+        if (preg_match($moment, $one) !== 1 || preg_match($moment, $other) !== 1) {{
+            return false;
+        }}
+        try {{
+            return Carbon::parse($one)->equalTo(Carbon::parse($other));
+        }} catch (\Throwable) {{
+            return false;
+        }}
+    }}
+
+    /** An address as the dry run writes it, `/orders/1`, and as the app does, in full: a file's signed for a while. */
+    private function samePlace(string $path, string $url): bool
+    {{
+        if (! str_starts_with($path, '/')) {{
+            return false;
+        }}
+
+        return url($path) === $url || (str_contains($url, 'signature=') && strtok($url, '?') === url($path));
+    }}
+
+    protected function shown(mixed $value): string
+    {{
+        return $value === null ? 'nothing' : (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    }}
+}}
+"#
+    );
+    GenFile::new("tests/Feature/Highlevel/DryRunTestCase.php", content)
+}
+
+fn action_base(app: &AppManifest) -> GenFile {
+    let natives = app.services.iter().any(|s| s.kind == "native");
+    let mut uses: BTreeSet<String> = [
+        "Closure",
+        "Highlevel\\Failed",
+        "Illuminate\\Database\\Eloquent\\Model",
+        "Illuminate\\Notifications\\Events\\NotificationSending",
+        "Illuminate\\Queue\\Events\\JobProcessing",
+        "Illuminate\\Support\\Facades\\Cache",
+        "Illuminate\\Support\\Facades\\Event",
+        "Illuminate\\Support\\Facades\\Queue",
+        "Illuminate\\Support\\Facades\\Storage",
+        "Illuminate\\Support\\Str",
+        "Mockery",
+        "Ramsey\\Uuid\\Uuid",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if natives {
+        uses.insert("App\\Highlevel\\Native".into());
+    }
+    // The app's jobs and notifications, by class, under the names the entries give them.
+    let mut named: Vec<(String, String)> = Vec::new();
+    for job in &app.jobs {
+        named.push((job_class_name(job), job.name.clone()));
+    }
+    for n in &app.notifications {
+        named.push((notification_class_name(n), n.name.clone()));
+    }
+    for (class, _) in &named {
+        uses.insert(class.clone());
+    }
+    let names = if named.is_empty() {
+        "[]".to_string()
+    } else {
+        format!("[\n{}    ]", named.iter().map(|(class, name)| format!("        {}::class => {},\n", short(class), q(name))).collect::<String>())
+    };
+    let forget = if natives { "\n    protected function tearDown(): void\n    {\n        Native::forget();\n\n        parent::tearDown();\n    }\n" } else { "" };
+    let uses: String = uses.iter().map(|u| format!("use {u};\n")).collect();
+    let content = format!(
+        r#"{HEADER}namespace Tests\Feature\Highlevel;
+
+{uses}
+/**
+ * What the tests of actions start from: the records their dry run starts
+ * from, at the moment it is played. The jobs they start and the
+ * notifications they send are recorded as they happen.
+ */
+abstract class ActionTestCase extends DryRunTestCase
+{{
+    /** The app's jobs and notifications, as the entries name them. */
+    private const NAMES = {names};
+
+    /** @var list<string> */
+    private array $started = [];
+
+    /** @var list<string> */
+    private array $told = [];
+
+    /** @var list<string> */
+    private array $sent = [];
+
+    protected function setUp(): void
+    {{
+        parent::setUp();
+
+        Storage::fake();
+        Queue::before(function (JobProcessing $event): void {{
+            $name = self::NAMES[$event->job->resolveName()] ?? null;
+            if ($name !== null) {{
+                $this->started[] = $name;
+            }}
+        }});
+        // A notification goes once to each recipient, by every channel it uses.
+        Event::listen(function (NotificationSending $event): void {{
+            $name = self::NAMES[$event->notification::class] ?? null;
+            $who = $event->notifiable instanceof Model ? $event->notifiable->getKey() : spl_object_id($event->notifiable);
+            $once = $event->notification->id.'@'.$who;
+            if ($name !== null && ! in_array($once, $this->sent, true)) {{
+                $this->sent[] = $once;
+                $this->told[] = $name;
+            }}
+        }});
+    }}
+{forget}
     /** What the cache gives back for any key, as the dry run stood in for it. Writing to it does what it does. */
     protected function pretendCache(mixed $value): void
     {{
@@ -249,13 +383,6 @@ abstract class ActionTestCase extends HighlevelTestCase
         $this->fail("It did not break, where it was to: {{$because}}");
     }}
 
-    /** That what was given back is what was expected: of a record, the fields named. */
-    protected function assertFits(mixed $want, mixed $got): void
-    {{
-        $got = $this->plain($got);
-        $this->check($this->fits($want, $got), 'It gave back '.$this->shown($got).', where '.$this->shown($want).' was expected.');
-    }}
-
     /**
      * That a record is there afterwards, with these values.
      *
@@ -294,96 +421,6 @@ abstract class ActionTestCase extends HighlevelTestCase
     {{
         $this->assertSame($names, $this->started, 'It started other jobs.');
     }}
-
-    /** An assertion that fails in its own words alone. */
-    private function check(bool $holds, string $message): void
-    {{
-        if (! $holds) {{
-            $this->fail($message);
-        }}
-        $this->addToAssertionCount(1);
-    }}
-
-    /** A value as plain data: a record as its fields, a moment as text. */
-    private function plain(mixed $value): mixed
-    {{
-        if ($value instanceof Model) {{
-            $fields = [];
-            foreach (array_keys($value->getAttributes()) as $key) {{
-                $fields[$key] = $this->plain($value->getAttribute($key));
-            }}
-
-            return $fields;
-        }}
-        if ($value instanceof Collection) {{
-            return $value->map(fn ($item) => $this->plain($item))->values()->all();
-        }}
-        if ($value instanceof \DateTimeInterface) {{
-            return Carbon::instance($value)->toIso8601String();
-        }}
-        if (is_array($value)) {{
-            return array_map(fn ($item) => $this->plain($item), $value);
-        }}
-
-        return $value;
-    }}
-
-    /** Whether a value is what was expected, as the dry run holds it: a number however it is written, a moment either way. */
-    private function fits(mixed $want, mixed $got): bool
-    {{
-        if (is_array($want) && $want !== [] && ! array_is_list($want)) {{
-            if (! is_array($got)) {{
-                return false;
-            }}
-            foreach ($want as $key => $value) {{
-                $found = array_key_exists($key, $got) ? $got[$key] : ($got[$key.'_id'] ?? null);
-                if (! $this->fits($value, $found)) {{
-                    return false;
-                }}
-            }}
-
-            return true;
-        }}
-        if (is_array($want)) {{
-            if (! is_array($got) || count($want) !== count($got)) {{
-                return false;
-            }}
-            $got = array_values($got);
-            foreach (array_values($want) as $at => $value) {{
-                if (! $this->fits($value, $got[$at])) {{
-                    return false;
-                }}
-            }}
-
-            return true;
-        }}
-        if (is_string($want) && is_string($got)) {{
-            return $want === $got || $this->sameMoment($want, $got);
-        }}
-        if (is_int($want) || is_float($want) || is_int($got) || is_float($got)) {{
-            return is_numeric($want) && is_numeric($got) && abs((float) $want - (float) $got) < 1e-9;
-        }}
-
-        return $want === $got;
-    }}
-
-    private function sameMoment(string $one, string $other): bool
-    {{
-        $moment = '/^\d{{4}}-\d{{2}}-\d{{2}}/';
-        if (preg_match($moment, $one) !== 1 || preg_match($moment, $other) !== 1) {{
-            return false;
-        }}
-        try {{
-            return Carbon::parse($one)->equalTo(Carbon::parse($other));
-        }} catch (\Throwable) {{
-            return false;
-        }}
-    }}
-
-    private function shown(mixed $value): string
-    {{
-        return $value === null ? 'nothing' : (string) json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    }}
 }}
 "#
     );
@@ -411,18 +448,18 @@ fn seeding_order(app: &AppManifest) -> Vec<&EntityInfo> {
 }
 
 /// Every model, the users first, in the order their records can be put in.
-fn models_of(app: &AppManifest) -> Vec<String> {
+pub(super) fn models_of(app: &AppManifest) -> Vec<String> {
     let mut models: Vec<String> = vec![USER.to_string()];
     models.extend(seeding_order(app).into_iter().map(|e| e.name.clone()));
     models
 }
 
-fn rows_of<'a>(records: &'a Map<String, Value>, model: &str) -> Vec<&'a Map<String, Value>> {
+pub(super) fn rows_of<'a>(records: &'a Map<String, Value>, model: &str) -> Vec<&'a Map<String, Value>> {
     records.get(model).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object).collect()
 }
 
 /// One model's records, as a PHP array entry.
-fn table_php(app: &AppManifest, model: &str, class: &str, rows: &[&Map<String, Value>], indent: &str) -> String {
+pub(super) fn table_php(app: &AppManifest, model: &str, class: &str, rows: &[&Map<String, Value>], indent: &str) -> String {
     if rows.is_empty() {
         return format!("{indent}{}::class => [],\n", short(class));
     }
@@ -459,6 +496,8 @@ fn row_php(app: &AppManifest, model: &str, row: &Map<String, Value>) -> String {
                 cells.push(format!("'role' => {}", literal(row.get("role").unwrap_or(&Value::Null))));
             }
             cells.push("'password' => 'password'".into());
+            // Signed in, a user of the sample is let in where only a verified one is.
+            cells.push(format!("'email_verified_at' => {}", q(crate::dry::TEST_MOMENT)));
         }
     }
     format!("[{}]", cells.join(", "))
@@ -500,7 +539,7 @@ fn arg_php(app: &AppManifest, ty: &TypeInfo, value: &Value, uses: &mut BTreeSet<
 }
 
 /// A test's name as a method's: `test_a_draft_with_a_line_is_paid`.
-fn method_name(name: &str, taken: &mut BTreeSet<String>) -> String {
+pub(super) fn method_name(name: &str, taken: &mut BTreeSet<String>) -> String {
     let mut out = String::from("test_");
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {

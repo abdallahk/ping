@@ -77,7 +77,9 @@ final class Blocks
      */
     public static function window(string $range, int $back = 0): array
     {
-        $end = CarbonImmutable::now();
+        $now = CarbonImmutable::now();
+        // The moment it is read at is inside the window: what was made just now counts.
+        $end = $now->addSecond();
         $earlier = match ($range) {
             'today' => fn (CarbonImmutable $at) => $at->subDay(),
             'mtd' => fn (CarbonImmutable $at) => $at->subMonthNoOverflow(),
@@ -86,14 +88,14 @@ final class Blocks
             default => null,
         };
         $start = match ($range) {
-            'today' => $end->startOfDay(),
-            '7d' => $end->subDays(7),
-            '30d' => $end->subDays(30),
-            '90d' => $end->subDays(90),
-            '12m' => $end->subMonthsNoOverflow(12)->startOfMonth(),
-            'mtd' => $end->startOfMonth(),
-            'qtd' => $end->startOfQuarter(),
-            'ytd' => $end->startOfYear(),
+            'today' => $now->startOfDay(),
+            '7d' => $now->subDays(7),
+            '30d' => $now->subDays(30),
+            '90d' => $now->subDays(90),
+            '12m' => $now->subMonthsNoOverflow(12)->startOfMonth(),
+            'mtd' => $now->startOfMonth(),
+            'qtd' => $now->startOfQuarter(),
+            'ytd' => $now->startOfYear(),
             default => null,
         };
         if ($start === null) {

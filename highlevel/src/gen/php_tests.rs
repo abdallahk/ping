@@ -15,7 +15,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(factory(app, e).of("models", &e.name));
     }
     let tested = app.actions.iter().any(|a| !a.tests.is_empty());
-    if !app.routes.is_empty() || tested {
+    if !app.routes.is_empty() || tested || !app.pages.is_empty() {
         files.push(base_case(app));
     }
     if app.routes.is_empty() {

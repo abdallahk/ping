@@ -1449,10 +1449,13 @@ fn tests_written_on_actions_are_generated_as_phpunit_tests() {
     assert!(base.contains("abstract class HighlevelTestCase extends TestCase") && base.contains("use RefreshDatabase;"), "{base}");
     let api = fs::read_to_string(tests.join("ApiTestCase.php")).unwrap();
     assert!(api.contains("abstract class ApiTestCase extends HighlevelTestCase"), "{api}");
-    let actions = fs::read_to_string(tests.join("ActionTestCase.php")).unwrap();
-    assert!(actions.contains("abstract class ActionTestCase extends HighlevelTestCase"), "{actions}");
+    let dry = fs::read_to_string(tests.join("DryRunTestCase.php")).unwrap();
+    assert!(dry.contains("abstract class DryRunTestCase extends HighlevelTestCase"), "{dry}");
     // The records the dry run starts from, at the moment tests are played.
-    assert!(actions.contains("private const SAMPLE = [\n        User::class => [\n"), "{actions}");
+    assert!(dry.contains("private const SAMPLE = [\n        User::class => [\n"), "{dry}");
+    assert!(dry.contains("'email_verified_at' => '2026-01-15 09:00:00'"), "{dry}");
+    let actions = fs::read_to_string(tests.join("ActionTestCase.php")).unwrap();
+    assert!(actions.contains("abstract class ActionTestCase extends DryRunTestCase"), "{actions}");
     assert!(actions.contains("SendReceipt::class => 'SendReceipt',") && actions.contains("Native::forget();"), "{actions}");
 
     // A test starts from what it gives, and the same stand-ins as its dry run.
@@ -1483,6 +1486,53 @@ fn tests_written_on_actions_are_generated_as_phpunit_tests() {
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     assert!(!tests.join("Actions/PayOrderTest.php").exists());
     assert!(tests.join("Actions/RevenueTest.php").exists());
+}
+
+#[test]
+fn pages_are_generated_as_phpunit_tests_held_to_their_dry_runs() {
+    let dir = project("page-tests");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let tests = dir.join("tests/Feature/Highlevel");
+    let base = fs::read_to_string(tests.join("PageTestCase.php")).unwrap();
+    assert!(base.contains("abstract class PageTestCase extends DryRunTestCase"), "{base}");
+    // More records than an action's tests start from, made over the past year.
+    assert!(base.contains("protected const RECORDS = [\n        PageView::class => [\n"), "{base}");
+    assert!(base.contains("\n        Customer::class => [\n"), "{base}");
+    // The users are the ones every test starts from.
+    assert!(!base.contains("User::class => ["), "{base}");
+    // A repeated value of a unique field is told apart.
+    assert!(base.contains("'ada+7@example.com'"), "{base}");
+
+    // Who may open a page, and what each block reads for each user it opens for.
+    let list = fs::read_to_string(tests.join("Pages/OrderListTest.php")).unwrap();
+    for line in [
+        "class OrderListTest extends PageTestCase",
+        "$this->startFrom('2026-01-15 09:00:00', self::RECORDS);",
+        "$this->getJson('/orders')->assertUnauthorized();",
+        "$this->getJson('/orders/data/records')->assertUnauthorized();",
+        "'highlevel/orders/index',",
+        "public function test_what_ada_lovelace_admin_sees(): void",
+        "$this->actingAs(User::query()->findOrFail(1));",
+        "$this->assertReads('/orders/data/drafts', ['value' => ",
+        "$this->assertReads('/orders/data/records', [",
+    ] {
+        assert!(list.contains(line), "{line}: {list}");
+    }
+    // A block the user may not see reads nothing; a record's page shows its record.
+    let overview = fs::read_to_string(tests.join("Pages/OverviewTest.php")).unwrap();
+    assert!(overview.contains("public function test_what_grace_hopper_staff_sees(): void"), "{overview}");
+    assert!(overview.contains("$this->assertHidden('/overview/data/visits');"), "{overview}");
+    let record = fs::read_to_string(tests.join("Pages/OrderRecordTest.php")).unwrap();
+    assert!(record.contains("$this->assertShows('/orders/1', ["), "{record}");
+    // A page with nothing to read is tested for who may open it alone.
+    let create = fs::read_to_string(tests.join("Pages/OrderCreateTest.php")).unwrap();
+    assert!(create.contains("test_who_may_open_it") && !create.contains("assertReads"), "{create}");
+
+    // They are generated files: they go with their page.
+    assert_eq!(highlevel(&dir, &["remove", "page", "Overview"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert!(!tests.join("Pages/OverviewTest.php").exists());
+    assert!(tests.join("Pages/OrderListTest.php").exists());
 }
 
 #[test]

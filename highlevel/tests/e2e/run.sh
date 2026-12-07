@@ -7,10 +7,11 @@
 #
 # For each driver: Pint on every PHP file, migrations, the feature test of
 # the API (search included, on Scout's database and collection engines), the
-# tests Highlevel generates for the app, search on Meilisearch, every
-# endpoint held against the generated OpenAPI document, renames and column
-# changes that must keep the data, a full rollback, a job run by hand, and a
-# `highlevel dev` session that applies a change while the app is served.
+# tests Highlevel generates for the app (its pages too, through Inertia),
+# search on Meilisearch, every endpoint held against the generated OpenAPI
+# document, renames and column changes that must keep the data, a full
+# rollback, a job run by hand, and a `highlevel dev` session that applies a
+# change while the app is served.
 #
 # Needs php, composer, cargo and docker. The databases and Meilisearch run in
 # Docker; PHP and the highlevel binary run on this machine.
@@ -55,6 +56,11 @@ fi
 if [ ! -d "$TEMPLATE/vendor/meilisearch/meilisearch-php" ]; then
     say "Adding Laravel Scout and the Meilisearch client"
     (cd "$TEMPLATE" && composer require --quiet --no-interaction --prefer-dist laravel/scout meilisearch/meilisearch-php)
+    find "$TEMPLATE/vendor" -name .git -prune -exec rm -rf {} +
+fi
+if [ ! -d "$TEMPLATE/vendor/inertiajs/inertia-laravel" ]; then
+    say "Adding Inertia, which the tests of the pages ask the pages through"
+    (cd "$TEMPLATE" && composer require --quiet --no-interaction --prefer-dist inertiajs/inertia-laravel)
     find "$TEMPLATE/vendor" -name .git -prune -exec rm -rf {} +
 fi
 
