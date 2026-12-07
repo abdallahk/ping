@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/web"
@@ -262,12 +263,41 @@ func readForm(body []byte, boundary string) (formFields, map[string]any, error) 
 	}
 }
 
-// On is a context whose queries run on a named connection; "" is the default one.
+// On is a context whose queries run on a named connection; "" is the default
+// one. While the app runs its tests, a named connection given no database of
+// its own is the test database (see Connect), so its tables are made there
+// and its rows are emptied and rolled back with the test's.
 func On(ctx context.Context, connection string) context.Context {
 	if connection == "" {
 		return ctx
 	}
+	cfg := config.From(ctx)
+	if _, defined := cfg.Database.Connections[connection]; !defined && cfg.App.Env == config.Testing {
+		return ctx
+	}
 	return db.Connection(ctx, connection)
+}
+
+// Connect defines a named connection of the app, its database read from
+// variable, or else fallback. While the app runs its tests and variable is
+// not set, the connection is left out, and the test database stands in for
+// it, as PHP's tests in memory keep a named connection in memory and never
+// reach the database in .env. laraveltest refreshes only the default
+// database, migrating it without the application a named connection needs,
+// so this is how a named connection's tables are there in a test, empty, and
+// rolled back after it.
+func Connect(cfg *config.Config, env *config.Env, name, variable, fallback string) {
+	url, given := env.Lookup(variable)
+	if !given && cfg.App.Env == config.Testing {
+		return
+	}
+	if cfg.Database.Connections == nil {
+		cfg.Database.Connections = map[string]config.Connection{}
+	}
+	if !given {
+		url = fallback
+	}
+	cfg.Database.Connections[name] = config.Connection{URL: url, TimePrecision: time.Second}
 }
 
 // Plain is a value as the database is given one: a number sent as text in

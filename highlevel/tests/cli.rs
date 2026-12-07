@@ -1659,6 +1659,12 @@ fn go_is_written_with_its_conformance_host() {
     assert!(dir.join("internal/highlevel/ascii.tsv").exists() && dir.join("internal/highlevel/files.go").exists());
     // Orders hold no files, so nothing about them is forgotten.
     assert!(!wiring.contains("ForgetHeld[models.Order]"), "{wiring}");
+    // A named connection is defined by the kit, which leaves it to the test
+    // database while the app runs its tests; its migration runs on it either way.
+    assert!(wiring.contains("highlevel.Connect(cfg, env, \"analytics\", \"DB_ANALYTICS_URL\", \"sqlite:database/analytics.sqlite\")"), "{wiring}");
+    let analytics = fs::read_to_string(dir.join("database/migrations/highlevel_batch_1_analytics.go")).unwrap();
+    assert!(analytics.contains("\tctx = highlevel.On(ctx, \"analytics\")\n\treturn db.Transaction(ctx, func(ctx context.Context) error {"), "{analytics}");
+    assert!(analytics.contains("\t\"app/internal/highlevel\"\n"), "{analytics}");
 }
 
 #[test]

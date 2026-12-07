@@ -1654,7 +1654,7 @@ fn bootstrap(app: &AppManifest) -> GenFile {
     for (name, driver) in app.named_connections() {
         let fallback = if driver == "sqlite" { format!("sqlite:database/{name}.sqlite") } else { String::new() };
         named.push_str(&format!(
-            "\t\tcfg.Database.Connections[{}] = config.Connection{{URL: env.String({}, {}), TimePrecision: time.Second}}\n",
+            "\t\thighlevel.Connect(cfg, env, {}, {}, {})\n",
             quote(name),
             quote(&format!("DB_{}_URL", name.to_uppercase())),
             quote(&fallback)
@@ -1663,7 +1663,7 @@ fn bootstrap(app: &AppManifest) -> GenFile {
     let connections = if named.is_empty() {
         String::new()
     } else {
-        format!("\t\tif cfg.Database.Connections == nil {{\n\t\t\tcfg.Database.Connections = map[string]config.Connection{{}}\n\t\t}}\n{named}")
+        format!("\t\t// While the app runs its tests, a named connection given no database\n\t\t// of its own is the test database.\n{named}")
     };
     let mut register = String::new();
     let mut own_imports = String::from("\t\"app/database/migrations\"\n\t\"app/internal/highlevel\"\n");
@@ -2020,16 +2020,17 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     let uses_db = up.iter().any(|s| s.contains("db."));
     let (open, close, about) = match connection {
         Some(c) => (
-            format!("\tctx = db.Connection(ctx, {})\n\treturn db.Transaction(ctx, func(ctx context.Context) error {{\n", quote(c)),
+            format!("\tctx = highlevel.On(ctx, {})\n\treturn db.Transaction(ctx, func(ctx context.Context) error {{\n", quote(c)),
             "\t\treturn nil\n\t})\n".to_string(),
-            format!(" It runs on the `{c}` connection, in a transaction of its own."),
+            format!(" It runs on the `{c}` connection, in a transaction of its own; while the app runs its tests, on the test database, which stands in for it."),
         ),
         None => (String::new(), "\treturn nil\n".to_string(), String::new()),
     };
     let body: String = if connection.is_some() { up.join("\n").lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("\t{l}\n") }).collect() } else { up.join("\n") };
     let db_import = if uses_db || connection.is_some() { "\t\"go.laravel.com/db\"\n" } else { "" };
+    let own_import = if connection.is_some() { "\n\t\"app/internal/highlevel\"\n" } else { "" };
     let content = format!(
-        "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\npackage migrations\n\nimport (\n\t\"context\"\n\n{db_import}\t\"go.laravel.com/schema\"\n)\n\n// {func} is batch {batch} of the app's schema.{about}\nfunc {func}(ctx context.Context) error {{\n{open}{body}{close}}}\n"
+        "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\npackage migrations\n\nimport (\n\t\"context\"\n\n{db_import}\t\"go.laravel.com/schema\"\n{own_import})\n\n// {func} is batch {batch} of the app's schema.{about}\nfunc {func}(ctx context.Context) error {{\n{open}{body}{close}}}\n"
     );
     let suffix = connection.as_ref().map(|c| format!("_{c}")).unwrap_or_default();
     GenFile { path: format!("database/migrations/highlevel_batch_{batch}{suffix}.go"), content, frozen: true, owned: false, from: None }

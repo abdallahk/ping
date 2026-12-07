@@ -104,6 +104,7 @@ Tests:
 Test isolation needs the same idea. Go's `laraveltest.RefreshDatabase` handles only the default connection (`GO/laraveltest/database.go:25-58, 245-262`), and Rust's `refresh_database` reads only `DATABASE_URL` (RS testing.md:745-775). PHP's `HighlevelTestCase` points named connections at `:memory:` or wipes them (`HL/src/gen/php_tests.rs:144`).
 - The bridge adds `hl.FreshConnections(ctx)` to the test bootstrap: a per-test analytics SQLite file or `:memory:` URL, plus the analytics DDL replayed through the same functions, ignoring the records.
 - Each test then truncates the analytics tables, because no transaction spans two databases.
+- **Built in Go, more simply:** `RefreshDatabase` migrates with a context that carries the configuration and the test database but not the application, so `db.Connection` panics there. The kit's `highlevel.Connect` leaves a named connection out of the configuration while `APP_ENV` is `testing` and its `DB_<NAME>_URL` is not set, and `highlevel.On`, which the migration and every query on that connection go through, gives the test database in its place. The tables are made in the test database and rolled back with each test, with no truncation and no second database. A test that sets `DB_<NAME>_URL` (the conformance host does) has the connection as the app has it.
 
 **Bridge 2.3 (optional): rollback**
 - Highlevel writes `Down` functions for each batch into its own list, next to the forward list.
