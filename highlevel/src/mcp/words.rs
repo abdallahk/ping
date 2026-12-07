@@ -1,0 +1,213 @@
+//! What the commands say, in an agent's terms.
+//!
+//! A refusal, a help or a note names the command that would put things
+//! right, as a person types it: `highlevel add policy Order list=authenticated`.
+//! An agent has tools, not a command line, so over MCP each such command is
+//! told as the tool call that does the same:
+//! `add_policy {"model": "Order", "rules": ["list=authenticated"]}`.
+//! A command no tool serves (`highlevel new`, `highlevel dev`) is left as
+//! it is: that one is for the person.
+
+use super::{Arg, Tool, TOOLS};
+use serde_json::{Map, Value};
+
+/// Every command line in backticks in a text, told as a tool call where a tool makes it.
+pub fn in_tool_terms(text: &str) -> String {
+    const START: &str = "`highlevel ";
+    if !text.contains(START) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(START) {
+        out.push_str(&rest[..at]);
+        let inner = &rest[at + 1..];
+        match inner.find('`') {
+            Some(end) => {
+                let command = &inner[..end];
+                match as_call(command.trim_start_matches("highlevel ")) {
+                    Some(call) => out.push_str(&format!("`{call}`")),
+                    None => out.push_str(&format!("`{command}`")),
+                }
+                rest = &inner[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[at..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The same for every text in an answer.
+pub fn translate(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains("`highlevel ") => *text = in_tool_terms(text),
+        Value::Array(items) => items.iter_mut().for_each(translate),
+        Value::Object(map) => map.values_mut().for_each(translate),
+        _ => {}
+    }
+}
+
+/// Words as a shell splits them, with quotes kept together.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut any = false;
+    for c in line.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                any = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if any || !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            (None, c) => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+fn name(arg: &Arg) -> &'static str {
+    match arg {
+        Arg::Pos(n, _) | Arg::PosList(n, _) | Arg::PosJson(n, _) | Arg::Opt(n, _, _) | Arg::Joined(n, _, _) | Arg::Repeated(n, _, _) | Arg::Steps(n, _, _) | Arg::Json(n, _, _) | Arg::Flag(n, _, _) | Arg::Switch(n, _, _, _) | Arg::Choice(n, _, _) | Arg::Sub(n, _, _) | Arg::Piped(n, _) => n,
+    }
+}
+
+/// A command line, without `highlevel`, as the tool call that runs it.
+pub fn as_call(line: &str) -> Option<String> {
+    let words = words(line);
+    // The tool whose command is the longest start of the line.
+    let tool: &Tool = TOOLS
+        .iter()
+        .filter(|t| !t.command.is_empty() && t.command.len() <= words.len() && t.command.iter().zip(&words).all(|(a, b)| a == b))
+        .max_by_key(|t| t.command.len())?;
+    let mut input = Map::new();
+    let mut placed: Vec<String> = Vec::new();
+    let mut rest = words[tool.command.len()..].iter();
+    let mut options_end = false;
+    while let Some(word) = rest.next() {
+        if !options_end && word == "--" {
+            options_end = true;
+            continue;
+        }
+        if options_end || !word.starts_with("--") {
+            placed.push(word.clone());
+            continue;
+        }
+        let flag = word.as_str();
+        let arg = tool.args.iter().find(|a| match a {
+            Arg::Opt(_, f, _) | Arg::Joined(_, f, _) | Arg::Repeated(_, f, _) | Arg::Steps(_, f, _) | Arg::Json(_, f, _) | Arg::Flag(_, f, _) => *f == flag,
+            Arg::Switch(_, on, off, _) => *on == flag || *off == flag,
+            Arg::Piped(n, _) => flag.trim_start_matches("--").replace('-', "_") == *n,
+            _ => false,
+        })?;
+        let key = name(arg).to_string();
+        match arg {
+            Arg::Flag(..) => drop(input.insert(key, Value::Bool(true))),
+            Arg::Switch(_, on, _, _) => drop(input.insert(key, Value::Bool(*on == flag))),
+            Arg::Joined(..) => {
+                let items = rest.next()?.split(',').map(|s| Value::String(s.to_string())).collect();
+                input.insert(key, Value::Array(items));
+            }
+            Arg::Repeated(..) | Arg::Steps(..) => {
+                let item = Value::String(rest.next()?.clone());
+                match input.entry(key).or_insert_with(|| Value::Array(Vec::new())) {
+                    Value::Array(items) => items.push(item),
+                    _ => return None,
+                }
+            }
+            Arg::Json(..) => {
+                let text = rest.next()?;
+                input.insert(key, serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone())));
+            }
+            _ => drop(input.insert(key, Value::String(rest.next()?.clone()))),
+        }
+    }
+    // What is in place fills the tool's places in order; a list takes the rest.
+    let mut placed = placed.into_iter().peekable();
+    let slots: Vec<&Arg> = tool.args.iter().filter(|a| matches!(a, Arg::Pos(..) | Arg::PosList(..) | Arg::PosJson(..) | Arg::Choice(..) | Arg::Sub(..))).collect();
+    for (i, arg) in slots.iter().enumerate() {
+        if placed.peek().is_none() {
+            break;
+        }
+        let key = name(arg).to_string();
+        let last = i + 1 == slots.len();
+        match arg {
+            Arg::PosList(..) => drop(input.insert(key, Value::Array(placed.by_ref().map(Value::String).collect()))),
+            Arg::PosJson(..) => {
+                let text = placed.next()?;
+                input.insert(key, serde_json::from_str(&text).unwrap_or(Value::String(text)));
+            }
+            // The last place takes every word left: `try job <Name>` is one entry.
+            Arg::Pos(..) if last => drop(input.insert(key, Value::String(placed.by_ref().collect::<Vec<_>>().join(" ")))),
+            Arg::Choice(_, _, values) | Arg::Sub(_, _, values) => {
+                let word = placed.next()?;
+                if !values.contains(&word.as_str()) {
+                    return None;
+                }
+                input.insert(key, Value::String(word));
+            }
+            _ => drop(input.insert(key, Value::String(placed.next()?))),
+        }
+    }
+    if placed.next().is_some() {
+        return None;
+    }
+    let mut out: Map<String, Value> = Map::new();
+    // In the order the tool lists its arguments, as its schema shows them.
+    for arg in tool.args {
+        if let Some(value) = input.remove(name(arg)) {
+            out.insert(name(arg).to_string(), value);
+        }
+    }
+    Some(if out.is_empty() { tool.name.to_string() } else { format!("{} {}", tool.name, inline(&Value::Object(out))) })
+}
+
+/// JSON on one line, spaced to be read.
+pub fn inline(value: &Value) -> String {
+    match value {
+        Value::Array(items) => format!("[{}]", items.iter().map(inline).collect::<Vec<_>>().join(", ")),
+        Value::Object(map) => {
+            format!("{{{}}}", map.iter().map(|(k, v)| format!("{}: {}", Value::String(k.clone()), inline(v))).collect::<Vec<_>>().join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_told_as_the_tool_call_that_makes_it() {
+        let told = in_tool_terms("add a policy: `highlevel add policy Order list=authenticated`");
+        assert_eq!(told, r#"add a policy: `add_policy {"model": "Order", "rules": ["list=authenticated"]}`"#);
+        assert_eq!(as_call("add field Order customer:Customer").unwrap(), r#"add_field {"model": "Order", "field": "customer:Customer"}"#);
+        assert_eq!(as_call("add resource Order --api v2").unwrap(), r#"add_resource {"model": "Order", "api": "v2"}"#);
+        assert_eq!(as_call("add resource Order --only list,show").unwrap(), r#"add_resource {"model": "Order", "only": ["list", "show"]}"#);
+        assert_eq!(as_call("add search Order name email").unwrap(), r#"add_search {"model": "Order", "fields": ["name", "email"]}"#);
+        assert_eq!(as_call("remove schedule PruneDrafts \"daily at 02:00\"").unwrap(), r#"remove {"what": "schedule", "names": ["PruneDrafts", "daily at 02:00"]}"#);
+        assert_eq!(as_call("try job <Name>").unwrap(), r#"try {"entry": "job <Name>"}"#);
+        assert_eq!(as_call("plan").unwrap(), "plan");
+        assert_eq!(as_call("add api v1").unwrap(), r#"add_api {"version": "v1"}"#);
+        assert_eq!(as_call("ui brand --image <file>").unwrap(), r#"ui_brand {"image": "<file>"}"#);
+        // What no tool does is left to the person, in their words.
+        assert_eq!(in_tool_terms("or use `highlevel new <name>`."), "or use `highlevel new <name>`.");
+        assert_eq!(in_tool_terms("run `highlevel state --repair`"), "run `highlevel state --repair`");
+        assert_eq!(in_tool_terms("Run `highlevel apply --lang go` first"), "Run `highlevel apply --lang go` first");
+        assert_eq!(in_tool_terms("`highlevel routes` lists them; `highlevel functions` too"), "`routes` lists them; `functions` too");
+    }
+}

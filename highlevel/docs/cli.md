@@ -539,6 +539,8 @@ highlevel add ui                  # highlevel/ui.json
 highlevel apply && npm run build
 ```
 
+In a folder without the kit (no `resources/js/app.tsx`), `add ui` still turns the pages on, and says that `apply` would write pages nothing shows.
+
 Each model with a controller in the API gets three pages in the kit's navigation, signed in, beside the kit's own Dashboard and Settings. Each is made of blocks (below), and these are the blocks it has until it is given others:
 
 | Page | What it is |
@@ -775,10 +777,22 @@ Serves the commands to a coding agent as tools, over the Model Context Protocol 
 
 Without `-C` it works on the project in the folder it is started in.
 
-Each tool is one command, run with `--json`: the same checks, the same refusals, the same output. A refusal comes back as the tool's result, marked as an error, with what the command said: the diagnostics, or what `apply` would need to be allowed.
+Each tool is one command, run with `--json`: the same checks, the same refusals, the same data. A refusal comes back as the tool's result, marked as an error, with what the command said: the diagnostics, or what `apply` would need to be allowed.
+
+When an agent connects, the server's instructions give it five rules: change the app only through its entries, call `check` after a change, call `apply` only when the person wants the change made, never pass `allow_destructive` or `allow_breaking` unless the person said so, and use the dry runs (`try`, `fn_call`, `fn_test`) to see that logic does what was meant.
+
+What a result holds:
+
+- **The data, once.** The command's JSON is the result's structured content. Beside it is a few lines of text saying what happened: `Added model Order: highlevel/models/Order.json.`, a plan's counts and its schema and API changes, a refusal's problems with their file, place and fix. A dry run of a request begins with its status: `409 POST /api/v1/orders/2/pay as Ada Lovelace (admin)`. A client older than structured content (before the protocol of 2025-06-18) gets the data after that text instead.
+- **A summary of the large answers.** `status`, `plan`, `apply`, `try`, `fn_call`, `openapi`, `routes`, `functions`, `components`, `ui_show`, `page_data` and `diff` leave out what is rarely needed and say what they left out, in `more`: a plan's new files are counted, not listed; a dry run leaves out the records before and after, and the HTML of each mail it would send; `openapi` gives each path's operations and the schemas' names; `routes` gives one line a route. `verbose: true` gives the whole answer. A refusal is never shortened.
+- **Help in tool terms.** Where the command line would say `highlevel add policy Order list=authenticated`, an agent reads `add_policy {"model": "Order", "rules": ["list=authenticated"]}`. A command that has no tool, such as `new`, is left as it is: it is for the person.
+
+In a folder with no project, every tool says to call `init`.
 
 | Tools | Command |
 | --- | --- |
+| `init` | `init`, with an optional `name`: the project's `highlevel/` folder, and what to call next. It refuses where there is a project already |
+| `reference` | none: the entry reference, `docs/spec.md`, one `topic` at a time. A kind of entry (`model`, `policy`), a step (`find`, `when`), a standard function (`str.slug`, with its step and its short form), a namespace (`is.`) or a section. With no topic, the topics there are |
 | `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
 | `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
 | `fn_test` | `fn test`, with the `name` of one action or none for all. It only reads. A failing test is an error result that says what happened in place of what was expected |
@@ -796,7 +810,17 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 | `components`, `page_list`, `page_show`, `page_data` | `components` and `page …`. They only read. `page_data` takes `query` and `records` as objects |
 | `add_page`, `add_block`, `change_block` | `add page`, `add block` with the `block` as an object, and `change block` with its `props` as a list of `prop=value`, or `into`, `tab`, `before` or `last` to move it. `remove` takes `page` and `block` too |
 
-`new`, `init`, `dev`, `console` and `state --repair` are left to people. The entry reference an agent needs is in the project, at `highlevel/skills/spec.md`.
+`new`, `dev`, `console` and `state --repair` are left to people: `new` downloads and installs a Laravel app, and the others run until stopped or mend what a person should look at.
+
+The server also has resources, for clients that read them:
+
+| Resource | What it holds |
+| --- | --- |
+| `highlevel://reference` | the entry reference, whole |
+| `highlevel://reference/<section>` | one section of it, such as `highlevel://reference/model` or `highlevel://reference/steps`, with a description of each in the list. Any topic the `reference` tool takes is read this way too |
+| `highlevel://project/<path>` | one of the project's entry files, by its path under `highlevel/`: `highlevel://project/models/Order.json`. Read one before `write` |
+
+There are no prompts.
 
 ## Planned commands
 
