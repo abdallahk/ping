@@ -4,8 +4,8 @@
 //! others and the app answers alike in each.
 //!
 //! The app is written into the kit's own folders: the bridges in
-//! `src/highlevel/` (with the app's `named.rs` and `boot.rs` beside them),
-//! the models in `src/models/`, the policies in `src/policies/`, the
+//! `src/highlevel/` (with the app's `named.rs`, `boot.rs` and `users.rs`
+//! beside them), the models in `src/models/`, the policies in `src/policies/`, the
 //! handlers and resources of each API in `src/http/handlers/api/`, its
 //! routes in `src/routes/highlevel.rs` (see `rust_api`), the front end of
 //! its pages (`rust_front`), and the conformance host as the test
@@ -58,6 +58,8 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     // The pages' handlers, block endpoints and routes.
     out.extend(super::rust_pages::generate(app));
     out.extend(super::rust_steps::generate(app));
+    // `highlevel:user`, which makes a user or gives one a role.
+    out.push(super::user_command::rust(app));
     // The pages' front end; its module is the bridges' own, written above.
     out.extend(super::rust_front::generate(app).into_iter().filter(|f| f.path != super::rust_front::MODULE));
     out

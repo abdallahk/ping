@@ -56,6 +56,9 @@ pub struct Case {
     /// What a write sets off, as the dry run sets it off: `{mail, jobs,
     /// events}`. None where it is not held: a read.
     pub set_off: Option<Value>,
+    /// A request sent once this one is held, on the records it left, and
+    /// held as any case is: a user the command made, signing in.
+    pub then: Option<Box<Case>>,
 }
 
 /// A part of a form: a text, or a file by its name and what it holds.
@@ -276,6 +279,7 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
         form: None,
         file: None,
         set_off: (method != "GET").then(|| played["set_off"].clone()),
+        then: None,
     })
 }
 
@@ -314,6 +318,7 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         form: None,
         file: None,
         set_off: None,
+        then: None,
     };
     let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
     let mut out = Vec::new();
@@ -445,6 +450,7 @@ pub fn table_cases(app: &AppManifest) -> Vec<Case> {
                     form,
                     file,
                     set_off: writes.then(|| played["set_off"].clone()),
+                    then: None,
                 })
             };
             // The rows chosen: the first three the table shows, the last on its page, and one that is not there.
@@ -671,6 +677,7 @@ pub fn bell_cases(app: &AppManifest) -> Vec<Case> {
             form: None,
             file: None,
             set_off: (method != "GET").then(|| json!({"mail": [], "jobs": [], "events": []})),
+            then: None,
         }
     };
     let unauthenticated = || (401, json!({"message": "Unauthenticated."}));
@@ -860,6 +867,63 @@ pub fn command_cases(app: &AppManifest) -> Vec<Case> {
     out
 }
 
+/// `highlevel:user`, the command every app has, run through the host: a new
+/// user made with a role and a password, who then signs in to the API where
+/// it has token auth; a sample user given another role; a user made with a
+/// password made at random, which is held as any the app makes; and a role
+/// the policies do not name, refused. The users afterwards are held as any
+/// records are, without the password's hash.
+pub fn user_cases(app: &AppManifest) -> Vec<Case> {
+    use crate::dry::users::NAME;
+    let roles = app.roles();
+    let played = |args: &[String]| {
+        let mut entry = vec!["command".to_string(), NAME.to_string()];
+        entry.extend(args.iter().cloned());
+        let played = play(app, &scenario(&entry, None, None)).ok()?;
+        let outcome = &played["outcome"];
+        let body = json!({"exit": outcome["exit"], "output": outcome["output"]});
+        let shown: Vec<String> = args.iter().map(|arg| if arg.starts_with("--password=") { "--password=…".to_string() } else { arg.clone() }).collect();
+        let case = control(format!("command {NAME} {}", shown.join(" ")), COMMAND, json!({"name": NAME, "args": args}), body, &played, From::Sample);
+        Some((case, played))
+    };
+    let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let (email, password) = ("margaret@example.com", "hamilton-apollo-11");
+    let mut made = words(&[email, "--name=Margaret Hamilton"]);
+    if let Some(role) = roles.first() {
+        made.push(format!("--role={role}"));
+    }
+    made.push(format!("--password={password}"));
+    if let Some((mut case, played)) = played(&made) {
+        // The user made signs in, with the password given, where an API takes tokens.
+        let login = app.routes.iter().find(|r| r.controller == crate::app::AUTH_CONTROLLER && r.operation == "login");
+        if let Some(login) = login {
+            let entry = vec![login.method.clone(), login.path.clone()];
+            let asked = Scenario { records: Some(played["records"].clone()), ..scenario(&entry, None, Some(json!({"email": email, "password": password}))) };
+            if let Some(then) = play(app, &asked).ok().and_then(|p| case_of(format!("{} {} as {email}", login.method, login.path), &login.method, &login.path, &p)) {
+                case.name.push_str(", then signing in");
+                case.then = Some(Box::new(then));
+            }
+        }
+        out.push(case);
+    }
+    // A sample user given another role: the second, or the first where there is one role.
+    if let Some(role) = roles.get(1).or(roles.first()) {
+        let sample = crate::dry::sample_records(app);
+        let other = sample["User"].as_array().into_iter().flatten().find(|u| u["role"].as_str() != Some(role.as_str())).and_then(|u| u["email"].as_str());
+        if let Some((case, _)) = other.and_then(|other| played(&[other.to_string(), format!("--role={role}")])) {
+            out.push(case);
+        }
+    }
+    if let Some((case, _)) = played(&words(&["katherine@example.com"])) {
+        out.push(case);
+    }
+    if let Some((case, _)) = played(&words(&[email, "--role=owner"])) {
+        out.push(case);
+    }
+    out
+}
+
 /// The scheduler, asked what is due at the minutes that show when each task
 /// runs (see `schedule::moments`): the first minute each is due after the
 /// test moment, the hour before and after it and the same minute the next
@@ -905,6 +969,7 @@ fn control(name: String, path: &str, data: Value, body: Value, played: &Value, f
         form: None,
         file: None,
         set_off: Some(played["set_off"].clone()),
+        then: None,
     }
 }
 
@@ -1150,6 +1215,7 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     all.extend(table_cases(app));
     all.extend(bell_cases(app));
     all.extend(command_cases(app));
+    all.extend(user_cases(app));
     all.extend(schedule_cases(app));
     let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     // Why cases were set aside, each reason with how many it kept from being played.
@@ -1180,67 +1246,10 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
             started = Some(case.from);
             changed = false;
         }
-        let mut problems = Vec::new();
-        match host.send(case) {
-            Ok(answer) => {
-                let mut got = answer.json();
-                // Tasks due at once start at once in Go and in Rust: they are held in any order.
-                if case.path == DUE {
-                    for key in ["due", "failed"] {
-                        if let (Want::Body(want), Some(names)) = (&case.body, got[key].as_array_mut()) {
-                            let order = |name: &Value| want[key].as_array().and_then(|want| want.iter().position(|w| w == name)).unwrap_or(usize::MAX);
-                            names.sort_by_key(order);
-                        }
-                    }
-                }
-                if answer.status != case.status {
-                    problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&got)));
-                } else {
-                    match &case.body {
-                        Want::Body(want) => difference(want, &got, "", &mut problems),
-                        Want::Empty if !(got.is_null() || empty(&got)) => problems.push(format!("it read {} where the block was to be hidden", short(&got))),
-                        Want::Empty | Want::Any => {}
-                    }
-                    // A file: of its kind, and called what it is called.
-                    if let Some((kind, name)) = &case.file {
-                        let plain = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-                        let given = answer.header("content-type").unwrap_or_default();
-                        if plain(&given) != plain(kind) {
-                            problems.push(format!("it sent a file of the kind {given:?} where {kind:?} was expected"));
-                        }
-                        let called = answer.header("content-disposition").and_then(|d| download_name(&d)).unwrap_or_default();
-                        if called != *name {
-                            problems.push(format!("it sent the file as {called:?} where {name:?} was expected"));
-                        }
-                    }
-                }
-            }
-            Err(e) => problems.push(e),
-        }
-        if case.writes() {
-            changed = true;
-            let kept = host.records(app)?;
-            for (model, _, _) in places(app) {
-                let want: Vec<Value> = case.records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, false))).collect();
-                let got = kept.get(&model).and_then(Value::as_array).cloned().unwrap_or_default();
-                if want.len() != got.len() {
-                    problems.push(format!("{model} has {} records where {} were expected", got.len(), want.len()));
-                    continue;
-                }
-                if model == STORED {
-                    kept_notifications(&want, &got, &mut problems);
-                    continue;
-                }
-                for (w, g) in want.iter().zip(&got) {
-                    row_difference(&model, w, g, &mut problems);
-                }
-            }
-        }
-        if let Some(want) = &case.set_off {
-            match host.told() {
-                Ok(got) => set_off_difference(want, &got, &mut problems),
-                Err(e) => problems.push(e),
-            }
+        changed = changed || case.writes();
+        let mut problems = held(app, host, case)?;
+        if let Some(then) = &case.then {
+            problems.extend(held(app, host, then)?.into_iter().map(|p| format!("then, {}: {p}", then.name)));
         }
         let result = json!({"case": case.name, "ok": problems.is_empty(), "problems": problems, "pretended": case.pretended});
         told(&result);
@@ -1249,6 +1258,73 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     let failed = results.iter().filter(|r| r["ok"] != true).count();
     let set_aside: Vec<Value> = set_aside.into_iter().map(|(reason, cases)| json!({"reason": reason, "cases": cases})).collect();
     Ok(json!({"ok": failed == 0, "address": host.address, "played": results.len(), "failed": failed, "set_aside": set_aside, "cases": results}))
+}
+
+/// What differs between what the host answers a case, keeps and sets off,
+/// and what the dry run answers, keeps and sets off.
+fn held(app: &AppManifest, host: &Host, case: &Case) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    match host.send(case) {
+        Ok(answer) => {
+            let mut got = answer.json();
+            // Tasks due at once start at once in Go and in Rust: they are held in any order.
+            if case.path == DUE {
+                for key in ["due", "failed"] {
+                    if let (Want::Body(want), Some(names)) = (&case.body, got[key].as_array_mut()) {
+                        let order = |name: &Value| want[key].as_array().and_then(|want| want.iter().position(|w| w == name)).unwrap_or(usize::MAX);
+                        names.sort_by_key(order);
+                    }
+                }
+            }
+            if answer.status != case.status {
+                problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&got)));
+            } else {
+                match &case.body {
+                    Want::Body(want) => difference(want, &got, "", &mut problems),
+                    Want::Empty if !(got.is_null() || empty(&got)) => problems.push(format!("it read {} where the block was to be hidden", short(&got))),
+                    Want::Empty | Want::Any => {}
+                }
+                // A file: of its kind, and called what it is called.
+                if let Some((kind, name)) = &case.file {
+                    let plain = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+                    let given = answer.header("content-type").unwrap_or_default();
+                    if plain(&given) != plain(kind) {
+                        problems.push(format!("it sent a file of the kind {given:?} where {kind:?} was expected"));
+                    }
+                    let called = answer.header("content-disposition").and_then(|d| download_name(&d)).unwrap_or_default();
+                    if called != *name {
+                        problems.push(format!("it sent the file as {called:?} where {name:?} was expected"));
+                    }
+                }
+            }
+        }
+        Err(e) => problems.push(e),
+    }
+    if case.writes() {
+        let kept = host.records(app)?;
+        for (model, _, _) in places(app) {
+            let want: Vec<Value> = case.records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, false))).collect();
+            let got = kept.get(&model).and_then(Value::as_array).cloned().unwrap_or_default();
+            if want.len() != got.len() {
+                problems.push(format!("{model} has {} records where {} were expected", got.len(), want.len()));
+                continue;
+            }
+            if model == STORED {
+                kept_notifications(&want, &got, &mut problems);
+                continue;
+            }
+            for (w, g) in want.iter().zip(&got) {
+                row_difference(&model, w, g, &mut problems);
+            }
+        }
+    }
+    if let Some(want) = &case.set_off {
+        match host.told() {
+            Ok(got) => set_off_difference(want, &got, &mut problems),
+            Err(e) => problems.push(e),
+        }
+    }
+    Ok(problems)
 }
 
 /// Where a row kept differs from the dry run's.
@@ -1467,6 +1543,7 @@ pub fn fits(want: &Value, got: &Value) -> bool {
         (Value::String(want), Value::String(got)) if want == TOKEN => token(got),
         (Value::String(want), Value::String(got)) if want == UUID => uuid(got),
         (Value::String(want), Value::String(got)) if want.starts_with(AS_IS) => want[AS_IS.len()..] == *got,
+        (Value::String(want), Value::String(got)) if want.contains(crate::dry::users::RANDOM) => made_at_random(want, got),
         (Value::String(want), Value::String(got)) => want == got || same_moment(want, got) || same_place(want, got),
         (Value::Number(_), _) | (_, Value::Number(_)) => match (number(want), number(got)) {
             (Some(w), Some(g)) => (w - g).abs() < 1e-9,
@@ -1474,6 +1551,13 @@ pub fn fits(want: &Value, got: &Value) -> bool {
         },
         _ => want == got,
     }
+}
+
+/// Whether a text is what the dry run says, with a password the app made at
+/// random where the dry run stands in for one.
+fn made_at_random(want: &str, got: &str) -> bool {
+    let Some((before, after)) = want.split_once(crate::dry::users::RANDOM) else { return want == got };
+    got.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(crate::dry::users::made_at_random)
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -1915,6 +1999,43 @@ mod tests {
         // Each starts from the sample as it is then.
         let records = summer.records["Order"].as_array().unwrap();
         assert!(records.iter().all(|order| order["created_at"].as_str().is_some_and(|made| made.starts_with("2026-03-2"))), "{records:?}");
+    }
+
+    #[test]
+    fn a_user_is_made_with_a_role_and_signs_in_and_a_role_not_named_is_refused() {
+        let app = shop();
+        let cases = user_cases(&app);
+        let names: Vec<&str> = cases.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "command highlevel:user margaret@example.com --name=Margaret Hamilton --role=admin --password=…, then signing in",
+                "command highlevel:user ada@example.com --role=staff",
+                "command highlevel:user katherine@example.com",
+                "command highlevel:user margaret@example.com --role=owner",
+            ]
+        );
+        let made = &cases[0];
+        assert_eq!(made.data, json!({"name": "highlevel:user", "args": ["margaret@example.com", "--name=Margaret Hamilton", "--role=admin", "--password=hamilton-apollo-11"]}));
+        assert_eq!(made.body, Want::Body(json!({"exit": 0, "output": "Made the user margaret@example.com, with the name Margaret Hamilton and the role admin.\n"})));
+        let users = made.records["User"].as_array().unwrap();
+        assert_eq!((users.len(), &users[3]["email"], &users[3]["role"]), (4, &json!("margaret@example.com"), &json!("admin")));
+        // Then signs in with the password given, on the records the command left.
+        let then = made.then.as_ref().unwrap();
+        assert_eq!((then.method.as_str(), then.path.as_str(), then.who), ("POST", "/api/v1/auth/login", None));
+        assert_eq!(then.data, json!({"email": "margaret@example.com", "password": "hamilton-apollo-11"}));
+        assert_eq!((then.status, &then.body), (200, &Want::Body(json!({"data": {"token": TOKEN, "user": {"id": 4, "name": "Margaret Hamilton", "email": "margaret@example.com", "role": "admin"}}}))));
+
+        assert_eq!(cases[1].body, Want::Body(json!({"exit": 0, "output": "The user ada@example.com now has the role staff.\n"})));
+        assert_eq!(cases[1].records["User"][0]["role"], "staff");
+        // A password made at random is any the apps make.
+        let Want::Body(random) = &cases[2].body else { panic!() };
+        let said = random["output"].as_str().unwrap();
+        let made_by_php = said.replace(crate::dry::users::RANDOM, "onPZsRC0OaLP6mNEOYga");
+        assert!(fits(random, &json!({"exit": 0, "output": made_by_php})));
+        assert!(!fits(random, &json!({"exit": 0, "output": said.replace(crate::dry::users::RANDOM, "short")})));
+        assert_eq!(cases[3].body, Want::Body(json!({"exit": 1, "output": "`owner` is not a role of the app: its policies name admin and staff. Nothing was changed.\n"})));
+        assert_eq!(cases[3].records["User"].as_array().unwrap().len(), 3);
     }
 
     #[test]

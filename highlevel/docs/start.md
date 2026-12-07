@@ -10,7 +10,7 @@ These commands make the app the code is generated into, add Highlevel to an app,
 ## `new`
 
 ```
-highlevel new <name> [--lang php|go|rust] [--from <path>] [--no-pages] [--bare]
+highlevel new <name> [--lang php|go|rust] [--from <path>] [--no-pages] [--bare] [--admin <email>]
 ```
 
 ```console
@@ -35,7 +35,8 @@ Then the UI SDK's files go over it, with `npx --yes shadcn add shadcn/laravel-st
 2. `highlevel init`, then `highlevel add api v1` and `highlevel add ui`;
 3. `highlevel apply`;
 4. the app key and the migrations, in the app's language (`go mod tidy` first for Go);
-5. `npm run build`.
+5. `npm run build`;
+6. where the entries' policies name roles, the app's first admin, with `highlevel:user`.
 
 Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`). `new` says so before it makes anything, and so it does for any other program a step needs.
 
@@ -45,6 +46,7 @@ Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | s
 | `--from <path>` | Make the app from a copy of a starter kit on this machine, such as a fork or a copy to work offline, instead of downloading one. |
 | `--no-pages` | Leave the pages off: the API alone. |
 | `--bare` | Create only the folder and its `highlevel/`, and make no app around them. |
+| `--admin <email>` | The email of the app's first admin, made last (where the policies name no role, a user with none, to sign in as). Left out, it is asked for at a terminal where the policies name roles. |
 
 **From a copy of the kit.** With `--from`, the kit is copied instead of downloaded, without its `node_modules`, `vendor`, `target`, `.git` and `.env`. It is then made as `create-project` would make it: `composer install` and the kit's scripts for PHP, and `.env` from `.env.example` for Go and Rust. A kit of another language than `--lang` is refused before anything is made:
 
@@ -59,6 +61,8 @@ error: kits/php-react holds the php-react kit, a php app, not a go one. Leave ou
 $ highlevel new api2 --from kits/go-react
 error: kits/go-react holds the go-react kit, a go app, but the entries in ./api2 are generated in php first (`targets` in highlevel/app.json). To make a go app around them, make go their target first, with `highlevel target add go` and `highlevel target remove php` in ./api2; or give a copy of the php-react kit. Nothing was made.
 ```
+
+**The first admin.** Where the entries' policies name roles, as entries from the console's wizard may, `new` makes the first admin last, with the app's own [`highlevel:user`](users-and-roles.md#highleveluser), and ends with where to sign in, the email and the password made at random, shown this once. The email is `--admin`'s, or asked for at a terminal before the first step; without one, `new` ends with the command that makes the admin. In Go and Rust, whose pages have no sign-up, an app with no roles ends with the command that makes a user to sign in as. [Users and roles](users-and-roles.md) says how users sign in and are given a role in each language.
 
 **When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
 

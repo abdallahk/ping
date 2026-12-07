@@ -66,6 +66,8 @@ enum Cmd {
     /// by the Laravel CLI (`laravel new --go`, `--rust`) with theirs. Each step is
     /// printed and run in turn. If one fails, running `new` again carries on from it.
     /// Given a folder that holds only highlevel/, it makes the app around those entries.
+    /// Where their policies name roles, it makes the first admin last
+    /// (`highlevel:user`) and says how to sign in, with the password, once.
     New {
         name: String,
         /// The app's language: php, go or rust (default: php, or the language of the kit given with --from)
@@ -80,6 +82,9 @@ enum Cmd {
         /// Only create the folder and its highlevel/ folder; make no app around them
         #[arg(long, conflicts_with = "from")]
         bare: bool,
+        /// The first admin's email: made last, to sign in with (asked at a terminal where the policies name roles)
+        #[arg(long, value_name = "EMAIL", conflicts_with = "bare")]
+        admin: Option<String>,
     },
     /// Add a highlevel/ folder to the app in this folder
     Init {
@@ -1084,7 +1089,7 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> u8 {
     match &cli.command {
-        Cmd::New { name, lang, from, no_pages, bare } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare),
+        Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
         Cmd::Init { name, lang } => {
             let root = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
             init(&root, name.as_deref(), lang.as_deref())
@@ -1746,7 +1751,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 // ------------------------------------------------------------ new, init
 
-fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool) -> u8 {
+fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool, admin: Option<&str>) -> u8 {
     let parent = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
     let root = parent.join(name);
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
@@ -1761,7 +1766,7 @@ fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bo
         }
         return init(&root, Some(name), lang);
     }
-    let opts = create::Options { parent, name: name.to_string(), lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages };
+    let opts = create::Options { parent, name: name.to_string(), lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages, admin: admin.map(String::from) };
     match create::run(&opts, todo_steps) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),

@@ -34,6 +34,7 @@ pub mod table;
 pub mod table_act;
 pub mod tokens;
 pub mod told;
+pub mod users;
 pub mod values;
 pub mod web;
 

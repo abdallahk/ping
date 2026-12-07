@@ -1740,6 +1740,9 @@ fn bootstrap(app: &AppManifest) -> GenFile {
     if !app.commands.is_empty() {
         register.push_str("\toptions.Commands = append(options.Commands, logic.Commands...)\n");
     }
+    // `go run . highlevel:user`: a user made, or given a role, from the command line.
+    register.push_str("\toptions.Commands = append(options.Commands, &commands.HighlevelUser{})\n");
+    own_imports.push_str("\t\"app/commands\"\n");
     if !app.schedules.is_empty() {
         register.push_str("\tkitSchedule := options.Schedule\n\toptions.Schedule = func(ctx context.Context, s *schedule.Schedule) {\n\t\tif kitSchedule != nil {\n\t\t\tkitSchedule(ctx, s)\n\t\t}\n\t\tlogic.Schedule(ctx, s)\n\t}\n");
         std_imports.push_str("\t\"context\"\n");
@@ -1862,6 +1865,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     if !app.schedules.is_empty() {
         out.push(schedule_file(app));
     }
+    out.push(super::user_command::go(app));
     out.push(routes(app));
     out.push(bootstrap(app));
     out

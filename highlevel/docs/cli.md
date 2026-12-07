@@ -38,6 +38,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 - [`init`](start.md#init): add a `highlevel/` folder to an app you have.
 - [`doctor`](start.md#doctor): what the app still needs around its generated code.
 - [`target add|remove <lang>`](start.md#target): the languages the app is generated in.
+- [Users and roles](users-and-roles.md): signing in, giving a user a role with the app's `highlevel:user`, and becoming its first admin.
 
 **[Changing the app](change.md)**
 
