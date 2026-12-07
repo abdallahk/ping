@@ -19,13 +19,13 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 /// The widest line rustfmt keeps (the kit's rustfmt.toml).
-const WIDTH: usize = 120;
+pub(super) const WIDTH: usize = 120;
 /// The widest a call's arguments, a list or a chain stay on one line, as
 /// rustfmt scales its defaults (60) to the kit's width.
-const SMALL: usize = 72;
+pub(super) const SMALL: usize = 72;
 
 /// A string as a Rust literal.
-fn lit(text: &str) -> String {
+pub(super) fn lit(text: &str) -> String {
     format!("{text:?}")
 }
 
@@ -133,7 +133,7 @@ pub(super) fn use_line(path: &str, names: &BTreeSet<String>) -> String {
 }
 
 /// The `use` lines of a file: what it reads from crates, then from the app.
-fn uses(outside: &[(&str, &BTreeSet<String>)], inside: &[(&str, &BTreeSet<String>)]) -> String {
+pub(super) fn uses(outside: &[(&str, &BTreeSet<String>)], inside: &[(&str, &BTreeSet<String>)]) -> String {
     let group = |list: &[(&str, &BTreeSet<String>)]| {
         let mut lines: Vec<(String, String)> =
             list.iter().filter(|(_, names)| !names.is_empty()).map(|(path, names)| (use_path(path, names), use_line(path, names))).collect();
@@ -150,7 +150,7 @@ fn uses(outside: &[(&str, &BTreeSet<String>)], inside: &[(&str, &BTreeSet<String
 
 /// A comment wrapped to the width, each line led by `lead` (`/// `, `//! `,
 /// `// `) at an indent.
-fn comment(text: &str, indent: &str, lead: &str) -> String {
+pub(super) fn comment(text: &str, indent: &str, lead: &str) -> String {
     let mut out = String::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -172,7 +172,7 @@ fn comment(text: &str, indent: &str, lead: &str) -> String {
 /// A list `[a, b]` as rustfmt writes it at a column, its closing bracket at
 /// `indent`: on one line while it is narrow, a lone struct hugged by its
 /// brackets, short items packed, others one a line.
-fn array(items: &[String], indent: usize, column: usize, after: &str) -> String {
+pub(super) fn array(items: &[String], indent: usize, column: usize, after: &str) -> String {
     let pad = " ".repeat(indent);
     let inner = " ".repeat(indent + 4);
     let flat = items.iter().all(|i| !i.contains('\n'));
@@ -212,7 +212,7 @@ fn array(items: &[String], indent: usize, column: usize, after: &str) -> String 
 /// A call `name(a, b)` as rustfmt writes it, the line it starts on led by
 /// `head` at `indent`, `tail` after it (`.await?;`): on one line while its
 /// arguments are narrow and the line fits, else one argument a line.
-fn call(head: &str, name: &str, args: &[String], tail: &str, indent: usize) -> String {
+pub(super) fn call(head: &str, name: &str, args: &[String], tail: &str, indent: usize) -> String {
     let pad = " ".repeat(indent);
     let joined = args.join(", ");
     let line = format!("{pad}{head}{name}({joined}){tail}");
@@ -233,7 +233,7 @@ fn call(head: &str, name: &str, args: &[String], tail: &str, indent: usize) -> S
 
 /// A statement on one line, or, once it is wider than the line, its `||`
 /// or `&&` parts each on a line of their own, as rustfmt breaks them.
-fn either(parts: &[String], op: &str, indent: usize, head: &str, tail: &str) -> String {
+pub(super) fn either(parts: &[String], op: &str, indent: usize, head: &str, tail: &str) -> String {
     let pad = " ".repeat(indent);
     let line = format!("{pad}{head}{}{tail}", parts.join(&format!(" {op} ")));
     if line.len() <= WIDTH {
@@ -274,17 +274,17 @@ pub(super) fn field_name(column: &str) -> String {
 }
 
 /// The module and file of an entity's model: `order_item`.
-fn model_module(entity: &str) -> String {
+pub(super) fn model_module(entity: &str) -> String {
     snake(entity)
 }
 
 /// The module of a controller's handlers: the entity's table, `order_items`.
-fn handler_module(entity: &str) -> String {
+pub(super) fn handler_module(entity: &str) -> String {
     table_name(entity)
 }
 
 /// `list_orders`, `show_order`, `pay_order`: the policy function of an operation.
-fn ability(entity: &str, op: &str) -> String {
+pub(super) fn ability(entity: &str, op: &str) -> String {
     match op {
         "list" => format!("list_{}", table_name(entity)),
         other => format!("{}_{}", snake(other), snake(entity)),
@@ -296,16 +296,16 @@ fn api_dir(version: &str) -> String {
     format!("src/http/handlers/api/{version}")
 }
 
-fn lower(entity: &str) -> String {
+pub(super) fn lower(entity: &str) -> String {
     words(entity).to_lowercase()
 }
 
-fn article(word: &str) -> &'static str {
+pub(super) fn article(word: &str) -> &'static str {
     super::go::article(word)
 }
 
 /// What a set of names starts from.
-fn set<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
+pub(super) fn set<const N: usize>(names: [&str; N]) -> BTreeSet<String> {
     names.iter().map(|n| n.to_string()).collect()
 }
 
@@ -529,7 +529,7 @@ fn models_module(app: &AppManifest) -> GenFile {
 // ---------------------------------------------------------------- policies
 
 /// A rule as Rust reads it, the record named `record`.
-fn rule_rs(app: &AppManifest, entity: &str, rule: &[Allow], has_record: bool) -> Vec<String> {
+pub(super) fn rule_rs(app: &AppManifest, entity: &str, rule: &[Allow], has_record: bool) -> Vec<String> {
     let parts: Vec<String> = rule
         .iter()
         .map(|allow| match allow {
@@ -629,6 +629,10 @@ fn policies(app: &AppManifest) -> Vec<app::PolicyInfo> {
 
 fn policies_module(app: &AppManifest, written: &[app::PolicyInfo]) -> GenFile {
     let mut modules: Vec<String> = written.iter().map(|p| model_module(&p.entity)).collect();
+    // Who may open the app's own pages.
+    if super::rust_pages::opens_pages(app) {
+        modules.push("pages".to_string());
+    }
     modules.sort_by(|a, b| version_cmp(a, b));
     modules.dedup();
     let mods: String = modules.iter().map(|m| format!("mod {m};\n")).collect();
@@ -690,7 +694,7 @@ fn file_column<'a>(app: &'a AppManifest, entity: &str, field: &str) -> Option<&'
 }
 
 /// What a loaded relation is kept in: `customer_by_id`, `items_of`.
-fn relation_var(l: &Loaded) -> String {
+pub(super) fn relation_var(l: &Loaded) -> String {
     if l.many {
         format!("{}_of", l.head)
     } else {
@@ -699,7 +703,7 @@ fn relation_var(l: &Loaded) -> String {
 }
 
 /// A model's query, on its named connection if it has one.
-fn query_of(app: &AppManifest, model: &str, used: &mut BTreeSet<String>) -> String {
+pub(super) fn query_of(app: &AppManifest, model: &str, used: &mut BTreeSet<String>) -> String {
     let connection = if model == USER { String::new() } else { super::go::connection_of(app, model) };
     if connection.is_empty() {
         format!("{model}::query()")
@@ -710,7 +714,7 @@ fn query_of(app: &AppManifest, model: &str, used: &mut BTreeSet<String>) -> Stri
 }
 
 /// The key a record holds of the one it belongs to, 0 for none.
-fn key_of(recv: &str, column: &str, optional: bool) -> String {
+pub(super) fn key_of(recv: &str, column: &str, optional: bool) -> String {
     if optional {
         format!("{recv}.{}.unwrap_or_default()", field_name(column))
     } else {
@@ -897,7 +901,7 @@ fn rule_names(rules: &[GoRule], used: &mut BTreeSet<String>) {
 }
 
 /// Rules as a table of their own: `static NAME: [Rule; n] = [...];`.
-fn rules_static(name: &str, about: &str, rules: &[GoRule], used: &mut BTreeSet<String>) -> String {
+pub(super) fn rules_static(name: &str, about: &str, rules: &[GoRule], used: &mut BTreeSet<String>) -> String {
     rule_names(rules, used);
     let head = format!("static {name}: [Rule; {}] = ", rules.len());
     let single = rules.len() == 1;
@@ -906,7 +910,7 @@ fn rules_static(name: &str, about: &str, rules: &[GoRule], used: &mut BTreeSet<S
 }
 
 /// Rules that name the record which may keep its own values.
-fn rules_fn(name: &str, about: &str, rules: &[GoRule], used: &mut BTreeSet<String>) -> String {
+pub(super) fn rules_fn(name: &str, about: &str, rules: &[GoRule], used: &mut BTreeSet<String>) -> String {
     rule_names(rules, used);
     let single = rules.len() == 1;
     let items: Vec<String> = rules.iter().map(|r| rule_lit(r, "except", if single { 4 } else { 8 })).collect();
@@ -967,7 +971,7 @@ fn checked(rules: &str, used: &mut BTreeSet<String>) -> String {
 
 /// Keeps the files a request sent for a record of an entity that holds any,
 /// before the record holds where they are.
-fn kept_files(entity: &EntityInfo, used: &mut BTreeSet<String>) -> String {
+pub(super) fn kept_files(entity: &EntityInfo, used: &mut BTreeSet<String>) -> String {
     if !entity.fields.iter().any(FieldInfo::is_file) {
         return String::new();
     }
@@ -1339,6 +1343,8 @@ fn named(app: &AppManifest) -> GenFile {
             rows.push((name, route.path.replace("{id}", "{record}")));
         }
     }
+    // The routes of the app's pages, as PHP names them.
+    rows.extend(super::rust_pages::named_routes(app));
     // One route is hugged by the brackets, as rustfmt writes a lone struct.
     let indent = if rows.len() == 1 { "" } else { "    " };
     let items: Vec<String> = rows

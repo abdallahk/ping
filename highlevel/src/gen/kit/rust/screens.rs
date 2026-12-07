@@ -18,22 +18,24 @@ use super::input::{Ordered, Sent, read_query};
 use super::web::{FailedError, answer, failure, message, refuse};
 
 /// Where a button sends its form, and how; nothing when the user may not
-/// use it.
+/// use it, or the app does not serve it.
 pub fn target(allowed: bool, method: &str, name: &str, params: &[(&str, &str)]) -> Value {
-    if !allowed {
+    let action = route_link(name, params);
+    if !allowed || action.is_null() {
         return Value::Null;
     }
-    json!({ "action": route_link(name, params), "method": method })
+    json!({ "action": action, "method": method })
 }
 
 /// Where a form is sent, how, and what it starts with; nothing when the user
-/// may not send it.
+/// may not send it, or the app does not serve it.
 pub fn form(allowed: bool, method: &str, values: Value, name: &str, params: &[(&str, &str)]) -> Value {
-    if !allowed {
+    let action = route_link(name, params);
+    if !allowed || action.is_null() {
         return Value::Null;
     }
     let values = if values.is_null() { json!({}) } else { values };
-    json!({ "action": route_link(name, params), "method": method, "values": values })
+    json!({ "action": action, "method": method, "values": values })
 }
 
 /// A message the next page shows: `success` or `error`.

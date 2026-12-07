@@ -648,16 +648,30 @@ pub type Loading<'a> = Pin<Box<dyn Future<Output = laravel::Result<Vec<Value>>> 
 /// block shows of it, reaching into the records it points to.
 pub type Rows<M> = for<'a> fn(&'a [M]) -> Loading<'a>;
 
+/// Rows being read, as a function that shows records gives them back:
+/// `loading(async move { …; Ok(rows) })`.
+pub fn loading<'a>(rows: impl Future<Output = laravel::Result<Vec<Value>>> + Send + 'a) -> Loading<'a> {
+    Box::pin(rows)
+}
+
+/// Whether the user may do something to a record, as the policy says, for
+/// a block to ask row by row.
+pub fn may<'a, U: Sync, M: 'a>(
+    user: Option<&'a U>,
+    policy: fn(Option<&U>, &M) -> bool,
+) -> impl Fn(&M) -> bool + Send + Sync + 'a {
+    move |record| policy(user, record)
+}
+
 type Allows<'a, M> = Box<dyn Fn(&M) -> bool + Send + Sync + 'a>;
-type Address<'a, M> = Box<dyn Fn(&M) -> Value + Send + Sync + 'a>;
 
 /// How a block shows its records: each as a row, the address of its page,
 /// and what else the user may do with it.
 pub struct Shown<'a, M> {
     rows: Rows<M>,
-    link: Option<Address<'a, M>>,
+    link: Option<(&'static str, Allows<'a, M>)>,
     can: Vec<(&'static str, Allows<'a, M>)>,
-    edit: Option<(Address<'a, M>, Rows<M>)>,
+    edit: Option<(&'static str, Allows<'a, M>, Rows<M>)>,
 }
 
 impl<'a, M: Row> Shown<'a, M> {
@@ -671,10 +685,11 @@ impl<'a, M: Row> Shown<'a, M> {
         }
     }
 
-    /// The address of a record's page, nothing when the user may not open it.
+    /// The address of a record's page, by the name of its route, nothing
+    /// when the user may not open it.
     #[must_use]
-    pub fn link(mut self, link: impl Fn(&M) -> Value + Send + Sync + 'a) -> Self {
-        self.link = Some(Box::new(link));
+    pub fn link(mut self, route: &'static str, allows: impl Fn(&M) -> bool + Send + Sync + 'a) -> Self {
+        self.link = Some((route, Box::new(allows)));
         self
     }
 
@@ -685,11 +700,17 @@ impl<'a, M: Row> Shown<'a, M> {
         self
     }
 
-    /// Where a dialog sends a row's changes, nothing when the user may not
-    /// change it, and what the dialog starts with.
+    /// Where a dialog sends a row's changes, by the name of its route,
+    /// nothing when the user may not change it, and what the dialog starts
+    /// with.
     #[must_use]
-    pub fn edit(mut self, to: impl Fn(&M) -> Value + Send + Sync + 'a, values: Rows<M>) -> Self {
-        self.edit = Some((Box::new(to), values));
+    pub fn edit(
+        mut self,
+        route: &'static str,
+        allows: impl Fn(&M) -> bool + Send + Sync + 'a,
+        values: Rows<M>,
+    ) -> Self {
+        self.edit = Some((route, Box::new(allows), values));
         self
     }
 
@@ -709,7 +730,7 @@ impl<'a, M: Row> Shown<'a, M> {
         }
         let rows = (self.rows)(records).await?;
         let values = match &self.edit {
-            Some((_, values)) => values(records).await?,
+            Some((_, _, values)) => values(records).await?,
             None => Vec::new(),
         };
         let mut out = Vec::with_capacity(records.len());
@@ -718,7 +739,10 @@ impl<'a, M: Row> Shown<'a, M> {
                 Value::Object(row) => row,
                 _ => Ordered::new(),
             };
-            let link = self.link.as_ref().map_or(Value::Null, |link| link(record));
+            let link = match &self.link {
+                Some((route, allows)) => record_link(allows(record), route, record.key()),
+                None => Value::Null,
+            };
             row.insert("_url".into(), link);
             if !self.can.is_empty() {
                 let can: Ordered = self
@@ -728,8 +752,8 @@ impl<'a, M: Row> Shown<'a, M> {
                     .collect();
                 row.insert("_can".into(), Value::Object(can));
             }
-            if let Some((to, _)) = &self.edit {
-                let to = to(record);
+            if let Some((route, allows, _)) = &self.edit {
+                let to = record_link(allows(record), route, record.key());
                 if !to.is_null() {
                     row.insert("_edit".into(), to);
                     row.insert("_values".into(), values.get(at).cloned().unwrap_or(Value::Null));
@@ -775,7 +799,7 @@ pub async fn board<M: Row>(
     values: &[&str],
     limit: u64,
     shown: &Shown<'_, M>,
-    movable: &(dyn Fn(&M) -> bool + Sync),
+    movable: impl Fn(&M) -> bool + Send + Sync,
 ) -> laravel::Result<Value> {
     let mut lanes = Vec::with_capacity(values.len());
     for value in values {
@@ -794,8 +818,8 @@ pub async fn board<M: Row>(
 
 /// A moment as a page shows it: an ISO 8601 date with its offset, as PHP
 /// writes `DATE_ATOM`, in UTC; nothing for none.
-pub fn shown_moment(at: Moment) -> Value {
-    match at.at() {
+pub fn shown_moment(at: impl Into<Moment>) -> Value {
+    match at.into().at() {
         None => Value::Null,
         Some(at) => {
             let (year, month, day, hour, minute, second) = civil_of(at.as_second());

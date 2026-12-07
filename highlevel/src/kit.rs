@@ -244,6 +244,8 @@ const RUST_ICONS: &str = "{% include \"highlevel.icons\" %}";
 const RUST_KIT_ICON: &str = "<link rel=\"icon\" href=\"/favicon.ico\">";
 const RUST_MODULE: &str = "pub mod highlevel;";
 const RUST_ROUTES: &str = "crate::highlevel::shell::routes(route);";
+/// The app's pages, beside the shell (`rust_pages`).
+const RUST_PAGES: &str = "crate::routes::highlevel_web::routes(route);";
 const RUST_SHARED: &str = "crate::highlevel::shell::share(request, shared).await";
 /// The cookies the browser writes and the server reads as they are, as
 /// php-react has them: light and dark, and whether the sidebar is open.
@@ -272,6 +274,7 @@ pub fn wire_rust(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     change(files, &mut out, RUST_APP, "Let the server read the browser's light and dark and the sidebar's state, as php-react does", rust_cookies)?;
     change(files, &mut out, RUST_SHARE, "Shared the user signed in and the sidebar's state with every page", rust_share)?;
     change(files, &mut out, RUST_WEB, "Served the kit's shell: signing in and out, the dashboard and the settings", rust_routes)?;
+    change(files, &mut out, RUST_WEB, "Served the app's pages", rust_pages)?;
     let shell = wire(files, ui)?;
     out.done.extend(shell.done);
     out.notes.extend(shell.notes);
@@ -412,12 +415,29 @@ fn rust_routes(text: &str) -> Change {
         .ok_or_else(|| format!("Serve the kit's shell: call `{RUST_ROUTES}` in `routes` in {RUST_WEB}."))
 }
 
+/// The pages' routes among the kit's web routes, after the shell's.
+fn rust_pages(text: &str) -> Change {
+    if text.contains(RUST_PAGES) {
+        return Ok(None);
+    }
+    after_line(text, |l| l.trim() == RUST_ROUTES, 0, RUST_PAGES)
+        .map(Some)
+        .ok_or_else(|| format!("Serve the app's pages: call `{RUST_PAGES}` in `routes` in {RUST_WEB}."))
+}
+
 /// Take out of a Rust app what names the shell's handlers, its cookies and
 /// its icon, once the pages are gone; and the module Highlevel writes the
 /// app's Rust in, once it is gone too.
 fn rust_unwire(files: &dyn Files, out: &mut Wired) -> Result<(), String> {
     let said = "Took the kit's shell out of the app's Rust";
-    change(files, out, RUST_WEB, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_ROUTES))))?;
+    change(files, out, RUST_WEB, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_ROUTES || l.trim() == RUST_PAGES))))?;
+    // The pages' modules, once their files are gone.
+    if files.read("src/routes/highlevel_web.rs").is_none() {
+        change(files, out, "src/routes/mod.rs", said, |t| Ok(Some(without_lines(t, |l| l.trim() == "pub mod highlevel_web;"))))?;
+    }
+    if files.read("src/http/handlers/web/mod.rs").is_none() {
+        change(files, out, "src/http/handlers/mod.rs", said, |t| Ok(Some(without_lines(t, |l| l.trim() == "pub mod web;"))))?;
+    }
     change(files, out, RUST_SHARE, said, |t| Ok(rust_share_off(t)))?;
     change(files, out, RUST_APP, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_COOKIES))))?;
     change(files, out, RUST_ROOT, "Took the app's icon out of the page head", |t| Ok(rust_icons_off(t)))?;
@@ -1091,6 +1111,7 @@ mod tests {
         assert!(share.contains("        let shared = props! {\n            name => laravel::config().app.name.clone(),\n"), "{share}");
         assert!(share.contains(&format!("        }};\n        {RUST_SHARED}\n    }}\n")), "{share}");
         assert!(wired[RUST_WEB].contains(&format!("pub fn routes(route: &mut Router) {{\n    {RUST_ROUTES}\n")), "{}", wired[RUST_WEB]);
+        assert!(wired[RUST_WEB].contains(&format!("    {RUST_ROUTES}\n    {RUST_PAGES}\n")), "the pages follow the shell: {}", wired[RUST_WEB]);
         let again = wire_rust(&files, &ui("sidebar")).unwrap();
         assert!(again.done.is_empty(), "{:?}", again.done);
         assert_eq!(*files.0.borrow(), wired);

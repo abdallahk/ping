@@ -1804,6 +1804,35 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     for line in ["            connect(config, env, \"analytics\", \"sqlite\");\n", "        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n", "            routing.api(crate::routes::highlevel::api);\n", "            middleware.append(MethodNotAllowed);\n"] {
         assert!(boot.contains(line), "{line}: {boot}");
     }
+    // The pages: by the paths PHP serves them at, behind the user signed in with a verified email; a form with files
+    // read as it was sent. A table's rows acted on, downloaded or made from a file are not served yet.
+    let pages = read("src/routes/highlevel_web.rs");
+    for line in [
+        "        .middleware(Authenticate)\n        .middleware(RequireVerifiedEmail)\n        .middleware(KeepForm)\n",
+        "            route.get(\"/orders\", orders::index);\n",
+        "            route.get(\"/orders/data/{block}\", orders::index_data);\n",
+        "            route.patch(\"/orders/{record}\", orders::update);\n",
+        "            route.get(\"/orders/{record}/data/{block}\", orders::show_data);\n",
+        "            route.get(\"/overview/data/{block}\", pages::overview::data);\n",
+        "            route.get(\"/_options/{model}\", web::options);\n",
+    ] {
+        assert!(pages.contains(line), "{line}: {pages}");
+    }
+    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/") && !pages.contains("pay"), "{pages}");
+    let web = read("src/http/handlers/web/orders.rs");
+    for line in [
+        "    if !policies::list_orders(user.as_ref()) {\n        return Ok(forbidden());\n    }\n",
+        "        \"drafts.data\": route_link(\"highlevel.orders.index.data\", &[(\"block\", \"drafts\")]),\n",
+        "    let data = inertia::defer(move || async move { index_blocks(&asked, user.as_ref()).await });\n",
+        "        \"to_ship\" => index_to_ship(asked, user).await,\n",
+        "    Ok(inertia::render(\"highlevel/orders/index\", props).into_response())\n",
+    ] {
+        assert!(web.contains(line), "{line}: {web}");
+    }
+    assert!(read("src/policies/pages.rs").contains("pub fn open_overview(user: Option<&User>) -> bool {\n    user.is_some()\n}"));
+    assert!(named.contains("        name: \"highlevel.orders.index.data\",\n        path: \"/orders/data/{block}\",\n"), "{named}");
+    assert!(!named.contains("highlevel.orders.index.act"), "{named}");
+
     // The tables of Laravel's packages, and the schema, in migrations of their own.
     assert!(dir.join("database/migrations/0001_01_01_000003_create_personal_access_tokens_table.rs").exists());
     assert!(dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1_analytics.rs").exists());
@@ -1812,8 +1841,8 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let lib = read("src/lib.rs");
     assert!(lib.contains("pub mod events;\npub mod highlevel;\npub mod http;\n") && lib.contains("pub mod models;\npub mod policies;\npub mod routes;\n"), "{lib}");
     assert_eq!(read("src/models/mod.rs"), "mod highlevel;\nmod user;\n\npub use highlevel::*;\npub use user::{User, UserFactory};\n");
-    assert_eq!(read("src/routes/mod.rs"), "pub mod api;\npub mod channels;\npub mod highlevel;\npub mod web;\n");
-    assert_eq!(read("src/http/handlers/mod.rs"), "pub mod api;\npub mod welcome;\n");
+    assert_eq!(read("src/routes/mod.rs"), "pub mod api;\npub mod channels;\npub mod highlevel;\npub mod highlevel_web;\npub mod web;\n");
+    assert_eq!(read("src/http/handlers/mod.rs"), "pub mod api;\npub mod web;\npub mod welcome;\n");
     assert!(read("src/app.rs").contains("    crate::highlevel::boot::with_highlevel(Application::configure())\n        .with_migrations(migrations())\n"));
     assert!(read("src/models/user.rs").contains("    pub email: String,\n    pub role: Option<String>,\n"));
     let cargo = read("Cargo.toml");

@@ -17,6 +17,7 @@ pub mod php_tidy;
 pub mod rust;
 mod rust_api;
 mod rust_kit;
+mod rust_pages;
 pub mod rust_front;
 pub mod screens;
 
