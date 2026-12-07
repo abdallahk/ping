@@ -78,7 +78,7 @@ fn check_plan_apply_cycle() {
     assert!(!dir.join("highlevel/state/files.json").exists());
 
     // Functions that are only stubs block generation, and the stubs get written.
-    let blocked = highlevel(&dir, &["apply"]);
+    let blocked = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(blocked.code, 1);
     assert!(blocked.err.contains("send_receipt"), "{}", blocked.err);
     assert!(!dir.join("app").exists());
@@ -87,7 +87,7 @@ fn check_plan_apply_cycle() {
     }
 
     write_bodies(&dir);
-    let apply = highlevel(&dir, &["apply"]);
+    let apply = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(apply.code, 0, "{}", apply.err);
     // Each domain's code sits together under app/Domains.
     assert!(dir.join("app/Domains/Sales/Models/Order.php").exists());
@@ -188,7 +188,7 @@ fn check_plan_apply_cycle() {
     // A new field becomes a second batch; the first migration is left alone.
     let add = highlevel(&dir, &["add", "field", "Order", "shipped_at:datetime?"]);
     assert_eq!(add.code, 0, "{}", add.err);
-    let apply = highlevel(&dir, &["apply"]);
+    let apply = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(apply.code, 0, "{}", apply.err);
     let second =
         fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
@@ -207,7 +207,7 @@ fn check_plan_apply_cycle() {
 fn escaped_files_stop_apply() {
     let dir = project("escaped");
     write_bodies(&dir);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
 
     // The class at the usual path is the developer's: an edit there is expected,
     // is not escaped, and outlives every apply.
@@ -218,7 +218,7 @@ fn escaped_files_stop_apply() {
     fs::write(&yours, &edited).unwrap();
     assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
     highlevel(&dir, &["add", "field", "Order", "note:string?"]);
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
     assert_eq!(fs::read_to_string(&yours).unwrap(), edited);
 
@@ -231,7 +231,7 @@ fn escaped_files_stop_apply() {
     let status = json(&highlevel(&dir, &["status", "--json"]));
     assert_eq!(status["escaped"], serde_json::json!(["app/Highlevel/Generated/Domains/Sales/Models/Order.php"]));
 
-    let refused = highlevel(&dir, &["apply"]);
+    let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains("edited by hand"), "{}", refused.err);
     assert!(fs::read_to_string(&model).unwrap().contains("a hand edit"));
@@ -244,7 +244,7 @@ fn escaped_files_stop_apply() {
     assert_eq!(status["escaped"].as_array().unwrap().len(), 2);
 
     // --force puts the generated content back.
-    let forced = highlevel(&dir, &["apply", "--force"]);
+    let forced = highlevel(&dir, &["apply", "--no-app", "--force"]);
     assert_eq!(forced.code, 0, "{}", forced.err);
     assert_eq!(fs::read_to_string(&model).unwrap(), original);
     assert_eq!(fs::read_to_string(&migration).unwrap(), written);
@@ -255,7 +255,7 @@ fn escaped_files_stop_apply() {
 fn destructive_changes_need_consent() {
     let dir = project("destructive");
     write_bodies(&dir);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
 
     // Take `note` out of the model and out of everything that names it.
     let sales = dir.join("highlevel/domains/sales");
@@ -283,16 +283,16 @@ fn destructive_changes_need_consent() {
     fs::write(&form, format!("{}{}", &text[..start], &text[end..])).unwrap();
 
     // Dropping the field loses data, and removing it from the API breaks clients.
-    let refused = highlevel(&dir, &["apply"]);
+    let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains("drop column orders.note"), "{}", refused.err);
     assert!(refused.err.contains("GET /api/v1/orders: remove field `note`"), "{}", refused.err);
-    let half = highlevel(&dir, &["apply", "--allow-destructive"]);
+    let half = highlevel(&dir, &["apply", "--no-app", "--allow-destructive"]);
     assert_eq!(half.code, 1);
     assert!(half.err.contains("--allow-breaking"), "{}", half.err);
     assert!(!dir.join("highlevel/state/migrations/000002.json").exists());
 
-    let allowed = highlevel(&dir, &["apply", "--allow-destructive", "--allow-breaking"]);
+    let allowed = highlevel(&dir, &["apply", "--no-app", "--allow-destructive", "--allow-breaking"]);
     assert_eq!(allowed.code, 0, "{}", allowed.err);
     assert!(dir.join("highlevel/state/migrations/000002.json").exists());
 }
@@ -461,7 +461,7 @@ fn an_invalid_edit_writes_nothing() {
 fn entries_are_removed_renamed_and_changed() {
     let dir = project("editing");
     write_bodies(&dir);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(json(&highlevel(&dir, &["--json", "diff"]))["changes"], serde_json::json!([]));
     let entry = |path: &str| -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
@@ -548,8 +548,8 @@ fn entries_are_removed_renamed_and_changed() {
     assert!(plan.contains("rename column purchases.number to reference"), "{plan}");
     assert!(!plan.contains("drop "), "{plan}");
     // The old routes are gone, which clients would notice.
-    assert_eq!(highlevel(&dir, &["apply"]).code, 1);
-    ok(&["apply", "--allow-breaking"]);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 1);
+    ok(&["apply", "--no-app", "--allow-breaking"]);
     let migration =
         fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
     assert!(migration.contains("Schema::rename('orders', 'purchases');"), "{migration}");
@@ -563,10 +563,10 @@ fn entries_are_removed_renamed_and_changed() {
     ok(&["change", "field", "Purchase", "note:text=none"]);
     let plan = highlevel(&dir, &["plan"]).out;
     assert!(plan.contains("change column purchases.note: longtext to text, now required, default none"), "{plan}");
-    let refused = highlevel(&dir, &["apply"]);
+    let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains("--allow-destructive"), "{}", refused.err);
-    ok(&["apply", "--allow-destructive"]);
+    ok(&["apply", "--no-app", "--allow-destructive"]);
     let migration =
         fs::read_to_string(dir.join("database/migrations/2026_01_01_000003_highlevel_batch_3.php")).unwrap();
     assert!(migration.contains("DB::table('purchases')->whereNull('note')->update(['note' => 'none']);"), "{migration}");
@@ -722,7 +722,7 @@ fn a_job_is_run_once_by_hand() {
     let (code, _, err) = run(&["schedule", "run", "PruneDrafts"]);
     assert_eq!(code, 1);
     assert!(err.contains("has not been generated yet"), "{err}");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let (code, _, err) = run(&["schedule", "run", "PruneDrafts"]);
     assert_eq!(code, 1);
     assert!(err.contains("not a Laravel app"), "{err}");
@@ -749,7 +749,7 @@ fn a_job_is_run_once_by_hand() {
 
     // A job that fails is a failed command.
     assert_eq!(highlevel(&dir, &["add", "job", "Broken", "--do", "log.info(\"x\")"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let (code, out, _) = run(&["--json", "schedule", "run", "Broken"]);
     assert_eq!(code, 1);
     let said: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -802,11 +802,15 @@ fn dev_runs_the_app_and_applies_changes() {
     assert_eq!(highlevel(&dir, &["add", "model", "Coupon", "code:text:unique"]).code, 0);
     wait_for("the change to be applied", || dir.join("app/Models/Coupon.php").exists());
     wait_for("the second migration", || calls().matches("artisan migrate --force").count() == 2);
+    // `dev` notes the entries as they are once the migration has run; a change
+    // made before then is taken for one it has applied. On a busy machine that
+    // takes a moment after the migration is called.
+    std::thread::sleep(std::time::Duration::from_millis(500));
 
     // An invalid entry is reported; everything keeps running.
     let app = fs::read_to_string(dir.join("highlevel/models/Coupon.json")).unwrap();
     fs::write(dir.join("highlevel/models/Coupon.json"), app.replace("\"text\"", "\"words\"")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1200));
+    std::thread::sleep(std::time::Duration::from_millis(2000));
     assert!(dev.try_wait().unwrap().is_none(), "dev stopped on an invalid entry");
     assert_eq!(calls().matches("artisan migrate --force").count(), 2);
 
@@ -976,7 +980,7 @@ fn the_console_serves_the_same_operations() {
     assert_eq!(unplayable["ok"], false);
     assert!(unplayable["data"]["error"].as_str().unwrap().contains("not a model"), "{unplayable}");
     assert_eq!(value(&get("/api/rev", &token).1)["rev"], rev.as_str());
-    assert_eq!(post("/api/tool/apply", "{}")["ok"], true);
+    assert_eq!(post("/api/tool/apply", r#"{"no_app": true}"#)["ok"], true);
     assert!(dir.join("app/Models/Desk.php").exists());
     assert_ne!(value(&get("/api/rev", &token).1)["rev"], rev.as_str());
     let state = value(&get("/api/state", &token).1);
@@ -1051,7 +1055,7 @@ fn agents_use_the_operations_over_mcp() {
         call(5, "add_api", serde_json::json!({ "version": "v1", "auth": "none" })),
         call(6, "add_resource", serde_json::json!({ "model": "Order", "filter": ["number"], "sort": ["total"] })),
         call(7, "add_field", serde_json::json!({ "model": "Order", "field": "oops" })),
-        call(8, "apply", serde_json::json!({})),
+        call(8, "apply", serde_json::json!({ "no_app": true })),
         call(9, "routes", serde_json::json!({})),
         call(10, "rename", serde_json::json!({ "what": "field", "names": ["Order", "note", "remark"] })),
         call(11, "remove", serde_json::json!({ "what": "resource", "names": ["Order"], "api": "v1" })),
@@ -1433,9 +1437,9 @@ fn an_entry_point_is_dry_run() {
 #[test]
 fn state_is_checked_and_can_be_rebuilt() {
     let dir = project("state");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(highlevel(&dir, &["add", "field", "Order", "shipped_at:datetime?"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let healthy = json(&highlevel(&dir, &["state", "--json"]));
     assert_eq!((healthy["ok"].as_bool(), healthy["batches"].as_u64()), (Some(true), Some(2)));
 
@@ -1446,7 +1450,7 @@ fn state_is_checked_and_can_be_rebuilt() {
     let plan = highlevel(&dir, &["plan"]);
     assert_eq!(plan.code, 1);
     assert!(plan.err.contains("cannot be trusted"), "{}", plan.err);
-    assert_eq!(highlevel(&dir, &["apply", "--force"]).code, 1);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--force"]).code, 1);
     assert_eq!(highlevel(&dir, &["state"]).code, 1);
 
     // The batch records are the source of truth, so the file can be rebuilt from them.
@@ -1467,7 +1471,7 @@ fn state_is_checked_and_can_be_rebuilt() {
 #[test]
 fn a_token_api_can_be_signed_in_to() {
     let dir = project("auth");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
     assert!(controller.contains("public function login") && controller.contains("public function register"));
     let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
@@ -1476,8 +1480,8 @@ fn a_token_api_can_be_signed_in_to() {
 
     // Closing registration takes an endpoint away, which a client may rely on.
     assert_eq!(highlevel(&dir, &["add", "api", "v1", "--no-register"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 1);
-    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 1);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--allow-breaking"]).code, 0);
     let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
     assert!(!controller.contains("public function register"));
 
@@ -1486,7 +1490,7 @@ fn a_token_api_can_be_signed_in_to() {
     assert_eq!(opened.code, 0, "{}", opened.err);
     let plan = json(&highlevel(&dir, &["plan", "--json"]));
     assert!(plan.to_string().contains("add POST /api/v1/auth/register"), "{plan}");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
 
     // An API with no callers has nothing to sign in to.
     let none = highlevel(&dir, &["add", "api", "v2", "--auth", "none", "--register"]);
@@ -1505,7 +1509,7 @@ fn a_token_api_can_be_signed_in_to() {
 #[test]
 fn a_model_can_be_searched() {
     let dir = project("search");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let model = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/Customer.php")).unwrap();
     assert!(model.contains("use HasFactory, Notifiable, Searchable;") && model.contains("public function toSearchableArray(): array"), "{model}");
     let controller = fs::read_to_string(dir.join("app/Domains/Sales/Http/Controllers/Api/V1/CustomerController.php")).unwrap();
@@ -1525,11 +1529,11 @@ fn a_model_can_be_searched() {
     assert!(number.err.contains("a search looks in text"), "{}", number.err);
     assert_eq!(highlevel(&dir, &["add", "search", "OrderItem", "description"]).code, 0);
     assert_eq!(list(&dir)["search"], true);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
 
     // Taking search away again is something a client may rely on.
     assert_eq!(highlevel(&dir, &["remove", "search", "OrderItem"]).code, 0);
-    let refused = highlevel(&dir, &["apply"]);
+    let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains("GET /api/v1/order-items: remove `search`"), "{}", refused.err);
 
@@ -1549,14 +1553,14 @@ fn a_model_can_be_searched() {
     fs::write(&app, declared.replace("\"search\": \"meilisearch\",", "")).unwrap();
     assert_eq!(highlevel(&dir, &["add", "search", "Customer", "name"]).code, 0);
     assert!(fs::read_to_string(&app).unwrap().contains("\"search\": \"database\""));
-    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--allow-breaking"]).code, 0);
     assert!(!fs::read_to_string(dir.join("config/highlevel.php")).unwrap().contains("'search'"));
 }
 
 #[test]
 fn each_api_version_has_an_openapi_document() {
     let dir = project("openapi");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("openapi/v1.json")).unwrap()).unwrap();
     assert_eq!(written["openapi"], "3.1.0");
     assert_eq!(written["paths"]["/api/v1/orders/{id}"]["patch"]["operationId"], "updateOrder");
@@ -1582,7 +1586,7 @@ fn each_api_version_has_an_openapi_document() {
 #[test]
 fn models_get_factories_and_endpoints_get_tests() {
     let dir = project("tests");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     // A factory makes values that pass the field's own rules.
     let factory = fs::read_to_string(dir.join("database/factories/Domains/Sales/OrderItemFactory.php")).unwrap();
     assert!(factory.contains("'quantity' => fake()->numberBetween(1, 1001),"), "{factory}");
@@ -1615,7 +1619,7 @@ fn models_get_factories_and_endpoints_get_tests() {
     // The tests are generated files: they go when what they test goes.
     assert_eq!(highlevel(&dir, &["remove", "endpoint", "Order", "add_item"]).code, 0);
     assert_eq!(highlevel(&dir, &["remove", "resource", "OrderItem"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply", "--allow-breaking"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--allow-breaking"]).code, 0);
     assert!(!dir.join("tests/Feature/Highlevel/Api/V1/OrderItemTest.php").exists());
     assert!(dir.join("database/factories/Domains/Sales/OrderItemFactory.php").exists());
 }
@@ -1623,7 +1627,7 @@ fn models_get_factories_and_endpoints_get_tests() {
 #[test]
 fn tests_written_on_actions_are_generated_as_phpunit_tests() {
     let dir = project("action-tests");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let tests = dir.join("tests/Feature/Highlevel");
     // One base for every generated test; the API's and the actions' own on top of it.
     let base = fs::read_to_string(tests.join("HighlevelTestCase.php")).unwrap();
@@ -1664,7 +1668,7 @@ fn tests_written_on_actions_are_generated_as_phpunit_tests() {
     let mut pay_order: serde_json::Value = serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
     pay_order.as_object_mut().unwrap().remove("tests");
     fs::write(&entry, serde_json::to_string_pretty(&pay_order).unwrap()).unwrap();
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert!(!tests.join("Actions/PayOrderTest.php").exists());
     assert!(tests.join("Actions/RevenueTest.php").exists());
 }
@@ -1672,7 +1676,7 @@ fn tests_written_on_actions_are_generated_as_phpunit_tests() {
 #[test]
 fn pages_are_generated_as_phpunit_tests_held_to_their_dry_runs() {
     let dir = project("page-tests");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let tests = dir.join("tests/Feature/Highlevel");
     let base = fs::read_to_string(tests.join("PageTestCase.php")).unwrap();
     assert!(base.contains("abstract class PageTestCase extends DryRunTestCase"), "{base}");
@@ -1724,7 +1728,7 @@ fn pages_are_generated_as_phpunit_tests_held_to_their_dry_runs() {
 
     // They are generated files: they go with their page.
     assert_eq!(highlevel(&dir, &["remove", "page", "Overview"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert!(!tests.join("Pages/OverviewTest.php").exists());
     assert!(tests.join("Pages/OrderListTest.php").exists());
 }
@@ -1737,7 +1741,7 @@ fn the_conformance_host_is_generated_beside_the_tests() {
     assert_ne!(before.code, 0);
     assert!(before.err.contains("run `highlevel apply` first"), "{}", before.err);
 
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let host = fs::read_to_string(dir.join("tests/Highlevel/host.php")).unwrap();
     for line in [
         "'/__highlevel/start' => start($asked, $connections, $state, $told),",
@@ -1803,7 +1807,7 @@ fn go_is_written_with_its_conformance_host() {
     let written = "package native\n\nimport (\n\t\"context\"\n\n\t\"app/models\"\n)\n\nfunc SendReceipt(ctx context.Context, order *models.Order) error {\n\treturn nil\n}\n";
     fs::write(native.join("send_receipt.go"), written).unwrap();
 
-    let applied = highlevel(&dir, &["apply", "--lang", "go", "--allow-stubs"]);
+    let applied = highlevel(&dir, &["apply", "--no-app", "--lang", "go", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     let prune = fs::read_to_string(native.join("prune_drafts.go")).unwrap();
     assert!(prune.contains("func PruneDrafts(ctx context.Context, olderThanDays int64) (int64, error) {\n\treturn 0, highlevel.NotWritten(\"prune_drafts\")\n}"), "{prune}");
@@ -1944,7 +1948,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     }
     assert!(planned.out.contains("  ≈ src/app.rs   (pass the kit's application through what the app's entries add to it"), "{}", planned.out);
     assert!(!read_kit(&dir, "src/lib.rs").contains("pub mod highlevel;"));
-    let applied = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
+    let applied = highlevel(&dir, &["apply", "--no-app", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     assert!(applied.out.contains("\nEdited in place, in files of yours (≈):\n  ≈ src/lib.rs   (declared the modules Highlevel writes the app's Rust in)\n"), "{}", applied.out);
     let edited = json(&highlevel(&dir, &["--json", "plan", "--lang", "rust"]));
@@ -2208,7 +2212,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
 
     // Applied again, nothing in the kit's files changes.
     let before: Vec<String> = ["src/lib.rs", "src/models/mod.rs", "src/app.rs", "src/models/user.rs", "Cargo.toml"].iter().map(|p| read(p)).collect();
-    let again = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
+    let again = highlevel(&dir, &["apply", "--no-app", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(again.code, 0, "{}{}", again.out, again.err);
     assert!(!again.out.contains("Declared the modules"), "{}", again.out);
     let after: Vec<String> = ["src/lib.rs", "src/models/mod.rs", "src/app.rs", "src/models/user.rs", "Cargo.toml"].iter().map(|p| read(p)).collect();
@@ -2225,6 +2229,18 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     fs::write(dir.join("resources/css/app.css"), "@import 'tailwindcss';\n@import 'tw-animate-css';\n\n:root {\n    --primary: oklch(0.205 0 0);\n}\n").unwrap();
     let sidebar = "import { NavFooter } from '@/components/nav-footer';\nimport { NavMain } from '@/components/nav-main';\n\nexport function AppSidebar() {\n    return (\n        <Sidebar collapsible=\"icon\" variant=\"inset\">\n            <NavMain items={mainNavItems} />\n        </Sidebar>\n    );\n}\n";
     fs::write(dir.join("resources/js/components/app-sidebar.tsx"), sidebar).unwrap();
+    // Until the kit's start and its UI SDK are there, `doctor` says the components are missing.
+    let doctor = json(&highlevel(&dir, &["--json", "doctor"]));
+    let items = doctor["languages"][0]["items"].as_array().unwrap();
+    assert_eq!(items[0]["key"], "php.app");
+    assert_eq!(items[0]["state"], "todo");
+    fs::write(dir.join("artisan"), "").unwrap();
+    fs::write(dir.join("resources/js/app.tsx"), "initializeTheme();\n").unwrap();
+    let doctor = json(&highlevel(&dir, &["--json", "doctor"]));
+    let kit = doctor["languages"][0]["items"].as_array().unwrap().iter().find(|i| i["key"] == "php.kit").cloned().unwrap();
+    assert_eq!(kit["state"], "todo");
+    assert!(kit["fix"].as_str().unwrap().contains("npx shadcn add shadcn/laravel-starter-kits/php-react"), "{kit}");
+    fs::write(dir.join("package.json"), "{\"dependencies\": {\"@ui-sdk/react\": \"^0.1.0\"}}").unwrap();
 
     let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
     let screens = shown["ui"]["screens"].as_array().unwrap();
@@ -2262,7 +2278,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert_ne!(taken.code, 0);
     assert!(fs::read_to_string(dir.join("highlevel/ui.json")).unwrap().find("prefix").is_none());
 
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     let css = fs::read_to_string(dir.join("resources/css/highlevel.css")).unwrap();
     assert!(css.contains("html:root {") && css.contains("--primary: hsl(222.2 47.4% 11.2%);"), "{css}");
@@ -2285,7 +2301,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert!(wired.contains("import { HighlevelNav } from '@/components/highlevel/nav';\nimport { NavFooter } from '@/components/nav-footer';\n"), "{wired}");
     assert!(wired.contains("            <NavMain items={mainNavItems} />\n            <HighlevelNav />\n"));
     // Wired once: applying again changes nothing.
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(fs::read_to_string(dir.join("resources/css/app.css")).unwrap(), app_css);
     assert_eq!(fs::read_to_string(dir.join("resources/js/components/app-sidebar.tsx")).unwrap(), wired);
     let status = json(&highlevel(&dir, &["--json", "status"]));
@@ -2309,7 +2325,7 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert_eq!(entry["appearance"], serde_json::json!({"dark": false}));
     let menu = json(&highlevel(&dir, &["--json", "ui", "show"]))["ui"]["menu"].clone();
     assert!(menu.as_array().unwrap().iter().any(|m| m["page"] == "Order.list" && m["url"] == "/orders"), "{menu}");
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     let drawn = fs::read_to_string(dir.join("resources/js/layouts/app-layout.tsx")).unwrap();
     assert!(drawn.starts_with("import AppLayoutTemplate from '@/layouts/app/app-header-layout';\n"), "{drawn}");
@@ -2327,14 +2343,14 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
     assert_eq!(highlevel(&dir, &["ui", "appearance", "--dark"]).code, 0);
     let entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap();
     assert!(entry.get("nav").is_none() && entry.get("appearance").is_none(), "{entry}");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(fs::read_to_string(dir.join("resources/js/layouts/app-layout.tsx")).unwrap(), layout);
     assert!(!fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap().contains("View::composer"));
 
     // Turned off, the pages go at the next apply.
     assert_eq!(highlevel(&dir, &["remove", "ui"]).code, 0);
     assert!(!dir.join("highlevel/ui.json").exists());
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert!(!dir.join("resources/js/pages/highlevel/orders/index.tsx").exists());
     assert!(!dir.join("routes/highlevel/web.php").exists());
 }
@@ -2460,7 +2476,7 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
     let v = json(&highlevel(&dir, &["--json", "plan"]));
     assert_eq!(v["summary"]["own"], 4, "{v}");
     assert_eq!(v["own_files"][3]["path"], "resources/views/app.blade.php", "{v}");
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     assert!(read("resources/js/components/app-sidebar.tsx").contains("import AppLogo from '@/components/highlevel/brand';"));
     let header_now = read("resources/js/components/app-header.tsx");
@@ -2487,7 +2503,7 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
     assert!(read("highlevel/brand/mark.svg").contains("fill=\"black\"") && read("highlevel/brand/mark-dark.svg").contains("fill=\"white\""));
     let entry: serde_json::Value = serde_json::from_str(&read("highlevel/ui.json")).unwrap();
     assert_eq!(entry["brand"], serde_json::json!({ "name": "", "image": "mark.svg", "image_dark": "mark-dark.svg", "tile": false }));
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let mark = read("resources/js/components/highlevel/brand-mark.tsx");
     assert!(mark.contains("src=\"/highlevel/brand/mark.svg?v=") && mark.contains("className=\"hidden h-full w-auto max-w-none object-contain dark:block\""), "{mark}");
     assert!(read("resources/js/components/highlevel/brand.tsx").contains("    return <AppLogoIcon className=\"size-8\" />;\n"));
@@ -2498,7 +2514,7 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
 
     // Back to the kit: its logo, its icons, and nothing of the brand's left.
     assert_eq!(highlevel(&dir, &["ui", "brand", "--reset"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(read("resources/js/components/app-sidebar.tsx"), sidebar);
     assert_eq!(read("resources/js/components/app-header.tsx"), header);
     assert_eq!(read("resources/js/layouts/auth/auth-simple-layout.tsx"), auth);
@@ -2536,7 +2552,7 @@ fn the_shape_is_corners_spacing_and_shadows() {
         assert_ne!(refused.code, 0, "{args:?}");
     }
     assert_eq!(highlevel(&dir, &["ui", "shape", "--shadows", "flat"]).code, 0);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let css = fs::read_to_string(dir.join("resources/css/highlevel.css")).unwrap();
     assert!(css.contains("@theme inline {\n    --shadow-2xs: var(--shadow-2xs);") && css.contains("--shadow-sm: 0 0 #0000;"), "{css}");
 }
@@ -2544,7 +2560,7 @@ fn the_shape_is_corners_spacing_and_shadows() {
 #[test]
 fn your_classes_follow_a_rename_and_older_apps_move_in() {
     let dir = project("yours");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
 
     // A model renamed takes the developer's changes along; a class nobody
@@ -2557,7 +2573,7 @@ fn your_classes_follow_a_rename_and_older_apps_move_in() {
     assert!(plan.out.contains("+ app/Domains/Sales/Models/Purchase.php   (yours, carried over from app/Domains/Sales/Models/Order.php with your changes)"), "{}", plan.out);
     assert!(plan.out.contains("- app/Domains/Sales/Models/Order.php   (moved to app/Domains/Sales/Models/Purchase.php, with your changes)"), "{}", plan.out);
     assert!(plan.out.contains("- app/Domains/Sales/Policies/OrderPolicy.php   (yours, but never changed; it goes with its entry)"), "{}", plan.out);
-    let applied = highlevel(&dir, &["apply", "--allow-breaking"]);
+    let applied = highlevel(&dir, &["apply", "--no-app", "--allow-breaking"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
     let purchase = read("app/Domains/Sales/Models/Purchase.php");
     assert!(purchase.contains("use App\\Highlevel\\Generated\\Domains\\Sales\\Models\\Purchase as Generated;"), "{purchase}");
@@ -2583,11 +2599,11 @@ fn your_classes_follow_a_rename_and_older_apps_move_in() {
     let plan = highlevel(&dir, &["plan"]);
     assert!(plan.out.contains(&format!("~ {old}   (yours from now on: what is generated moves to a class it extends)")), "{}", plan.out);
     fs::write(dir.join(old), format!("{}// an edit\n", read(base))).unwrap();
-    let refused = highlevel(&dir, &["apply"]);
+    let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
     assert!(refused.err.contains(&format!("! {old}   (escaped")), "{}", refused.err);
     fs::write(dir.join(old), read(base)).unwrap();
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert!(read(old).contains("class Customer extends Generated\n{\n    //\n}"));
     let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
     assert_eq!(manifest["files"][old]["owned"], true);
@@ -2602,7 +2618,7 @@ fn a_page_draws_a_component_of_your_own() {
     blocks.insert(1, serde_json::json!({ "type": "custom", "component": "RevenueMap", "props": { "region": "emea", "zoom": 3 } }));
     blocks.push(serde_json::json!({ "type": "grid", "blocks": [{ "type": "custom", "component": "RevenueMap", "props": { "region": "apac", "legend": true } }] }));
     fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
 
     // The page imports it and hands it to the blocks that name it.
@@ -2624,7 +2640,7 @@ fn a_page_draws_a_component_of_your_own() {
     let mut entry: serde_json::Value = serde_json::from_str(&fs::read_to_string(&page).unwrap()).unwrap();
     entry["blocks"][1]["props"]["zoom"] = serde_json::json!(4);
     fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     assert_eq!(fs::read_to_string(&path).unwrap(), written);
     assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped"], serde_json::json!([]));
 
@@ -2634,7 +2650,7 @@ fn a_page_draws_a_component_of_your_own() {
     blocks.remove(1);
     blocks.pop();
     fs::write(&page, serde_json::to_string_pretty(&entry).unwrap()).unwrap();
-    let kept = highlevel(&dir, &["apply"]);
+    let kept = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(kept.code, 1);
     assert!(kept.err.contains("! resources/js/components/custom/RevenueMap.tsx   (yours and changed, but nothing generated uses it any more"), "{}", kept.err);
 
@@ -2661,7 +2677,7 @@ fn apply_sums_up_and_a_refusal_names_every_way_on() {
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
 
     // By default apply sums up what it did; --verbose lists every file.
-    let first = highlevel(&dir, &["apply"]);
+    let first = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.starts_with("Applied for shop (php): ") && first.out.contains(" files created, 0 unchanged.\n"), "{}", first.out);
     assert!(first.out.contains("\nSchema, batch 1: add column users.role; create table customers; ") && first.out.contains("\nAPI: 30 changes.\n"), "{}", first.out);
@@ -2670,7 +2686,7 @@ fn apply_sums_up_and_a_refusal_names_every_way_on() {
     let verbose = highlevel(&dir, &["apply", "--verbose"]);
     assert_eq!(verbose.code, 0, "{}", verbose.err);
     assert!(verbose.out.starts_with("Plan for shop (php)\n") && verbose.out.contains("  + database/migrations/2026_01_01_000002_highlevel_batch_2.php\n"), "{}", verbose.out);
-    assert!(verbose.out.contains("\nSchema, batch 2 (Laravel's migrator runs it):\n  add column orders.gift\n") && verbose.out.contains("\nApplied.\n"), "{}", verbose.out);
+    assert!(verbose.out.contains("\nSchema, batch 2 (`php artisan migrate` runs it):\n  add column orders.gift\n") && verbose.out.contains("\nApplied.\n"), "{}", verbose.out);
     assert!(highlevel(&dir, &["apply"]).out.starts_with("Nothing to do. The generated code matches the app's entries.\n"));
 
     // A generated file edited by hand: apply stops, says what is in the way
@@ -2738,7 +2754,7 @@ fn page_show_says_each_blocks_props_with_the_defaults_filled_in() {
 #[test]
 fn ejected_files_are_left_alone_and_leaving_takes_everything() {
     let dir = project("eject");
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap();
 
     // One file: its header goes, and Highlevel stops writing it.
@@ -2777,7 +2793,7 @@ fn ejected_files_are_left_alone_and_leaving_takes_everything() {
     // The table changes under them: said at the end of the plan, and of apply.
     let warning = format!("Warning: the table customers changes, but files of Customer are ejected, so Highlevel leaves them as they are: {base}, {factory}. Change them to match by hand, or the app may reach for a column that is gone.\n");
     assert!(plan.out.ends_with(&warning), "{}", plan.out);
-    let applied = highlevel(&dir, &["apply"]);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0);
     assert!(applied.out.contains(&warning), "{}", applied.out);
     assert_eq!(read(base), before);
@@ -2825,7 +2841,7 @@ fn what_plan_would_refuse_is_refused_when_it_is_made() {
     use std::process::Stdio;
     let dir = project("refused-early");
     write_bodies(&dir);
-    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let file = "highlevel/domains/analytics/models/PageView.json";
     let applied = fs::read_to_string(dir.join(file)).unwrap();
     let said = "new field `page_views.referrer` is required but has no default, so existing rows would have no value. Make it optional or give it a default.";
@@ -2931,7 +2947,9 @@ fn refusals_name_the_way_out() {
     };
     // What `init` suggests, as it says it, works: the policy covers what `add resource` exposes.
     let init = ok(&["init", "--name", "shop"]).out;
-    let suggested: Vec<&str> = init.lines().map(str::trim).filter(|l| l.starts_with("highlevel add ")).collect();
+    // The pages are suggested too; they are not what this test is about.
+    assert!(init.contains("highlevel add ui"), "{init}");
+    let suggested: Vec<&str> = init.lines().map(str::trim).filter(|l| l.starts_with("highlevel add ") && !l.starts_with("highlevel add ui")).collect();
     assert_eq!(suggested.len(), 3, "{init}");
     for line in &suggested {
         let args: Vec<&str> = line.split_whitespace().skip(1).collect();

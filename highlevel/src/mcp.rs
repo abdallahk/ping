@@ -74,22 +74,25 @@ const FIELD: &str = "A field: name:type, then rules, then a default: `sku:text:u
 /// A field where `add_model` has said what one is.
 const ONE_FIELD: &str = "A field as add_model takes one: `gift:boolean=false`, `customer:Customer`, `note:text?`, or its entry as JSON.";
 
-const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be the JSON object it is stored as: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"update\": \"$order\", \"set\": {...}}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. `reference` explains each verb, `when` and each function; `functions` lists what `call` can name.";
+const STEPS: &str = "Steps in order. A call can be written short: `fn(arg)`, `result = fn(arg)`, `fn(arg) when result`. Any step can be the JSON object it is stored as: {\"find\": \"Order\", \"id\": \"$id\", \"as\": \"order\"}, {\"if\": \"$order.paid\", \"then\": [...], \"else\": [...]}, {\"return\": \"$order\"}. Verbs: call, if, each, find, first, query, count, sum, avg, min, max, create, update, delete, dispatch, notify, return, stop, fail. `reference` explains each verb, `when` and each function; `functions` lists what `call` can name.";
 
 const AS_TRY: &str = "As in `try`.";
-const RECORDS: &str = "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}. A relation is the id it points to.";
-const PRETEND: &str = "What a function a dry run cannot run returns, by name: {\"prune_drafts\": 4}. That is every native function, and cache.get, http.get, http.post, storage.get and storage.exists.";
+const RECORDS: &str = "The records to start from, by model, instead of the samples: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}. A relation is the id it points to.";
+const PRETEND: &str = "What a function the dry run cannot run returns, by name: {\"prune_drafts\": 4}: native functions, cache.get, http.get, http.post, storage.get, storage.exists.";
 const NOW: &str = "When it is played: 2026-03-14 or `2026-03-14 09:30`. Default: now.";
 const PAGE: &str = "The page: `Overview`, `Order.list`, `Order.record`.";
-const DOMAIN: &str = "File it under a domain, such as Sales.";
+const DOMAIN: &str = "A domain, such as Sales.";
 const PARAMS: &str = "Parameters as name:type.";
 
 const TOOLS: &[Tool] = &[
     Tool {
         name: "init",
-        about: "Start a project in this folder: writes highlevel/app.json, the app's entry. Needs nothing installed; entries can then be added, checked, tried and planned. Making the Laravel app around them is left to the person.",
+        about: "Start a project here: writes highlevel/app.json. Needs nothing installed; entries can then be added, checked, tried and planned, in the language of the kit in the folder. Making the app itself is left to the person (`highlevel new`).",
         command: &["init"],
-        args: &[Arg::Opt("name", "--name", "The app's name. Default: the folder's.")],
+        args: &[
+            Arg::Opt("name", "--name", "The app's name. Default: the folder's."),
+            Arg::Opt("lang", "--lang", "php, go or rust. Default: the kit's, or php."),
+        ],
         required: &[],
         reads: false,
     },
@@ -112,6 +115,7 @@ const TOOLS: &[Tool] = &[
             Arg::Flag("allow_destructive", "--allow-destructive", "Allow dropping tables or columns, or narrowing a column."),
             Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that break existing clients."),
             Arg::Flag("allow_stubs", "--allow-stubs", "Generate although some native functions are still stubs."),
+            Arg::Flag("no_app", "--no-app", "Write into a folder with no app of the language; a first apply refuses without it."),
         ],
         required: &[],
         reads: false,
@@ -541,7 +545,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "page_data",
-        about: "What each block of a page would read, touching nothing, as the generated controller reads it (checks, policy, `where`, range, computation), from about a hundred sample records of each model over the past year, or the records given. Gives `blocks.<id>.data`, or why a block is hidden.",
+        about: "What each block of a page would read, as its controller reads it, from about a hundred sample records of each model over the past year (or the records given): `blocks.<id>.data`, or why a block is hidden.",
         command: &["page", "data"],
         args: &[
             Arg::Pos("name", PAGE),
@@ -974,12 +978,19 @@ fn init(root: Option<&Path>, session: &Session, input: &Map<String, Value>) -> V
     let lines: Vec<String> = ran
         .out
         .lines()
-        .map(|line| match line.trim_start().strip_prefix("highlevel ").and_then(words::as_call) {
-            Some(call) => {
-                next.push(call.clone());
-                format!("  {call}")
+        .map(|line| {
+            // A suggestion may say what it is for, after a wide gap: `highlevel add ui   the app's own pages`.
+            let (command, about) = match line.trim_start().split_once("  ") {
+                Some((command, about)) => (command, format!("   {}", about.trim())),
+                None => (line.trim_start(), String::new()),
+            };
+            match command.strip_prefix("highlevel ").and_then(words::as_call) {
+                Some(call) => {
+                    next.push(call.clone());
+                    format!("  {call}{about}")
+                }
+                None => words::in_tool_terms(line),
             }
-            None => words::in_tool_terms(line),
         })
         .collect();
     let base = root.unwrap_or(Path::new("."));

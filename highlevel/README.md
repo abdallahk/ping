@@ -7,9 +7,11 @@ Highlevel is a single binary. It keeps an app as a small set of JSON entries in 
 Think of Expo: a small description is the source, the native project is generated from it, and one command runs everything while you work.
 
 ```
-highlevel new shop && cd shop     # a Laravel app with a highlevel/ folder
+highlevel new shop && cd shop     # a Laravel app from the starter kit, with its pages and a highlevel/ folder
 highlevel dev                     # the app, its queue worker, its scheduler and the console
 ```
+
+`highlevel new shop --lang go` (or `rust`) makes the same app on Laravel for Go or for Rust. `new` streams each step as it runs, carries on where it stopped when run again, and ends by listing anything left for you, such as a line in `.env`. `highlevel doctor` lists it again, with the exact command or line for each step.
 
 ```
 dev   | App      http://127.0.0.1:8000
@@ -113,8 +115,9 @@ Everything the console does can be typed.
 
 ```
 cargo build --release
-./target/release/highlevel new shop          # a Laravel app with a highlevel/ folder
+./target/release/highlevel new shop          # a Laravel app from the starter kit, with a highlevel/ folder
 cd shop
+highlevel doctor                              # what the app still needs, with the command for each
 highlevel add model Order number:text:unique total:money
 highlevel add policy Order list,show,create,update=authenticated delete=role:admin
 highlevel add resource Order
@@ -193,6 +196,7 @@ php artisan install:api          # Sanctum; then add HasApiTokens to App\Models\
 cp -r <this repo>/examples/shop/highlevel .
 cp <this repo>/examples/shop/tests/HighlevelTest.php tests/Feature/
 highlevel apply
+highlevel doctor                 # lists the steps above and below, and checks them
 touch database/analytics.sqlite  # the second connection's database
 php artisan migrate
 ```

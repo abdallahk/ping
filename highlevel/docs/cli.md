@@ -37,15 +37,51 @@ php artisan migrate  Laravel applies the schema changes
 
 ### `highlevel new <name>` — v0.1
 
-Creates a Laravel app with `composer create-project laravel/laravel <name>` and adds a `highlevel/` folder to it.
+Makes an app from the language's starter kit and ends with it ready to run: the kit, its packages, a `highlevel/` folder, the pages, the generated code, the app key, the database and the built pages. Each step prints its command and its output as it runs.
 
-- `--bare`: create only the folder and its `highlevel/`, without running Composer.
+| Language | The app, as the kit's README makes it |
+| --- | --- |
+| `php` (default) | `composer create-project --no-interaction --stability=dev laravel/react-starter-kit <name>` (what `laravel new --react` runs) |
+| `go` | `laravel new <name> --go` |
+| `rust` | `laravel new <name> --rust` |
+
+then the UI SDK's files over it with `npx --yes shadcn add shadcn/laravel-starter-kits/<kit> --yes --overwrite`. With `--from`, the kit is copied instead (without its `node_modules`, `vendor`, `target`, `.git` and `.env`), then made as `create-project` would make it: `composer install` and the kit's scripts for PHP, `.env` from `.env.example` for Go and Rust.
+
+Then `npm install`, `highlevel init`, `highlevel add api v1` and `highlevel add ui`, `highlevel apply`, the app key and the migrations in the app's language (`go mod tidy` first for Go), and `npm run build`. Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`); `new` says so before it makes anything.
+
+If a step fails, the folder stays as far as it got, with a note of the steps done: fix the cause and run the same `highlevel new <name>` again to carry on from the step that failed. If making the kit itself fails, the folder is removed again. A folder that is there already and was not left by `new` is refused, with what to do instead.
+
+`new` changes no file of yours beyond what the kit's own commands and `apply` write. What is left for you, such as a setting in `.env`, is listed at the end, with the exact line, together with the command that starts the app and its address. `highlevel doctor` lists it again later.
+
+| Option | Meaning |
+| --- | --- |
+| `--lang <php\|go\|rust>` | The app's language. Default: php, or the language of the kit given with `--from`. |
+| `--from <path>` | Make the app from a copy of a starter kit on this machine (a fork, or a copy to work offline) instead of downloading one. |
+| `--no-pages` | Leave the pages off: the API alone. |
+| `--bare` | Create only the folder and its `highlevel/`, and make no app around them. |
 
 ### `highlevel init` — v0.1
 
-Adds a `highlevel/` folder to the app in the current folder: the app entry in `app.json`, and the entry reference in `skills/spec.md`.
+Adds a `highlevel/` folder to the app in the current folder: the app entry in `app.json`, the entry reference in `skills/spec.md`, and a `.gitignore` that keeps `highlevel/.cache/` out of version control. It finds the kit in the folder (php-react, go-react or rust-react) and generates the app in that kit's language.
 
 - `--name <name>`: the app name. Default: the folder name.
+- `--lang <php|go|rust>`: the language to generate. Default: the kit's, or php.
+
+### `highlevel target add|remove <lang>` — v0.6
+
+Generates the app in another language too, or stops generating it in one. `highlevel target add go` adds Go to the app's targets in `app.json`; `highlevel apply --lang go` then writes the Go code, and `highlevel doctor --lang go` says what the Go app needs. The last target cannot be removed.
+
+### `highlevel doctor [--lang <lang>]` — v0.6
+
+Says what the app still needs around its generated code, per language, and changes nothing. Each item is checked (`✓`), still to do (`✗`, with the exact command or line), or not checked (`?`, with why):
+
+- the app the code runs in: the language's kit in this folder, with its UI SDK when the app has pages;
+- the toolchain: PHP and Composer for the version `composer.json` asks, Go 1.27 or later, the Rust toolchain `rust-toolchain.toml` pins, Node.js;
+- PHP: the packages (`composer install`), `.env` and its key, Laravel Sanctum (`php artisan install:api`), `HasApiTokens` on the User model (the line to change, as it reads in your file), Laravel Scout and Meilisearch with their `.env` settings when a model is searched, and each further database connection's settings;
+- Go and Rust: `.env` and its key, `DATABASE_URL` for the app's default connection and for each further connection, and for Go whether `go.mod` lists what the generated code imports (`go mod tidy`);
+- Node's packages, the built pages, and whether the database is migrated.
+
+It works before the first `apply`, and in a folder without `highlevel/`. It exits with 1 while something is still to do. `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest.
 
 ## Reading
 
@@ -94,7 +130,7 @@ Shows what is built and what can run:
 - the app's size and its targets;
 - for each language, whether it can be generated, or which native functions block it;
 - each native function's state in PHP, Go and Rust: `written`, `stub` or `missing`;
-- whether the folder is a Laravel app, whether the provider is registered, whether Sanctum is installed;
+- for each language, whether its app is in the folder and which kit it is, and whether the generated code is wired in (the provider registered in PHP, `bootstrap/app.go` in Go, `src/lib.rs` in Rust), with Sanctum for PHP; `highlevel doctor` checks the rest;
 - the domains, with what each holds and where its code is generated;
 - the database connections;
 - **escaped** files: generated files edited by hand;
@@ -224,7 +260,7 @@ In Go the host is a test, `tests/highlevel/host_test.go`, built only with `-tags
 
 In Rust the host is a test too, `tests/highlevel/main.rs`, an ignored test named `serve` that builds the app as its tests do and serves it, its clock held through the app itself. `conform --lang rust` builds it first with `cargo test --no-run --test highlevel` (a first build of the framework takes minutes, a rebuild seconds; a failed build shows the compiler's message and where the whole log is, `rust-test.log`), then starts it and stops it after; to start it by hand, `PORT=8765 HIGHLEVEL_DIR=storage/framework/testing/highlevel cargo test --test highlevel -- --ignored --exact serve`. It is the app's mailer too, and reads a notification's email by the same option, `highlevel.wrote` (`{"lines": [...], "action": {"text", "url"} or null}`). Laravel for Rust has no hook for a job run on the `sync` queue, so the app tells its jobs and events itself: while `HIGHLEVEL_TOLD` names a file (`conform` sets it to `told.jsonl` beside the databases), the app adds a line of JSON to it for each, as it happens, `["jobs", {"job": "SendReceipt", "args": [1], "queued": true}]` as a job starts, before its first step, and `["events", {"event": "OrderCreated", "record": 4}]` as an event is announced, before its listeners run; the host gives them back, and empties the file, when asked. Rust serves every case, as Go does: the API, those endpoints an action serves among them, signing in, the bell, every page, the blocks it reads, the buttons that run its actions, a table's rows acted on, downloaded or made from a file, and what each write sets off: the mail, the jobs, the events and the notifications kept. The kit's `told.rs` writes the lines: a job tells it started as its first step, the observer tells an event before announcing it, and a job run where it is started (`in_place(Job.dispatch_sync())`) tells it was not queued.
 
-The exit code is 1 when a case does not fit. A case the dry run played with a stand-in (a native function, a call outside the app) says so: the app ran the real one. With `--json` the report holds `ok`, `played`, `failed`, `set_aside` (each reason, with how many cases it kept from being played) and every case with its `problems`.
+The exit code is 1 when a case does not fit. A case that fails with a 500 because a native function it calls is still a stub in that language says so, by the function's name, and where to write it. A case the dry run played with a stand-in (a native function, a call outside the app) says so: the app ran the real one. With `--json` the report holds `ok`, `played`, `failed`, `set_aside` (each reason, with how many cases it kept from being played) and every case with its `problems`.
 
 ### `highlevel fn test [Action]` — v0.3
 
@@ -396,6 +432,9 @@ A change that loses data, or one that breaks clients of the API, is listed a cha
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
 | `--verbose`, `-v` | Print the whole plan, file by file, not only the summary. |
+| `--no-app` | Write the code although the folder holds no app of that language. Without it, the first `apply` in a language refuses and says how to make the app. |
+
+After writing, `apply` says what is left to do, in lines that start with `Next:`. A step that comes with a change (build the pages, migrate, run `conform`) is said each time a change calls for it. A standing step (a package to install, a line in `.env` or in the User model) is said once; later applies count what is still open and point to `highlevel doctor`.
 
 #### Files of yours that `apply` edits
 
@@ -664,13 +703,22 @@ Ctrl-C stops it, with everything it started. If one of the three processes stops
 The app's own pages, drawn on top of the [shadcn Laravel starter kit](https://github.com/shadcn/laravel-starter-kits) (php-react: Laravel, Inertia, React, TypeScript, Tailwind and shadcn/ui). Make the app from the kit, then turn the pages on:
 
 ```
-laravel new shop --react          # or: npx shadcn add shadcn/laravel-starter-kits/php-react
-cd shop && highlevel init
+highlevel new shop                # all of the below, and the database
+```
+
+or, by hand, as the kit's README makes the app:
+
+```
+laravel new shop --react
+cd shop && npx shadcn add shadcn/laravel-starter-kits/php-react
+highlevel init
 highlevel add ui                  # highlevel/ui.json
 highlevel apply && npm run build
 ```
 
-In a folder without the kit (no `resources/js/app.tsx`), `add ui` still turns the pages on, and says that `apply` would write pages nothing shows.
+`highlevel new shop --lang go` (or `rust`) makes the same app on the go-react or rust-react kit.
+
+In a folder without the kit (no `resources/js/app.tsx`), `add ui` still turns the pages on, and says that `apply` would write pages nothing shows and how to make the app from the kit. In a kit without the UI SDK's components, it gives the `npx shadcn add` command that adds them. `highlevel doctor` checks both again.
 
 Each model with a controller in the API gets three pages in the kit's navigation, signed in, beside the kit's own Dashboard and Settings. Each is made of blocks (below), and these are the blocks it has until it is given others:
 
@@ -922,14 +970,14 @@ In a folder with no project, every tool says to call `init`.
 
 | Tools | Command |
 | --- | --- |
-| `init` | `init`, with an optional `name`: the project's `highlevel/` folder, and what to call next. It refuses where there is a project already |
+| `init` | `init`, with an optional `name` and `lang`: the project's `highlevel/` folder, and what to call next. It refuses where there is a project already |
 | `reference` | none: the entry reference, `docs/spec.md`, one `topic` at a time. A kind of entry (`model`, `policy`), a step (`find`, `when`), a standard function (`str.slug`, with its step and its short form), a namespace (`is.`) or a section. With no topic, the topics there are |
 | `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
 | `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
 | `fn_test` | `fn test`, with the `name` of one action or none for all. It only reads. A failing test is an error result that says what happened in place of what was expected |
 | `fn_call` | `fn call`, with the function's `name`, its `args` in order or `data` by name, and `as`, `records`, `pretend`, `now`. It only reads |
 | `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts` |
-| `apply` | `apply`, with `allow_destructive`, `allow_breaking` and `allow_stubs` |
+| `apply` | `apply`, with `allow_destructive`, `allow_breaking`, `allow_stubs` and `no_app` |
 | `eject` | `eject`, with a `target` (a file, or an entry such as `models/Order`), or `all` with `yes`. Its description steers an agent to the classes that are yours and the `custom` block first, and to `all` only when the person asked to leave |
 | `format` | `format` |
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |

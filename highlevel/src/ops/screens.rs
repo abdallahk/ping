@@ -48,14 +48,10 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
             create(ctx, file(), Value::Object(entry))?
         }
     };
-    // The pages are drawn into a starter kit; said now, before `apply` writes them.
-    let mut notes = Vec::new();
-    if ctx.project.read(crate::kit::START).is_none() {
-        notes.push(format!(
-            "There is no starter kit here ({} is missing), and the pages are drawn into one: `apply` would write pages nothing shows. Make the app from the shadcn Laravel starter kit (`laravel new my-app --react`), or from its go-react or rust-react kit, and turn the pages on there.",
-            crate::kit::START
-        ));
-    }
+    // The pages are drawn into a starter kit, with its components: said now, before
+    // `apply` writes them, when either is not here, as `doctor` says it.
+    let lang = ctx.source.app.as_ref().and_then(|app| app.targets.first()).map_or("php", String::as_str);
+    let notes: Vec<String> = crate::doctor::pages_wait(&ctx.project.root, lang).into_iter().collect();
     Ok(Edit { files: vec![file], summary: "the pages".into(), notes, ..Edit::default() })
 }
 

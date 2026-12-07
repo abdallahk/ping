@@ -283,9 +283,9 @@ struct Gen<'a> {
 impl<'a> Gen<'a> {
     fn new(app: &'a AppManifest) -> Gen<'a> {
         let mut imports = BTreeSet::new();
-        for path in ["go.laravel.com/web", "app/internal/highlevel", "app/models"] {
-            imports.insert(path);
-        }
+        // The page helpers and the models are taken from what the code says, as the
+        // rest are: an app with no models yet leaves the shared file using neither.
+        imports.insert("go.laravel.com/web");
         Gen { app, imports, funcs: Vec::new(), written: BTreeSet::new() }
     }
 
@@ -297,7 +297,9 @@ impl<'a> Gen<'a> {
 
     /// Takes the imports the code needs from what it says.
     fn see(&mut self, code: &str) {
-        let uses: [(&str, &'static str); 12] = [
+        let uses: [(&str, &'static str); 14] = [
+            ("highlevel.", "app/internal/highlevel"),
+            ("models.", "app/models"),
             ("policies.", "app/policies"),
             ("logic.", "app/logic"),
             ("model.", "go.laravel.com/model"),
