@@ -1081,6 +1081,7 @@ fn run(cli: &Cli) -> u8 {
                     now: now.clone(),
                     query: json_flag(query.as_deref(), "--query")?,
                     block: block.clone(),
+                    sync_queue: false,
                 })
             })();
             page_data(cli, l, scenario)
@@ -2779,6 +2780,7 @@ fn scenario_of(entry: Vec<String>, who: Option<&str>, json_args: [Option<&str>; 
         records: json_flag(records, "--records")?,
         pretend: json_flag(pretend, "--pretend")?,
         now: now.map(str::to_string),
+        sync_queue: false,
     })
 }
 

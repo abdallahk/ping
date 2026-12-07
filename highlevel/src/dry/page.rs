@@ -47,6 +47,9 @@ pub struct PageScenario {
     pub query: Option<Value>,
     /// Only this block.
     pub block: Option<String>,
+    /// Whether a queued job runs as it is handed over, as on Laravel's `sync`
+    /// queue, rather than once the work is done.
+    pub sync_queue: bool,
 }
 
 /// The page a name names: `Overview`, `Order.list`, or `order.list` in any case.
@@ -135,7 +138,8 @@ fn open<'a>(app: &'a AppManifest, scenario: &PageScenario) -> Result<Opened<'a>,
         _ => (None, String::new()),
     };
     let caller = caller_of(&world, scenario.who.as_deref(), rule.as_deref(), record_row.as_ref(), false)?;
-    let run = Run::new(app, world, now, caller, Map::new());
+    let mut run = Run::new(app, world, now, caller, Map::new());
+    run.sync_queue = scenario.sync_queue;
     let user = caller.and_then(|id| run.world.get(USER, id).cloned());
     let opens = rule.as_ref().is_some_and(|r| r.iter().any(|allow| lets_in(allow, user.as_ref(), record_row.as_ref())));
     let why = if opens {
