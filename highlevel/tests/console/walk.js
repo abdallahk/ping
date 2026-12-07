@@ -103,11 +103,26 @@ async function main() {
   check('the pages are on', entry(empty, 'ui.json').api === 'v1');
   const commands = await page.innerText('.make-app pre');
   check('and it ends with the commands that make the app around them, for its language',
-    commands.includes('laravel new bookshop --go') && commands.includes('npx shadcn add shadcn/laravel-starter-kits/go-react') && commands.includes('go run . migrate') && !commands.includes('composer'));
+    commands.includes('highlevel new bookshop --lang go') && commands.includes('npm run dev') && !commands.includes('laravel new') && !commands.includes('npx shadcn'));
   await press('Open the storyboard');
   await page.waitForSelector('#lane-Order');
   check('the storyboard shows a lane for each model', (await page.locator('.lane').count()) === 2);
+  check('and says how to make the app around it', (await page.innerText('.notice')).includes('highlevel new bookshop --lang go'));
   await shot('wizard-7-storyboard');
+
+  // Not an app yet: apply is refused, says why and how on, and goes ahead once told to.
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review');
+  check('the review says the folder is not an app yet', (await page.innerText('.drawer-review')).includes('This folder is not a Laravel for Go app yet'));
+  await page.click('.drawer-foot button');
+  await page.waitForSelector('.refused');
+  check('apply is refused there, with the command that makes the app', (await page.innerText('.refused')).includes('highlevel new bookshop --lang go') && !has(empty, 'state/app.json'));
+  await shot('review-no-app');
+  await page.check('.drawer-review label.check:has-text("Write the code here all the same") input');
+  await page.click('.drawer-foot button');
+  await settled();
+  check('and writes the code once told to', has(empty, 'state/app.json'));
+  await page.keyboard.press('Escape');
 
   console.log('The storyboards of the example app');
   await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));

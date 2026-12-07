@@ -90,6 +90,10 @@ function problems(result) {
   if (data.error === 'breaking API changes') {
     return [{ text: 'This would break clients of the API: ' + (data.api || []).filter((x) => x.breaking).map((x) => x.text).join('; ') + '.', help: 'Tick the consent to go ahead.' }];
   }
+  if (/holds no \w+ app for the generated code/.test(data.error || '')) {
+    const l = LANGS[appLang()] || LANGS.php;
+    return [{ text: 'This folder is not ' + l.an + ' app yet, so apply wrote nothing: the code would have nothing to run in.', help: 'Make the app around the entries with `' + newCommand(appLang(), !!S.state.ui) + '` in the folder above, or tick “Write the code here all the same” in Review.' }];
+  }
   if (data.error === 'escaped files') {
     return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'Move the change into an entry or a native function. `highlevel apply --force` overwrites them.' }];
   }
@@ -554,7 +558,7 @@ function Notices() {
   const out = [];
   const lang = LANGS[appLang()] || LANGS.php;
   if (!madeHere()) {
-    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not ' + lang.an + ' app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate the code and run it, make the app around it from the starter kit.',
+    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not ' + lang.an + ' app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate the code and run it, make the app around it from the starter kit: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above.',
       h('details', { class: 'more' }, h('summary', {}, 'How'), MakeApp(appLang(), !!st.ui))));
   } else if (!st.app && appLang() === 'php') {
     out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
@@ -568,9 +572,9 @@ function Notices() {
 
 /// The languages an app is generated in, each on its framework and its starter kit.
 const LANGS = {
-  php: { name: 'PHP', framework: 'Laravel', an: 'a Laravel', kit: 'php-react', template: '--react' },
-  go: { name: 'Go', framework: 'Laravel for Go', an: 'a Laravel for Go', kit: 'go-react', template: '--go' },
-  rust: { name: 'Rust', framework: 'Laravel for Rust', an: 'a Laravel for Rust', kit: 'rust-react', template: '--rust' },
+  php: { name: 'PHP', framework: 'Laravel', an: 'a Laravel', kit: 'php-react' },
+  go: { name: 'Go', framework: 'Laravel for Go', an: 'a Laravel for Go', kit: 'go-react' },
+  rust: { name: 'Rust', framework: 'Laravel for Rust', an: 'a Laravel for Rust', kit: 'rust-react' },
 };
 
 /// The language the app is generated in: the first of its targets.
@@ -590,37 +594,35 @@ const nativeFile = (name, lang) => 'highlevel/native/' + name + ({ go: '.go', ru
 /// A path in a command line, quoted when it needs to be.
 const shellPath = (path) => (/^[A-Za-z0-9_./~-]+$/.test(path) ? path : "'" + String(path).replace(/'/g, "'\\''") + "'");
 
-/// How the app runs once it is made, in its language: `highlevel dev` for
-/// PHP; for Go and Rust, the kit's own `npm run dev` after an apply.
-function runCommands(lang) {
-  if (lang === 'php' || !LANGS[lang]) return [['highlevel dev', 'applies the entries, migrates, and runs the app, its queue worker and scheduler, with this console beside it']];
-  return [
-    ['highlevel apply', 'generates the ' + LANGS[lang].name + ' code from the entries'],
-    [commandLine('migrate', lang), 'creates the tables'],
-    ['npm install && npm run dev', 'runs the app, its queue worker and Vite'],
-  ];
+/// The `highlevel new` that makes the app around the entries in this folder,
+/// run in the folder above: the folder's name, and the language when it is
+/// not PHP. Without pages it says so, since `new` turns them on otherwise.
+function newCommand(lang, pages, dir) {
+  const flags = (lang && lang !== 'php' ? ' --lang ' + lang : '') + (pages ? '' : ' --no-pages');
+  return 'highlevel new ' + shellPath(dir || folderName()) + flags;
 }
 
-/// The commands that make the app around the entries in this folder: the
-/// framework's installer (or Composer, for a PHP API without pages) wants a
-/// folder of its own, so the entries are set aside while it runs and put back
-/// after. With pages, the starter kit's components come next.
+/// This folder's name, as `highlevel new` is given it.
+const folderName = () => String(S.state.root || '.').replace(/\/+$/, '').split('/').pop() || 'app';
+
+/// The commands that make the app around the entries in this folder.
+/// `highlevel new`, run in the folder above, sets the entries aside while it
+/// makes the app from the starter kit, puts them back, applies them and makes
+/// the database; then the app is run, as its language runs it.
 function makeAppCommands(lang, pages) {
   const l = LANGS[lang] || LANGS.php;
   const root = String(S.state.root || '.').replace(/\/+$/, '');
-  const dir = root.split('/').pop() || 'app';
+  const dir = folderName();
   const parent = root.slice(0, root.length - dir.length).replace(/\/+$/, '') || '/';
-  const aside = dir + '-highlevel';
-  const bare = lang === 'php' && !pages;
+  const php = lang === 'php' || !LANGS[lang];
   return [
     ['cd ' + shellPath(parent), 'the folder above this one'],
-    ['mv ' + shellPath(dir + '/highlevel') + ' ' + shellPath(aside) + ' && rmdir ' + shellPath(dir), 'the installer wants an empty folder, so the entries step aside'],
-    [bare ? 'composer create-project laravel/laravel ' + shellPath(dir) : 'laravel new ' + shellPath(dir) + ' ' + l.template, bare ? 'a Laravel app, for an API without pages' : 'the ' + l.framework + ' app, from its starter kit'],
-    ['mv ' + shellPath(aside) + ' ' + shellPath(dir + '/highlevel'), 'the entries back in it'],
+    [newCommand(lang, pages, dir), 'the ' + l.framework + ' app from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '')],
     ['cd ' + shellPath(dir)],
-    pages && ['npx shadcn add shadcn/laravel-starter-kits/' + l.kit, 'the kit’s components, which the pages are drawn with'],
-    ...runCommands(lang),
-  ].filter(Boolean);
+    php
+      ? ['highlevel dev', 'runs the app, its queue worker and scheduler, with this console beside it, and applies each change']
+      : ['npm run dev', 'runs the app, its queue worker and Vite'],
+  ];
 }
 
 /// The commands, as a block to copy and run in a terminal. Each says why in a
@@ -630,10 +632,12 @@ function MakeApp(lang, pages) {
   const lines = makeAppCommands(lang, pages);
   const text = lines.map(([line]) => line).join('\n');
   const php = lang === 'php' || !LANGS[lang];
+  const kit = (LANGS[lang] || LANGS.php).kit;
   return h('div', { class: 'make-app' },
     h('p', { class: 'para' }, 'Stop this console first (Ctrl+C where it runs). Then, in a terminal:'),
     h('pre', { class: 'commands' }, lines.map(([line, why]) => [why ? h('span', { class: 'muted' }, '# ' + why + '\n') : '', line, '\n'])),
     h('div', { class: 'actions' }, button('Copy the commands', () => { navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('The browser did not allow copying.', 'bad')); }, 'small')),
+    h('p', { class: 'para' }, 'Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + kit + '. If a step fails, fix the cause and run the same ', code('highlevel new'), ' again: it carries on from there.'),
     php
       ? (pages && h('p', { class: 'para' }, 'The pages are built by Vite: keep ', code('npm run dev'), ' running in a second terminal while you work.'))
       : h('p', { class: 'para' }, code('highlevel console'), ', in a second terminal, opens this console again. Apply after each change, here or with ', code('highlevel apply'), '.'));

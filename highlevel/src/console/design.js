@@ -378,7 +378,9 @@ function TurnOn() {
     h('h2', {}, 'Turn on the pages'),
     h('p', {}, 'Highlevel draws a list, a form to create and a record page for each model of an API, with its endpoints as buttons, as Inertia and React pages in the shadcn Laravel starter kit. They use the API’s requests, resources and policies, and sit in the kit’s sidebar beside its own pages.'),
     h('div', { class: 'muted' },
-      h('p', {}, 'The app is made from the starter kit: ', code('laravel new my-app ' + (LANGS[appLang()] || LANGS.php).template), ', then ', code('npx shadcn add shadcn/laravel-starter-kits/' + (LANGS[appLang()] || LANGS.php).kit), '. Until then the tokens can be tried here, on the kit’s own look.'),
+      madeHere()
+        ? h('p', {}, 'They need an app made from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + '), as ', code('highlevel new'), ' makes one. ', code('highlevel doctor'), ' says whether this app has what they need, with the command for what it lacks.')
+        : h('p', {}, 'They are drawn in the app ', code(newCommand(appLang(), true)), ' makes from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + ') around these entries, run in the folder above. Until then the tokens can be tried here, on the kit’s own look.'),
       !madeHere() && h('details', { class: 'more' }, h('summary', {}, 'The commands for this folder'), MakeApp(appLang(), true))),
     apis.length
       ? h('div', { class: 'dz-turn-on-form' },

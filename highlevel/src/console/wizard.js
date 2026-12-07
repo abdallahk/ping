@@ -167,7 +167,7 @@ function WizardNext(w) {
   }
   return [
     h('p', { class: 'hint' }, 'Next: review what will be generated and apply it, or start ', code('highlevel dev'), ' to have each change applied as you make it.'),
-    w.pages && h('p', { class: 'hint' }, 'The pages are drawn on the shadcn Laravel starter kit, so they need an app made from it: ', code('laravel new <name> ' + l.template), ', then ', code('npx shadcn add shadcn/laravel-starter-kits/' + l.kit), '.'),
+    w.pages && h('p', { class: 'hint' }, 'The pages are drawn on the shadcn Laravel starter kit (' + l.kit + '), as ', code('highlevel new <name>' + (w.lang === 'php' ? '' : ' --lang ' + w.lang)), ' makes an app. ', code('highlevel doctor'), ' says whether this one has what they need, with the command for what it lacks.'),
   ];
 }
 
