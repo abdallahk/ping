@@ -42,11 +42,15 @@ fn due_at(task: &ScheduleInfo, minute: i64) -> bool {
 /// How far ahead the moments are looked for: a little over a year.
 const AHEAD: i64 = 400 * 86_400;
 
+/// The clock changes whose minutes are played: those in a year from the start.
+const YEAR: i64 = 365 * 86_400;
+
 /// The minutes that show when each task is due: the first minute it is due
-/// after `from`; where its zone changes its clocks, the last minute it is
-/// due before the first change after `from`, and the first after it; and
-/// beside each of them, the hour before, the hour after and the same minute
-/// the next day. In order, each once.
+/// after `from`; where its zone changes its clocks, for each change in the
+/// year after `from` (the clocks put forward and put back), the last minute
+/// it is due before the change and the first after it; and beside each of
+/// them, the hour before, the hour after and the same minute the next day.
+/// In order, each once.
 pub fn moments(app: &AppManifest, from: i64) -> Vec<i64> {
     let from = from - from.rem_euclid(60);
     let mut out = Vec::new();
@@ -55,7 +59,8 @@ pub fn moments(app: &AppManifest, from: i64) -> Vec<i64> {
         let is_due = |minute: i64| cron.names(minute + zone.offset(minute));
         let mut found = Vec::new();
         found.extend(first(from + 60, 60, &is_due));
-        if let Some(change) = zone.change_after(from) {
+        let changes = std::iter::successors(zone.change_after(from), |change| zone.change_after(change + 3600));
+        for change in changes.take_while(|change| *change <= from + YEAR) {
             found.extend(first(change - 60, -60, &is_due).filter(|at| *at > from));
             found.extend(first(change, 60, &is_due));
         }
@@ -404,10 +409,25 @@ mod tests {
         assert_eq!(due("2026-03-30 08:00:00"), ["highlevel:PruneDrafts:2"]);
         assert!(due("2026-03-30 09:00:00").is_empty());
         assert!(due("2026-03-31 08:00:00").is_empty());
+        // And back to 09:00 UTC once the clocks are put back, on 25 October 2026.
+        assert_eq!(due("2026-10-19 08:00:00"), ["highlevel:PruneDrafts:2"]);
+        assert!(due("2026-10-19 09:00:00").is_empty());
+        assert_eq!(due("2026-10-26 09:00:00"), ["highlevel:PruneDrafts:2"]);
+        assert!(due("2026-10-26 08:00:00").is_empty());
         let moments: Vec<String> = moments(&app, at("2026-01-15 09:00:00")).into_iter().map(crate::dry::values::date_text).collect();
-        for moment in ["2026-01-16 02:00:00", "2026-01-19 09:00:00", "2026-01-19 08:00:00", "2026-01-20 09:00:00", "2026-03-23 09:00:00", "2026-03-30 08:00:00", "2026-03-30 09:00:00", "2026-03-31 08:00:00"] {
-            assert!(moments.iter().any(|m| m == moment), "{moment} in {moments:?}");
-        }
-        assert_eq!(moments.len(), 16, "{moments:?}");
+        let weekly = [
+            // The first Monday after the test moment, and the hours beside it.
+            "2026-01-19 08:00:00", "2026-01-19 09:00:00", "2026-01-19 10:00:00", "2026-01-20 09:00:00",
+            // The last Monday before the clocks are put forward, and the first after.
+            "2026-03-23 08:00:00", "2026-03-23 09:00:00", "2026-03-23 10:00:00", "2026-03-24 09:00:00",
+            "2026-03-30 07:00:00", "2026-03-30 08:00:00", "2026-03-30 09:00:00", "2026-03-31 08:00:00",
+            // The last Monday before they are put back, and the first after.
+            "2026-10-19 07:00:00", "2026-10-19 08:00:00", "2026-10-19 09:00:00", "2026-10-20 08:00:00",
+            "2026-10-26 08:00:00", "2026-10-26 09:00:00", "2026-10-26 10:00:00", "2026-10-27 09:00:00",
+        ];
+        let daily = ["2026-01-16 01:00:00", "2026-01-16 02:00:00", "2026-01-16 03:00:00", "2026-01-17 02:00:00"];
+        let mut want: Vec<&str> = weekly.iter().chain(&daily).copied().collect();
+        want.sort_unstable();
+        assert_eq!(moments, want);
     }
 }

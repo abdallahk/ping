@@ -864,7 +864,8 @@ pub fn command_cases(app: &AppManifest) -> Vec<Case> {
 /// runs (see `schedule::moments`): the first minute each is due after the
 /// test moment, the hour before and after it and the same minute the next
 /// day; and where a task's zone changes its clocks, the same around the last
-/// minute it is due before the change and the first after it. The host runs
+/// minute it is due before each change in the year (the clocks put forward
+/// and put back) and the first after it. The host runs
 /// the scheduler at that minute, as `schedule:run` does, from the sample as
 /// it is then: the tasks that start must fit, and those of them that fail
 /// (none, in the shop: only a native fails its jobs), and so must the
@@ -1895,7 +1896,7 @@ mod tests {
         assert_eq!(commands[1].set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
 
         let due = schedule_cases(&app);
-        assert_eq!(due.len(), 16);
+        assert_eq!(due.len(), 24);
         let at = |name: &str| due.iter().find(|c| c.name == format!("the scheduler at {name} UTC")).unwrap_or_else(|| panic!("{name}"));
         // Monday at 09:00 in London: 09:00 UTC in the winter, 08:00 in the summer, the week the clocks change.
         let summer = at("Monday 2026-03-30 08:00");
@@ -1904,7 +1905,10 @@ mod tests {
         assert_eq!(summer.set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
         assert!(matches!(summer.from, From::At(_)));
         assert_eq!(at("Monday 2026-03-23 09:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"], "failed": []})));
-        for idle in ["Monday 2026-03-23 08:00", "Monday 2026-03-30 09:00", "Tuesday 2026-03-31 08:00", "Friday 2026-01-16 01:00"] {
+        // And 09:00 UTC again from the week the clocks are put back.
+        assert_eq!(at("Monday 2026-10-19 08:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"], "failed": []})));
+        assert_eq!(at("Monday 2026-10-26 09:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"], "failed": []})));
+        for idle in ["Monday 2026-03-23 08:00", "Monday 2026-03-30 09:00", "Tuesday 2026-03-31 08:00", "Friday 2026-01-16 01:00", "Monday 2026-10-19 09:00", "Monday 2026-10-26 08:00", "Tuesday 2026-10-27 09:00"] {
             assert_eq!(at(idle).body, Want::Body(json!({"due": [], "failed": []})), "{idle}");
         }
         assert_eq!(at("Friday 2026-01-16 02:00").set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
