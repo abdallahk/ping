@@ -456,7 +456,7 @@ Generates the code. In order, it:
 $ highlevel apply
 error: 1 file changed by hand stands in the way (marked `!`):
   ! app/Highlevel/Generated/Domains/Sales/Models/Order.php   (escaped: edited by hand since it was generated)
-`highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change. Then one of:
+`highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change by hand. Then one of:
   - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over app/Highlevel/Generated/Domains/Sales/Models/Order.php; or into the entries or a native function, and apply again;
   - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php` (a generated base also takes --base, and then no longer follows the entries);
   - overwrite the change with what Highlevel writes: `highlevel apply --force`.
@@ -540,7 +540,7 @@ In Go and Rust the kit has no sidebar, header or settings pages of its own. The 
 ## `diff`
 
 ```
-highlevel diff [<file>] [--lang php|go|rust]
+highlevel diff [<file> [--next]] [--lang php|go|rust]
 ```
 
 ```console
@@ -553,11 +553,11 @@ Run `highlevel plan` to see the files, schema and API changes this makes.
 
 Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. `plan` shows what those differences do to files, the schema and the API.
 
-**Given a file Highlevel writes**, it shows how the file differs from what Highlevel writes, as `diff -u` does: `-` lines are Highlevel's, `+` lines the file's as it is. It is how to see a hand edit that `apply` refuses to overwrite, or what Highlevel would now write in an ejected file.
+**Given a file Highlevel writes**, it shows how the file differs from what Highlevel last wrote there, as `diff -u` does: `-` lines are Highlevel's, `+` lines the file's as it is. That is the hand edit alone, which `apply` refuses to overwrite, even while changes to the entries are waiting: Highlevel rebuilds what it wrote from what it recorded in `highlevel/state` at the last apply, and checks it against the hash it kept.
 
 ```console
 $ highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php
---- app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as Highlevel wrote it)
+--- app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as Highlevel last wrote it)
 +++ app/Highlevel/Generated/Domains/Sales/Models/Order.php   (as it is)
 @@ -28,6 +28,7 @@
  #[ObservedBy(OrderObserver::class)]
@@ -570,7 +570,9 @@ $ highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php
 …
 ```
 
-The heading says what the file is compared with: what Highlevel wrote, or, once the entries have changed, what it would write now. For an edited file it ends with the ways on that `apply` names. `--lang` picks the language. With `--json` the answer holds `same`, `escaped`, `ejected`, `compared_with` and the `diff` lines.
+The heading says what the file is compared with. When changes to the entries not yet applied would change the file too, a line says so. `--next` compares it with what Highlevel would write now, those changes included; the heading then says `(as Highlevel would write it now, with changes to the entries not yet applied)`. An ejected file, which Highlevel no longer writes, is always compared with that. So is a file Highlevel has not written yet, or one an older version of Highlevel wrote, whose last write cannot be rebuilt; a note says which. A file of yours is compared with what Highlevel wrote first.
+
+For an edited file it ends with the ways on that `apply` names. `--lang` picks the language. With `--json` the answer holds `same`, `escaped`, `ejected`, `against` (`last` or `next`), `compared_with`, `pending`, `note` and the `diff` lines.
 
 ## `eject`
 

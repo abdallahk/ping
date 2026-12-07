@@ -13,42 +13,98 @@ use serde_json::{Map, Value};
 
 /// Every command line in backticks in a text, told as a tool call where a tool makes it.
 pub fn in_tool_terms(text: &str) -> String {
+    in_terms_of(text, None)
+}
+
+/// The same, in the answer of a tool: its command's flags, where the text
+/// names them, are told as its arguments too. `pass --no-app` is `pass no_app`.
+pub fn in_terms_of(text: &str, tool: Option<&Tool>) -> String {
     const START: &str = "`highlevel ";
-    if !text.contains(START) {
-        return text.to_string();
-    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(START) {
-        out.push_str(&rest[..at]);
+        out.push_str(&flags(&rest[..at], tool));
         let inner = &rest[at + 1..];
         match inner.find('`') {
             Some(end) => {
                 let command = &inner[..end];
                 match as_call(command.trim_start_matches("highlevel ")) {
                     Some(call) => out.push_str(&format!("`{call}`")),
+                    // A command for the person is left as they would type it.
                     None => out.push_str(&format!("`{command}`")),
                 }
                 rest = &inner[end + 1..];
             }
             None => {
-                out.push_str(&rest[at..]);
+                out.push_str(&flags(&rest[at..], tool));
                 rest = "";
+            }
+        }
+    }
+    out.push_str(&flags(rest, tool));
+    out
+}
+
+/// Where in an answer a text speaks to the reader, and so may name a
+/// flag. Anywhere else (a diff, a design token's CSS) `--` is the data's own.
+const PROSE: [&str; 10] = ["error", "message", "help", "notes", "note", "fix", "next", "why", "hint", "more"];
+
+/// The same for every text in an answer: commands everywhere, flags where it speaks.
+pub fn translate(value: &mut Value, tool: Option<&Tool>) {
+    walk(value, tool, false);
+}
+
+fn walk(value: &mut Value, tool: Option<&Tool>, prose: bool) {
+    match value {
+        Value::String(text) if prose && text.contains("--") => *text = in_terms_of(text, tool),
+        Value::String(text) if text.contains("`highlevel ") => *text = in_tool_terms(text),
+        Value::Array(items) => items.iter_mut().for_each(|v| walk(v, tool, prose)),
+        Value::Object(map) => map.iter_mut().for_each(|(k, v)| walk(v, tool, prose || PROSE.contains(&k.as_str()))),
+        _ => {}
+    }
+}
+
+/// The argument a flag of a tool's command is, as the text should name it.
+fn argument(tool: &Tool, flag: &str) -> Option<String> {
+    if flag == "--verbose" && super::brief::BRIEF.contains(&tool.name) {
+        return Some(super::VERBOSE.to_string());
+    }
+    tool.args.iter().find_map(|a| match a {
+        Arg::Opt(n, f, _) | Arg::Joined(n, f, _) | Arg::Repeated(n, f, _) | Arg::Steps(n, f, _) | Arg::Json(n, f, _) | Arg::Flag(n, f, _) if *f == flag => {
+            Some(n.to_string())
+        }
+        Arg::Switch(n, on, _, _) if *on == flag => Some(n.to_string()),
+        Arg::Switch(n, _, off, _) if *off == flag => Some(format!("{n}: false")),
+        Arg::Piped(n, _) if flag.trim_start_matches("--").replace('-', "_") == *n => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+/// Each `--flag` of the tool's command in a text, as its argument.
+fn flags(text: &str, tool: Option<&Tool>) -> String {
+    let Some(tool) = tool.filter(|_| text.contains("--")) else { return text.to_string() };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("--") {
+        let before = rest[..at].chars().next_back();
+        let word: String = rest[at + 2..].chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+        let flag = format!("--{}", word.trim_end_matches('-'));
+        let starts = before.is_none_or(|c| !(c.is_alphanumeric() || c == '-' || c == '_'));
+        let told = (starts && word.starts_with(|c: char| c.is_ascii_lowercase())).then(|| argument(tool, &flag)).flatten();
+        out.push_str(&rest[..at]);
+        match told {
+            Some(name) => {
+                out.push_str(&name);
+                rest = &rest[at + flag.len()..];
+            }
+            None => {
+                out.push_str("--");
+                rest = &rest[at + 2..];
             }
         }
     }
     out.push_str(rest);
     out
-}
-
-/// The same for every text in an answer.
-pub fn translate(value: &mut Value) {
-    match value {
-        Value::String(text) if text.contains("`highlevel ") => *text = in_tool_terms(text),
-        Value::Array(items) => items.iter_mut().for_each(translate),
-        Value::Object(map) => map.values_mut().for_each(translate),
-        _ => {}
-    }
 }
 
 /// Words as a shell splits them, with quotes kept together.
@@ -108,6 +164,10 @@ pub fn as_call(line: &str) -> Option<String> {
             continue;
         }
         let flag = word.as_str();
+        if flag == "--verbose" && super::brief::BRIEF.contains(&tool.name) {
+            input.insert(super::VERBOSE.to_string(), Value::Bool(true));
+            continue;
+        }
         let arg = tool.args.iter().find(|a| match a {
             Arg::Opt(_, f, _) | Arg::Joined(_, f, _) | Arg::Repeated(_, f, _) | Arg::Steps(_, f, _) | Arg::Json(_, f, _) | Arg::Flag(_, f, _) => *f == flag,
             Arg::Switch(_, on, off, _) => *on == flag || *off == flag,
@@ -173,6 +233,7 @@ pub fn as_call(line: &str) -> Option<String> {
             out.insert(name(arg).to_string(), value);
         }
     }
+    out.extend(input);
     Some(if out.is_empty() { tool.name.to_string() } else { format!("{} {}", tool.name, inline(&Value::Object(out))) })
 }
 
@@ -208,7 +269,28 @@ mod tests {
         // What no tool does is left to the person, in their words.
         assert_eq!(in_tool_terms("or use `highlevel new <name>`."), "or use `highlevel new <name>`.");
         assert_eq!(in_tool_terms("run `highlevel state --repair`"), "run `highlevel state --repair`");
-        assert_eq!(in_tool_terms("Run `highlevel apply --lang go` first"), "Run `highlevel apply --lang go` first");
+        assert_eq!(in_tool_terms("Run `highlevel apply --force` first"), "Run `highlevel apply --force` first");
+        assert_eq!(in_tool_terms("Run `highlevel apply --lang go` first"), r#"Run `apply {"lang": "go"}` first"#);
         assert_eq!(in_tool_terms("`highlevel routes` lists them; `highlevel functions` too"), "`routes` lists them; `functions` too");
+        assert_eq!(as_call("apply --verbose").unwrap(), r#"apply {"verbose": true}"#);
+        assert_eq!(as_call("target add go").unwrap(), r#"target {"do": "add", "lang": "go"}"#);
+    }
+
+    #[test]
+    fn a_flag_of_the_tool_is_told_as_its_argument() {
+        let tool = |name: &str| TOOLS.iter().find(|t| t.name == name).unwrap();
+        let apply = Some(tool("apply"));
+        assert_eq!(in_terms_of("Or pass --no-app to write the code here.", apply), "Or pass no_app to write the code here.");
+        assert_eq!(in_terms_of("Pass --allow-destructive to go ahead.", apply), "Pass allow_destructive to go ahead.");
+        // A flag the tool does not take is the person's, as is a command no tool runs.
+        assert_eq!(in_terms_of("or `highlevel apply --force`, or --force", apply), "or `highlevel apply --force`, or --force");
+        assert_eq!(in_terms_of("leave out --no-dark", Some(tool("ui_appearance"))), "leave out dark: false");
+        assert_eq!(in_terms_of("say what: --fields, --ask and --only", Some(tool("add_resource"))), "say what: fields, ask and only");
+        // Not a flag: a decrement, a CSS property, a line of dashes.
+        assert_eq!(in_terms_of("$i-- and x--no-app and ---- and --radius", Some(tool("ui_shape"))), "$i-- and x--no-app and ---- and radius");
+        assert_eq!(in_terms_of("pass --no-app", None), "pass --no-app");
+        let mut data = serde_json::json!({ "error": "pass --no-app", "diff": ["+ --no-app"], "notes": ["`highlevel plan --lang go` and --verbose"] });
+        translate(&mut data, apply);
+        assert_eq!(data, serde_json::json!({ "error": "pass no_app", "diff": ["+ --no-app"], "notes": [r#"`plan {"lang": "go"}` and verbose"#] }));
     }
 }

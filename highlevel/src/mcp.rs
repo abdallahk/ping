@@ -83,11 +83,12 @@ const NOW: &str = "When it is played: 2026-03-14 or `2026-03-14 09:30`. Default:
 const PAGE: &str = "The page: `Overview`, `Order.list`, `Order.record`.";
 const DOMAIN: &str = "A domain, such as Sales.";
 const PARAMS: &str = "Parameters as name:type.";
+const LANG: &str = "A target other than the first.";
 
 const TOOLS: &[Tool] = &[
     Tool {
         name: "init",
-        about: "Start a project here: writes highlevel/app.json. Needs nothing installed; entries can then be added, checked, tried and planned, in the language of the kit in the folder. Making the app itself is left to the person (`highlevel new`).",
+        about: "Start a project here: writes highlevel/app.json, in the language of the kit in the folder. Needs nothing installed. Making the app itself is left to the person (`highlevel new`).",
         command: &["init"],
         args: &[
             Arg::Opt("name", "--name", "The app's name. Default: the folder's."),
@@ -106,7 +107,30 @@ const TOOLS: &[Tool] = &[
     },
     Tool { name: "check", about: "Check the entries and report every problem, each with its file, its place in the entry and a suggested fix.", command: &["check"], args: &[], required: &[], reads: true },
     Tool { name: "status", about: "What is built, what can be generated and what is pending: models, APIs, native functions, the app around them.", command: &["status"], args: &[], required: &[], reads: true },
-    Tool { name: "plan", about: "What `apply` would change, without changing anything: files, schema and API changes, and which of them need consent.", command: &["plan"], args: &[], required: &[], reads: true },
+    Tool {
+        name: "doctor",
+        about: "What the app needs around its generated code (toolchain, packages, .env): each step done, to do with its fix, or not checked.",
+        command: &["doctor"],
+        args: &[Arg::Opt("lang", "--lang", "Only this language.")],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "target",
+        about: "Add or remove a language the app is generated in.",
+        command: &["target"],
+        args: &[Arg::Sub("do", "", &["add", "remove"]), Arg::Choice("lang", "", &["php", "go", "rust"])],
+        required: &["do", "lang"],
+        reads: false,
+    },
+    Tool {
+        name: "plan",
+        about: "What `apply` would change, without changing anything: files, schema and API changes, and which of them need consent.",
+        command: &["plan"],
+        args: &[Arg::Opt("lang", "--lang", LANG)],
+        required: &[],
+        reads: true,
+    },
     Tool {
         name: "apply",
         about: "Generate the code, migrations and state from the entries. Refuses changes that lose data or break API clients unless allowed.",
@@ -116,15 +140,16 @@ const TOOLS: &[Tool] = &[
             Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that break existing clients."),
             Arg::Flag("allow_stubs", "--allow-stubs", "Generate although some native functions are still stubs."),
             Arg::Flag("no_app", "--no-app", "Write into a folder with no app of the language; a first apply refuses without it."),
+            Arg::Opt("lang", "--lang", LANG),
         ],
         required: &[],
         reads: false,
     },
     Tool {
         name: "diff",
-        about: "How the entries differ from the app as last applied. With `file`: how a file Highlevel writes differs from what it would write (`-` Highlevel's lines, `+` the file's).",
+        about: "How the entries differ from the app as last applied. With `file`: how a file Highlevel writes differs from what it last wrote there (`-` Highlevel's lines, `+` the file's).",
         command: &["diff"],
-        args: &[Arg::Pos("file", "Such as one `apply` refused to overwrite.")],
+        args: &[Arg::Pos("file", "Such as one `apply` refused to overwrite."), Arg::Flag("next", "--next", "With `file`: compare with what it would write now.")],
         required: &[],
         reads: true,
     },
@@ -162,7 +187,7 @@ const TOOLS: &[Tool] = &[
         name: "registry",
         about: "A registry of the app manifest, with the files written from each entry. Without a name, every registry and its size.",
         command: &["registry"],
-        args: &[Arg::Pos("name", "models, policies, jobs, actions, routes, …: as the list without a name gives them.")],
+        args: &[Arg::Pos("name", "models, policies, jobs, routes, …")],
         required: &[],
         reads: true,
     },
@@ -211,7 +236,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_field",
-        about: "Add a field to a model, shown in its responses and table and asked for in its requests and forms, as the console does.",
+        about: "Add a field to a model, shown in its responses and table and asked for in its requests and forms.",
         command: &["add", "field"],
         args: &[
             Arg::Pos("model", ""),
@@ -370,7 +395,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "add_ui",
-        about: "Turn on the app's own pages, drawn on the shadcn Laravel starter kit: for each model of an API a list, a form to create and a record page, its endpoints as buttons. Or change their kit, API or path. The app must be made from the kit.",
+        about: "Turn on the app's own pages, on the shadcn Laravel starter kit: for each model of an API a list, a create form and a record page, its endpoints as buttons. Or change their kit, API or path.",
         command: &["add", "ui"],
         args: &[
             Arg::Opt("kit", "--kit", "react (vue and svelte are planned)."),
@@ -383,7 +408,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "ui_show", about: "The app's pages (model, path, pages, endpoints, icon) and its design: the tokens it sets, navigation, appearance, brand and shape.", command: &["ui", "show"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_token",
-        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, primary, primary-foreground, muted, accent, destructive, border, ring, chart-1…5, sidebar, radius, font-sans, … A light or dark token changes that mode only; a theme token holds in both.",
+        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, primary, primary-foreground, muted, accent, destructive, border, ring, chart-1…5, sidebar, radius, font-sans, …",
         command: &["ui", "token"],
         args: &[
             Arg::Pos("name", "Such as primary or radius."),
@@ -396,7 +421,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_import",
-        about: "Bring in a shadcn theme (from tweakcn or ui.shadcn.com/themes): a registry:theme item or its cssVars ({theme, light, dark}). What says the same as the kit is left out. It replaces the app's tokens, unless `merge`.",
+        about: "Bring in a shadcn theme (from tweakcn or ui.shadcn.com/themes): a registry:theme item or its cssVars ({theme, light, dark}). It replaces the app's tokens, unless `merge`.",
         command: &["ui", "import"],
         args: &[Arg::Json("theme", "--theme", "The registry item or its cssVars."), Arg::Flag("merge", "--merge", "Keep the app's tokens and lay the theme's over them.")],
         required: &["theme"],
@@ -454,17 +479,17 @@ const TOOLS: &[Tool] = &[
         command: &["ui", "brand"],
         args: &[
             Arg::Opt("name", "--name", "The name beside the mark."),
-            Arg::Flag("no_name", "--no-name", "true: the mark alone, for a logo that holds the name."),
-            Arg::Flag("app_name", "--app-name", "true: the app's own name (APP_NAME) beside the mark again."),
+            Arg::Flag("no_name", "--no-name", "The mark alone, for a logo that holds the name."),
+            Arg::Flag("app_name", "--app-name", "The app's own name (APP_NAME) beside the mark again."),
             Arg::Opt("letters", "--letters", "One or two letters: `S`, `Hl`."),
             Arg::Opt("icon", "--icon", "A lucide-react name: `ShoppingBag`."),
             Arg::Piped("image", "A data: URL: `data:image/png;base64,…`."),
             Arg::Piped("image_dark", "An image for dark mode, as a data: URL."),
-            Arg::Flag("no_image_dark", "--no-image-dark", "true: the same image in both modes."),
-            Arg::Flag("kit_mark", "--kit-mark", "true: the kit's own mark again."),
+            Arg::Flag("no_image_dark", "--no-image-dark", "The same image in both modes."),
+            Arg::Flag("kit_mark", "--kit-mark", "The kit's own mark again."),
             Arg::Switch("tile", "--tile", "--no-tile", "true: on a tile of the brand colour. false: the mark alone."),
             Arg::Switch("favicon", "--favicon", "--no-favicon", "true: the browser's icon drawn from the mark. false: the kit's."),
-            Arg::Flag("reset", "--reset", "true: the kit's brand again; with other arguments, start from it."),
+            Arg::Flag("reset", "--reset", "The kit's brand again; with other arguments, start from it."),
         ],
         required: &[],
         reads: false,
@@ -933,14 +958,20 @@ fn call(root: Option<&Path>, session: &Session, tool: &Tool, input: &Map<String,
     };
     let Ran { ok, out, err } = ran;
     match serde_json::from_str::<Value>(&out).ok().filter(Value::is_object) {
+        // `doctor` exits with 1 while a step is to do: that is its answer, not a failure.
+        Some(data) if tool.name == "doctor" && data.get("languages").is_some() => {
+            let mut data = data;
+            words::translate(&mut data, Some(tool));
+            result(session, words::in_terms_of(&brief::doctor(&data), Some(tool)), Some(data), false)
+        }
         Some(data) => {
             let mut data = if verbose { data } else { brief::shape(tool.name, &input, data) };
-            words::translate(&mut data);
+            words::translate(&mut data, Some(tool));
             let mut text = brief::headline(tool.name, ok, &data);
             if !err.is_empty() {
                 text = format!("{text}\n{err}");
             }
-            result(session, words::in_tool_terms(&text), Some(data), !ok)
+            result(session, words::in_terms_of(&text, Some(tool)), Some(data), !ok)
         }
         None => {
             let said = match (out.is_empty(), err.is_empty()) {
@@ -948,7 +979,7 @@ fn call(root: Option<&Path>, session: &Session, tool: &Tool, input: &Map<String,
                 (true, _) => err,
                 (false, false) => format!("{out}\n{err}"),
             };
-            result(session, words::in_tool_terms(&said), None, !ok)
+            result(session, words::in_terms_of(&said, Some(tool)), None, !ok)
         }
     }
 }
@@ -971,7 +1002,7 @@ fn init(root: Option<&Path>, session: &Session, input: &Map<String, Value>) -> V
     };
     if !ran.ok {
         let said = if ran.err.is_empty() { ran.out } else { ran.err };
-        return refused(words::in_tool_terms(said.trim_start_matches("error: ")));
+        return refused(words::in_terms_of(said.trim_start_matches("error: "), Some(tool)));
     }
     // Each command it suggests, as the tool call that makes it.
     let mut next = Vec::new();

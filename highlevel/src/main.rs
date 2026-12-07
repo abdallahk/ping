@@ -165,10 +165,13 @@ enum Cmd {
         delete: bool,
     },
     /// Show how the entries differ from the app as last applied; or, given a
-    /// file Highlevel writes, how the file differs from what Highlevel writes
+    /// file Highlevel writes, how the file differs from what Highlevel last wrote to it
     Diff {
         /// A file Highlevel writes, edited by hand or ejected
         file: Option<String>,
+        /// Compare the file with what the next apply would write, changes to the entries included
+        #[arg(long, requires = "file")]
+        next: bool,
         #[command(flatten)]
         target: Target,
     },
@@ -1151,7 +1154,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Write { file, content, delete } => with(cli, |l| write_cmd(cli, l, file.as_deref(), content.as_deref(), *delete)),
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff { file: None, .. } => with(cli, |l| diff_cmd(cli, l)),
-        Cmd::Diff { file: Some(file), target } => with(cli, |l| diff_file(cli, l, file, target)),
+        Cmd::Diff { file: Some(file), next, target } => with(cli, |l| diff_file(cli, l, file, *next, target)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Conform { host, only, lang } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref(), lang.as_deref())),
         Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
@@ -2437,13 +2440,15 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
             } else {
                 "destructive changes"
             });
+            // What stands in the way and the ways on, as the command line says them.
+            out["help"] = json!(refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken }).trim_end());
             println!("{out}");
         } else {
             if verbose {
                 print_plan(l, &plan, true);
                 eprintln!();
             }
-            refuse(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken });
+            eprint!("{}", refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken }));
             if !verbose {
                 eprintln!("(`highlevel plan` shows the whole plan.)");
             }
@@ -2876,8 +2881,9 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         for path in &escaped {
             println!("  ! {path}");
         }
-        println!("  `apply` will not run while these differ. Move the changes into the entries or");
-        println!("  into files of your own, or pass --force to overwrite them.");
+        println!("  `apply` will not run while these differ. `highlevel diff <file>` shows each change by hand;");
+        println!("  then move it into the entries or a file of yours, keep the file as it is with");
+        println!("  `highlevel eject <file>`, or overwrite it with `highlevel apply --force`.");
     }
 
     println!("\nPending");
@@ -3840,10 +3846,12 @@ fn yours_over<'a>(plan: &'a Plan, path: &str) -> Option<&'a str> {
     plan.files.iter().find(|f| f.owned && project::base_of(&f.path).as_deref() == Some(path)).map(|f| f.path.as_str())
 }
 
-/// How a file Highlevel writes differs from what it writes: a hand edit, or
-/// an ejected file Highlevel would now write otherwise. `-` lines are
-/// Highlevel's, `+` lines the file's as it is.
-fn diff_file(cli: &Cli, l: &Loaded, file: &str, target: &Target) -> u8 {
+/// How a file Highlevel writes differs from what it last wrote there: a
+/// hand edit, alone. With `next`, from what the next apply would write,
+/// changes to the entries included; an ejected file, which Highlevel no
+/// longer writes, is always compared with that. `-` lines are Highlevel's,
+/// `+` lines the file's as it is.
+fn diff_file(cli: &Cli, l: &Loaded, file: &str, next: bool, target: &Target) -> u8 {
     let plan = match make_plan(cli, l, target, false) {
         Ok(plan) => plan,
         Err(code) => return code,
@@ -3858,32 +3866,56 @@ fn diff_file(cli: &Cli, l: &Loaded, file: &str, target: &Target) -> u8 {
     let Some(on_disk) = l.project.read(path) else {
         return fail(cli, &format!("{path} is not there yet: `highlevel apply` writes it"));
     };
-    let Some(generated) = planned.content.as_deref() else {
-        return fail(cli, &format!("Highlevel no longer writes {path}: {}", planned.note.as_deref().unwrap_or("the app does not call for it")));
-    };
     let manifest = l.project.manifest().unwrap_or_default();
-    let written = manifest.files.get(path).is_some_and(|m| m.hash == project::hash(generated));
-    // What it is compared with, said plainly.
-    let theirs = if planned.ejected {
-        "as Highlevel would write it now; it is ejected, so Highlevel leaves it as it is"
-    } else if planned.owned {
-        "as Highlevel wrote it first; it is yours"
-    } else if written {
-        "as Highlevel wrote it"
-    } else {
-        "as Highlevel would write it now"
+    // What Highlevel last wrote, rebuilt from the state, unless asked for
+    // the next apply or it cannot be rebuilt. Which one is said plainly.
+    let last = if next || planned.ejected || manifest.lang != plan.lang { None } else { l.project.last_written(path) };
+    // A file of yours is never written again, so only Highlevel's own can be behind the entries.
+    let pending = !planned.owned && planned.content.as_deref().is_some_and(|now| last.as_deref().is_some_and(|last| last != now));
+    let (against, theirs, generated, why) = match (&last, planned.content.as_deref()) {
+        (Some(last), _) if planned.owned => ("last", "as Highlevel wrote it first; it is yours", last.as_str(), None),
+        (Some(last), _) => ("last", "as Highlevel last wrote it", last.as_str(), None),
+        (None, Some(now)) => {
+            let why = if next || planned.ejected {
+                None
+            } else if !manifest.files.contains_key(path) {
+                Some(format!("Highlevel has not written {path} yet"))
+            } else if manifest.lang != plan.lang {
+                Some(format!("Highlevel last wrote {path} for {}, not {}", manifest.lang, plan.lang))
+            } else if manifest.tool_version != project::VERSION {
+                Some(format!("Highlevel {} last wrote {path}, and this is {}: what it wrote then cannot be rebuilt", manifest.tool_version, project::VERSION))
+            } else {
+                Some(format!("what Highlevel last wrote to {path} cannot be rebuilt from its state"))
+            };
+            let theirs = if planned.ejected {
+                "as Highlevel would write it now; it is ejected, so Highlevel leaves it as it is"
+            } else {
+                "as Highlevel would write it now, with changes to the entries not yet applied"
+            };
+            ("next", theirs, now, why)
+        }
+        (None, None) => {
+            return fail(cli, &format!("Highlevel no longer writes {path}: {}", planned.note.as_deref().unwrap_or("the app does not call for it")));
+        }
     };
     let hunks = textdiff::unified(generated, &on_disk, 3);
     let escaped = planned.action == Action::Conflict && manifest.files.contains_key(path);
+    let more = pending.then(|| format!("Changes to the entries not yet applied change {path} too: `highlevel diff {path} --next` compares it with what Highlevel would write now."));
     if cli.json {
         println!(
             "{}",
-            json!({ "ok": true, "path": path, "compared_with": theirs, "same": hunks.is_empty(), "escaped": escaped, "ejected": planned.ejected, "diff": hunks })
+            json!({ "ok": true, "path": path, "against": against, "compared_with": theirs, "same": hunks.is_empty(), "escaped": escaped, "ejected": planned.ejected, "diff": hunks, "pending": pending, "note": why })
         );
         return OK;
     }
+    if let Some(why) = &why {
+        println!("Note: {why}, so this compares it with what Highlevel would write now.");
+    }
     if hunks.is_empty() {
-        println!("{path} is as Highlevel writes it.");
+        println!("{path} is {}.", theirs.split(';').next().unwrap_or(theirs).trim_end_matches(", with changes to the entries not yet applied"));
+        if let Some(more) = &more {
+            println!("{more}");
+        }
         return OK;
     }
     println!("--- {path}   ({theirs})");
@@ -3891,8 +3923,13 @@ fn diff_file(cli: &Cli, l: &Loaded, file: &str, target: &Target) -> u8 {
     for line in &hunks {
         println!("{line}");
     }
+    if let Some(more) = &more {
+        println!("\n{more}");
+    }
     if escaped {
-        println!("\n{}", ways_on(&[path], &plan));
+        // The change is shown above: what is left is the ways on.
+        let ways = ways_on(&[path], &plan);
+        println!("\n`apply` stops at this file until {}", ways.split_once(" Then ").map_or(ways.as_str(), |(_, rest)| rest));
     }
     OK
 }
@@ -3908,47 +3945,57 @@ fn ways_on(paths: &[&str], plan: &Plan) -> String {
     }
     // A base under a class of yours is ejected only when asked for by name.
     let base = if owners.is_empty() { "" } else { " (a generated base also takes --base, and then no longer follows the entries)" };
-    let see = if paths.len() == 1 { format!("`highlevel diff {file}` shows the change.") } else { "`highlevel diff <file>` shows each change.".to_string() };
+    let see = if paths.len() == 1 {
+        format!("`highlevel diff {file}` shows the change by hand.")
+    } else {
+        "`highlevel diff <file>` shows each change by hand.".to_string()
+    };
     format!(
         "{see} Then one of:\n  - move the change where Highlevel does not write, {keep}, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {file}`{base};\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
     )
 }
 
 /// Why `apply` stops: each problem with what is in the way, one to a line,
-/// and the ways on.
-fn refuse(plan: &Plan, losing: &[String], broken: &[&str]) {
+/// and the ways on, as lines.
+fn refusal(plan: &Plan, losing: &[String], broken: &[&str]) -> String {
+    let mut out = String::new();
+    let mut say = |line: String| {
+        out.push_str(&line);
+        out.push('\n');
+    };
     let conflicts: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Conflict).collect();
     if !conflicts.is_empty() {
         let n = conflicts.len();
-        eprintln!("error: {} changed by hand {} in the way (marked `!`):", count(n, "file", "files"), if n == 1 { "stands" } else { "stand" });
+        say(format!("error: {} changed by hand {} in the way (marked `!`):", count(n, "file", "files"), if n == 1 { "stands" } else { "stand" }));
         for f in &conflicts {
-            eprintln!("  ! {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+            say(format!("  ! {}   ({})", f.path, f.note.as_deref().unwrap_or_default()));
         }
         // A generated file edited by hand: the three ways on.
         let edited: Vec<&str> =
             conflicts.iter().filter(|f| f.content.is_some() && f.note.as_deref().is_some_and(|n| n.starts_with("escaped: edited by hand"))).map(|f| f.path.as_str()).collect();
         if !edited.is_empty() {
-            eprintln!("{}", ways_on(&edited, plan));
+            say(ways_on(&edited, plan));
         }
         if conflicts.iter().any(|f| f.note.as_deref().is_some_and(|n| n.starts_with("already exists"))) {
-            eprintln!("A file Highlevel did not write: move or rename it if it is yours, or overwrite it with what Highlevel writes: `highlevel apply --force`.");
+            say("A file Highlevel did not write: move or rename it if it is yours, or overwrite it with what Highlevel writes: `highlevel apply --force`.".to_string());
         }
     }
     if !losing.is_empty() {
-        eprintln!("error: this would lose data:");
+        say("error: this would lose data:".to_string());
         for c in losing {
-            eprintln!("  {c}");
+            say(format!("  {c}"));
         }
-        eprintln!("{}", consent("--allow-destructive", "Drop the tables and columns listed, and the data in them"));
+        say(consent("--allow-destructive", "Drop the tables and columns listed, and the data in them"));
     }
     if !broken.is_empty() {
-        eprintln!("error: this would break clients of the API as it was last applied:");
+        say("error: this would break clients of the API as it was last applied:".to_string());
         for c in broken {
-            eprintln!("  {c}");
+            say(format!("  {c}"));
         }
-        eprintln!("{}", consent("--allow-breaking", "Change the API in ways that break existing clients"));
+        say(consent("--allow-breaking", "Change the API in ways that break existing clients"));
     }
-    eprintln!("Nothing was changed.");
+    say("Nothing was changed.".to_string());
+    out
 }
 
 /// How to give a consent `apply` asks for: the flag, or, under `dev`,

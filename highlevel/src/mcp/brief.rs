@@ -253,6 +253,17 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
         }
         "try" | "fn_call" => lines.extend(tried(data)),
         "fn_test" => lines.push(format!("{} passed, {} failed.", data["passed"], data["failed"])),
+        "diff" if data["path"].is_string() => {
+            let path = data["path"].as_str().unwrap_or_default();
+            let theirs = data["compared_with"].as_str().unwrap_or_default();
+            if let Some(note) = data["note"].as_str() {
+                lines.push(format!("{note}, so the file is compared with what Highlevel would write now."));
+            }
+            lines.push(if data["same"] == true { format!("{path} is {theirs}.") } else { format!("{path} is not {theirs}: `diff` has the hunks, `-` Highlevel's lines, `+` the file's.") });
+            if data["pending"] == true {
+                lines.push("Changes to the entries not yet applied change it too: `next: true` compares it with them.".into());
+            }
+        }
         "diff" => {
             let changes: Vec<&str> = data["changes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             if changes.is_empty() {
@@ -337,10 +348,37 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
     lines.join("\n")
 }
 
+/// What `doctor` found: per language, each step still to do or not
+/// checked, with its fix; what is done is in the data.
+pub fn doctor(data: &Value) -> String {
+    let mut lines = Vec::new();
+    for lang in data["languages"].as_array().into_iter().flatten() {
+        let items: Vec<&Value> = lang["items"].as_array().into_iter().flatten().filter(|i| i["state"] != "done").collect();
+        let name = lang["lang"].as_str().unwrap_or_default();
+        if items.is_empty() {
+            lines.push(format!("{name}: everything the app needs around its code is in place."));
+            continue;
+        }
+        let todo = items.iter().filter(|i| i["state"] == "todo").count();
+        lines.push(format!("{name}: {todo} to do, {} not checked.", items.len() - todo));
+        for i in items {
+            let mark = if i["state"] == "todo" { "✗" } else { "?" };
+            lines.push(format!("  {mark} {}", i["what"].as_str().unwrap_or_default()));
+            if let Some(fix) = i["fix"].as_str() {
+                lines.push(format!("      {fix}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
 /// What a refusal says: its message, or each problem with its place and fix.
 fn refusal(data: &Value) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(error) = data["error"].as_str() {
+    // A refusal that says itself in full, as the command line does.
+    if let Some(help) = data["help"].as_str() {
+        lines.push(help.to_string());
+    } else if let Some(error) = data["error"].as_str() {
         lines.push(format!("error: {error}"));
     }
     for e in data["errors"].as_array().into_iter().flatten() {

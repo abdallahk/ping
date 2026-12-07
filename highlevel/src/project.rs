@@ -594,20 +594,15 @@ impl Project {
         let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))
             .map_err(|problems| problems.into_iter().map(|p| p.message).collect::<Vec<_>>())?;
 
-        let mut generated: Vec<GenFile> = match lang {
-            "go" => gen::go::generate(app),
-            "rust" => gen::rust::generate(app),
-            _ => gen::php::generate(app),
-        };
-        generated.extend(gen::openapi::generate(app));
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
         // Every recorded batch becomes one migration in the target language.
         let mut batches = self.batches(self.batch_count()).map_err(|e| vec![e])?;
+        let mut record = None;
         if !changes.is_empty() {
             next.batch += 1;
             next.users_role = state.users_role || app.uses_roles();
             let batch = Batch { batch: next.batch, changes: changes.clone() };
-            generated.push(GenFile {
+            record = Some(GenFile {
                 path: Self::batch_path(next.batch),
                 content: to_json(&batch).map_err(|e| vec![e])?,
                 frozen: true,
@@ -616,26 +611,8 @@ impl Project {
             });
             batches.push(batch);
         }
-        for batch in &batches {
-            match lang {
-                "go" => generated.extend(gen::go::migrations(&batch.changes, batch.batch)),
-                "rust" => generated.extend(gen::rust::migrations(&batch.changes, batch.batch)),
-                _ => generated.extend(gen::php::migrations(&batch.changes, batch.batch)),
-            }
-        }
-        if lang == "go" {
-            generated.extend(gen::go::migration_list(app, &batches));
-        }
-        // The tables of Laravel's packages that the port has no migrations of.
-        if lang == "rust" {
-            generated.extend(gen::rust::framework_migrations(app));
-        }
-        // Every PHP file comes out the way Pint's Laravel preset leaves it.
-        for file in &mut generated {
-            if file.path.ends_with(".php") && !file.path.ends_with(".blade.php") {
-                file.content = gen::php_tidy::tidy(&file.content);
-            }
-        }
+        let mut generated = generate(app, lang, &batches);
+        generated.extend(record);
         // The state itself: the whole app and its schema, as data.
         let api_changes = app::api_changes(&self.app().map_err(|e| vec![e])?.routes, &app.routes);
         generated.push(GenFile::new(format!("{STATE}/app.json"), app.to_json().map_err(|e| vec![e])?));
@@ -799,6 +776,18 @@ impl Project {
         carried
     }
 
+    /// What Highlevel last wrote to a file, rebuilt from the app and the
+    /// batches as they were applied. `None` when it cannot be told: the
+    /// file was never written, or what is rebuilt is not what was recorded
+    /// (another version of Highlevel wrote it).
+    pub fn last_written(&self, path: &str) -> Option<String> {
+        let manifest = self.manifest().ok()?;
+        let recorded = manifest.files.get(path)?;
+        let app = self.app().ok()?;
+        let batches = self.batches(self.batch_count()).ok()?;
+        generate(&app, &manifest.lang, &batches).into_iter().find(|f| f.path == path).map(|f| f.content).filter(|content| hash(content) == recorded.hash)
+    }
+
     /// Carry out a plan and record what was written.
     pub fn apply(&self, plan: &Plan) -> Result<(), String> {
         let mut manifest = self.manifest()?;
@@ -841,6 +830,38 @@ impl Project {
         }
         self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)
     }
+}
+
+/// Every file Highlevel writes for an app in a language, but the state:
+/// the code, the OpenAPI documents, and a migration for each batch.
+fn generate(app: &AppManifest, lang: &str, batches: &[Batch]) -> Vec<GenFile> {
+    let mut generated: Vec<GenFile> = match lang {
+        "go" => gen::go::generate(app),
+        "rust" => gen::rust::generate(app),
+        _ => gen::php::generate(app),
+    };
+    generated.extend(gen::openapi::generate(app));
+    for batch in batches {
+        match lang {
+            "go" => generated.extend(gen::go::migrations(&batch.changes, batch.batch)),
+            "rust" => generated.extend(gen::rust::migrations(&batch.changes, batch.batch)),
+            _ => generated.extend(gen::php::migrations(&batch.changes, batch.batch)),
+        }
+    }
+    if lang == "go" {
+        generated.extend(gen::go::migration_list(app, batches));
+    }
+    // The tables of Laravel's packages that the port has no migrations of.
+    if lang == "rust" {
+        generated.extend(gen::rust::framework_migrations(app));
+    }
+    // Every PHP file comes out the way Pint's Laravel preset leaves it.
+    for file in &mut generated {
+        if file.path.ends_with(".php") && !file.path.ends_with(".blade.php") {
+            file.content = gen::php_tidy::tidy(&file.content);
+        }
+    }
+    generated
 }
 
 #[cfg(test)]

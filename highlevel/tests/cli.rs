@@ -1261,6 +1261,9 @@ fn an_agent_starts_from_an_empty_folder() {
             ("resources/list", json!({})),
             ("resources/read", json!({ "uri": "highlevel://project/models/Order.json" })),
             ("resources/read", json!({ "uri": "highlevel://reference/steps" })),
+            ("apply", json!({})),
+            ("doctor", json!({})),
+            ("target", json!({ "do": "add", "lang": "go" })),
         ],
     );
     let text = |i: usize| r[i]["content"][0]["text"].as_str().unwrap_or_default().to_string();
@@ -1309,11 +1312,23 @@ fn an_agent_starts_from_an_empty_folder() {
     assert!(r[15]["contents"][0]["text"].as_str().unwrap().contains("\"kind\": \"model\""), "{}", r[15]);
     assert!(r[16]["contents"][0]["text"].as_str().unwrap().contains("find"), "{}", r[16]);
 
+    // A refusal names the tool's own arguments, not the command line's flags.
+    assert_eq!(r[17]["isError"], true);
+    assert!(text(17).contains("Or pass no_app to write the code here all the same.") && !text(17).contains("--"), "{}", text(17));
+    // `doctor` answers with what is still to do; that is no failure.
+    assert_eq!(r[18]["isError"], false, "{}", r[18]);
+    assert!(text(18).starts_with("php: ") && text(18).contains("✗ A Laravel app in this folder"), "{}", text(18));
+    assert_eq!(data(18)["languages"][0]["lang"], "php");
+    // `target` adds a language, and says what to call for it.
+    assert_eq!(r[19]["isError"], false, "{}", r[19]);
+    assert!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap().contains("\"go\""));
+    assert!(text(19).contains(r#"`doctor {"lang": "go"}`"#) && text(19).contains(r#"`apply {"lang": "go"}`"#), "{}", text(19));
+
     // A client older than structured content reads the data in the text.
     let old = over_mcp(&dir, "2025-03-26", &[("status", json!({}))]);
     assert!(old[1].get("structuredContent").is_none());
     let said = old[1]["content"][0]["text"].as_str().unwrap();
-    assert!(said.starts_with("demo (php): 1 model,") && said.contains("\"generated_files\""), "{said}");
+    assert!(said.starts_with("demo (php, go): 1 model,") && said.contains("\"generated_files\""), "{said}");
 }
 
 #[test]
@@ -2719,19 +2734,31 @@ fn apply_sums_up_and_a_refusal_names_every_way_on() {
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
     let said = format!(
-        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n`highlevel diff {base}` shows the change. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base}` (a generated base also takes --base, and then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`.\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
+        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n`highlevel diff {base}` shows the change by hand. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base}` (a generated base also takes --base, and then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`.\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
     );
     assert_eq!(refused.err, said);
     let diff = highlevel(&dir, &["diff", base]);
     assert_eq!(diff.code, 0, "{}", diff.err);
-    assert!(diff.out.starts_with(&format!("--- {base}   (as Highlevel wrote it)\n+++ {base}   (as it is)\n@@ -")), "{}", diff.out);
+    assert!(diff.out.starts_with(&format!("--- {base}   (as Highlevel last wrote it)\n+++ {base}   (as it is)\n@@ -")), "{}", diff.out);
     assert!(diff.out.contains("\n abstract class Order extends Model\n {\n+    // mine\n"), "{}", diff.out);
-    assert!(diff.out.contains("\n`highlevel diff") && diff.out.contains("`highlevel eject "), "{}", diff.out);
+    assert!(diff.out.contains("\n`apply` stops at this file until one of:\n") && diff.out.contains("`highlevel eject "), "{}", diff.out);
     let as_json = json(&highlevel(&dir, &["--json", "diff", base]));
     assert_eq!((as_json["same"].as_bool(), as_json["escaped"].as_bool()), (Some(false), Some(true)), "{as_json}");
+    assert_eq!((as_json["against"].as_str(), as_json["pending"].as_bool()), (Some("last"), Some(false)), "{as_json}");
     assert!(as_json["diff"].as_array().unwrap().iter().any(|l| l == "+    // mine"), "{as_json}");
     let routes = "routes/highlevel/api_v1.php";
-    assert_eq!(highlevel(&dir, &["diff", routes]).out, format!("{routes} is as Highlevel writes it.\n"));
+    assert_eq!(highlevel(&dir, &["diff", routes]).out, format!("{routes} is as Highlevel last wrote it.\n"));
+    // With a change to the entries waiting, the hand edit is still all that is shown;
+    // `--next` compares with what the next apply would write, the change included.
+    assert_eq!(highlevel(&dir, &["add", "field", "Order", "wrap:boolean=false"]).code, 0);
+    let diff = highlevel(&dir, &["diff", base]);
+    let hunks: Vec<&str> = diff.out.lines().filter(|l| (l.starts_with('+') || l.starts_with('-')) && !l.starts_with("+++") && !l.starts_with("---")).collect();
+    assert_eq!(hunks, ["+    // mine"], "{}", diff.out);
+    assert!(diff.out.contains(&format!("\nChanges to the entries not yet applied change {base} too: `highlevel diff {base} --next` compares it with what Highlevel would write now.\n")), "{}", diff.out);
+    let next = highlevel(&dir, &["diff", base, "--next"]);
+    assert!(next.out.starts_with(&format!("--- {base}   (as Highlevel would write it now, with changes to the entries not yet applied)\n")), "{}", next.out);
+    assert!(next.out.contains("+    // mine\n") && next.out.contains("wrap"), "{}", next.out);
+    assert_eq!(highlevel(&dir, &["remove", "field", "Order", "wrap"]).code, 0);
     let unknown = highlevel(&dir, &["diff", "app/Nope.php"]);
     assert!(unknown.code == 1 && unknown.err.contains("`app/Nope.php` is not a file Highlevel writes in php"), "{}", unknown.err);
     fs::write(dir.join(base), &generated).unwrap();

@@ -40,7 +40,7 @@ Each tool is one command, run with `--json`: the same checks, the same refusals,
 
 - **The data, once.** The command's JSON is the result's structured content. Beside it are a few lines of text saying what happened: `Added model Order: highlevel/models/Order.json.`, a plan's counts and its schema and API changes, or a refusal's problems with their file, place and fix. A dry run of a request begins with its status: `409 POST /api/v1/orders/2/pay as Ada Lovelace (admin)`. A client older than structured content (before the protocol of 2025-06-18) gets the data after that text instead.
 - **A summary of the large answers.** `status`, `plan`, `apply`, `try`, `fn_call`, `openapi`, `routes`, `functions`, `components`, `ui_show`, `page_data` and `diff` leave out what is rarely needed, and say what they left out, in `more`. A plan's new files are counted, not listed. A dry run leaves out the records before and after, and the HTML of each mail it would send. `openapi` gives each path's operations and the schemas' names; `routes` gives one line a route. `verbose: true` gives the whole answer. A refusal is never shortened.
-- **Help in tool terms.** Where the command line would say `highlevel add policy Order list=authenticated`, an agent reads `add_policy {"model": "Order", "rules": ["list=authenticated"]}`. A command that has no tool, such as `new`, is left as it is: it is for the person.
+- **Help in tool terms.** Where the command line would say `highlevel add policy Order list=authenticated`, an agent reads `add_policy {"model": "Order", "rules": ["list=authenticated"]}`. Where a refusal or a note names a flag of the command, an agent reads the tool's argument: `apply` says "pass no_app", not "pass --no-app". A command that has no tool, such as `new` or `apply --force`, is left as it is: it is for the person.
 
 In a folder with no project, every tool says to call `init`.
 
@@ -50,12 +50,14 @@ In a folder with no project, every tool says to call `init`.
 | --- | --- |
 | `init` | `init`, with an optional `name` and `lang`: the project's `highlevel/` folder, and what to call next. It refuses where there is a project already |
 | `reference` | none: the entry reference, `docs/spec.md`, one `topic` at a time. A kind of entry (`model`, `policy`), a step (`find`, `when`), a standard function (`str.slug`, with its step and its short form), a namespace (`is.`) or a section. With no topic, the topics there are |
-| `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so |
+| `check`, `status`, `plan`, `diff`, `routes`, `openapi`, `registry`, `functions`, `schedule_list` | the commands of the same name; they only read, and are marked so. `plan` takes a `lang`; `diff` takes a `file`, and `next` to compare it with what the next apply would write |
+| `doctor` | `doctor`, with an optional `lang`. It only reads. What is still to do is its answer, not an error: each step with its fix, in the text and in `languages` |
+| `target` | `target add` and `target remove`: `do` is `add` or `remove`, and `lang` the language |
 | `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
 | `fn_test` | `fn test`, with the `name` of one action or none for all. It only reads. A failing test is an error result that says what happened in place of what was expected |
 | `fn_call` | `fn call`, with the function's `name`, its `args` in order or `data` by name, and `as`, `records`, `pretend`, `now`. It only reads |
 | `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts` |
-| `apply` | `apply`, with `allow_destructive`, `allow_breaking`, `allow_stubs` and `no_app` |
+| `apply` | `apply`, with `allow_destructive`, `allow_breaking`, `allow_stubs`, `no_app` and `lang`. A refusal says in full what stands in the way and the ways on, in `help` |
 | `eject` | `eject`, with a `target` (a file, or an entry such as `models/Order`), or `all` with `yes`. Its description steers an agent to the classes that are yours and the `custom` block first, and to `all` only when the person asked to leave |
 | `format` | `format` |
 | `add_model`, `add_field`, `add_policy`, `add_api`, `add_resource`, `add_search`, `add_native`, `add_job`, `add_action`, `add_notification`, `add_endpoint`, `add_hook`, `add_schedule`, `add_term` | `add …`, with the same arguments by name. The `steps` of a job or an action are a list: a call as text (`"log.info(order.number)"`) or any step as a JSON object |
