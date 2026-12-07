@@ -66,21 +66,39 @@ fn mentions(code: &str, word: &str, field: bool) -> bool {
     })
 }
 
-/// The hand-written function bodies that name something an edit renames or
-/// removes. They are the one place an edit does not reach.
-fn by_hand(ctx: &Ctx, word: &str, field: bool) -> Vec<String> {
+/// The code an edit that renames or removes a model, or one of its fields,
+/// does not reach: the hand-written function bodies that name it, and the
+/// files taken out of Highlevel's hands (ejected) that name it. A field is
+/// looked for in the ejected files that also name its model.
+fn by_hand(ctx: &Ctx, model: &str, field: Option<&str>) -> Vec<String> {
+    let word = field.unwrap_or(model);
     let dir = ctx.project.dir().join("native");
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
-    let mut files: Vec<String> = entries
-        .flatten()
-        .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| mentions(&code, word, field)))
-        .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
-        .collect();
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| mentions(&code, word, field.is_some())))
+                .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
+                .collect()
+        })
+        .unwrap_or_default();
     files.sort();
-    files
+    let mut notes: Vec<String> = files
         .into_iter()
         .map(|file| format!("{file} is written by hand and names `{word}`; change it there yourself."))
-        .collect()
+        .collect();
+    let ejected = ctx.project.manifest().map(|m| m.ejected.into_keys().collect::<Vec<_>>()).unwrap_or_default();
+    for path in ejected {
+        let Some(code) = ctx.project.read(&path) else { continue };
+        let names = match field {
+            Some(field) => mentions(&code, field, true) && mentions(&code, model, false),
+            None => mentions(&code, model, false),
+        };
+        if names {
+            notes.push(format!("{path} is ejected and names `{word}`: Highlevel no longer writes it, so this change does not reach it; change it there yourself."));
+        }
+    }
+    notes
 }
 
 fn usage<T>(msg: impl Into<String>) -> Result<T, Failure> {
@@ -1393,7 +1411,7 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, name, false);
+    edit.notes = by_hand(ctx, name, None);
     Ok(edit)
 }
 
@@ -1459,7 +1477,7 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
     docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     docs.forget_terms(&[format!("{model}.{field}")]);
     let mut edit = docs.finish(ctx, format!("field {model}.{field}"));
-    edit.notes = by_hand(ctx, field, true);
+    edit.notes = by_hand(ctx, model, Some(field));
     Ok(edit)
 }
 
@@ -2075,7 +2093,7 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         summary.push_str(&format!(", and {others} {} named after it", if others == 1 { "entry" } else { "entries" }));
     }
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, old, false);
+    edit.notes = by_hand(ctx, old, None);
     Ok(edit)
 }
 
@@ -2150,7 +2168,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
     let key = format!("{model}.{old}");
     docs.rename_terms(&|term| (term == key).then(|| format!("{model}.{new}")));
     let mut edit = docs.finish(ctx, format!("field {model}.{old} to {new}"));
-    edit.notes = by_hand(ctx, old, true);
+    edit.notes = by_hand(ctx, model, Some(old));
     Ok(edit)
 }
 

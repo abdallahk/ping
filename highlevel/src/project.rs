@@ -106,6 +106,62 @@ pub struct Plan {
     /// written, or why it could not: the kit's files and the few lines that
     /// wire the generated code in.
     pub own: Result<Vec<crate::wiring::OwnEdit>, String>,
+    /// Models whose table changes while files written from them are ejected.
+    pub behind: Vec<Behind>,
+}
+
+/// A model whose table changes while files written from it are ejected:
+/// Highlevel no longer writes them, so they do not follow the change.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Behind {
+    pub model: String,
+    pub table: String,
+    pub files: Vec<String>,
+}
+
+impl Behind {
+    pub fn describe(&self) -> String {
+        let (them, are) = if self.files.len() == 1 { ("it", "is") } else { ("them", "are") };
+        format!(
+            "the table {} changes, but {} of {} {are} ejected, so Highlevel leaves {them} as {} {are}: {}. Change {them} to match by hand, or the app may reach for a column that is gone.",
+            self.table,
+            if self.files.len() == 1 { "a file" } else { "files" },
+            self.model,
+            if self.files.len() == 1 { "it" } else { "they" },
+            self.files.join(", ")
+        )
+    }
+}
+
+/// The generated base a class of yours extends, where each language writes
+/// it: in PHP under app/Highlevel/Generated, in Go and Rust beside the class
+/// with `_gen` in its name.
+pub fn base_of(owned: &str) -> Option<String> {
+    if let Some(rest) = owned.strip_prefix("app/") {
+        return (owned.ends_with(".php") && !rest.starts_with("Highlevel/")).then(|| format!("app/Highlevel/Generated/{rest}"));
+    }
+    [".go", ".rs"].iter().find_map(|ext| owned.strip_suffix(ext).filter(|stem| !stem.ends_with("_gen")).map(|stem| format!("{stem}_gen{ext}")))
+}
+
+/// The models whose table the schema changes touch, each with its files
+/// that are ejected and that Highlevel would now write otherwise.
+fn behind(app: &AppManifest, changes: &[Change], files: &[FilePlan]) -> Vec<Behind> {
+    let mut out: Vec<Behind> = Vec::new();
+    for change in changes {
+        let Some(table) = change.table() else { continue };
+        for e in app.entities.iter().filter(|e| e.table == table && e.named_connection() == change.connection()) {
+            let from = format!("models/{}", e.name);
+            let ejected: Vec<String> = files
+                .iter()
+                .filter(|f| f.ejected && f.note.is_some() && f.from.as_deref() == Some(from.as_str()))
+                .map(|f| f.path.clone())
+                .collect();
+            if !ejected.is_empty() && !out.iter().any(|b| b.model == e.name) {
+                out.push(Behind { model: e.name.clone(), table: table.to_string(), files: ejected });
+            }
+        }
+    }
+    out
 }
 
 impl Plan {
@@ -645,7 +701,8 @@ impl Project {
         files.sort_by(|a, b| a.path.cmp(&b.path));
         // What apply goes on to change in the app's own files, worked out on a copy.
         let own = crate::wiring::preview(self, app, lang, &files);
-        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own })
+        let behind = behind(app, &changes, &files);
+        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own, behind })
     }
 
     /// Classes of yours that a renamed entity takes with it. A class you
@@ -723,7 +780,17 @@ impl Project {
 
 #[cfg(test)]
 mod header_tests {
-    use super::without_header;
+    use super::{base_of, without_header};
+
+    #[test]
+    fn a_class_of_yours_has_its_base_where_each_language_writes_it() {
+        assert_eq!(base_of("app/Domains/Sales/Models/Order.php").as_deref(), Some("app/Highlevel/Generated/Domains/Sales/Models/Order.php"));
+        assert_eq!(base_of("models/order.go").as_deref(), Some("models/order_gen.go"));
+        assert_eq!(base_of("src/models/order.rs").as_deref(), Some("src/models/order_gen.rs"));
+        assert_eq!(base_of("app/Highlevel/Generated/Domains/Sales/Models/Order.php"), None);
+        assert_eq!(base_of("models/order_gen.go"), None);
+        assert_eq!(base_of("resources/js/components/custom/chart.tsx"), None);
+    }
 
     #[test]
     fn the_generated_header_comes_off_and_the_code_stays() {

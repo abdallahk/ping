@@ -179,6 +179,19 @@ impl Change {
         }
     }
 
+    /// The table an existing model reads after the change, if the change
+    /// is to one of the app's tables: a renamed table by its new name.
+    pub fn table(&self) -> Option<&str> {
+        match self {
+            Change::AddUsersRole | Change::CreateTable { .. } | Change::DropTable { .. } => None,
+            Change::RenameTable { to, .. } => Some(to),
+            Change::AddColumn { table, .. }
+            | Change::DropColumn { table, .. }
+            | Change::RenameColumn { table, .. }
+            | Change::ChangeColumn { table, .. } => Some(table),
+        }
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Change::AddUsersRole => "add column users.role".into(),

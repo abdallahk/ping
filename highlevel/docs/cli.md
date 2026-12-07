@@ -393,6 +393,18 @@ In Go and Rust the kit has no sidebar, header or settings pages of its own: the 
 
 Takes generated files out of Highlevel's hands: a file by its path, or every file written from an entry, named as `registry` names it (`models/Order`, `controllers/v1/OrderController`). Each loses the header that says it is generated, is never written again and is never escaped. When what Highlevel would write for it changes, `plan` and `apply` say so once, as a note (`·`). An ejected file nothing generates any more is let go of. Migrations and `highlevel/state` cannot be ejected.
 
+A class of yours over a generated one (a model, policy, request or resource) is yours already: Highlevel wrote it once and never writes it again, so `eject` leaves it as it is and says so. The generated base it extends is what keeps it in step with the entries, so `eject` takes that base, by entry or by path, only with `--base`; without it, it says what the base does, names the entry's other files to eject instead, and changes nothing:
+
+```
+$ highlevel eject models/Order
+error: app/Domains/Sales/Models/Order.php is yours already: Highlevel wrote it once and never writes it again, so your code goes there as it is.
+app/Highlevel/Generated/Domains/Sales/Models/Order.php is the generated base it extends, which keeps it in step with the entries. Ejected, it would stop following them: a field renamed or removed later would leave it reaching for a column that is gone.
+Pass --base to eject the base all the same. To eject only the other files, name them: highlevel eject database/factories/Domains/Sales/OrderFactory.php.
+Nothing was changed.
+```
+
+Once a model's files are ejected, `rename` and `remove` note those that name what they change, and when a schema change touches the model's table, `plan` and `apply` end with a warning naming them (`ejected_behind` with `--json`).
+
 `highlevel eject --all` says what leaving would do; `--all --yes` does it: every file Highlevel wrote loses its header, and `highlevel/state` goes. The code keeps working. The entries in `highlevel/` stay, and so does `highlevel/native`, which the code loads.
 
 ### `highlevel add …` — v0.1
@@ -489,7 +501,7 @@ Takes something out, together with what exists only for it. Anything else that s
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.
 
-Code written by hand is never rewritten. When a body in `highlevel/native/` names the model or field that is removed or renamed, the command ends with a note for each such file: `Note: highlevel/native/prune_drafts.php is written by hand and names `Order`; change it there yourself.` With `--json` the notes are the `notes` list.
+Code written by hand is never rewritten. When a body in `highlevel/native/` names the model or field that is removed or renamed, the command ends with a note for each such file: `Note: highlevel/native/prune_drafts.php is written by hand and names `Order`; change it there yourself.` An ejected file that names it gets the same note, since Highlevel no longer writes it (for a field, an ejected file that names the field and its model). With `--json` the notes are the `notes` list.
 
 ### `highlevel rename …` — v0.1
 

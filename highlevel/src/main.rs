@@ -186,6 +186,9 @@ enum Cmd {
         /// Go ahead with --all
         #[arg(long)]
         yes: bool,
+        /// Eject the generated base under a class of yours too: it then no longer follows the entries
+        #[arg(long)]
+        base: bool,
     },
     /// List a registry: models, policies, events, jobs, commands, services, …
     Registry {
@@ -1034,7 +1037,7 @@ fn run(cli: &Cli) -> u8 {
             with(cli, |l| apply(cli, l, target, consent))
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
-        Cmd::Eject { targets, all, yes } => with(cli, |l| eject(cli, l, targets, *all, *yes)),
+        Cmd::Eject { targets, all, yes, base } => with(cli, |l| eject(cli, l, targets, *all, *yes, *base)),
         Cmd::Add(add) => with(cli, |l| add_cmd(cli, l, add)),
         Cmd::Remove(remove) => with(cli, |l| {
             edit_cmd(cli, l, "Removed", |ctx| match remove {
@@ -1771,6 +1774,7 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
         })).collect::<Vec<_>>(),
         "schema": schema,
         "api": plan.api_changes,
+        "ejected_behind": plan.behind,
         "summary": {
             "create": plan.count(Action::Create),
             "update": plan.count(Action::Update),
@@ -1817,12 +1821,16 @@ fn wired_json(out: &mut serde_json::Value, plan: &Plan, done: &[kit::Done]) {
     out["own_files"] = json!(edited);
 }
 
-/// What `apply` changed in the app's own files, after the rest.
+/// What `apply` changed in the app's own files, after the rest; and the
+/// ejected files a change to their model's table did not reach.
 fn print_wired(plan: &Plan, done: &[kit::Done]) {
     let edited = own_edited(plan, done);
     if !edited.is_empty() {
         println!("Edited in place, in files of yours (≈):");
         print_own(&edited, false);
+    }
+    for b in &plan.behind {
+        println!("Warning: {}", b.describe());
     }
 }
 
@@ -1892,7 +1900,14 @@ fn print_plan(l: &Loaded, plan: &Plan, own: bool) {
         plan.count(Action::Delete),
         plan.count(Action::Unchanged)
     );
+    // `apply` says it last, once the change is made.
+    if own {
+        for b in &plan.behind {
+            println!("Warning: {}", b.describe());
+        }
+    }
 }
+
 fn make_plan(cli: &Cli, l: &Loaded, target: &Target, force: bool) -> Result<Plan, u8> {
     valid(cli, l)?;
     let lang = lang_for(l, target).map_err(|e| fail(cli, &e))?;
@@ -3145,7 +3160,7 @@ fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>) -> u8 {
 /// What a registry holds, and where each entry's code was written.
 /// Files out of Highlevel's hands, by name or by the entry they come from;
 /// or, with `--all`, every one of them, and Highlevel's state with them.
-fn eject(cli: &Cli, l: &Loaded, targets: &[String], all: bool, yes: bool) -> u8 {
+fn eject(cli: &Cli, l: &Loaded, targets: &[String], all: bool, yes: bool, base: bool) -> u8 {
     let manifest = match l.project.manifest() {
         Ok(m) => m,
         Err(e) => return fail(cli, &e),
@@ -3182,7 +3197,16 @@ fn eject(cli: &Cli, l: &Loaded, targets: &[String], all: bool, yes: bool) -> u8 
     if targets.is_empty() {
         return fail(cli, "name a file, or an entry such as `models/Order`; or pass --all to leave Highlevel altogether");
     }
+    // Each generated base under a class of yours, and that class.
+    let bases: std::collections::BTreeMap<String, String> = manifest
+        .files
+        .iter()
+        .filter(|(_, m)| m.owned)
+        .filter_map(|(own, _)| project::base_of(own).filter(|b| manifest.files.contains_key(b)).map(|b| (b, own.clone())))
+        .collect();
     let mut paths: Vec<String> = Vec::new();
+    // Files of yours already: Highlevel wrote them once and leaves them be.
+    let mut yours: Vec<String> = Vec::new();
     for target in targets {
         let target = target.trim_start_matches("./");
         let found: Vec<String> = if manifest.files.contains_key(target) {
@@ -3217,21 +3241,67 @@ fn eject(cli: &Cli, l: &Loaded, targets: &[String], all: bool, yes: bool) -> u8 
                     &format!("{path} is a migration, written once and run against a database already. Change the schema in the entries: the next batch's migration does it"),
                 );
             }
-            if !paths.contains(&path) {
+            if manifest.files.get(&path).is_some_and(|m| m.owned) {
+                if !yours.contains(&path) {
+                    yours.push(path);
+                }
+            } else if !paths.contains(&path) {
                 paths.push(path);
             }
         }
     }
-    if let Err(e) = l.project.eject(&paths) {
+    let mine = |path: &String| format!("{path} is yours already: Highlevel wrote it once and never writes it again, so your code goes there as it is.");
+    // A base keeps the class of yours over it in step with the entries:
+    // taken out of Highlevel's hands, it stops following them.
+    let held: Vec<(&String, &String)> = paths.iter().filter_map(|p| bases.get(p).map(|own| (p, own))).collect();
+    if !held.is_empty() && !base {
+        let rest: Vec<&String> = paths.iter().filter(|p| !bases.contains_key(*p)).collect();
+        let mut lines: Vec<String> = Vec::new();
+        for (b, own) in &held {
+            lines.push(mine(own));
+            lines.push(format!(
+                "{b} is the generated base it extends, which keeps it in step with the entries. Ejected, it would stop following them: a field renamed or removed later would leave it reaching for a column that is gone."
+            ));
+        }
+        let mut way = "Pass --base to eject the base all the same.".to_string();
+        if !rest.is_empty() {
+            way.push_str(&format!(" To eject only the other files, name them: highlevel eject {}.", rest.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(" ")));
+        }
+        if cli.json {
+            println!(
+                "{}",
+                json!({
+                    "ok": false,
+                    "error": "a generated base under a class of yours is ejected only with --base",
+                    "yours": held.iter().map(|(_, own)| own).collect::<Vec<_>>(),
+                    "bases": held.iter().map(|(b, _)| b).collect::<Vec<_>>(),
+                    "others": rest,
+                    "message": format!("{} {way}", lines.join(" ")),
+                })
+            );
+        } else {
+            eprintln!("error: {}", lines.join("\n"));
+            eprintln!("{way}\nNothing was changed.");
+        }
+        return FAILED;
+    }
+    if let Err(e) = if paths.is_empty() { Ok(()) } else { l.project.eject(&paths) } {
         return fail(cli, &e);
     }
     if cli.json {
-        println!("{}", json!({ "ok": true, "ejected": paths }));
+        println!("{}", json!({ "ok": true, "ejected": paths, "yours": yours }));
     } else {
+        for path in &yours {
+            println!("{}", mine(path));
+        }
         for path in &paths {
             println!("Ejected {path}");
         }
-        println!("Highlevel no longer writes {}. When what it would write changes, `highlevel plan` says so.", if paths.len() == 1 { "it" } else { "them" });
+        if paths.is_empty() {
+            println!("Nothing to eject.");
+        } else {
+            println!("Highlevel no longer writes {}. When what it would write changes, `highlevel plan` says so.", if paths.len() == 1 { "it" } else { "them" });
+        }
     }
     OK
 }

@@ -95,6 +95,7 @@ const TOOLS: &[Tool] = &[
             Arg::Pos("target", "A file Highlevel writes (`routes/highlevel/api_v1.php`), or an entry as the registry names it (`models/Order`), for every file written from it."),
             Arg::Flag("all", "--all", "Every file, and highlevel/state with them: the app leaves Highlevel. Needs `yes`."),
             Arg::Flag("yes", "--yes", "Go ahead with `all`. Only when the person has asked to leave Highlevel."),
+            Arg::Flag("base", "--base", "Eject the generated base under a class of the developer's own too. Without it such a base is refused: ejected, it no longer follows the entries, so a field renamed or removed later leaves the model reaching for a column that is gone. Only when the person has asked for it."),
         ],
         required: &[],
         reads: false,
