@@ -10,8 +10,14 @@
 //! A folder that holds Highlevel's entries and nothing else, as `new --bare`
 //! and the console's wizard leave it, is made into the app around them: the
 //! entries are set aside while the kit is made, then put back in it.
+//!
+//! Where the entries' policies name roles, the app's first admin is made
+//! last, with `highlevel:user` and the email given with `--admin` or asked
+//! for at a terminal, and `new` ends with how to sign in as them; without
+//! an email, it ends with the command that makes one.
 
 use crate::doctor;
+use crate::gen::user_command;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,6 +34,8 @@ pub struct Options {
     /// A copy of a kit to make the app from, in place of downloading one.
     pub from: Option<PathBuf>,
     pub pages: bool,
+    /// The email of the first admin, or the first user where no role is named.
+    pub admin: Option<String>,
 }
 
 /// The note a `new` that did not finish leaves in the app's folder.
@@ -41,6 +49,9 @@ struct Progress {
     pages: bool,
     /// The steps done, as they are shown.
     done: Vec<String>,
+    /// The first admin's email, given or asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admin: Option<String>,
 }
 
 /// What a step does.
@@ -343,6 +354,9 @@ fn elapsed(start: Instant) -> String {
 
 /// Make the app. `todo` gives the steps the app still needs once made, as `doctor` finds them.
 pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<(), String> {
+    if let Some(email) = opts.admin.as_deref().filter(|e| !crate::dry::users::is_email(e)) {
+        return Err(format!("`{email}` is not an email address: --admin takes the email of the app's first admin. Nothing was made."));
+    }
     let root = opts.parent.join(&opts.name);
     let shown = root.display().to_string();
     let mark = root.join(MARK);
@@ -358,7 +372,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
                 ));
             }
             aside = Some(opts.parent.join(format!(".highlevel-new-{}", opts.name)));
-            Progress { lang: theirs, from: opts.from.clone(), pages: opts.pages, done: Vec::new() }
+            Progress { lang: theirs, from: opts.from.clone(), pages: opts.pages, done: Vec::new(), admin: None }
         } else if let Some(progress) = carried {
             println!("Carrying on with {shown} where `highlevel new` stopped: {} of its steps are done.", progress.done.len());
             progress
@@ -378,7 +392,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             (None, Some(from)) => doctor::detect(from).map(|k| k.lang.to_string()).unwrap_or_else(|| "php".into()),
             (None, None) => "php".into(),
         };
-        Progress { lang, from: opts.from.clone(), pages: opts.pages, done: Vec::new() }
+        Progress { lang, from: opts.from.clone(), pages: opts.pages, done: Vec::new(), admin: None }
     };
     let lang = progress.lang.clone();
     if !crate::check::LANGUAGES.contains(&lang.as_str()) {
@@ -423,6 +437,13 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         }
     }
 
+    // The first admin's email, asked for before the steps, which take minutes.
+    if let Some(email) = opts.admin.clone() {
+        progress.admin = Some(email);
+    } else if progress.admin.is_none() {
+        progress.admin = ask_admin(&root);
+    }
+
     // The kit's installer wants a folder of its own: the entries wait beside it.
     if let Some(aside) = &aside {
         let held = aside.join("highlevel");
@@ -462,6 +483,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     };
     // A step put off until the user has done theirs: said again at the end, after it.
     let mut later: Vec<String> = Vec::new();
+    let mut unmigrated = false;
     for s in &plan {
         if progress.done.contains(&s.shown) {
             continue;
@@ -480,6 +502,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             Outcome::Skipped(why) => {
                 println!("    (skipped: {why})");
                 if matches!(s.what, Do::Migrate(_)) {
+                    unmigrated = true;
                     later.push(format!("Then run `{}` to make the database's tables.", s.shown));
                 }
             }
@@ -509,6 +532,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         save(&progress);
     }
     let _ = std::fs::remove_file(&mark);
+    let sign_in = first_admin(&root, &lang, progress.admin.as_deref(), unmigrated);
 
     let kit = doctor::detect(&root).map(|k| k.name).unwrap_or_else(|| format!("the {} kit", doctor::kit_name(&lang)));
     let pages = if progress.pages { " and the pages on" } else { "" };
@@ -533,7 +557,118 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             println!("Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.");
         }
     }
+    for line in sign_in {
+        println!("{line}");
+    }
     Ok(())
+}
+
+/// Where the app runs, as `dev` and the kits serve it.
+const ADDRESS: &str = "http://127.0.0.1:8000";
+
+/// The app's entries in its folder, where they can be read.
+fn app_of(root: &Path) -> Option<crate::app::AppManifest> {
+    let project = crate::project::Project::locate(Some(root)).ok()?;
+    let (source, diags) = crate::source::load(&project.sources().ok()?);
+    if !diags.is_empty() {
+        return None;
+    }
+    crate::app::from_source(&source).ok()
+}
+
+/// Where a user signs in: the pages' sign-in (the PHP kit's own has one), or else the API's.
+fn sign_in_at(app: &crate::app::AppManifest, lang: &str) -> Option<String> {
+    if lang == "php" || app.ui.is_some() {
+        return Some(format!("{ADDRESS}/login"));
+    }
+    let login = app.routes.iter().find(|r| r.controller == crate::app::AUTH_CONTROLLER && r.operation == "login")?;
+    Some(format!("{} {ADDRESS}{}", login.method, login.path))
+}
+
+/// The first admin's email, asked for at a terminal where the entries in the
+/// folder name roles; none where it is not asked or not given.
+fn ask_admin(root: &Path) -> Option<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return None;
+    }
+    let app = app_of(root)?;
+    let role = user_command::admin_role(&app)?;
+    println!("The app's policies name roles: {}. Its first admin is given the role {role}.", user_command::joined(&app.roles(), "and"));
+    loop {
+        print!("The first admin's email, to sign in with (Enter for none yet): ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let email = line.trim();
+        if email.is_empty() {
+            return None;
+        }
+        if crate::dry::users::is_email(email) {
+            return Some(email.to_string());
+        }
+        println!("`{email}` is not an email address.");
+    }
+}
+
+/// Makes the first admin with the email given, where the policies name
+/// roles (or a user with no role, where they name none), and gives the lines
+/// that end `new`: how to sign in, with the password made at random, shown
+/// this once; or, with no email, the command that makes one. It writes a
+/// row to the app's database, and no file.
+fn first_admin(root: &Path, lang: &str, email: Option<&str>, unmigrated: bool) -> Vec<String> {
+    let Some(app) = app_of(root) else { return Vec::new() };
+    let role = user_command::admin_role(&app);
+    let mut command = user_command::run_in(lang);
+    let at = sign_in_at(&app, lang);
+    let role_arg = role.as_ref().map(|r| format!(" --role={r}")).unwrap_or_default();
+    let Some(email) = email else {
+        let shown = format!("{} <email>{role_arg}", command.join(" "));
+        return match (&role, lang) {
+            (Some(_), _) => vec![
+                format!("\nThe app's policies name roles: {}. To make its first admin, run in the app's folder:", user_command::joined(&app.roles(), "and")),
+                format!("  {shown}"),
+                format!("It shows the password it makes, once.{}", at.map(|at| format!(" Sign in with it at {at}.")).unwrap_or_default()),
+            ],
+            // Go's and Rust's pages have no sign-up.
+            (None, "go" | "rust") if app.ui.is_some() => vec![
+                "\nThe pages have no sign-up. To make a user to sign in as, run in the app's folder:".to_string(),
+                format!("  {shown}"),
+                "It shows the password it makes, once.".to_string(),
+            ],
+            _ => Vec::new(),
+        };
+    };
+    let who = if role.is_some() { "the first admin" } else { "a user to sign in as" };
+    command.push(email.to_string());
+    command.extend(role.as_ref().map(|r| format!("--role={r}")));
+    let shown = command.join(" ");
+    if unmigrated {
+        return vec![format!("\nOnce the database's tables are made, make {who}:"), format!("  {shown}")];
+    }
+    println!("\n==> {shown}");
+    let ran = Command::new(&command[0]).args(&command[1..]).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
+    let said = ran.as_ref().map(|out| String::from_utf8_lossy(&out.stdout).to_string()).unwrap_or_default();
+    // What it said, but the password, which comes once, at the end.
+    for line in said.lines().filter(|l| !l.starts_with(user_command::RANDOM_SAID) && *l != user_command::SHOWN_ONCE) {
+        println!("{line}");
+    }
+    match ran {
+        Ok(out) if out.status.success() => {}
+        Ok(_) => return vec![format!("\nThe command above failed, so {who} was not made. Once the cause is fixed, run in the app's folder:"), format!("  {shown}")],
+        Err(e) => return vec![format!("\n`{}` could not be started ({e}), so {who} was not made. Run in the app's folder:", command[0]), format!("  {shown}")],
+    }
+    let password = match user_command::password_said(&said) {
+        Some(password) => format!("{password}   (shown this once: `{} {email} --password=<another>` sets another)", user_command::run_in(lang).join(" ")),
+        None => "the one it had: the user was there already".to_string(),
+    };
+    let mut lines = vec![format!("\nTo sign in as {who}:")];
+    lines.extend(at.map(|at| format!("  at        {at}")));
+    lines.push(format!("  email     {email}"));
+    lines.push(format!("  password  {password}"));
+    lines
 }
 
 /// The flags to give `new` again after a step that makes the folder failed.
@@ -547,6 +682,9 @@ fn flags(opts: &Options) -> String {
     }
     if !opts.pages {
         out.push_str(" --no-pages");
+    }
+    if let Some(admin) = &opts.admin {
+        out.push_str(&format!(" --admin {admin}"));
     }
     out
 }
@@ -571,5 +709,17 @@ mod tests {
         assert!(!shown("php", None).iter().any(|s| s.contains("--quiet")));
         let bare = steps("php", "shop", None, false).into_iter().map(|s| s.shown).collect::<Vec<_>>();
         assert!(!bare.iter().any(|s| s.contains("add ui")));
+    }
+
+    #[test]
+    fn with_no_email_for_the_first_admin_new_ends_with_the_command_that_makes_one() {
+        let shop = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop"));
+        let lines = first_admin(shop, "go", None, false);
+        assert_eq!(lines[0], "\nThe app's policies name roles: admin and staff. To make its first admin, run in the app's folder:");
+        assert_eq!(lines[1], "  go run . highlevel:user <email> --role=admin");
+        assert_eq!(lines[2], "It shows the password it makes, once. Sign in with it at http://127.0.0.1:8000/login.");
+        // Before its tables are made, the command is put off: nothing is run.
+        let lines = first_admin(shop, "rust", Some("ada@example.com"), true);
+        assert_eq!(lines, ["\nOnce the database's tables are made, make the first admin:", "  cargo run -- highlevel:user ada@example.com --role=admin"]);
     }
 }

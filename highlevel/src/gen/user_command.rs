@@ -98,6 +98,35 @@ pub const RANDOM_SAID: &str = "Its password, made at random: ";
 
 pub const SHOWN_ONCE: &str = "It is shown this once. Run the command again with --password to set another.";
 
+/// The password made at random in what the command said, if it made one.
+pub fn password_said(output: &str) -> Option<String> {
+    output.lines().find_map(|line| line.strip_prefix(RANDOM_SAID)).map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// How the command is run in an app of a language: `php artisan highlevel:user`.
+pub fn run_in(lang: &str) -> Vec<String> {
+    let words: &[&str] = match lang {
+        "go" => &["go", "run", "."],
+        "rust" => &["cargo", "run", "--"],
+        _ => &["php", "artisan"],
+    };
+    words.iter().map(|w| w.to_string()).chain([NAME.to_string()]).collect()
+}
+
+/// The role an app's first admin is given: `admin` where the policies name
+/// it, or else the one they let do the most; none where they name none.
+pub fn admin_role(app: &AppManifest) -> Option<String> {
+    let roles = app.roles();
+    if roles.iter().any(|r| r == "admin") {
+        return Some("admin".to_string());
+    }
+    let allowed = |role: &String| {
+        app.policies.iter().flat_map(|p| p.rules.values().flatten()).filter(|a| matches!(a, crate::app::Allow::Role { role: r } if r == role)).count()
+    };
+    // The most allowed; of those, the first by name.
+    roles.iter().rev().max_by_key(|role| allowed(role)).cloned()
+}
+
 /// What an existing user now has: `The user ada@example.com now has the role admin.`
 pub fn changed(email: &str, name: Option<&str>, role: Option<&str>, password: bool) -> String {
     let mut parts = Vec::new();
@@ -649,6 +678,23 @@ mod tests {
         assert!(!rust(&bare).content.contains(".role("));
         assert!(!php(&bare).content.contains("'role' =>"));
         assert!(!go(&bare).content.contains("user.Role"));
+    }
+
+    #[test]
+    fn the_first_admin_is_given_admin_or_else_the_role_let_do_the_most() {
+        assert_eq!(admin_role(&shop()).as_deref(), Some("admin"));
+        assert_eq!(admin_role(&shop_without_roles()), None);
+        // The shop's admin, renamed: `manager` is let do more than `staff`.
+        let mut renamed = shop();
+        for allow in renamed.policies.iter_mut().flat_map(|p| p.rules.values_mut().flatten()) {
+            if let crate::app::Allow::Role { role } = allow {
+                if role == "admin" {
+                    *role = "manager".to_string();
+                }
+            }
+        }
+        assert_eq!(admin_role(&renamed).as_deref(), Some("manager"));
+        assert_eq!(run_in("rust").join(" "), "cargo run -- highlevel:user");
     }
 
     #[test]

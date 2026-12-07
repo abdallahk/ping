@@ -3,7 +3,7 @@
 //! `gen::user_command` for the command and its words.
 
 use super::steps::Run;
-use super::values::is_email;
+pub use super::values::is_email;
 use super::world::{id_of, USER};
 pub use crate::gen::user_command::NAME;
 use crate::gen::user_command as words;
