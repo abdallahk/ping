@@ -82,7 +82,7 @@ fn init_finds_the_kit_and_its_language() {
     let empty = folder("init-empty");
     let init = highlevel(&empty, &["init"]);
     assert!(init.out.contains("This folder holds no app yet"), "{}", init.out);
-    assert!(init.out.contains("`highlevel new <name>`"), "{}", init.out);
+    assert!(init.out.contains("`highlevel new init-empty`, run in the folder above, makes the app from the php-react kit around these entries."), "{}", init.out);
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn add_ui_says_when_the_kit_is_not_there() {
     let added = highlevel(&bare, &["add", "ui"]);
     assert_eq!(added.code, 0, "{}", added.err);
     assert!(added.out.contains("Note: There is no starter kit here (resources/js/app.tsx is missing), and the pages are drawn into one"), "{}", added.out);
-    assert!(added.out.contains("Make the app with `highlevel new <name>`, which starts from the php-react kit"), "{}", added.out);
+    assert!(added.out.contains("Run `highlevel new ui-no-app` in the folder above: it makes the app from the php-react kit around these entries."), "{}", added.out);
     assert!(added.out.contains("`highlevel doctor` checks it again."), "{}", added.out);
 
     // The kit, without the UI SDK's components: the command that adds them.
@@ -429,6 +429,53 @@ fn new_makes_the_app_from_the_kit_and_carries_on_after_a_failure() {
     let taken = run_in(&dir, &["new", "shop"], Some(&path));
     assert_eq!(taken.code, 1);
     assert!(taken.err.contains("It is a Highlevel app already") && taken.err.contains("highlevel doctor"), "{}", taken.err);
+}
+
+/// A folder of entries alone, as `new --bare` and the console's wizard leave
+/// it, is made into the app around them, and its entries are never lost.
+#[cfg(unix)]
+#[test]
+fn new_makes_the_app_around_a_folder_of_entries() {
+    let dir = folder("new-around");
+    let bin = fake_bin(&dir, TOOLS);
+    let path = with_path(&bin);
+    let shop = dir.join("shop");
+    assert_eq!(highlevel(&dir, &["new", "shop", "--bare"]).code, 0);
+    assert_eq!(highlevel(&shop, &["add", "model", "Order", "total:money"]).code, 0);
+
+    // Each place that says how to make the app names the command that does it.
+    let doctor = highlevel(&shop, &["doctor"]);
+    assert!(doctor.out.contains("Run `highlevel new shop` in the folder above: it makes the app from the php-react kit around these entries."), "{}", doctor.out);
+    let refused = highlevel(&shop, &["apply"]);
+    assert!(refused.err.contains("Run `highlevel new shop` in the folder above"), "{}", refused.err);
+    let other = run_in(&dir, &["new", "shop", "--lang", "go"], Some(&path));
+    assert_eq!(other.code, 1);
+    assert!(other.err.contains("generated in php first"), "{}", other.err);
+
+    // The kit cannot be made: the entries are put back as they were.
+    let mut new = Command::new(env!("CARGO_BIN_EXE_highlevel"));
+    let failed = new
+        .arg("-C")
+        .arg(&dir)
+        .args(["new", "shop"])
+        .env("PATH", &path)
+        .env("FAIL", "composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("The entries are back in"), "{}", String::from_utf8_lossy(&failed.stderr));
+    assert!(shop.join("highlevel/models/Order.json").is_file());
+    assert!(!dir.join(".highlevel-new-shop").exists());
+
+    // Made: the kit around the entries, which are applied as they are.
+    let made = run_in(&dir, &["new", "shop"], Some(&path));
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    assert!(made.out.contains("Making the app around the entries in"), "{}", made.out);
+    assert!(made.out.contains("(skipped: highlevel/app.json is there already)"), "{}", made.out);
+    assert!(shop.join("artisan").is_file() && shop.join("highlevel/models/Order.json").is_file());
+    assert!(shop.join("highlevel/ui.json").is_file());
+    assert!(fs::read_to_string(shop.join("highlevel/state/schema.json")).unwrap().contains("orders"));
+    assert!(!dir.join(".highlevel-new-shop").exists());
 }
 
 #[cfg(unix)]

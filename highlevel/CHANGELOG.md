@@ -1,0 +1,74 @@
+# Changelog
+
+What arrived in each version of Highlevel. The commands themselves are described in [`docs/cli.md`](docs/cli.md).
+
+Versions 0.1 to 0.4 were milestones of one binary that reported `0.3.0` throughout. From 0.6.0 on, the binary, the MCP server and these notes give the same number. There was no 0.5: what it planned is still planned (below).
+
+## Planned
+
+- `highlevel upgrade`: move a project to a newer Highlevel, with the changes to generated code shown first. Until then the command prints a notice and exits with code 2.
+- `highlevel deploy <platform>`: deploy the generated app. Until then the command prints a notice and exits with code 2.
+- The agent panel with OpenAI's agent, beside Claude.
+- The pages on the starter kit's Vue and Svelte versions (`"kit": "vue"` is refused with "not generated yet").
+- `hl`, installed as a short name for `highlevel`.
+- Tests of the actions and pages written into Go and Rust apps, as PHP's are. Until then `conform` holds those apps to the dry runs.
+- Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
+- Prebuilt binaries. Today Highlevel is built from source.
+
+## 0.6.0 (7 December 2026)
+
+Go and Rust, from the same entries as PHP, held to one conformance suite. The plan that this version carries out is [`docs/v0.6.md`](docs/v0.6.md).
+
+- **Go and Rust.** `apply --lang go` writes the app on the starter kit's `go-react` (Laravel for Go), and `apply --lang rust` on its `rust-react` (Laravel for Rust): models, migrations, policies, the API and signing in, actions, jobs, events, listeners, notifications, commands, schedules, the pages and their blocks. See [`docs/go-and-rust.md`](docs/go-and-rust.md).
+- **`highlevel conform`**: the dry runs played against the running app in any of the three languages, over HTTP. 540 cases; PHP, Go and Rust pass all of them. It covers the mail each write sends, byte for byte, the jobs it starts, the events it announces, the notifications it keeps, the app's commands and its scheduler.
+- **`highlevel new`** makes the app from its language's starter kit (`--lang`, `--from <kit>`, `--no-pages`, `--bare`), runs every step with its output, carries on where it stopped when run again, and ends with what is left to do. Run on a folder that holds only `highlevel/`, it makes the app around those entries.
+- **`highlevel doctor`**: what the app still needs around its generated code, per language, each with the command or the line that does it.
+- **`highlevel init --lang`** and **`highlevel target add|remove`**: the languages an app is generated in. `init` finds the kit in the folder and takes its language.
+- **`status`** reports each language: whether its app is in the folder, which kit, and whether the code is wired in.
+- **Refusals as early as `check`.** A change that `plan` would refuse, such as a new required field with no default on a table that has rows, is refused by `check`, every `add`, `write` and the console when it is made. An unknown key, or a file that is not JSON, is reported with its line and the key it may have meant, beside every other problem.
+- **`add field`** puts the field in the model's resource, both requests and its table, as the console's form does (`--no-show`, `--no-ask` to leave it out). `add resource` on a model that the API serves already changes what is there.
+- **`plan`** lists the edits `apply` makes to files of yours, marked `≈`, each with what it changes.
+- **`apply`** sums up in a few lines (`--verbose` for every file), names every way on when it stops, lists each standing step once and points to `doctor` for the rest, and refuses to write into a folder with no app unless given `--no-app`.
+- **`highlevel diff <file>`**: how a file Highlevel writes differs from what Highlevel writes.
+- **`eject`** leaves a class of yours as it is and takes its generated base only with `--base`. `rename` and `remove` note ejected files that name what they change, and `plan` and `apply` warn when a schema change touches an ejected model.
+- **The MCP server** has an `init` tool, a `reference` tool and resources for the entry reference, summaries of the large answers by default (`verbose` for all), and help written in tool terms.
+- **The console** uses the command line's nouns (model, policy, hook, endpoint, job, schedule, command); its wizard asks the language and whether the app has pages; play runs commands and schedules too; a plan that cannot be made shows as a failure, never as "Applied". In a folder with no app yet, its Review says so and offers the same consent as `apply --no-app`.
+- **`try`** leads with the answer's status (`409 POST /api/v1/orders/2/pay`), and plays `command <name>` and `schedule --now <moment>`.
+- **`dev` and `schedule run`** say what to run instead in a Go or Rust app. Every message that told you to move `highlevel/` into an app made by `new` now says to copy it, without `state/`, into an empty folder and run `new` around it.
+- **The docs** are split by task under `docs/`, with a [tutorial](docs/tutorial.md) that a test runs as written, and a [glossary](docs/glossary.md).
+
+## 0.4
+
+The app's own pages, on the shadcn Laravel starter kit (php-react).
+
+- A list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies: `highlevel add ui`.
+- Pages made of components (layout, data and input blocks), the models' pages and pages of their own. A block that reads records is a server component whose endpoints follow from it. `page list`, `page show`, `page data` (a dry run of a page on sample records), `components`, `add page`, `add block`, `change block`, `remove page`, `remove block`; the console's Pages view.
+- Design tokens in shadcn's registry format, over the kit's: `ui token`, `ui import`, `ui export`, `ui icon`; the console's Design view. The kit's sidebar or header as the navigation, and light and dark as a choice: `ui nav`, `ui appearance`. The shape of the pages: `ui shape`. The app's brand and the browser's icon: `ui brand`.
+- The tests of actions, and the pages, written out as PHPUnit tests of the generated app.
+- `highlevel eject`: take generated files out of Highlevel's hands.
+
+## 0.3
+
+The logic API.
+
+- A step does one thing: `call`, `if`, `each`, read records (`find`, `first`, `query`, `count`, `sum`, `avg`, `min`, `max`), write them (`create`, `update`, `delete`), `dispatch`, `notify`, `return`, `stop`, `fail`. Values can be nested calls, and texts with values put in.
+- Actions, in one database transaction; notifications by mail and kept in the app; endpoints of a model's own that run an action. `add action`, `add notification`, `add endpoint`, with `remove` and `rename` for each, and renames that reach into steps.
+- `highlevel try`: a dry run of any entry point. Tests for actions: `highlevel fn test`, `add test`; `highlevel fn call` for any function. The same as tools for agents.
+- In the console: a lane for every action and notification, a form for every kind of step, the art board, the Entry points view with each workflow, composing in place, the play button and the function library.
+
+## 0.2
+
+- The console: the wizard, a storyboard for every model, a lane for every job, review and apply, the raw entries.
+- The agent panel, with Claude through Claude Code.
+- `highlevel write`; `highlevel dev` serves the console beside the app.
+
+## 0.1
+
+The back end and the command line, for PHP.
+
+- JSON entries, `check`, `plan`, `apply`, `format`, `status`, `state`, `diff`, `routes`, `openapi`, `registry`, `functions`; `init` and `new`.
+- The app manifest and its registries; domains, models, policies, named database connections, API resources, sign-in endpoints, search (Laravel Scout: database, collection, Meilisearch), an OpenAPI document per API version, a factory for every model and a feature test for every endpoint.
+- Jobs as function calls, standard and native functions, commands, observers, events, listeners, schedules (`schedule list`, `schedule run`).
+- Migrations that rename and change columns in place; `add`, `remove`, `rename`, `change field`; the glossary.
+- `highlevel dev`, and the agent interface, `highlevel mcp`.
+- Tests against SQLite, PostgreSQL, MySQL, MariaDB and Meilisearch in Docker.

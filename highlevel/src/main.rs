@@ -65,6 +65,7 @@ enum Cmd {
     /// with the UI SDK's files over it (`npx shadcn add …/php-react`); Go and Rust
     /// by the Laravel CLI (`laravel new --go`, `--rust`) with theirs. Each step is
     /// printed and run in turn. If one fails, running `new` again carries on from it.
+    /// Given a folder that holds only highlevel/, it makes the app around those entries.
     New {
         name: String,
         /// The app's language: php, go or rust (default: php, or the language of the kit given with --from)
@@ -249,9 +250,9 @@ enum Cmd {
     /// Work with schedules
     #[command(subcommand)]
     Schedule(ScheduleCmd),
-    /// Run the app, a queue worker and the scheduler, applying the entries whenever they change
+    /// Run a PHP app, a queue worker and the scheduler, applying the entries whenever they change
     Dev(DevArgs),
-    /// Compose the app in the browser: a wizard to start, then storyboards of every entity
+    /// Compose the app in the browser: a wizard to start, then storyboards of every model
     Console(ConsoleArgs),
     /// Serve the operations to coding agents over MCP, on standard input and output
     Mcp,
@@ -702,7 +703,7 @@ enum Change {
 
 #[derive(Subcommand)]
 enum Add {
-    /// Add a model: `add model Order total:money status:enum(draft,paid)=draft customer:Customer`
+    /// Add a model: `add model Order total:money 'status:enum(draft,paid)=draft' customer:Customer` (quote a field with brackets for the shell)
     Model {
         name: String,
         /// Fields as name:type[:rule…][=default]: `labels:tags(new,sale):max(3)`,
@@ -1285,8 +1286,8 @@ fn run(cli: &Cli) -> u8 {
             Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
             Err(e) => fail(cli, &e),
         }),
-        Cmd::Deploy(_) => planned("deploy", "v0.5", "The generated app deploys like any Laravel app."),
-        Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
+        Cmd::Deploy(_) => planned("deploy", "The generated app deploys like any app of its framework."),
+        Cmd::Upgrade(_) => planned("upgrade", "Meanwhile, `highlevel plan` with the newer binary shows what it would write differently."),
     }
 }
 
@@ -1620,8 +1621,8 @@ fn ui_export(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
-fn planned(command: &str, version: &str, meanwhile: &str) -> u8 {
-    eprintln!("`highlevel {command}` is planned for {version} and is not part of {VERSION}. {meanwhile}");
+fn planned(command: &str, meanwhile: &str) -> u8 {
+    eprintln!("`highlevel {command}` is planned, and is not part of Highlevel {VERSION}. {meanwhile}");
     PLANNED
 }
 
@@ -1825,13 +1826,15 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
             doctor::kit_name(target)
         ),
         None => {
-            let flag = if target == "php" { String::new() } else { format!(" --lang {target}") };
             println!("\nThis folder holds no app yet, so the generated code has nothing to run in.");
-            println!("Make the app with `highlevel new <name>{flag}` in another folder, and move this {DIR}/ folder into it.");
+            match create::make_around(root, target) {
+                Some(command) => println!("`{command}`, run in the folder above, makes the app from the {} kit around these entries.", doctor::kit_name(target)),
+                None => println!("{}", create::make_from_copy(root, target)),
+            }
         }
     }
     println!("\nNext: describe something, then generate it.");
-    println!("  highlevel add model Order total:money status:enum(draft,paid)=draft");
+    println!("  highlevel add model Order total:money 'status:enum(draft,paid)=draft'");
     println!("  highlevel add policy Order list,show,create,update=authenticated delete=role:admin");
     println!("  highlevel add resource Order");
     println!("  highlevel add ui                 the app's own pages, on the kit");
@@ -2377,13 +2380,11 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
     let first = l.project.manifest().map_or(true, |m| m.files.is_empty() || m.lang != lang);
     if first && !no_app && !doctor::has_app(&l.project.root, &lang) {
         let found = doctor::detect(&l.project.root).map(|k| format!(" It holds {}, a {} app.", k.name, k.lang)).unwrap_or_default();
-        let flag = if lang == "php" { String::new() } else { format!(" --lang {lang}") };
-        return fail(
-            cli,
-            &format!(
-                "this folder holds no {lang} app for the generated code to run in.{found} Make one with `highlevel new <name>{flag}` and move the {DIR}/ folder into it, or pass --no-app to write the code here all the same. Nothing was changed."
-            ),
-        );
+        let make = match create::make_around(&l.project.root, &lang) {
+            Some(command) => format!("Run `{command}` in the folder above to make it from the {} kit around these entries.", doctor::kit_name(&lang)),
+            None => create::make_from_copy(&l.project.root, &lang),
+        };
+        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} Or pass --no-app to write the code here all the same. Nothing was changed."));
     }
     // Every declared function exists in every language, at least as a stub.
     let new_stubs = match l.project.ensure_stubs(&l.app) {
@@ -4115,6 +4116,16 @@ fn has_php() -> bool {
 const NO_APP: &str = "This folder is not a Laravel app (there is no `artisan` file), so there is nothing to run. Create one with `highlevel new <name>`.";
 const NO_PHP: &str = "php was not found. Install PHP, or add it to PATH.";
 
+/// Why a command that runs the PHP app cannot run here: no app, or an app in Go or Rust.
+fn no_php_app(root: &Path, command: &str, instead: &str) -> String {
+    match doctor::detect(root) {
+        Some(kit) if kit.lang != "php" => {
+            format!("`highlevel {command}` runs a PHP app, and this is a {} app ({}). {instead}", kit.lang, kit.name)
+        }
+        _ => NO_APP.to_string(),
+    }
+}
+
 fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
@@ -4137,7 +4148,8 @@ fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
         return fail(cli, &format!("`{name}` has not been generated yet. Run `highlevel apply` first."));
     };
     if !l.project.root.join("artisan").exists() {
-        return fail(cli, NO_APP);
+        let instead = format!("`highlevel try job {name}` plays it as a dry run.");
+        return fail(cli, &no_php_app(&l.project.root, "schedule run", &instead));
     }
     let class = gen::php::job_class_name(built);
     let call = if queue { "dispatch" } else { "dispatchSync" };
@@ -4181,7 +4193,8 @@ fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
 
 fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
     if !l.project.root.join("artisan").exists() {
-        return fail(cli, NO_APP);
+        let instead = "Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` beside it; `highlevel apply` writes each change.";
+        return fail(cli, &no_php_app(&l.project.root, "dev", instead));
     }
     if !has_php() {
         return fail(cli, NO_PHP);

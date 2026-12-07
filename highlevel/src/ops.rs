@@ -1748,9 +1748,19 @@ pub fn add_target(ctx: &Ctx, lang: &str) -> Result<Edit, Failure> {
         targets.push(json!(lang));
         entry.insert("targets".into(), Value::Array(targets));
     })?;
-    let notes = vec![format!(
-        "Generate it with `highlevel apply --lang {lang}`; `highlevel doctor --lang {lang}` says what the {lang} app needs around the code first."
-    )];
+    let root = &ctx.project.root;
+    let notes = vec![match crate::doctor::detect(root) {
+        // The code of each language is written into an app of that language.
+        Some(kit) if kit.lang != lang => format!(
+            "This folder holds {}, a {} app; the {lang} code goes into a {lang} app of its own. {}",
+            kit.name,
+            kit.lang,
+            crate::create::make_from_copy(root, lang)
+        ),
+        _ => format!(
+            "Generate it with `highlevel apply --lang {lang}`; `highlevel doctor --lang {lang}` says what the {lang} app needs around the code first."
+        ),
+    }];
     Ok(Edit { files: vec![file], summary: format!("the target {lang}"), notes, ..Edit::default() })
 }
 

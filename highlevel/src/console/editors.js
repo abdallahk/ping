@@ -629,6 +629,10 @@ DRAWERS.review = (d) => {
   const stubs = ((st.status && st.status.native_functions) || []).filter((n) => n.php !== 'written').map((n) => n.name);
   d.allow = d.allow || {};
   const live = !!st.app;
+  // A first apply writes into the app around the entries, and is refused
+  // where there is none, unless told to write the code here all the same.
+  const noApp = !madeHere() && !((st.status && st.status.generated_files) || 0);
+  const l = LANGS[appLang()] || LANGS.php;
   // What needs consent first, and no more than a few lines until asked.
   const lines = (items, flag, word) => {
     const sorted = [...items.filter((s) => s[flag]), ...items.filter((s) => !s[flag])];
@@ -647,6 +651,9 @@ DRAWERS.review = (d) => {
       stuck.length ? sec('The plan cannot be made', para('Nothing can be applied until this is fixed.'), Problems(blockers())) : '',
       live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.', changed.length ? ' What is listed below is waiting: usually for your consent.' : ''),
       made && !bad.length && !changed.length && para('Everything is applied: the code matches the entries.'),
+      noApp && !bad.length && changed.length ? sec('No app here yet',
+        h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries with ', code(newCommand(appLang(), !!st.ui)), ' in the folder above, or tick below to write the code here all the same.'),
+        h('details', { class: 'more' }, h('summary', {}, 'The commands'), MakeApp(appLang(), !!st.ui))) : '',
       (plan.schema || []).length ? sec('Database', lines(plan.schema, 'destructive', 'loses data')) : '',
       (plan.api || []).length ? sec('API', lines(plan.api, 'breaking', 'breaks clients')) : '',
       changed.length ? sec('Code',
@@ -657,7 +664,8 @@ DRAWERS.review = (d) => {
         para('Apply also edits ' + (own.length === 1 ? 'this file' : 'these ' + own.length + ' files') + ' of yours in place, a few lines each.'),
         h('details', { class: 'more' }, h('summary', {}, 'Show what it changes'),
           h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
-      (destructive || breaking || stubs.length) && !bad.length && changed.length ? sec('Your consent',
+      (destructive || breaking || stubs.length || noApp) && !bad.length && changed.length ? sec('Your consent',
+        noApp && check('Write the code here all the same, with no app to run it', d.allow.no_app, (v) => { d.allow.no_app = v; }),
         destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
         stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',

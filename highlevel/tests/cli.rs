@@ -2951,9 +2951,11 @@ fn refusals_name_the_way_out() {
     assert!(init.contains("highlevel add ui"), "{init}");
     let suggested: Vec<&str> = init.lines().map(str::trim).filter(|l| l.starts_with("highlevel add ") && !l.starts_with("highlevel add ui")).collect();
     assert_eq!(suggested.len(), 3, "{init}");
+    // Each is run as a shell reads it when it is pasted, quotes and all.
+    let binary = format!("'{}'", env!("CARGO_BIN_EXE_highlevel"));
     for line in &suggested {
-        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
-        ok(&args);
+        let run = Command::new("sh").arg("-c").arg(line.replacen("highlevel", &binary, 1)).current_dir(&dir).output().unwrap();
+        assert!(run.status.success(), "{line}: {}", String::from_utf8_lossy(&run.stderr));
     }
     ok(&["remove", "resource", "Order"]);
 

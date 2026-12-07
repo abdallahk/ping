@@ -134,7 +134,7 @@ pub fn items(project: &Project, app: &AppManifest, lang: &str, run: bool) -> Vec
     let found = detect(root);
     let mut out = Vec::new();
     let here = found.as_ref().is_some_and(|kit| kit.lang == lang);
-    out.push(app_item(lang, found.as_ref()));
+    out.push(app_item(root, lang, found.as_ref()));
     if run {
         out.extend(toolchain(project, lang));
     }
@@ -171,8 +171,8 @@ fn kit_fix(root: &Path, lang: &str) -> String {
         format!("Run `{}` to add them: it puts the UI SDK and its components in the app.", shadcn_add(lang))
     } else {
         format!(
-            "The pages need an app made from Laravel's React starter kit, which this one is not. Make one with `highlevel new <name>{}` and move the highlevel/ folder into it, or take the pages out with `highlevel remove ui`.",
-            if lang == "php" { String::new() } else { format!(" --lang {lang}") }
+            "The pages need an app made from Laravel's React starter kit, which this one is not. {} Or take the pages out with `highlevel remove ui`.",
+            crate::create::make_from_copy(root, lang)
         )
     }
 }
@@ -190,15 +190,23 @@ pub fn pages_wait(root: &Path, lang: &str) -> Option<String> {
             kit_fix(root, lang)
         )),
         _ => Some(format!(
-            "There is no starter kit here{}, and the pages are drawn into one: `apply` would write pages nothing shows. Make the app with `highlevel new <name>{}`, which starts from the {} kit, and move this highlevel/ folder into it; `highlevel doctor` checks it again.",
+            "There is no starter kit here{}, and the pages are drawn into one: `apply` would write pages nothing shows. {} `highlevel doctor` checks it again.",
             if react { String::new() } else { format!(" ({} is missing)", crate::kit::START) },
-            if lang == "php" { String::new() } else { format!(" --lang {lang}") },
-            kit_name(lang)
+            make_app(root, lang)
         )),
     }
 }
 
-fn app_item(lang: &str, found: Option<&Kit>) -> Item {
+/// How to make the app the code runs in, from the language's kit: around the
+/// entries when the folder holds nothing else, or else in a folder of its own.
+pub fn make_app(root: &Path, lang: &str) -> String {
+    match crate::create::make_around(root, lang) {
+        Some(command) => format!("Run `{command}` in the folder above: it makes the app from the {} kit around these entries.", kit_name(lang)),
+        None => crate::create::make_from_copy(root, lang),
+    }
+}
+
+fn app_item(root: &Path, lang: &str, found: Option<&Kit>) -> Item {
     let what = match lang {
         "go" => "A Laravel for Go app in this folder",
         "rust" => "A Laravel for Rust app in this folder",
@@ -211,18 +219,17 @@ fn app_item(lang: &str, found: Option<&Kit>) -> Item {
             what,
             false,
             format!(
-                "This folder holds {} ({}), not the {lang} app the {lang} code is generated into. Make that with `highlevel new <name> --lang {lang}` in another folder.",
-                kit.name, kit.lang
+                "This folder holds {} ({}), not the {lang} app the {lang} code is generated into, which goes in a folder of its own. {}",
+                kit.name,
+                kit.lang,
+                crate::create::make_from_copy(root, lang)
             ),
         ),
         None => Item::new(
             format!("{lang}.app"),
             what,
             false,
-            format!(
-                "This folder holds no app for the generated code to run in. Make one with `highlevel new <name>{}` in the folder above, then move this highlevel/ folder into it.",
-                if lang == "php" { String::new() } else { format!(" --lang {lang}") }
-            ),
+            format!("This folder holds no app for the generated code to run in. {}", make_app(root, lang)),
         ),
     }
 }
