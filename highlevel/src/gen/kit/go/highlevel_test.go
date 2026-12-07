@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -715,6 +716,26 @@ func TestAWholeNumberIsWrittenAsNumberFormatWritesIt(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -123: "-123", -1234: "-1,234"} {
 		if got := thousands(n); got != want {
 			t.Errorf("%d written as %s, want %s", n, got, want)
+		}
+	}
+}
+
+func TestAFloatIsWrittenAsPHPWritesIt(t *testing.T) {
+	// As PHP 8 casts each to a string, with its precision of 14.
+	cases := []struct {
+		value float64
+		text  string
+	}{
+		{19.99, "19.99"}, {0.1 + 0.2, "0.3"}, {0.1, "0.1"}, {1e14, "1.0E+14"}, {1e13, "10000000000000"},
+		{99999999999999, "99999999999999"}, {123456789012345, "1.2345678901234E+14"}, {1e15, "1.0E+15"},
+		{1.5e20, "1.5E+20"}, {0.0001, "0.0001"}, {0.00001, "1.0E-5"}, {1e-10, "1.0E-10"}, {-2.5, "-2.5"},
+		{math.Copysign(0, -1), "-0"}, {2.5, "2.5"}, {1.0 / 3, "0.33333333333333"}, {100, "100"}, {0.5, "0.5"},
+		{12345.678901234567, "12345.678901235"}, {math.NaN(), "NAN"}, {math.Inf(1), "INF"}, {math.Inf(-1), "-INF"},
+		{7e-5, "7.0E-5"}, {1e100, "1.0E+100"},
+	}
+	for _, c := range cases {
+		if got := phpText(c.value); got != c.text {
+			t.Errorf("phpText(%v) = %q, want %q", c.value, got, c.text)
 		}
 	}
 }

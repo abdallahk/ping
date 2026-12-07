@@ -500,62 +500,40 @@ fn fixed(value: f64, places: usize) -> String {
     }
 }
 
-/// A fraction as the apps of every language write it as text: a whole one
-/// with no point; any other with up to 17 digits, and an exponent when it
-/// is very large or very small (`1E+20`).
+/// A fraction as PHP writes it as text: fourteen significant digits without
+/// the zeros after them, so 19.99 is 19.99 and 0.1 + 0.2 is 0.3, and past
+/// them a power of ten, `1.0E+15` or `1.0E-5`.
 fn php_number(value: f64) -> String {
-    if value == value.trunc() && value.abs() < 1e15 {
-        return (value as i64).to_string();
-    }
     if value.is_nan() {
-        return "NaN".to_owned();
+        return "NAN".to_owned();
     }
     if value.is_infinite() {
-        return if value > 0.0 { "+Inf" } else { "-Inf" }.to_owned();
+        return if value > 0.0 { "INF" } else { "-INF" }.to_owned();
     }
-    // The 17 digits that count, and where the point goes among them.
-    let scientific = format!("{:.16e}", value.abs());
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    while digits.len() > 1 && digits.last() == Some(&b'0') {
-        digits.pop();
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    if value == 0.0 {
+        return format!("{sign}0");
     }
-    let point = exponent.parse::<i64>().unwrap_or(0) + 1;
-    let count = digits.len() as i64;
-    let digit = |i: i64| {
-        if (0..count).contains(&i) {
-            char::from(digits[i as usize])
-        } else {
-            '0'
-        }
-    };
-    let mut text = String::new();
-    if value < 0.0 {
-        text.push('-');
+    let scientific = format!("{:.13e}", value.abs());
+    let (mantissa, power) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits = mantissa.replacen('.', "", 1);
+    let digits = digits.trim_end_matches('0');
+    let exponent: i64 = power.parse().unwrap_or(0);
+    // The digits are 0.ddd times ten to the point.
+    let point = exponent + 1;
+    if !(-3..=14).contains(&point) {
+        let fraction = if digits.len() > 1 { &digits[1..] } else { "0" };
+        let way = if exponent < 0 { '-' } else { '+' };
+        return format!("{sign}{}.{fraction}E{way}{}", &digits[..1], exponent.abs());
     }
-    let shown = if count >= point { count } else { 17 };
-    let exponent = point - 1;
-    if exponent < -4 || exponent >= shown {
-        text.push(digit(0));
-        if count > 1 {
-            text.push('.');
-            (1..count).for_each(|i| text.push(digit(i)));
-        }
-        text.push_str(if exponent < 0 { "E-" } else { "E+" });
-        text.push_str(&format!("{:02}", exponent.abs()));
-        return text;
+    if point <= 0 {
+        return format!("{sign}0.{}{digits}", "0".repeat(point.unsigned_abs() as usize));
     }
-    if point > 0 {
-        (0..point).for_each(|i| text.push(digit(i)));
-    } else {
-        text.push('0');
+    let point = point as usize;
+    if digits.len() <= point {
+        return format!("{sign}{digits}{}", "0".repeat(point - digits.len()));
     }
-    let places = if point < 17 { count - point } else { 17 - point };
-    if places > 0 {
-        text.push('.');
-        (0..places).for_each(|i| text.push(digit(point + i)));
-    }
-    text
+    format!("{sign}{}.{}", &digits[..point], &digits[point..])
 }
 
 /// Text as XML holds it, without the characters XML cannot hold.
@@ -847,24 +825,29 @@ mod tests {
     }
 
     #[test]
-    fn a_fraction_is_written_as_go_writes_it() {
-        // As Go's strconv writes them: %.17G for text, %.10f for the sheet.
+    fn a_fraction_is_written_as_php_writes_it() {
+        // As PHP 8 casts each to a string, with its precision of 14; and as
+        // Go's strconv writes each in a sheet, with %.10f.
         let cases = [
-            (0.1, "0.10000000000000001", "0.1"),
+            (0.1, "0.1", "0.1"),
+            (0.1 + 0.2, "0.3", "0.3"),
             (12.5, "12.5", "12.5"),
-            (19.99, "19.989999999999998", "19.99"),
-            (2.675, "2.6749999999999998", "2.675"),
-            (1e15, "1000000000000000", "1000000000000000"),
-            (1e16, "10000000000000000", "10000000000000000"),
-            (1e17, "1E+17", "100000000000000000"),
-            (1e-5, "1.0000000000000001E-05", "0.00001"),
+            (19.99, "19.99", "19.99"),
+            (2.675, "2.675", "2.675"),
+            (1e13, "10000000000000", "10000000000000"),
+            (1e14, "1.0E+14", "100000000000000"),
+            (123456789012345.0, "1.2345678901234E+14", "123456789012345"),
+            (1e15, "1.0E+15", "1000000000000000"),
+            (1.5e20, "1.5E+20", "150000000000000000000"),
+            (1e-5, "1.0E-5", "0.00001"),
             (0.0001, "0.0001", "0.0001"),
-            (1234567890123456.25, "1234567890123456.2", "1234567890123456.25"),
+            (1.0 / 3.0, "0.33333333333333", "0.3333333333"),
+            (12345.678901234567, "12345.678901235", "12345.6789012346"),
             (0.00048828125, "0.00048828125", "0.0004882812"),
-            (-0.0, "0", "-0"),
+            (-0.0, "-0", "-0"),
             (-1234.5678, "-1234.5678", "-1234.5678"),
-            (f64::NAN, "NaN", "NaN"),
-            (f64::NEG_INFINITY, "-Inf", "-Inf"),
+            (f64::NAN, "NAN", "NaN"),
+            (f64::NEG_INFINITY, "-INF", "-Inf"),
         ];
         for (n, text, kept) in cases {
             assert_eq!(
@@ -1008,7 +991,7 @@ mod tests {
                 ("xl/workbook.xml", 0x8d0f_16ea, 440),
                 ("xl/_rels/workbook.xml.rels", 0x6e2c_21ab, 423),
                 ("xl/styles.xml", 0x2ea6_2aae, 1338),
-                ("xl/worksheets/sheet1.xml", 0x91a8_16ae, 2359),
+                ("xl/worksheets/sheet1.xml", 0xa46e_554d, 2359),
             ]
         );
         let sheet1 = String::from_utf8(parts[5].1.clone()).unwrap();
@@ -1021,7 +1004,7 @@ mod tests {
                 r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>"#,
                 r#"<sheetFormatPr defaultRowHeight="15"/><cols>"#,
                 r#"<col min="1" max="1" width="8" customWidth="1"/><col min="2" max="2" width="24" customWidth="1"/>"#,
-                r#"<col min="3" max="3" width="23" customWidth="1"/><col min="4" max="4" width="22" customWidth="1"/>"#,
+                r#"<col min="3" max="3" width="10" customWidth="1"/><col min="4" max="4" width="11" customWidth="1"/>"#,
                 r#"<col min="5" max="5" width="18" customWidth="1"/><col min="6" max="6" width="12" customWidth="1"/>"#,
                 r#"<col min="7" max="7" width="8" customWidth="1"/><col min="8" max="8" width="10" customWidth="1"/>"#,
                 r#"</cols><sheetData><row r="1">"#,
@@ -1062,8 +1045,8 @@ mod tests {
             concat!(
                 "\u{FEFF}Number,Customer,Total,Rate,Placed,Day,Count,Notes\n",
                 "A-1,\"Ada & <Co>\",1234.50,0.125,\"2026-01-15 09:30\",2026-01-15,3,'=SUM(A1)\n",
-                "A-2,\"Grace \"\"Amazing\"\" Hopper\",20.00,19.989999999999998,,,-7,\"two\nlines, \u{1} here\"\n",
-                "A-3,,0.10,1E+20,\"1969-12-31 23:59\",,,\n",
+                "A-2,\"Grace \"\"Amazing\"\" Hopper\",20.00,19.99,,,-7,\"two\nlines, \u{1} here\"\n",
+                "A-3,,0.10,1.0E+20,\"1969-12-31 23:59\",,,\n",
             )
         );
     }

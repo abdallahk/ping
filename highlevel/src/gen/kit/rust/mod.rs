@@ -16,6 +16,8 @@ pub mod pages;
 pub mod password;
 pub mod richtext;
 pub mod routes;
+pub mod schedule;
+pub mod sheet;
 pub mod tokens;
 pub mod values;
 pub mod web;
@@ -30,6 +32,8 @@ pub use self::pages::{Asked, Links, Meta, Page, PageLink, asked_in_order, link_q
 pub use self::password::{PASSWORD_BYTES, confirm_password, hash_password, password_matches};
 pub use self::richtext::clean_html;
 pub use self::routes::{Named, route, route_path, route_to};
+pub use self::schedule::{cron_due, cron_in, cron_utc};
+pub use self::sheet::{ExportCell, Sheet, csv_line, csv_text};
 pub use self::tokens::{
     PersonalAccessToken, TOKEN_OWNER, Tokens, current_token, end_token, issue_token, new_token_text, plain_token, split_token, token_hash,
     token_matches,

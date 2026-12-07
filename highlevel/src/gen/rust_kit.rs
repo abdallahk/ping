@@ -5,7 +5,7 @@
 //! routes, is written per app beside them.
 
 /// Each kit file, by the name it has in `src/highlevel/`.
-pub(super) const BRIDGES: [(&str, &str); 14] = [
+pub(super) const BRIDGES: [(&str, &str); 16] = [
     ("cell.rs", include_str!("kit/rust/cell.rs")),
     ("check.rs", include_str!("kit/rust/check.rs")),
     ("decimal.rs", include_str!("kit/rust/decimal.rs")),
@@ -17,6 +17,8 @@ pub(super) const BRIDGES: [(&str, &str); 14] = [
     ("password.rs", include_str!("kit/rust/password.rs")),
     ("richtext.rs", include_str!("kit/rust/richtext.rs")),
     ("routes.rs", include_str!("kit/rust/routes.rs")),
+    ("schedule.rs", include_str!("kit/rust/schedule.rs")),
+    ("sheet.rs", include_str!("kit/rust/sheet.rs")),
     ("tokens.rs", include_str!("kit/rust/tokens.rs")),
     ("values.rs", include_str!("kit/rust/values.rs")),
     ("web.rs", include_str!("kit/rust/web.rs")),

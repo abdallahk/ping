@@ -583,14 +583,55 @@ func phpText(value any) string {
 	case int64:
 		return strconv.FormatInt(v, 10)
 	case float64:
-		if v == math.Trunc(v) && math.Abs(v) < 1e15 {
-			return strconv.FormatInt(int64(v), 10)
-		}
-		return strconv.FormatFloat(v, 'G', 17, 64)
+		return phpFloat(v)
 	case time.Time:
 		return v.UTC().Format(time.DateTime)
 	}
 	return Text(value)
+}
+
+// phpFloat is a float as PHP writes it as text: fourteen significant digits
+// without the zeros after them, so 19.99 is 19.99 and 0.1 + 0.2 is 0.3, and
+// past them a power of ten, 1.0E+15 or 1.0E-5.
+func phpFloat(v float64) string {
+	switch {
+	case math.IsNaN(v):
+		return "NAN"
+	case math.IsInf(v, 1):
+		return "INF"
+	case math.IsInf(v, -1):
+		return "-INF"
+	}
+	sign := ""
+	if math.Signbit(v) {
+		sign, v = "-", -v
+	}
+	if v == 0 {
+		return sign + "0"
+	}
+	mantissa, power, _ := strings.Cut(strconv.FormatFloat(v, 'e', 13, 64), "e")
+	digits := strings.TrimRight(strings.Replace(mantissa, ".", "", 1), "0")
+	exponent, _ := strconv.Atoi(power)
+	// The digits are 0.ddd times ten to the point.
+	point := exponent + 1
+	if point < -3 || point > 14 {
+		fraction := digits[1:]
+		if fraction == "" {
+			fraction = "0"
+		}
+		way := "+"
+		if exponent < 0 {
+			way, exponent = "-", -exponent
+		}
+		return sign + digits[:1] + "." + fraction + "E" + way + strconv.Itoa(exponent)
+	}
+	if point <= 0 {
+		return sign + "0." + strings.Repeat("0", -point) + digits
+	}
+	if len(digits) <= point {
+		return sign + digits + strings.Repeat("0", point-len(digits))
+	}
+	return sign + digits[:point] + "." + digits[point:]
 }
 
 // asNumber is a value as PHP adds 0 to it: a whole number, a fraction, or nothing.
