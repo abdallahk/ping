@@ -19,6 +19,9 @@ pub mod php_tidy;
 pub mod rust;
 #[allow(dead_code)]
 mod rust_kit;
+// The front end of a Rust app's pages; written by `apply --lang rust` once it serves Rust.
+#[allow(dead_code)]
+pub mod rust_front;
 pub mod screens;
 
 #[derive(Debug, Clone)]
