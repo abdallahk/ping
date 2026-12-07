@@ -1,0 +1,17 @@
+Laravel: http://localhost:8000
+
+# Hello!
+
+Order A-1 is on its way.
+
+See the order: https://shop.test/orders/1?a=1&b=2
+
+Thank you.
+
+Regards,
+Laravel
+
+If you're having trouble clicking the "See the order" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1?a=1&b=2](https://shop.test/orders/1?a=1&b=2)
+
+© 2026 Laravel. All rights reserved.

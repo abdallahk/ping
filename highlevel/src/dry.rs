@@ -13,6 +13,10 @@
 
 mod fns;
 pub mod bell;
+/// A notification's email as Laravel writes it: the Rust kit's own, so the
+/// dry run writes what the apps send.
+#[path = "gen/kit/rust/letter.rs"]
+mod letter;
 pub mod page;
 mod paginator;
 mod steps;

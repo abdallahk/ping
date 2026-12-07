@@ -2902,6 +2902,9 @@ fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
         .envs([
             ("APP_ENV", "testing"),
             ("APP_DEBUG", "false"),
+            // The app an email is from, as the dry run names it.
+            ("APP_NAME", "Laravel"),
+            ("APP_URL", "http://localhost"),
             ("QUEUE_CONNECTION", "sync"),
             ("MAIL_MAILER", "array"),
             ("CACHE_STORE", "array"),

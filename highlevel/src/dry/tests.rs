@@ -332,6 +332,40 @@ fn a_scenario_that_cannot_be_played_says_why() {
 }
 
 #[test]
+fn a_job_the_sync_queue_runs_once_the_writes_are_kept_fails_the_work_they_stay_kept() {
+    // Laravel's sync queue runs a job handed to it once the writes are kept,
+    // and when the job throws, fails it and throws again: DB::transaction
+    // throws it on, so the action answers with the job's failure while its
+    // writes stay kept, and what waited after the job never happens.
+    let mut app = shop();
+    let job = app.jobs.iter_mut().find(|job| job.name == "SendReceipt").unwrap();
+    job.steps = vec![serde_json::from_value(json!({"at": "1", "step": "fail", "message": {"value": "The receipt could not be sent."}, "status": 503})).unwrap()];
+    let pay = app.actions.iter_mut().find(|action| action.name == "PayOrder").unwrap();
+    let after = pay.steps.iter().position(|step| step.at == "6").unwrap() + 1;
+    let mut again = pay.steps.iter().find(|step| step.at == "5").unwrap().clone();
+    again.at = "6.1".into();
+    pay.steps.insert(after, again);
+
+    let mut scenario = scene("POST /api/v1/orders/1/pay");
+    scenario.sync_queue = true;
+    let paid = play(&app, &scenario).unwrap();
+    assert_eq!((status(&paid), &paid["outcome"]["body"]), (503, &json!({"message": "The receipt could not be sent."})), "{}", render(&paid));
+    assert_eq!(record(&paid, "Order", 1)["status"], "paid");
+    assert_eq!(states(&paid, "PayOrder:5>OrderPaid"), ["sent"]);
+    assert_eq!(paid["set_off"]["mail"].as_array().unwrap().len(), 1, "{}", paid["set_off"]["mail"]);
+    assert_eq!(paid["effects"]["jobs"][0]["state"], "failed");
+    let cut: Vec<&Value> = paid["trace"].as_array().unwrap().iter().filter(|e| e["at"] == "PayOrder:6.1>OrderPaid").collect();
+    assert_eq!((cut.len(), cut[0]["state"].as_str(), cut[0]["result"].as_str()), (1, Some("dropped"), Some("never sent: what ran before it once the writes were kept failed")));
+    assert!(paid["effects"]["writes"].as_array().unwrap().iter().all(|write| write.get("undone").is_none()), "{}", paid["effects"]["writes"]);
+
+    // On a queue of workers the job fails by itself, after the action has answered.
+    let queued = tried(&app, "POST /api/v1/orders/1/pay", None, None);
+    assert_eq!(status(&queued), 200, "{}", render(&queued));
+    assert_eq!(queued["effects"]["jobs"][0]["state"], "failed");
+    assert_eq!(queued["set_off"]["mail"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn a_write_inside_a_transaction_is_announced_once_it_is_kept() {
     // A write inside an action's transaction is announced once the writes are
     // kept, as in every language Highlevel writes: when they are undone, its
@@ -433,4 +467,33 @@ fn the_scheduler_runs_what_is_due_on_the_clock_of_each_task() {
         assert_eq!(idle["set_off"]["jobs"], json!([]), "{now}");
     }
     assert!(crate::dry::render(&at("2026-03-31 08:00")).contains("Nothing is due"));
+}
+
+/// Each letter of `tests/letters`, as Laravel 13 rendered it (`render.php`):
+/// the kits' letter writes its text and its HTML byte for byte.
+#[test]
+fn a_letter_is_written_byte_for_byte_as_laravel_writes_it() {
+    use super::letter::{kept_line, letter_html, letter_text, MailLines, Sender};
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/letters");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/cases.json")).unwrap()).unwrap();
+    let texts = |value: &Value| -> Vec<String> { value.as_array().into_iter().flatten().filter_map(Value::as_str).map(kept_line).collect() };
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let (intro, outro) = (texts(&case["lines"]), texts(&case["outro"]));
+        let action = case["action"].as_array().map(|link| (link[0].as_str().unwrap(), link[1].as_str().unwrap()));
+        let from = Sender { name: case["app"].as_str().unwrap(), url: case["url"].as_str().unwrap(), year: 2026 };
+        let said = MailLines { intro: &intro, action, outro: &outro };
+        let text = std::fs::read_to_string(format!("{dir}/{name}.txt")).unwrap();
+        let html = std::fs::read_to_string(format!("{dir}/{name}.html")).unwrap();
+        assert_eq!(letter_text(&from, &said), text, "{name}.txt");
+        let written = letter_html(&from, &said);
+        if written != html {
+            let at = written.bytes().zip(html.bytes()).take_while(|(a, b)| a == b).count();
+            panic!("{name}.html differs at byte {at}: {:?} where {:?} was expected", &written[at.saturating_sub(60)..(at + 60).min(written.len())], &html[at.saturating_sub(60)..(at + 60).min(html.len())]);
+        }
+    }
+    // A line as `MailMessage::line` keeps it.
+    assert_eq!(kept_line("  two\n  lines\r\nand\rmore  "), "two lines and more");
 }
