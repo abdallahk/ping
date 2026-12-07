@@ -516,6 +516,25 @@ return function (Order $order): void {
 };
 ```
 
+A Go body is a function of package `native` in the app's own module (`app/highlevel/native`), taken with the context of the request or job it runs in, which carries its database, its clock and the user, and giving back an error:
+
+```go
+package native
+
+import (
+	"context"
+
+	"app/models"
+)
+
+func SendReceipt(ctx context.Context, order *models.Order) error {
+	// …
+	return nil
+}
+```
+
+Its values are those the models hold: `int64`, `bool` and `string`, a pointer to one when it is optional; `highlevel.Decimal`, `highlevel.Money`, `highlevel.Day` and `highlevel.Moment`, which hold nothing of their own; a record as `*models.Order`, and a list as a slice, `[]models.Order`. A parameter is named in Go's way, `older_than_days` as `olderThanDays`. A Go stub compiles, so `go build ./...` works before a body is written; it gives back `highlevel.NotWritten("send_receipt")`, which fails whatever calls it.
+
 ## request, resource and controller
 
 Three entries expose a model through an API. `highlevel add resource Order` writes all of them.

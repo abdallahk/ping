@@ -376,12 +376,15 @@ impl Project {
     }
 
     /// Reserve every declared function in all three languages by writing missing stubs.
+    /// A Go stub still as Highlevel wrote it before Go was generated is written
+    /// again as one of the app's module, which compiles.
     pub fn ensure_stubs(&self, app: &AppManifest) -> Result<Vec<String>, String> {
         let mut created = Vec::new();
         for n in &app.services {
             for lang in crate::check::LANGUAGES {
                 let path = Self::body_path(&n.name, lang);
-                if self.read(&path).is_none() {
+                let stale = lang == "go" && self.read(&path).is_some_and(|text| text == gen::legacy_go_stub(n));
+                if stale || self.read(&path).is_none() {
                     self.write(&path, &gen::stub(lang, app, n))?;
                     created.push(path);
                 }

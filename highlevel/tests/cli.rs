@@ -1606,8 +1606,21 @@ fn go_is_written_with_its_conformance_host() {
     let other = highlevel(&dir, &["conform", "--lang", "rust"]);
     assert!(other.err.contains("`rust` is not one of this app's targets"), "{}", other.err);
 
+    // A Go stub as Highlevel wrote it before Go was generated is written again; a body that was written is not.
+    let native = dir.join("highlevel/native");
+    fs::create_dir_all(&native).unwrap();
+    let legacy = "package native\n\n// Native function `prune_drafts`, Go body. Declared in highlevel/ as:\n//   native fn prune_drafts(older_than_days: integer) -> integer\n// Replace the stub line below with the real implementation.\n// The Go emitter is not part of v0.1, so this signature may still change.\n\nfunc PruneDrafts(older_than_days int64) (int64, error) {\n\tvar zero int64\n\treturn zero, highlevel.NotWritten(\"prune_drafts\")\n}\n";
+    fs::write(native.join("prune_drafts.go"), legacy).unwrap();
+    let written = "package native\n\nimport (\n\t\"context\"\n\n\t\"app/models\"\n)\n\nfunc SendReceipt(ctx context.Context, order *models.Order) error {\n\treturn nil\n}\n";
+    fs::write(native.join("send_receipt.go"), written).unwrap();
+
     let applied = highlevel(&dir, &["apply", "--lang", "go", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    let prune = fs::read_to_string(native.join("prune_drafts.go")).unwrap();
+    assert!(prune.contains("func PruneDrafts(ctx context.Context, olderThanDays int64) (int64, error) {\n\treturn 0, highlevel.NotWritten(\"prune_drafts\")\n}"), "{prune}");
+    assert!(prune.contains("\t\"app/internal/highlevel\"\n"), "{prune}");
+    assert_eq!(fs::read_to_string(native.join("send_receipt.go")).unwrap(), written);
+    assert!(dir.join("internal/highlevel/native.go").exists());
     let host = fs::read_to_string(dir.join("tests/highlevel/host_test.go")).unwrap();
     for line in ["//go:build conformance", "case \"/__highlevel/start\":", "h.client.TravelTo(at)", "if err := db.Table(table.Name).Truncate(ctx); err != nil {"] {
         assert!(host.contains(line), "{line}: {host}");

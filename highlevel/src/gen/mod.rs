@@ -87,31 +87,32 @@ pub fn stub_marker(lang: &str) -> &'static str {
 
 pub fn stub(lang: &str, app: &AppManifest, n: &ServiceInfo) -> String {
     match lang {
-        "go" => go_stub(n),
+        "go" => go::native_stub(n),
         "rust" => rust_stub(n),
         _ => php_tidy::tidy(&php::stub(app, n)),
     }
 }
 
-fn go_type(ty: &TypeInfo) -> String {
-    if ty.list {
-        return format!("[]{}", go_type(&TypeInfo { list: false, optional: false, ..ty.clone() }));
+/// The Go stub as Highlevel wrote it before the Go emitter: one still as it
+/// was written is written again as Go's stubs are now.
+pub fn legacy_go_stub(n: &ServiceInfo) -> String {
+    fn go_type(ty: &TypeInfo) -> String {
+        if ty.list {
+            return format!("[]{}", go_type(&TypeInfo { list: false, optional: false, ..ty.clone() }));
+        }
+        let base = match ty.kind.as_str() {
+            "integer" => "int64".to_string(),
+            "boolean" => "bool".to_string(),
+            "date" | "datetime" => "time.Time".to_string(),
+            "decimal" | "money" | "text" | "longtext" | "email" => "string".to_string(),
+            entity => return format!("*models.{entity}"),
+        };
+        if ty.optional {
+            format!("*{base}")
+        } else {
+            base
+        }
     }
-    let base = match ty.kind.as_str() {
-        "integer" => "int64".to_string(),
-        "boolean" => "bool".to_string(),
-        "date" | "datetime" => "time.Time".to_string(),
-        "decimal" | "money" | "text" | "longtext" | "email" => "string".to_string(),
-        entity => return format!("*models.{entity}"),
-    };
-    if ty.optional {
-        format!("*{base}")
-    } else {
-        base
-    }
-}
-
-fn go_stub(n: &ServiceInfo) -> String {
     let params: Vec<String> =
         n.params.iter().map(|p| format!("{} {}", p.name, go_type(&p.ty()))).collect();
     let (ret, body) = match &n.returns {
