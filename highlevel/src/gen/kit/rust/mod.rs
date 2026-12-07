@@ -30,6 +30,7 @@ pub mod services;
 pub mod sheet;
 pub mod steps;
 pub mod table;
+pub mod table_act;
 pub mod tokens;
 pub mod values;
 pub mod web;
@@ -73,6 +74,10 @@ pub use self::services::{
 };
 pub use self::sheet::{ExportCell, Sheet, csv_line, csv_text};
 pub use self::table::{Filter, Grouping, Searched, Summary, TableBlock, Views, no_views, php_int, read_table};
+pub use self::table_act::{
+    Acts, Doing, Edit, Export, ExportColumn, IMPORT_ROWS_MOST, Import, ImportField, Names, Run, act_on_rows, doing,
+    export_cell, export_rows, import_rows, move_card, plain_text, title_words,
+};
 pub use self::tokens::{
     PersonalAccessToken, TOKEN_OWNER, Tokens, current_token, end_token, issue_token, new_token_text, plain_token,
     split_token, token_hash, token_matches, token_user,

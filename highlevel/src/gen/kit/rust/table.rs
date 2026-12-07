@@ -147,25 +147,41 @@ impl TableBlock {
         }
     }
 
-    fn view_of(&self, asked: &Ordered) -> String {
+    pub(super) fn view_of(&self, asked: &Ordered) -> String {
         match lookup(asked, "view").as_str() {
             Some(view) if self.views.contains(&view) => view.to_string(),
             _ => "all".to_string(),
         }
     }
 
-    fn sort_of(&self, asked: &Ordered) -> String {
+    pub(super) fn sort_of(&self, asked: &Ordered) -> String {
         match lookup(asked, "sort").as_str() {
             Some(sort) if self.column_of(sort.trim_start_matches('-')).is_some() => sort.to_string(),
             _ => self.sort.to_string(),
         }
     }
 
-    fn column_of(&self, key: &str) -> Option<&'static str> {
+    pub(super) fn column_of(&self, key: &str) -> Option<&'static str> {
         self.sorts
             .iter()
             .find(|(sort, _)| *sort == key)
             .map(|(_, column)| *column)
+    }
+
+    /// The records that match what the table is asked: searched, filtered
+    /// and narrowed to its view, as its rows are read.
+    pub(super) fn narrow<M>(&self, query: Builder<M>, views: Views<'_, M>, asked: &Ordered) -> Builder<M> {
+        let filters = ordered_of(&lookup(asked, "filter"));
+        let query = filtered(
+            searched(query, &term_of(asked), self.search),
+            &filters,
+            self.filters,
+            "",
+        );
+        match self.view_of(asked).as_str() {
+            "all" => query,
+            view => views(query, view),
+        }
     }
 }
 
@@ -312,12 +328,12 @@ fn term_of(asked: &Ordered) -> String {
     lookup(asked, "search").as_str().unwrap_or_default().trim().to_string()
 }
 
-fn lookup(asked: &Ordered, key: &str) -> Value {
+pub(super) fn lookup(asked: &Ordered, key: &str) -> Value {
     asked.get(key).cloned().unwrap_or(Value::Null)
 }
 
 /// An object that was asked, or a list as PHP keeps one: by its places.
-fn ordered_of(value: &Value) -> Ordered {
+pub(super) fn ordered_of(value: &Value) -> Ordered {
     match value {
         Value::Object(map) => map.clone(),
         Value::Array(list) => list
@@ -432,7 +448,7 @@ fn filtered<M>(mut query: Builder<M>, asked: &Ordered, filters: &[Filter], excep
 }
 
 /// Nothing asked: nothing, an empty text or an empty list.
-fn blank(value: &Value) -> bool {
+pub(super) fn blank(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
