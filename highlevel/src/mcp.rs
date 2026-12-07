@@ -492,7 +492,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "write",
-        about: "Write an entry file as given, for an edit no other tool makes: a job's steps, a resource's fields, a policy's rules. Nothing is written unless the app is valid with it. Read the file first (the resource highlevel://project/<file>) and send it back whole.",
+        about: "Write an entry file as given, for an edit no other tool makes: a job's steps, a resource's fields, a policy's rules. Nothing is written unless the app is valid with it. Read the file first (highlevel/models/Order.json is the resource highlevel://project/models/Order.json) and send it back whole.",
         command: &["write"],
         args: &[
             Arg::Pos("file", "Such as highlevel/models/Order.json."),
@@ -997,6 +997,7 @@ fn tool_list() -> Value {
 
 /// The project's entry files are resources too, so that an agent with no
 /// file tools can read one before it writes it back.
+/// The project's entries, by their path under highlevel/: `highlevel://project/models/Order.json`.
 const PROJECT: &str = "highlevel://project/";
 
 fn entries(root: Option<&Path>) -> Vec<Value> {
@@ -1013,15 +1014,17 @@ fn entries(root: Option<&Path>) -> Vec<Value> {
                 Ok(Value::Array(list)) => format!("{} entries", list.len()),
                 _ => path.clone(),
             };
-            json!({ "uri": format!("{PROJECT}{path}"), "name": path, "title": title, "mimeType": "application/json", "size": text.len() })
+            let under = path.strip_prefix(&format!("{DIR}/")).unwrap_or(path);
+            json!({ "uri": format!("{PROJECT}{under}"), "name": path, "title": title, "mimeType": "application/json", "size": text.len() })
         })
         .collect()
 }
 
 fn read_resource(root: Option<&Path>, uri: &str) -> Result<Value, Value> {
     let not_found = || error(-32002, format!("no resource `{uri}`"));
-    let (text, mime) = if let Some(rel) = uri.strip_prefix(PROJECT) {
+    let (text, mime) = if let Some(under) = uri.strip_prefix(PROJECT) {
         let project = Project::locate(root).map_err(|_| not_found())?;
+        let rel = &format!("{DIR}/{under}");
         if !Project::is_source(rel) {
             return Err(not_found());
         }
@@ -1081,7 +1084,7 @@ fn answer(root: Option<&Path>, session: &mut Session, method: &str, params: &Val
                 "uriTemplate": format!("{PROJECT}{{path}}"),
                 "name": "entry-file",
                 "title": "An entry file",
-                "description": "One of the project's entry files, such as highlevel/models/Order.json: read it before `write`.",
+                "description": "One of the project's entry files, by its path under highlevel/: highlevel://project/models/Order.json is highlevel/models/Order.json. Read it before `write`.",
                 "mimeType": "application/json",
             },
         ] })),

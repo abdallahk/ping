@@ -48,7 +48,15 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
             create(ctx, file(), Value::Object(entry))?
         }
     };
-    Ok(Edit { files: vec![file], summary: "the pages".into(), ..Edit::default() })
+    // The pages are drawn into a starter kit; said now, before `apply` writes them.
+    let mut notes = Vec::new();
+    if ctx.project.read(crate::kit::START).is_none() {
+        notes.push(format!(
+            "There is no starter kit here ({} is missing), and the pages are drawn into one: `apply` would write pages nothing shows. Make the app from the shadcn Laravel starter kit (`laravel new my-app --react`), or from its go-react or rust-react kit, and turn the pages on there.",
+            crate::kit::START
+        ));
+    }
+    Ok(Edit { files: vec![file], summary: "the pages".into(), notes, ..Edit::default() })
 }
 
 /// Turn the pages off. The generated pages go at the next `apply`.

@@ -1111,6 +1111,113 @@ fn agents_use_the_operations_over_mcp() {
     assert!(result(35)["content"][0]["text"].as_str().unwrap().contains("unknown parameter `amount`"), "{}", result(35));
 }
 
+/// Talk to `highlevel mcp` in a folder: one reply for each request, by id.
+fn over_mcp(dir: &Path, protocol: &str, requests: &[(&str, serde_json::Value)]) -> Vec<serde_json::Value> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut server = Command::new(env!("CARGO_BIN_EXE_highlevel")).arg("-C").arg(dir).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    {
+        let mut stdin = server.stdin.take().unwrap();
+        let hello = serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": protocol, "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } } });
+        writeln!(stdin, "{hello}").unwrap();
+        for (id, (method, params)) in requests.iter().enumerate() {
+            // A tool is called by its name; anything else is a method.
+            let message = if method.contains('/') {
+                serde_json::json!({ "jsonrpc": "2.0", "id": id + 1, "method": method, "params": params })
+            } else {
+                serde_json::json!({ "jsonrpc": "2.0", "id": id + 1, "method": "tools/call", "params": { "name": method, "arguments": params } })
+            };
+            writeln!(stdin, "{message}").unwrap();
+        }
+    }
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let mut replies: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    replies.sort_by_key(|r| r["id"].as_u64());
+    assert_eq!(replies.len(), requests.len() + 1);
+    replies.into_iter().map(|r| r["result"].clone()).collect()
+}
+
+#[test]
+fn an_agent_starts_from_an_empty_folder() {
+    use serde_json::json;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-empty");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let r = over_mcp(
+        &dir,
+        "2025-06-18",
+        &[
+            ("status", json!({})),
+            ("init", json!({ "name": "demo" })),
+            ("init", json!({})),
+            ("add_model", json!({ "name": "Order", "fields": ["number:text:unique", "total:money"] })),
+            ("add_resource", json!({ "model": "Order" })),
+            ("add_policy", json!({ "model": "Order", "rules": ["list,show,create,update,delete=authenticated"] })),
+            ("add_resource", json!({ "model": "Order" })),
+            ("try", json!({ "entry": "GET /api/v1/orders" })),
+            ("try", json!({ "entry": "GET /api/v1/orders", "verbose": true })),
+            ("plan", json!({})),
+            ("add_ui", json!({})),
+            ("reference", json!({ "topic": "policy" })),
+            ("reference", json!({ "topic": "polcy" })),
+            ("resources/list", json!({})),
+            ("resources/read", json!({ "uri": "highlevel://project/models/Order.json" })),
+            ("resources/read", json!({ "uri": "highlevel://reference/steps" })),
+        ],
+    );
+    let text = |i: usize| r[i]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    let data = |i: usize| &r[i]["structuredContent"];
+
+    // Nothing here yet: every tool says to call `init`, and the instructions say it first.
+    assert!(r[0]["instructions"].as_str().unwrap().contains("No project yet: call `init`."));
+    assert_eq!(r[1]["isError"], true);
+    assert!(text(1).contains("has no highlevel/ folder. Call `init` to start one."), "{}", text(1));
+    // `init` makes the project and says what to call next, as tool calls.
+    assert_eq!(r[2]["isError"], false, "{}", r[2]);
+    assert!(dir.join("highlevel/app.json").exists());
+    assert!(data(2)["created"].as_array().unwrap().iter().any(|f| f == "highlevel/app.json"), "{}", r[2]);
+    assert!(data(2)["next"][0].as_str().unwrap().starts_with("add_model {\"name\": \"Order\""), "{}", r[2]);
+    assert!(!text(2).contains("highlevel add"), "{}", text(2));
+    assert_eq!(r[3]["isError"], true);
+    assert!(text(3).starts_with("There is a project here already"), "{}", text(3));
+
+    // The text of a result says what happened; the data is in structuredContent alone.
+    assert_eq!(text(4), "Added model Order: highlevel/models/Order.json.");
+    // A refusal's help reads as the tool call that fixes it.
+    assert_eq!(r[5]["isError"], true);
+    assert!(text(5).contains("= help: add a policy: `add_policy {\"model\": \"Order\", \"rules\": [\"list=authenticated\"]}`"), "{}", text(5));
+    assert!(data(5)["diagnostics"][0]["help"].as_str().unwrap().contains("`add_policy {"), "{}", r[5]);
+    assert_eq!(r[7]["isError"], false, "{}", r[7]);
+
+    // A dry run: the status first, and the sample records only when asked for.
+    assert!(text(8).starts_with("200 GET /api/v1/orders as "), "{}", text(8));
+    assert!(data(8)["scenario"].get("records").is_none() && data(8)["more"].is_string(), "{}", data(8));
+    assert!(data(9)["scenario"]["records"]["Order"].is_array() && data(9).get("more").is_none(), "{}", data(9));
+    assert!(text(10).contains(" to create, 0 to update, 0 to delete") && text(10).contains("create table orders"), "{}", text(10));
+
+    // The pages need a starter kit, and this folder has none.
+    assert_eq!(r[11]["isError"], false);
+    assert!(data(11)["notes"][0].as_str().unwrap().starts_with("There is no starter kit here"), "{}", r[11]);
+
+    // The entry reference, one topic at a time, and as resources.
+    assert!(text(12).starts_with("## policy"), "{}", text(12));
+    assert_eq!(r[13]["isError"], true);
+    assert!(text(13).contains("did you mean `policy`?"), "{}", text(13));
+    let uris: Vec<&str> = r[14]["resources"].as_array().unwrap().iter().filter_map(|x| x["uri"].as_str()).collect();
+    for uri in ["highlevel://reference", "highlevel://reference/model", "highlevel://project/models/Order.json"] {
+        assert!(uris.contains(&uri), "no {uri} in {uris:?}");
+    }
+    assert!(r[15]["contents"][0]["text"].as_str().unwrap().contains("\"kind\": \"model\""), "{}", r[15]);
+    assert!(r[16]["contents"][0]["text"].as_str().unwrap().contains("find"), "{}", r[16]);
+
+    // A client older than structured content reads the data in the text.
+    let old = over_mcp(&dir, "2025-03-26", &[("status", json!({}))]);
+    assert!(old[1].get("structuredContent").is_none());
+    let said = old[1]["content"][0]["text"].as_str().unwrap();
+    assert!(said.starts_with("demo (php): 1 model,") && said.contains("\"generated_files\""), "{said}");
+}
+
 #[test]
 fn functions_are_tested_and_called() {
     let dir = project("fn");

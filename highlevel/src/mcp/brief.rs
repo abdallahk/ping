@@ -417,7 +417,12 @@ fn counts(counts: &Value) -> String {
         .into_iter()
         .flatten()
         .filter(|(_, n)| n.as_u64().is_some_and(|n| n > 0))
-        .map(|(k, n)| format!("{n} {}", k.replace('_', " ")))
+        .map(|(k, n)| {
+            let what = k.replace('_', " ");
+            // The counts are named in the plural: `1 model`, `2 models`.
+            let what = if n == 1 { what.trim_end_matches('s').to_string() } else { what };
+            format!("{n} {what}")
+        })
         .collect();
     if parts.is_empty() {
         "nothing in it yet".into()
