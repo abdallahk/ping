@@ -12,7 +12,9 @@
 //! - the brand's icon link as a MiniJinja include for the root view;
 //! - the handlers behind the shell, in `src/highlevel/shell.rs`: signing in
 //!   and out, the dashboard, the settings, and the props the PHP kit shares
-//!   with every page, with Laravel's and Fortify's English texts.
+//!   with every page, with Laravel's and Fortify's English texts; and, for
+//!   an app with a bell, the bell's routes on the bridges' bell, named in
+//!   `named.rs` as PHP names them.
 //!
 //! `kit::wire_rust` then wires them into the kit's own files.
 
@@ -91,21 +93,121 @@ fn handlers(app: &AppManifest) -> GenFile {
     let modes: Vec<String> = look.map(|l| l.modes().iter().map(|m| format!("{m:?}")).collect()).unwrap_or_default();
     let start = look.map(|l| l.start().to_string()).unwrap_or_else(|| "system".to_string());
     // With a bell, every page is also given where the user's notifications
-    // are and how many are unread, as PHP's provider and Go's shell share them.
-    let (bell_use, share_said, bell) = if super::screens::has_bell(app) {
-        (BELL_USE, SHARE_SAID_BELL, BELL_SHARE)
-    } else {
-        ("", SHARE_SAID, "")
-    };
+    // are and how many are unread, as PHP's provider and Go's shell share them;
+    // and the bell's own routes are served.
+    let has_bell = super::screens::has_bell(app);
+    let (bell_use, share_said, bell) = if has_bell { (BELL_USE, SHARE_SAID_BELL, BELL_SHARE) } else { ("", SHARE_SAID, "") };
+    let (routes, handlers) = if has_bell { (bell_routes(app), BELL_HANDLERS) } else { (String::new(), "") };
     let content = SHELL_RS
         .replace("{count}", &modes.len().to_string())
         .replace("{modes}", &modes.join(", "))
         .replace("{start}", &format!("{start:?}"))
         .replace("{bell_use}", bell_use)
         .replace("{share_said}", share_said)
-        .replace("{bell}", bell);
-    GenFile::new(SHELL, format!("{TS_HEADER}{content}")).of("ui", "shell")
+        .replace("{bell}", bell)
+        .replace("{bell_routes}", &routes);
+    GenFile::new(SHELL, format!("{TS_HEADER}{content}{handlers}")).of("ui", "shell")
 }
+
+// ------------------------------------------------------------------- bell
+
+/// The bell's routes as PHP declares them (`screens::web_routes`), each with
+/// the handler that serves it in the shell: its verb, its path under the
+/// pages' prefix, the handler, and its name.
+fn bell_table(app: &AppManifest) -> Vec<(String, String, &'static str, String)> {
+    super::screens::web_routes(app)
+        .into_iter()
+        .filter(|r| r.class.ends_with("\\NotificationsController"))
+        .filter_map(|r| {
+            let handler = match r.method.as_deref()? {
+                "index" => "notifications",
+                "readAll" => "read_notifications",
+                "update" => "mark_notification",
+                "destroy" => "forget_notification",
+                _ => return None,
+            };
+            Some((r.verb, format!("/{}", r.path), handler, format!("highlevel.{}", r.name)))
+        })
+        .collect()
+}
+
+/// The bell's routes by the names Laravel PHP gives them, with the paths
+/// they answer, prefix and all: `highlevel.notifications.index` is
+/// `/_notifications`. `rust_api` puts them in the app's `named.rs`, where
+/// the bell's count finds its link.
+pub(super) fn bell_named(app: &AppManifest) -> Vec<(String, String)> {
+    if !super::screens::has_bell(app) {
+        return Vec::new();
+    }
+    let base = app.ui.as_ref().and_then(|ui| ui.prefix.as_deref()).map(|p| format!("/{p}")).unwrap_or_default();
+    bell_table(app).into_iter().map(|(_, path, _, name)| (name, format!("{base}{path}"))).collect()
+}
+
+/// The bell's routes in the shell's `routes`, as PHP's are declared in
+/// `routes/highlevel/web.php`: for signed-in users with a verified email,
+/// under the pages' prefix.
+fn bell_routes(app: &AppManifest) -> String {
+    let prefix = app.ui.as_ref().and_then(|ui| ui.prefix.as_deref()).map(|p| format!("\n        .prefix({:?})", format!("/{p}"))).unwrap_or_default();
+    let lines: String = bell_table(app).iter().map(|(verb, path, handler, _)| format!("            route.{verb}({path:?}, {handler});\n")).collect();
+    format!(
+        "    // The signed-in user's notifications, for the bell in the header.\n    route{prefix}\n        .middleware(Authenticate)\n        .middleware(RequireVerifiedEmail)\n        .group(|route| {{\n{lines}        }});\n"
+    )
+}
+
+/// What the bell's share and routes need.
+const BELL_USE: &str = "use crate::highlevel::{\n    Notifiable, Recipient, bell_count, bell_forget, bell_list, bell_mark, bell_read_all, unauthenticated,\n};\n";
+
+/// The bell's handlers, as Go's `shared` package and PHP's
+/// `NotificationsController` serve them, on the bridges' bell.
+const BELL_HANDLERS: &str = r#"
+/// The signed-in user's notifications, newest first, twenty at a time: `?unread=1` for the unread ones only.
+pub async fn notifications(request: Request) -> laravel::Result<Response> {
+    let Some(to) = notified(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    bell_list(&request, &to).await
+}
+
+/// Marks every unread one read.
+pub async fn read_notifications(request: Request) -> laravel::Result<Response> {
+    let Some(to) = notified(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    bell_read_all(&to).await
+}
+
+/// Marks one read, or unread again: `read` says which.
+pub async fn mark_notification(mut request: Request) -> laravel::Result<Response> {
+    let Some(to) = notified(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    let id = notification(&request);
+    bell_mark(&mut request, &to, &id).await
+}
+
+/// Deletes one.
+pub async fn forget_notification(request: Request) -> laravel::Result<Response> {
+    let Some(to) = notified(&request).await? else {
+        return Ok(unauthenticated());
+    };
+    bell_forget(&to, &notification(&request)).await
+}
+
+/// Whose notifications a request reaches: the user's signed in, whom `Authenticate` lets through.
+async fn notified(request: &Request) -> laravel::Result<Option<Recipient>> {
+    let user: Option<User> = request.user().await?;
+    Ok(user.as_ref().map(Notifiable::notified))
+}
+
+/// The notification a route's `{notification}` names.
+fn notification(request: &Request) -> String {
+    request
+        .current_route()
+        .and_then(|route| route.param("notification"))
+        .unwrap_or_default()
+        .to_string()
+}
+"#;
 
 /// What the shared props are, without a bell.
 const SHARE_SAID: &str = "/// The props every page is given beside the kit's own, as the PHP kit shares them: the user signed in, and whether the
@@ -115,9 +217,6 @@ const SHARE_SAID: &str = "/// The props every page is given beside the kit's own
 const SHARE_SAID_BELL: &str = "/// The props every page is given beside the kit's own, as the PHP kit shares them: the user signed in, whether the
 /// sidebar is open, and, for the bell, where the user's notifications are and how many are unread (nothing for a guest).
 /// The root view is given the mode the page opens in.";
-
-/// What the bell's share needs.
-const BELL_USE: &str = "use crate::highlevel::{Notifiable, bell_count};\n";
 
 /// The bell's count, counted only for a response that has it, as PHP's
 /// closure and Go's lazy prop are.
@@ -129,7 +228,7 @@ const BELL_SHARE: &str = "    let to = user.as_ref().map(Notifiable::notified);
 /// The shell's handlers, as php-react's controllers and Fortify serve them.
 /// `{count}`, `{modes}` and `{start}` are the app's modes and the one a
 /// visitor starts in; `{bell_use}`, `{share_said}` and `{bell}` are the
-/// bell's share, for an app with one.
+/// bell's share, and `{bell_routes}` its routes, for an app with one.
 const SHELL_RS: &str = r#"//! The starter kit's shell around the app's pages, as the PHP kit serves it with Fortify: signing in and out, the
 //! dashboard, and the settings of a profile, a password and light and dark. Signing up, email verification, two-factor
 //! sign-in and passkeys, which the PHP kit also has, are not served.
@@ -177,7 +276,7 @@ pub fn routes(route: &mut Router) {
                 .middleware(Throttle::per_minute(6));
             route.get("/settings/appearance", edit_appearance);
         });
-}
+{bell_routes}}
 
 {share_said}
 pub async fn share(request: &Request, props: Props) -> laravel::Result<Props> {
@@ -450,8 +549,11 @@ mod tests {
         app.ui = Some(serde_json::from_value(serde_json::json!({ "kit": "react", "api": "v1" })).unwrap());
         let shell = generate(&app).into_iter().find(|f| f.path == SHELL).unwrap();
         assert!(!shell.content.contains("bell_count") && !shell.content.contains("\"notifications\""), "{}", shell.content);
+        assert!(!shell.content.contains("_notifications") && !shell.content.contains("{bell_routes}"), "{}", shell.content);
         assert!(shell.content.contains(&format!("{SHARE_SAID}\npub async fn share(")), "{}", shell.content);
         assert!(shell.content.contains("use serde::Serialize;\n\nuse crate::models::User;\n"), "{}", shell.content);
+        assert!(shell.content.contains("            route.get(\"/settings/appearance\", edit_appearance);\n        });\n}\n"), "{}", shell.content);
+        assert!(bell_named(&app).is_empty());
 
         // The shop tells a user of an order shipped, with a notice for the bell.
         let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
@@ -460,11 +562,44 @@ mod tests {
         let shop = crate::app::from_source(&source).unwrap();
         assert!(super::super::screens::has_bell(&shop));
         let shell = generate(&shop).into_iter().find(|f| f.path == SHELL).unwrap();
-        assert!(shell.content.contains("use crate::highlevel::{Notifiable, bell_count};\nuse crate::models::User;\n"), "{}", shell.content);
+        assert!(shell.content.contains(&format!("{BELL_USE}use crate::models::User;\n")), "{}", shell.content);
         let share = format!("{SHARE_SAID_BELL}\npub async fn share(request: &Request, props: Props) -> laravel::Result<Props> {{\n    let user: Option<User> = request.user().await?;\n{BELL_SHARE}    let open = ");
         assert!(shell.content.contains(&share), "{}", shell.content);
-        for slot in ["{bell_use}", "{share_said}", "{bell}"] {
+        for slot in ["{bell_use}", "{share_said}", "{bell}", "{bell_routes}"] {
             assert!(!shell.content.contains(slot), "{slot}");
         }
+        assert!(shell.content.ends_with(BELL_HANDLERS), "{}", shell.content);
+    }
+
+    #[test]
+    fn the_bells_routes_are_served_and_named_as_php_has_them() {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut shop = crate::app::from_source(&source).unwrap();
+        let shell = generate(&shop).into_iter().find(|f| f.path == SHELL).unwrap();
+        // For signed-in users with a verified email, after the shell's own.
+        let routes = "    // The signed-in user's notifications, for the bell in the header.\n    route\n        .middleware(Authenticate)\n        .middleware(RequireVerifiedEmail)\n        .group(|route| {\n            route.get(\"/_notifications\", notifications);\n            route.patch(\"/_notifications\", read_notifications);\n            route.patch(\"/_notifications/{notification}\", mark_notification);\n            route.delete(\"/_notifications/{notification}\", forget_notification);\n        });\n}\n";
+        assert!(shell.content.contains(&format!("            route.get(\"/settings/appearance\", edit_appearance);\n        }});\n{routes}")), "{}", shell.content);
+        // Named as PHP's routes/highlevel/web.php names them.
+        let php: Vec<String> = super::super::screens::web_routes(&shop).into_iter().filter(|r| r.path.starts_with("_notifications")).map(|r| format!("highlevel.{}", r.name)).collect();
+        let named = bell_named(&shop);
+        assert_eq!(named.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>(), php);
+        assert_eq!(
+            named,
+            [
+                ("highlevel.notifications.index", "/_notifications"),
+                ("highlevel.notifications.read", "/_notifications"),
+                ("highlevel.notifications.update", "/_notifications/{notification}"),
+                ("highlevel.notifications.destroy", "/_notifications/{notification}"),
+            ]
+            .map(|(n, p)| (n.to_string(), p.to_string()))
+        );
+        // Under the pages' prefix, where they have one.
+        shop.ui.as_mut().unwrap().prefix = Some("admin".into());
+        let shell = generate(&shop).into_iter().find(|f| f.path == SHELL).unwrap();
+        assert!(shell.content.contains("    route\n        .prefix(\"/admin\")\n        .middleware(Authenticate)\n"), "{}", shell.content);
+        assert!(shell.content.contains("            route.get(\"/_notifications\", notifications);\n"), "{}", shell.content);
+        assert_eq!(bell_named(&shop)[3], ("highlevel.notifications.destroy".to_string(), "/admin/_notifications/{notification}".to_string()));
     }
 }
