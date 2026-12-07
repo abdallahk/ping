@@ -7,7 +7,7 @@
 //! sent, no job is queued, no file is touched. What would have happened is
 //! written down instead.
 
-use super::letter::{kept_line, letter_html, letter_text, Said, Sender};
+use super::letter::{kept_line, letter_html, letter_text, MailLines, Sender};
 use super::values::*;
 use super::world::{id_of, stored, Row, World, USER};
 use crate::app::{AppManifest, FieldInfo, ParamInfo, TypeInfo};
@@ -1285,7 +1285,7 @@ impl<'a> Run<'a> {
                         let lines: Vec<String> = lines.iter().map(|line| kept_line(line)).collect();
                         let button = note.action.as_ref().map(|link| (self.text(&link.text, &inner), self.text(&link.url, &inner)));
                         let from = Sender { name: MAIL_FROM.0, url: MAIL_FROM.1, year: civil(self.now.div_euclid(86_400)).0 as i32 };
-                        let said = Said { intro: &lines, action: button.as_ref().map(|(text, url)| (text.as_str(), url.as_str())), outro: &[] };
+                        let said = MailLines { intro: &lines, action: button.as_ref().map(|(text, url)| (text.as_str(), url.as_str())), outro: &[] };
                         let (text, html) = (letter_text(&from, &said), letter_html(&from, &said));
                         mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action, "text": text, "html": html }));
                     }

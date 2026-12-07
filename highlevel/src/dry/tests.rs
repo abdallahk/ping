@@ -439,7 +439,7 @@ fn the_scheduler_runs_what_is_due_on_the_clock_of_each_task() {
 /// the kits' letter writes its text and its HTML byte for byte.
 #[test]
 fn a_letter_is_written_byte_for_byte_as_laravel_writes_it() {
-    use super::letter::{kept_line, letter_html, letter_text, Said, Sender};
+    use super::letter::{kept_line, letter_html, letter_text, MailLines, Sender};
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/letters");
     let cases: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/cases.json")).unwrap()).unwrap();
     let texts = |value: &Value| -> Vec<String> { value.as_array().into_iter().flatten().filter_map(Value::as_str).map(kept_line).collect() };
@@ -450,7 +450,7 @@ fn a_letter_is_written_byte_for_byte_as_laravel_writes_it() {
         let (intro, outro) = (texts(&case["lines"]), texts(&case["outro"]));
         let action = case["action"].as_array().map(|link| (link[0].as_str().unwrap(), link[1].as_str().unwrap()));
         let from = Sender { name: case["app"].as_str().unwrap(), url: case["url"].as_str().unwrap(), year: 2026 };
-        let said = Said { intro: &intro, action, outro: &outro };
+        let said = MailLines { intro: &intro, action, outro: &outro };
         let text = std::fs::read_to_string(format!("{dir}/{name}.txt")).unwrap();
         let html = std::fs::read_to_string(format!("{dir}/{name}.html")).unwrap();
         assert_eq!(letter_text(&from, &said), text, "{name}.txt");

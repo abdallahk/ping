@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::input::Ordered;
-use super::letter::{Said, Sender, kept_line, letter_html, letter_text};
+use super::letter::{MailLines, Sender, kept_line, letter_html, letter_text};
 use super::moment::Moment;
 use super::values::json_text;
 
@@ -174,8 +174,8 @@ impl Letter {
         letter_html(from, &self.said())
     }
 
-    fn said(&self) -> Said<'_> {
-        Said {
+    fn said(&self) -> MailLines<'_> {
+        MailLines {
             intro: &self.lines,
             action: self
                 .action

@@ -27,7 +27,7 @@ pub struct Sender<'a> {
 /// What a letter says, as `MailMessage` keeps it: the lines before its
 /// button, the button's text and link, and the lines after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Said<'a> {
+pub struct MailLines<'a> {
     pub intro: &'a [String],
     pub action: Option<(&'a str, &'a str)>,
     pub outro: &'a [String],
@@ -36,7 +36,7 @@ pub struct Said<'a> {
 /// The letter as text, as Laravel's mailer sends a notification's email:
 /// the app's name and address, the greeting, the lines and the button, the
 /// sign-off, how to follow the button without it, and the footer.
-pub fn letter_text(from: &Sender, said: &Said) -> String {
+pub fn letter_text(from: &Sender, said: &MailLines) -> String {
     let name = blade(from.name);
     let mut body = String::from("# Hello!\n\n");
     for line in said.intro {
@@ -69,7 +69,7 @@ pub fn letter_text(from: &Sender, said: &Said) -> String {
 }
 
 /// The letter as HTML, as Laravel's mailer sends a notification's email.
-pub fn letter_html(from: &Sender, said: &Said) -> String {
+pub fn letter_html(from: &Sender, said: &MailLines) -> String {
     let name = blade(from.name);
     let mut lines: Vec<Source> = vec![Source::Markdown("# Hello!".to_string())];
     lines.extend(said.intro.iter().map(|line| Source::Markdown(blade(line))));
