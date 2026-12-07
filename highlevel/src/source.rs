@@ -482,16 +482,59 @@ impl Source {
     }
 }
 
-fn entry<T: DeserializeOwned>(file: &str, value: Value, d: &mut Vec<Diagnostic>) -> Option<Entry<T>> {
+/// The code of a key an entry does not have. The key is reported and left
+/// out, and the entry is read without it, so every other problem is still
+/// found in the same run.
+pub const UNKNOWN_KEY: &str = "key";
+
+/// Whether every entry could be read, so that the whole app can be checked:
+/// the only problems so far are keys that were left out.
+pub fn all_read(diags: &[Diagnostic]) -> bool {
+    diags.iter().all(|d| d.code == UNKNOWN_KEY)
+}
+
+/// Where an entry is: its file, the file's text, and its place in the file's list.
+struct Here<'a> {
+    file: &'a str,
+    text: &'a str,
+    index: Option<usize>,
+}
+
+fn entry<T: DeserializeOwned>(here: &Here, mut value: Value, d: &mut Vec<Diagnostic>) -> Option<Entry<T>> {
     // Name the entry in the message when it has a name, since a file can hold several.
     let name = value.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-    match serde_json::from_value::<T>(value) {
-        Ok(decl) => Some(Entry { file: file.to_string(), decl }),
-        Err(e) => {
-            d.push(Diagnostic::new("json", &Span::new(file, name), e.to_string()));
-            None
+    // Each key the entry does not have is reported where it is written, and left out.
+    for _ in 0..64 {
+        let e = match T::deserialize(&value) {
+            Ok(decl) => return Some(Entry { file: here.file.to_string(), decl }),
+            Err(e) => e.to_string(),
+        };
+        let Some((key, expected)) = unknown_field(&e) else {
+            d.push(Diagnostic::new("json", &Span::new(here.file, name), e));
+            return None;
+        };
+        let Some(path) = path_to_key(&value, &key, &expected) else {
+            d.push(Diagnostic::new("json", &Span::new(here.file, name), e));
+            return None;
+        };
+        let mut at = name.clone();
+        let words = path_words(&value, &path);
+        if !words.is_empty() {
+            at = if at.is_empty() { words } else { format!("{at}: {words}") };
         }
+        let mut whole: Vec<Seg> = here.index.map(Seg::Index).into_iter().collect();
+        whole.extend(path.iter().cloned());
+        let (line, col) = position(here.text, &whole).unwrap_or((0, 0));
+        let span = Span { file: here.file.to_string(), at, line, col };
+        let diag = Diagnostic::new(UNKNOWN_KEY, &span, format!("unknown key `{key}`"));
+        d.push(match crate::check::suggest(&key, expected.iter().map(String::as_str)) {
+            Some(hint) => diag.help(hint),
+            None if expected.is_empty() => diag,
+            None => diag.help(format!("keys here: {}", expected.join(", "))),
+        });
+        remove_at(&mut value, &path);
     }
+    None
 }
 
 /// Read every source file. A file that cannot be read is reported and skipped.
@@ -502,19 +545,17 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(e) => {
-                let span = Span { file: file.clone(), at: String::new(), line: e.line(), col: e.column().max(1) };
-                // The place is in the span, so it is left out of the message.
-                let text = e.to_string();
-                let what = text.split(" at line ").next().unwrap_or(&text);
-                d.push(Diagnostic::new("json", &span, format!("this is not valid JSON: {what}")));
+                d.push(not_json(file, text, &e));
                 continue;
             }
         };
+        let listed = value.is_array();
         let entries = match value {
             Value::Array(items) => items,
             other => vec![other],
         };
-        for mut value in entries {
+        for (i, mut value) in entries.into_iter().enumerate() {
+            let here = Here { file, text, index: listed.then_some(i) };
             let kind = value
                 .as_object_mut()
                 .and_then(|o| o.shift_remove("kind"))
@@ -528,7 +569,7 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
             };
             match kind.as_str() {
                 "app" => {
-                    if let Some(app) = entry::<AppDecl>(file, value, &mut d) {
+                    if let Some(app) = entry::<AppDecl>(&here, value, &mut d) {
                         if let Some(first) = &source.app {
                             d.push(Diagnostic::new(
                                 "app",
@@ -541,7 +582,7 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                     }
                 }
                 "ui" => {
-                    if let Some(ui) = entry::<UiDecl>(file, value, &mut d) {
+                    if let Some(ui) = entry::<UiDecl>(&here, value, &mut d) {
                         if let Some(first) = &source.ui {
                             d.push(Diagnostic::new(
                                 "ui",
@@ -553,22 +594,22 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                         }
                     }
                 }
-                "model" => source.models.extend(entry(file, value, &mut d)),
-                "policy" => source.policies.extend(entry(file, value, &mut d)),
-                "event" => source.events.extend(entry(file, value, &mut d)),
-                "listener" => source.listeners.extend(entry(file, value, &mut d)),
-                "job" => source.jobs.extend(entry(file, value, &mut d)),
-                "action" => source.actions.extend(entry(file, value, &mut d)),
-                "notification" => source.notifications.extend(entry(file, value, &mut d)),
-                "command" => source.commands.extend(entry(file, value, &mut d)),
-                "service" => source.services.extend(entry(file, value, &mut d)),
-                "request" => source.requests.extend(entry(file, value, &mut d)),
-                "resource" => source.resources.extend(entry(file, value, &mut d)),
-                "controller" => source.controllers.extend(entry(file, value, &mut d)),
-                "schedule" => source.schedules.extend(entry(file, value, &mut d)),
-                "glossary" => source.glossary.extend(entry(file, value, &mut d)),
-                "page" => source.pages.extend(entry(file, value, &mut d)),
-                "form" => source.forms.extend(entry(file, value, &mut d)),
+                "model" => source.models.extend(entry(&here, value, &mut d)),
+                "policy" => source.policies.extend(entry(&here, value, &mut d)),
+                "event" => source.events.extend(entry(&here, value, &mut d)),
+                "listener" => source.listeners.extend(entry(&here, value, &mut d)),
+                "job" => source.jobs.extend(entry(&here, value, &mut d)),
+                "action" => source.actions.extend(entry(&here, value, &mut d)),
+                "notification" => source.notifications.extend(entry(&here, value, &mut d)),
+                "command" => source.commands.extend(entry(&here, value, &mut d)),
+                "service" => source.services.extend(entry(&here, value, &mut d)),
+                "request" => source.requests.extend(entry(&here, value, &mut d)),
+                "resource" => source.resources.extend(entry(&here, value, &mut d)),
+                "controller" => source.controllers.extend(entry(&here, value, &mut d)),
+                "schedule" => source.schedules.extend(entry(&here, value, &mut d)),
+                "glossary" => source.glossary.extend(entry(&here, value, &mut d)),
+                "page" => source.pages.extend(entry(&here, value, &mut d)),
+                "form" => source.forms.extend(entry(&here, value, &mut d)),
                 other => {
                     let diag = Diagnostic::new("json", &Span::new(file, ""), format!("unknown kind `{other}`"));
                     d.push(diag.help(format!("kinds: {}", KINDS.join(", "))));
@@ -591,7 +632,8 @@ pub fn pretty(value: &Value) -> String {
 
 const WIDTH: usize = 100;
 
-fn inline(value: &Value) -> String {
+/// A value on one line, as the entries write a short one: `{"call": "is.equal", "args": [1, 2]}`.
+pub fn inline(value: &Value) -> String {
     match value {
         Value::Array(items) => format!("[{}]", items.iter().map(inline).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => {
@@ -630,6 +672,297 @@ fn write(value: &Value, indent: usize, used: usize, entry: bool, out: &mut Strin
             out.push_str(&format!("{}]", "  ".repeat(indent)));
         }
         other => out.push_str(&inline(other)),
+    }
+}
+
+// ------------------------------------------------- reading what was written
+
+/// A step into a JSON value: a key of an object, or an item of a list.
+#[derive(Debug, Clone, PartialEq)]
+enum Seg {
+    Key(String),
+    Index(usize),
+}
+
+/// The key and the keys there are, from serde's "unknown field `x`, expected
+/// one of `a`, `b`".
+fn unknown_field(message: &str) -> Option<(String, Vec<String>)> {
+    let rest = message.strip_prefix("unknown field `")?;
+    let (key, rest) = rest.split_once('`')?;
+    let expected = rest.split('`').skip(1).step_by(2).map(str::to_string).collect();
+    Some((key.to_string(), expected))
+}
+
+/// Where in an entry an unknown key is: the object that has it and whose
+/// other keys are most like the ones expected there, first in reading order.
+fn path_to_key(value: &Value, key: &str, expected: &[String]) -> Option<Vec<Seg>> {
+    fn walk(value: &Value, key: &str, expected: &[String], path: &mut Vec<Seg>, best: &mut Option<(usize, Vec<Seg>)>) {
+        match value {
+            Value::Object(map) => {
+                if map.contains_key(key) {
+                    let score = map.keys().filter(|k| expected.contains(k)).count();
+                    if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                        let mut found = path.clone();
+                        found.push(Seg::Key(key.to_string()));
+                        *best = Some((score, found));
+                    }
+                }
+                for (k, child) in map {
+                    path.push(Seg::Key(k.clone()));
+                    walk(child, key, expected, path, best);
+                    path.pop();
+                }
+            }
+            Value::Array(items) => {
+                for (i, child) in items.iter().enumerate() {
+                    path.push(Seg::Index(i));
+                    walk(child, key, expected, path, best);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut best = None;
+    walk(value, key, expected, &mut Vec::new(), &mut best);
+    best.map(|(_, path)| path)
+}
+
+/// A path as the diagnostics write a place: `fields.total.minimum`, with an
+/// item of a list called by its name when it has one, or else by its number.
+fn path_words(value: &Value, path: &[Seg]) -> String {
+    let mut words = Vec::new();
+    let mut here = Some(value);
+    for seg in path {
+        match seg {
+            Seg::Key(key) => {
+                words.push(key.clone());
+                here = here.and_then(|v| v.get(key));
+            }
+            Seg::Index(i) => {
+                let item = here.and_then(|v| v.get(i));
+                let name = item.and_then(|v| v.get("name")).and_then(Value::as_str);
+                words.push(name.map(str::to_string).unwrap_or_else(|| (i + 1).to_string()));
+                here = item;
+            }
+        }
+    }
+    words.join(".")
+}
+
+fn remove_at(value: &mut Value, path: &[Seg]) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let mut here = Some(value);
+    for seg in parents {
+        here = match seg {
+            Seg::Key(key) => here.and_then(|v| v.get_mut(key)),
+            Seg::Index(i) => here.and_then(|v| v.get_mut(i)),
+        };
+    }
+    if let (Some(Value::Object(map)), Seg::Key(key)) = (here, last) {
+        map.shift_remove(key);
+    }
+}
+
+/// The line and column, from 1, of what a path leads to in JSON text: the
+/// key itself when the path ends at one.
+fn position(text: &str, path: &[Seg]) -> Option<(usize, usize)> {
+    let at = Scan { b: text.as_bytes(), i: 0 }.find(path)?;
+    let before = &text[..at];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    Some((line, col))
+}
+
+/// Just enough of a JSON reader to find where a value is written, in text
+/// that is already known to be JSON.
+struct Scan<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl Scan<'_> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        self.ws();
+        let here = self.b.get(self.i) == Some(&c);
+        if here {
+            self.i += 1;
+        }
+        here
+    }
+
+    /// A string at the cursor, read as serde reads it.
+    fn string(&mut self) -> Option<String> {
+        self.ws();
+        let start = self.i;
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        while self.i < self.b.len() {
+            match self.b[self.i] {
+                b'\\' => self.i += 2,
+                b'"' => {
+                    self.i += 1;
+                    let raw = std::str::from_utf8(&self.b[start..self.i]).ok()?;
+                    return serde_json::from_str(raw).ok();
+                }
+                _ => self.i += 1,
+            }
+        }
+        None
+    }
+
+    fn skip(&mut self) -> Option<()> {
+        self.ws();
+        match self.b.get(self.i)? {
+            b'"' => self.string().map(|_| ()),
+            b'{' | b'[' => {
+                let close = if self.b[self.i] == b'{' { b'}' } else { b']' };
+                self.i += 1;
+                if self.eat(close) {
+                    return Some(());
+                }
+                loop {
+                    if close == b'}' {
+                        self.string()?;
+                        if !self.eat(b':') {
+                            return None;
+                        }
+                    }
+                    self.skip()?;
+                    if self.eat(close) {
+                        return Some(());
+                    }
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            _ => {
+                while self.i < self.b.len() && !b",]} \t\r\n".contains(&self.b[self.i]) {
+                    self.i += 1;
+                }
+                Some(())
+            }
+        }
+    }
+
+    /// The offset of what the path leads to from the value at the cursor.
+    fn find(&mut self, path: &[Seg]) -> Option<usize> {
+        self.ws();
+        let Some((first, rest)) = path.split_first() else { return Some(self.i) };
+        match first {
+            Seg::Key(key) => {
+                if !self.eat(b'{') {
+                    return None;
+                }
+                loop {
+                    self.ws();
+                    let at = self.i;
+                    let name = self.string()?;
+                    if !self.eat(b':') {
+                        return None;
+                    }
+                    if &name == key {
+                        return if rest.is_empty() { Some(at) } else { self.find(rest) };
+                    }
+                    self.skip()?;
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+            }
+            Seg::Index(n) => {
+                if !self.eat(b'[') {
+                    return None;
+                }
+                for _ in 0..*n {
+                    self.skip()?;
+                    if !self.eat(b',') {
+                        return None;
+                    }
+                }
+                self.find(rest)
+            }
+        }
+    }
+}
+
+/// A file that is not JSON, said plainly: what was expected, what was found
+/// in its place, and what usually causes that.
+fn not_json(file: &str, text: &str, e: &serde_json::Error) -> Diagnostic {
+    let said = e.to_string();
+    let what = said.split(" at line ").next().unwrap_or(&said).to_string();
+    let line = text.lines().nth(e.line().saturating_sub(1)).unwrap_or("");
+    // serde counts the column from 1; 0 is the end of the line before.
+    let found: Option<String> = match e.column() {
+        0 => None,
+        col => line.chars().skip(col - 1).collect::<String>().split_whitespace().next().map(|word| {
+            let first = word.chars().next().unwrap_or(' ');
+            if first.is_alphanumeric() || first == '_' || first == '-' {
+                word.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '.').collect()
+            } else {
+                first.to_string()
+            }
+        }),
+    };
+    let shown = |f: &str| format!("`{f}`");
+    let (message, help): (String, Option<&str>) = match (what.as_str(), found.as_deref()) {
+        (_, _) if text.trim().is_empty() => ("the file is empty".into(), Some("a file holds one entry, or a list of entries")),
+        (_, _) if e.classify() == serde_json::error::Category::Eof => (
+            "the file ends before everything in it is closed".into(),
+            Some("a `}` or `]` is missing at the end, or a text is not closed with `\"`"),
+        ),
+        ("trailing comma", Some(f)) => (
+            format!("a comma before {}, where nothing follows it", shown(f)),
+            Some("JSON allows no comma after the last item; remove it"),
+        ),
+        ("key must be a string", Some(",")) => {
+            ("a second comma, where a key was expected".into(), Some("remove one of the two commas"))
+        }
+        ("key must be a string", Some(f)) if f.chars().next().is_some_and(char::is_alphanumeric) => (
+            format!("the key {} is not in double quotes", shown(f)),
+            Some("write every key in double quotes: `\"name\": …`"),
+        ),
+        ("expected value", Some(",")) => ("a comma where a value was expected".into(), Some("a comma is doubled, or a value is missing before it")),
+        ("expected value", Some("]" | "}")) => (
+            format!("{} where a value was expected", shown(found.as_deref().unwrap_or_default())),
+            Some("JSON allows no comma after the last item; remove it"),
+        ),
+        ("expected value", Some("'")) => ("a text in single quotes".into(), Some("JSON writes texts in double quotes: `\"paid\"`")),
+        ("expected `,` or `}`" | "expected `,` or `]`", Some(f)) => (
+            format!("{what}, but found {}", shown(f)),
+            Some("a comma is probably missing at the end of the item before it"),
+        ),
+        ("expected `:`", Some(f)) => (format!("expected `:` after the key, but found {}", shown(f)), Some("write a key and its value as `\"key\": value`")),
+        ("expected ident", _) => (
+            "a word JSON does not know".into(),
+            Some("values are numbers, texts in double quotes, true, false, null, lists and objects"),
+        ),
+        ("trailing characters", Some(f)) => (
+            format!("more after the end of the entry: {}", shown(f)),
+            Some("a file holds one entry, or a list of them in `[ ]`; remove what is left over"),
+        ),
+        (w, _) if w.starts_with("control character") => (
+            "a text runs on past the end of its line".into(),
+            Some("close it with `\"` on the same line; a line break inside a text is written `\\n`"),
+        ),
+        ("invalid escape", Some(f)) => (format!("`\\{f}` is not an escape JSON knows"), Some("a backslash in a text is written `\\\\`")),
+        (_, Some(f)) => (format!("{what}, but found {}", shown(f)), None),
+        (_, None) => (format!("{what}, at the end of the line"), None),
+    };
+    let span = Span { file: file.to_string(), at: String::new(), line: e.line(), col: e.column().max(1) };
+    let diag = Diagnostic::new("json", &span, format!("this is not valid JSON: {message}"));
+    match help {
+        Some(help) => diag.help(help),
+        None => diag,
     }
 }
 

@@ -235,7 +235,11 @@ impl<'a> Ck<'a> {
         match call.kind.as_str() {
             "standard" => {
                 let Some(function) = stdlib::find(&call.function) else {
-                    self.unknown(b.what, b.file, at, "standard function", &call.function, stdlib::FUNCTIONS.iter().map(|f| f.name).collect());
+                    let message = format!("unknown standard function `{}`", call.function);
+                    match stdlib::near(&call.function) {
+                        Some(help) => self.err_help(b.what, b.file, at, message, help),
+                        None => self.err_help(b.what, b.file, at, message, "`highlevel functions` lists them all"),
+                    }
                     return None;
                 };
                 if let Some(primitive) = function.uses {
@@ -392,8 +396,8 @@ impl<'a> Ck<'a> {
                 b.what,
                 b.file,
                 at,
-                format!("`{key}` takes a reference"),
-                format!("for example `\"{key}\": \"$is_large\"`, or a call: `{{\"call\": \"is.greater\", \"args\": [\"$total\", 100]}}`"),
+                format!("`{key}` takes a reference or a call"),
+                format!("for example `\"{key}\": {{\"call\": \"is.greater\", \"args\": [\"$order.total\", 100]}}`"),
             );
             return;
         }

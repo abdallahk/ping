@@ -85,7 +85,8 @@ h1, h2, h3, h4, p { margin: 0; }
 
 /* ---------------------------------------------------------------- top */
 
-.top { display: flex; align-items: center; gap: 18px; padding: 0 10px 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+/* min-width: 0, so that a long problem in the middle is cut short and never pushes the buttons out of sight. */
+.top { display: flex; align-items: center; gap: 18px; min-width: 0; padding: 0 10px 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: 0; min-width: 200px; white-space: nowrap; }
 /* The mark: a level line, high up. */
 .mark { display: inline-flex; align-items: center; gap: 9px; font-weight: 500; font-size: 13.5px; letter-spacing: -.012em; }
@@ -100,7 +101,7 @@ h1, h2, h3, h4, p { margin: 0; }
 .seg button:focus-visible { outline-offset: -6px; border-radius: 8px; }
 .seg .n { font-size: 11.5px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .top-mid { display: flex; gap: 2px; flex: 1; align-items: center; min-width: 0; }
-.top-end { display: flex; gap: 6px; align-items: center; }
+.top-end { display: flex; flex: none; gap: 6px; align-items: center; }
 
 /* State, said quietly: a dot and a few words. */
 .pill { display: inline-flex; align-items: center; gap: 7px; height: 26px; border: 0; border-radius: 6px; padding: 0 8px; font-size: 12.5px; color: var(--ink-2); background: transparent; text-decoration: none; white-space: nowrap; }
@@ -109,6 +110,10 @@ h1, h2, h3, h4, p { margin: 0; }
 .pill.bad { color: var(--bad); cursor: pointer; }
 .pill.bad::before { background: var(--bad); }
 .pill.bad:hover { background: var(--bad-soft); }
+.pill.bad { min-width: 0; max-width: 100%; }
+/* The first problem itself, cut short; the whole of it is in the Review panel. */
+.pill .said { color: var(--ink-2); min-width: 0; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; }
+.pill .said::before { content: "·"; margin-right: 7px; color: var(--ink-3); }
 .pill.live::before { display: none; }
 .pill.live:hover { background: var(--sunk); color: var(--ink); }
 .pill.quiet { color: var(--ink-3); }
@@ -121,7 +126,8 @@ h1, h2, h3, h4, p { margin: 0; }
 .btn:disabled:hover { background: var(--surface); }
 .btn.primary { background: var(--ink); color: var(--surface); border-color: var(--ink); box-shadow: none; }
 .btn.primary:hover { background: color-mix(in srgb, var(--ink) 84%, var(--surface)); }
-.btn.danger { color: var(--bad); }
+.btn.danger, .btn.bad { color: var(--bad); }
+.btn.bad:hover { background: var(--bad-soft); }
 .btn.danger:hover { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 35%, var(--line-2)); }
 .btn.small { min-height: 26px; padding: 2px 9px; font-size: 12.5px; }
 .btn .count { font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; }

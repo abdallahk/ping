@@ -127,6 +127,8 @@ fn serve() {
     let mut env: Vec<(String, String)> = [
         ("APP_ENV", "testing"),
         ("APP_DEBUG", "false"),
+        ("APP_NAME", "Laravel"),
+        ("APP_URL", "http://localhost"),
         ("BCRYPT_ROUNDS", "4"),
         ("BROADCAST_CONNECTION", "discard"),
         ("CACHE_STORE", "memory"),
@@ -392,7 +394,8 @@ fn taken() -> Value {
 }
 
 /// The app's mailer for the run: each email kept for `/__highlevel/told`,
-/// to whom, about what, and what it says, rather than sent.
+/// to whom, about what, and what it says, and whole, its text and its HTML,
+/// rather than sent.
 struct Kept;
 
 impl Transport for Kept {
@@ -403,7 +406,14 @@ impl Transport for Kept {
             Some(Wrote(wrote)) => (wrote["lines"].clone(), wrote["action"].clone()),
             None => (json!(text), Value::Null),
         };
-        let kept = json!({ "to": to, "subject": email.subject(), "lines": lines, "action": action });
+        let kept = json!({
+            "to": to,
+            "subject": email.subject(),
+            "lines": lines,
+            "action": action,
+            "text": email.text(),
+            "html": email.html(),
+        });
         let mut mail = MAIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         mail.push(kept);
         Ok(SentMessage::default())

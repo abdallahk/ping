@@ -2,7 +2,8 @@
 //! files, the applied schema, and the plan/apply cycle.
 
 use crate::app::{self, ApiChange, AppManifest};
-use crate::source::Files;
+use crate::diag::{Diagnostic, Span};
+use crate::source::{Files, Source};
 use crate::gen::{self, GenFile};
 use crate::schema::{self, Batch, Change, State};
 use serde::{Deserialize, Serialize};
@@ -235,6 +236,43 @@ fn owned_action(managed: Option<&Managed>, disk: Option<&str>, new_hash: &str, f
         (None, Some(disk)) if hash(disk) == new_hash => (Action::Unchanged, None),
         (None, Some(_)) if force => (Action::Update, say("overwriting a file Highlevel did not write")),
         (None, Some(_)) => (Action::Conflict, say("already exists and was not written by Highlevel")),
+    }
+}
+
+/// A change to the schema that cannot be made, on the model and field that ask for it.
+fn schema_diagnostic(source: &Source, app: &AppManifest, problem: &schema::Problem) -> Diagnostic {
+    let entity = app.entities.iter().find(|e| e.table == problem.table);
+    let model = entity.and_then(|e| source.model(&e.name));
+    let field = match (entity, &problem.column) {
+        (Some(e), Some(column)) => e.fields.iter().find(|f| f.column.as_ref() == Some(column)),
+        _ => None,
+    };
+    let at = match (entity, field) {
+        (Some(e), Some(f)) => format!("{}: fields.{}", e.name, f.name),
+        (Some(e), None) if problem.why == schema::Why::Moved => format!("{}: connection", e.name),
+        (Some(e), None) => e.name.clone(),
+        (None, _) => String::new(),
+    };
+    let file = model.map(|m| m.file.clone()).unwrap_or_else(|| format!("{STATE}/schema.json"));
+    let diag = Diagnostic::new("schema", &Span::new(&file, at), problem.message.clone());
+    let Some(decl) = model.zip(field).and_then(|(m, f)| m.field(&f.name)) else { return diag };
+    let change = |text: String| format!("`highlevel change field {} {text}`", model.map(|m| m.name.as_str()).unwrap_or_default());
+    match problem.why {
+        schema::Why::NewRequired => diag.help(format!(
+            "make it optional, {}, or give it a default, {}",
+            change(crate::ops::field_text(decl, true, None)),
+            change(crate::ops::field_text(decl, false, Some("<value>")))
+        )),
+        // A record to point to is not a default anyone would want.
+        schema::Why::NowRequired if decl.is_relation() => {
+            diag.help(format!("keep it optional, {}", change(crate::ops::field_text(decl, true, None))))
+        }
+        schema::Why::NowRequired => diag.help(format!(
+            "give it a default, {}, or keep it optional, {}",
+            change(crate::ops::field_text(decl, false, Some("<value>"))),
+            change(crate::ops::field_text(decl, true, None))
+        )),
+        schema::Why::Moved | schema::Why::Retargeted => diag,
     }
 }
 
@@ -512,6 +550,32 @@ impl Project {
 
     // --------------------------------------------------------- plan/apply
 
+    /// What `plan` would refuse about these entries, found before it is
+    /// asked: a state it cannot plan on, and a change to the applied schema
+    /// that cannot be made safely, shown on the entry that asks for it. The
+    /// messages are the ones `plan` gives, so `check` and every change to the
+    /// entries refuse the same thing in the same words.
+    pub fn plan_problems(&self, source: &Source, app: &AppManifest) -> Vec<Diagnostic> {
+        let in_state = |file: &str, message: String| Diagnostic::new("state", &Span::new(&format!("{STATE}/{file}"), ""), message);
+        if let Err(e) = self.manifest() {
+            return vec![in_state("files.json", e)];
+        }
+        if let Err(e) = self.verify_state() {
+            return vec![in_state("schema.json", e)];
+        }
+        if let Err(e) = self.app() {
+            return vec![in_state("app.json", e)];
+        }
+        let state = match self.state() {
+            Ok(state) => state,
+            Err(e) => return vec![in_state("schema.json", e)],
+        };
+        match schema::diff(&state, &schema::from_app(app), app.uses_roles(), &schema::renames(app)) {
+            Ok(_) => Vec::new(),
+            Err(problems) => problems.iter().map(|p| schema_diagnostic(source, app, p)).collect(),
+        }
+    }
+
     /// Work out what `apply` would do, without touching anything.
     ///
     /// The only description of the app this takes is the manifest: the
@@ -527,7 +591,8 @@ impl Project {
         self.verify_state().map_err(|e| vec![e])?;
         let state = self.state().map_err(|e| vec![e])?;
         let schema = schema::from_app(app);
-        let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))?;
+        let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))
+            .map_err(|problems| problems.into_iter().map(|p| p.message).collect::<Vec<_>>())?;
 
         let mut generated: Vec<GenFile> = match lang {
             "go" => gen::go::generate(app),

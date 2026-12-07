@@ -459,7 +459,7 @@ pub(super) struct Writer<'a> {
     pub imports: BTreeSet<&'static str>,
     /// What the function gives back besides an error.
     returns: Option<Ty>,
-    /// The steps run inside `db.Transaction`: a value given back is kept in
+    /// The steps run inside `highlevel.Transaction`: a value given back is kept in
     /// `result`, and the function inside ends with nil.
     in_closure: bool,
     /// Lines that must come before the statement being written: the
@@ -1604,7 +1604,9 @@ impl<'a> Writer<'a> {
             }
             return lines;
         }
-        self.import("go.laravel.com/db");
+        // The kit's transaction, as DB::transaction: work that waits for the
+        // commit and fails is its failure, where db.Transaction reports it.
+        self.import("app/internal/highlevel");
         self.in_closure = true;
         let mut inner = self.block(steps);
         if !ends(steps) {
@@ -1615,13 +1617,13 @@ impl<'a> Writer<'a> {
         match &self.returns {
             Some(ty) => {
                 lines.push(format!("var result {}", ty.go()));
-                lines.push("err := db.Transaction(ctx, func(ctx context.Context) error {".to_string());
+                lines.push("err := highlevel.Transaction(ctx, func(ctx context.Context) error {".to_string());
                 lines.extend(pad(inner));
                 lines.push("})".to_string());
                 lines.push("return result, err".to_string());
             }
             None => {
-                lines.push("return db.Transaction(ctx, func(ctx context.Context) error {".to_string());
+                lines.push("return highlevel.Transaction(ctx, func(ctx context.Context) error {".to_string());
                 lines.extend(pad(inner));
                 lines.push("})".to_string());
             }

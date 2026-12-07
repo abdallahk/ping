@@ -105,8 +105,24 @@ fn usage<T>(msg: impl Into<String>) -> Result<T, Failure> {
     Err(Failure::Usage(msg.into()))
 }
 
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 fn pretty(value: &Value) -> String {
     source::pretty(value)
+}
+
+/// A refused edit wrote nothing, so a file it would have made is not named
+/// as if it were there: the place inside the entry is enough.
+fn unwritten(ctx: &Ctx, mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    for d in &mut diags {
+        if !d.span.file.is_empty() && !ctx.files.contains_key(&d.span.file) && ctx.project.read(&d.span.file).is_none() {
+            d.span = crate::diag::Span::new("", d.span.at.clone());
+        }
+    }
+    diags
 }
 
 /// Check the app as it would be after the edit, then write the files.
@@ -126,11 +142,17 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
             source.assets.images.insert(name.to_string(), content.clone());
         }
     }
-    if diags.is_empty() {
-        diags = check::check(&source);
+    if source::all_read(&diags) {
+        diags.extend(check::check(&source));
     }
     if !diags.is_empty() {
-        return Err(Failure::Invalid { diags });
+        return Err(Failure::Invalid { diags: unwritten(ctx, diags) });
+    }
+    // What `plan` would refuse is refused now, before anything is written.
+    let app = crate::app::from_source(&source).map_err(Failure::Usage)?;
+    let diags = ctx.project.plan_problems(&source, &app);
+    if !diags.is_empty() {
+        return Err(Failure::Invalid { diags: unwritten(ctx, diags) });
     }
     for (path, content) in edit.files.iter().chain(&edit.other) {
         ctx.project.write(path, content).map_err(Failure::Usage)?;
@@ -139,7 +161,6 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
         ctx.project.remove(path).map_err(Failure::Usage)?;
     }
     // A new native function reserves its name in every language straight away.
-    let app = crate::app::from_source(&source).map_err(Failure::Usage)?;
     ctx.project.ensure_stubs(&app).map_err(Failure::Usage)?;
     Ok(())
 }
@@ -303,6 +324,34 @@ pub fn field(arg: &str) -> Result<Value, String> {
         out.insert("default".into(), scalar_value(default));
     }
     Ok(Value::Object(out))
+}
+
+/// A field as `field` reads it from the command line, made optional or given
+/// a default: what to type to put a field right.
+pub fn field_text(f: &source::FieldDecl, optional: bool, default: Option<&str>) -> String {
+    let ty = match (f.kind.as_str(), &f.model) {
+        ("belongs_to", Some(model)) => model.clone(),
+        ("has_many", Some(model)) => format!("{model}[]"),
+        ("enum" | "tags", _) if !f.values.is_empty() => format!("{}({})", f.kind, f.values.join(",")),
+        (kind, _) => kind.to_string(),
+    };
+    let mut out = format!("{}:{ty}{}", f.name, if optional { "?" } else { "" });
+    if f.unique {
+        out.push_str(":unique");
+    }
+    if let Some(n) = &f.min {
+        out.push_str(&format!(":min({n})"));
+    }
+    if let Some(n) = &f.max {
+        out.push_str(&format!(":max({n})"));
+    }
+    if !f.accept.is_empty() {
+        out.push_str(&format!(":accept({})", f.accept.join(",")));
+    }
+    if let Some(default) = default {
+        out.push_str(&format!("={default}"));
+    }
+    out
 }
 
 /// `name:type` from the command line as a parameter entry.
@@ -604,9 +653,23 @@ pub fn add_policy(ctx: &Ctx, model: &str, rules: &[String]) -> Result<Edit, Fail
                 "`{rule}` is not a rule. Write it as operations=who, for example `list,show=authenticated` or `delete=role:admin`."
             ));
         };
-        let who: Vec<Value> = who.split(',').map(|w| Value::from(w.trim())).collect();
+        let allowed: Vec<Value> = who.split(',').map(|w| Value::from(w.trim())).collect();
         for op in ops.split(',').map(str::trim).filter(|o| !o.is_empty()) {
-            parsed.push((op.to_string(), Value::Array(who.clone())));
+            // A rule guards an operation or one of the model's endpoints. An
+            // endpoint that is not there yet comes with its rule, in one go.
+            let endpoints = ctx.source.controllers.iter().filter(|c| c.entity == model).flat_map(|c| &c.endpoints);
+            if !check::OPERATIONS.contains(&op) && !endpoints.clone().any(|e| e.name == op) {
+                let names: Vec<&str> = check::OPERATIONS.iter().copied().chain(endpoints.map(|e| e.name.as_str())).collect();
+                if let Some(hint) = check::suggest(op, names.into_iter()) {
+                    return usage(format!("`{op}` is not an operation of {model}, nor one of its endpoints. {}", capitalised(&hint)));
+                }
+                return usage(format!(
+                    "`{op}` is not an operation of {model}, nor one of its endpoints. To serve an action as `{op}` and say who may call it, \
+                     add the endpoint with its rule: `highlevel add endpoint {model} {op} <Action> --allow {}`.",
+                    who.trim()
+                ));
+            }
+            parsed.push((op.to_string(), Value::Array(allowed.clone())));
         }
     }
     let ops: Vec<&str> = parsed.iter().map(|(op, _)| op.as_str()).collect();
@@ -839,6 +902,29 @@ pub fn add_endpoint(ctx: &Ctx, args: &EndpointArgs) -> Result<Edit, Failure> {
     if controller.endpoints.iter().any(|e| e.name == args.name) {
         return usage(format!("{} already has an endpoint `{}`.", controller.name, args.name));
     }
+    // Nothing is served unguarded, so who may call it is said here.
+    let ruled = ctx.source.policy_of(args.model).is_some_and(|p| p.rules.get(args.name).is_some_and(|who| !who.is_empty()));
+    if args.allow.is_none() && !ruled {
+        let mut again = format!("highlevel add endpoint {} {} {}", args.model, args.name, args.action);
+        if args.api != "v1" {
+            again.push_str(&format!(" --api {}", args.api));
+        }
+        if let Some(method) = args.method {
+            again.push_str(&format!(" --method {method}"));
+        }
+        if args.collection {
+            again.push_str(" --collection");
+        }
+        let why = match ctx.source.policy_of(args.model) {
+            Some(policy) => format!("{} has no rule for it", policy.name),
+            None => format!("`{}` has no policy", args.model),
+        };
+        return usage(format!(
+            "Nobody may call `{}` yet: {why}. Say who may as you add it: `{again} --allow role:admin` \
+             (or public, authenticated, owner:<field>).",
+            args.name
+        ));
+    }
     let mut endpoint = json!({ "name": args.name });
     if let Some(method) = args.method {
         endpoint["method"] = json!(method.to_lowercase());
@@ -984,6 +1070,35 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
     } else {
         args.only.to_vec()
     };
+    // Nothing is served unguarded: each operation needs a rule in the model's
+    // policy, and the way out is said in commands, not in JSON.
+    let policy = ctx.source.policy_of(model);
+    let ruled = |op: &str| policy.is_some_and(|p| p.rules.get(op).is_some_and(|who| !who.is_empty()));
+    let unruled: Vec<&str> =
+        operations.iter().map(String::as_str).filter(|op| check::OPERATIONS.contains(op) && !ruled(op)).collect();
+    if !unruled.is_empty() {
+        let Some(policy) = policy else {
+            return usage(format!(
+                "`{model}` has no policy yet, so nobody could use what its API serves. Say who may do what first, \
+                 for example `highlevel add policy {model} list,show,create,update=authenticated delete=role:admin`."
+            ));
+        };
+        let ruled: Vec<&str> = operations.iter().map(String::as_str).filter(|op| !unruled.contains(op)).collect();
+        let (them, it) = if unruled.len() == 1 { ("it", "it") } else { ("them", "they") };
+        let mut ways = Vec::new();
+        if !ruled.is_empty() {
+            let api = if api == "v1" { String::new() } else { format!(" --api {api}") };
+            ways.push(format!("leave {them} out, `highlevel add resource {model}{api} --only {}`", ruled.join(",")));
+        }
+        ways.push(format!("say who may first, `highlevel add policy {model} {}=role:admin`", unruled.join(",")));
+        return usage(format!(
+            "{} has no rule for {}, so the API cannot serve {them} until {it} {}. {}.",
+            policy.name,
+            unruled.iter().map(|op| format!("`{op}`")).collect::<Vec<_>>().join(", "),
+            if unruled.len() == 1 { "has one" } else { "have one" },
+            capitalised(&ways.join(", or "))
+        ));
+    }
     let exposed: Vec<String> = if args.fields.is_empty() { shown_by_default(m) } else { args.fields.to_vec() };
     let writable = asked_of(m, args.ask);
     let mut requests = Map::new();
