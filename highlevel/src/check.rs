@@ -49,10 +49,20 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
 
 /// "did you mean" for a mistyped name.
 pub fn suggest<'a>(name: &str, options: impl Iterator<Item = &'a str>) -> Option<String> {
+    let name = name.to_lowercase();
     let mut best: Option<(usize, &str)> = None;
     for option in options {
-        let dist = distance(&name.to_lowercase(), &option.to_lowercase());
-        if dist <= 2 && best.is_none_or(|(b, _)| dist < b) {
+        let lower = option.to_lowercase();
+        // A longer or shorter form of the same word counts as near:
+        // `minimum` for `min`, `str.slugify` for `str.slug`.
+        let (short, long) = if lower.len() < name.len() { (&lower, &name) } else { (&name, &lower) };
+        let longer = short.len() >= 3 && long.starts_with(short.as_str()) && !long[short.len()..].starts_with(['_', '.']);
+        let dist = match distance(&name, &lower) {
+            near @ 0..=2 => near,
+            _ if longer => 3,
+            _ => continue,
+        };
+        if best.is_none_or(|(b, _)| dist < b) {
             best = Some((dist, option));
         }
     }
@@ -122,6 +132,16 @@ impl<'a> Ck<'a> {
         self.d.push(match suggest(name, options.into_iter()) {
             Some(hint) => diag.help(hint),
             None => diag,
+        });
+    }
+
+    /// A relation to a model there is not: a near name, or the way to make it.
+    fn unknown_target(&mut self, file: &str, at: String, target: &str) {
+        let diag = Diagnostic::new("type", &Span::new(file, at), format!("unknown model `{target}`"));
+        let make = format!("`highlevel add model {target} name:text` makes it, with the fields it needs");
+        self.d.push(match suggest(target, self.model_names().into_iter()) {
+            Some(hint) => diag.help(format!("{hint} If it is a new model, {make}.")),
+            None => diag.help(format!("there is no model `{target}` yet: {make}, before the relation to it")),
         });
     }
 
@@ -378,7 +398,7 @@ impl<'a> Ck<'a> {
                     match f.model.as_deref() {
                         None => self.err_help("type", file, at.clone(), "a relation needs the model it points to", "add `\"model\": \"Customer\"`"),
                         Some(target) if target != "User" && self.src.model(target).is_none() => {
-                            self.unknown("type", file, at.clone(), "model", target, self.model_names());
+                            self.unknown_target(file, at.clone(), target);
                         }
                         Some(_) => {}
                     }
@@ -390,7 +410,7 @@ impl<'a> Ck<'a> {
                     match f.model.as_deref() {
                         None => self.err_help("type", file, at.clone(), "a relation needs the model it points to", "add `\"model\": \"OrderItem\"`"),
                         Some(target) => match self.src.model(target) {
-                            None => self.unknown("type", file, at.clone(), "model", target, self.model_names()),
+                            None => self.unknown_target(file, at.clone(), target),
                             Some(other) => {
                                 let inverse = other
                                     .fields
@@ -465,13 +485,15 @@ impl<'a> Ck<'a> {
                     format!("`{other}` is a model, not a field type"),
                     format!("write a relation: `\"type\": \"belongs_to\", \"model\": \"{other}\"`"),
                 ),
-                other => self.err_help(
-                    "type",
-                    file,
-                    at,
-                    format!("unknown type `{other}`"),
-                    format!("types: {}, {}, enum, belongs_to, has_many", SCALARS.join(", "), FIELD_TYPES.join(", ")),
-                ),
+                other => {
+                    let types = format!("types: {}, {}, enum, belongs_to, has_many", SCALARS.join(", "), FIELD_TYPES.join(", "));
+                    let kinds = SCALARS.iter().chain(&FIELD_TYPES).chain(&["enum", "belongs_to", "has_many"]).copied();
+                    let help = match suggest(other, kinds) {
+                        Some(hint) => format!("{hint} {types}"),
+                        None => types,
+                    };
+                    self.err_help("type", file, at, format!("unknown type `{other}`"), help)
+                }
             }
         }
     }
@@ -622,12 +644,19 @@ impl<'a> Ck<'a> {
                 // An endpoint of the model's own is guarded by a rule of the same name.
                 let endpoint = self.src.controllers.iter().filter(|c| c.entity == p.model).flat_map(|c| &c.endpoints).find(|e| e.name == *op);
                 if !OPERATIONS.contains(&op.as_str()) && endpoint.is_none() {
+                    let endpoints: Vec<&str> =
+                        self.src.controllers.iter().filter(|c| c.entity == p.model).flat_map(|c| &c.endpoints).map(|e| e.name.as_str()).collect();
+                    let near = suggest(op, OPERATIONS.iter().copied().chain(endpoints)).map(|hint| format!("{hint} ")).unwrap_or_default();
                     self.err_help(
                         "policy",
                         file,
                         at.clone(),
                         format!("unknown operation `{op}`"),
-                        "operations: list, show, create, update, delete, or the name of one of the model's own endpoints",
+                        format!(
+                            "{near}a rule guards list, show, create, update, delete or one of {}'s endpoints; \
+                             `highlevel add endpoint {} {op} <Action> --allow role:admin` adds the endpoint with its rule",
+                            p.model, p.model
+                        ),
                     );
                 }
                 let no_record = op == "list" || op == "create" || endpoint.is_some_and(|e| e.on == "collection");
@@ -1131,7 +1160,7 @@ impl<'a> Ck<'a> {
                 let policy = self.src.policy_of(&c.entity);
                 if !policy.is_some_and(|p| p.rules.get(op).is_some_and(|who| !who.is_empty())) {
                     let help = match policy {
-                        Some(p) => format!("add `\"{op}\": [\"authenticated\"]` (or another rule) to `rules` in policy {}, or leave `{op}` out of `operations`", p.name),
+                        Some(_) => format!("say who may: `highlevel add policy {} {op}=role:admin`, or leave `{op}` out of the controller's `operations`", c.entity),
                         None => format!("add a policy: `highlevel add policy {} {op}=authenticated`", c.entity),
                     };
                     self.err_help(
@@ -1252,8 +1281,8 @@ impl<'a> Ck<'a> {
             let policy = self.src.policy_of(&c.entity);
             if !policy.is_some_and(|p| p.rules.get(&e.name).is_some_and(|who| !who.is_empty())) {
                 let help = match policy {
-                    Some(p) => format!("add `\"{}\": [\"authenticated\"]` (or another rule) to `rules` in policy {}", e.name, p.name),
-                    None => format!("add a policy: `highlevel add policy {} {}=authenticated`", c.entity, e.name),
+                    Some(_) => format!("say who may call it: `highlevel add policy {} {}=role:admin`", c.entity, e.name),
+                    None => format!("add a policy: `highlevel add policy {} {}=role:admin`", c.entity, e.name),
                 };
                 self.err_help("policy", file, at.clone(), format!("`{}` exposes `{}`, but `{}` has no policy rule for it", c.name, e.name, c.entity), help);
             }
@@ -1877,9 +1906,76 @@ mod tests {
         files.insert("b.json".into(), r#"{"kind": "model", "name": "Note", "feilds": []}"#.into());
         files.insert("c.json".into(), r#"{"name": "Note"}"#.into());
         files.insert("d.json".into(), r#"{"kind": "modle", "name": "Note"}"#.into());
-        let (_, diags) = load(&files);
+        let (source, diags) = load(&files);
         assert_eq!(diags.len(), 4, "{diags:?}");
         assert!(diags[0].span.line > 0);
-        assert!(diags[1].message.contains("unknown field `feilds`"), "{}", diags[1].message);
+        assert_eq!(diags[0].message, "this is not valid JSON: the file ends before everything in it is closed");
+        // An unknown key is said where it is, with the key meant, and the entry is read without it.
+        assert_eq!(diags[1].message, "unknown key `feilds`");
+        assert_eq!((diags[1].span.at.as_str(), diags[1].span.line, diags[1].span.col), ("Note: feilds", 1, 35));
+        assert_eq!(diags[1].help.as_deref(), Some("did you mean `fields`?"));
+        assert_eq!(source.models.len(), 1);
+    }
+
+    #[test]
+    fn every_unknown_key_is_reported_with_the_rest() {
+        let mut files = Files::new();
+        files.insert(
+            "highlevel/models/Order.json".into(),
+            "{\n  \"kind\": \"model\",\n  \"name\": \"Order\",\n  \"tablename\": \"orders\",\n  \"fields\": [\n    {\"name\": \"total\", \"type\": \"money\", \"minimum\": 1},\n    {\"name\": \"note\", \"type\": \"txt\"},\n    {\"name\": \"shipper\", \"type\": \"belongs_to\", \"model\": \"Shipper\"}\n  ]\n}\n".into(),
+        );
+        files.insert("highlevel/many.json".into(), "[\n  {\"kind\": \"glossary\", \"terms\": {}},\n  {\"kind\": \"policy\", \"name\": \"OrderPolicy\", \"model\": \"Order\", \"rule\": {}}\n]\n".into());
+        let (source, mut diags) = load(&files);
+        assert!(crate::source::all_read(&diags), "{diags:?}");
+        diags.extend(check(&source));
+        let said: Vec<String> =
+            diags.iter().map(|d| format!("{}:{} {} | {}", d.span.line, d.span.col, d.span.at, d.message)).collect();
+        assert_eq!(
+            said[..3],
+            [
+                "3:63 OrderPolicy: rule | unknown key `rule`",
+                "4:3 Order: tablename | unknown key `tablename`",
+                "6:40 Order: fields.total.minimum | unknown key `minimum`",
+            ],
+            "{said:#?}"
+        );
+        assert_eq!(diags[0].help.as_deref(), Some("did you mean `rules`?"));
+        assert_eq!(diags[2].help.as_deref(), Some("did you mean `min`?"));
+        // The checks still ran: a near type, and a model that is not there yet.
+        let rest: Vec<String> = diags.iter().skip(3).map(|d| format!("{} | {}", d.message, d.help.clone().unwrap_or_default())).collect();
+        assert!(rest.iter().any(|r| r.starts_with("unknown type `txt` | did you mean `text`?")), "{rest:#?}");
+        assert!(rest.iter().any(|r| r.starts_with("unknown model `Shipper` | there is no model `Shipper` yet: `highlevel add model Shipper")), "{rest:#?}");
+    }
+
+    #[test]
+    fn json_that_cannot_be_read_says_what_was_found() {
+        let said = |text: &str| {
+            let mut files = Files::new();
+            files.insert("a.json".into(), text.into());
+            let d = load(&files).1.remove(0);
+            format!("{}:{} {} | {}", d.span.line, d.span.col, d.message, d.help.unwrap_or_default())
+        };
+        assert_eq!(
+            said("{\n  \"kind\": \"model\",,\n  \"name\": \"A\"\n}"),
+            "2:19 this is not valid JSON: a second comma, where a key was expected | remove one of the two commas"
+        );
+        assert_eq!(
+            said("[\n  {\"kind\": \"glossary\"},,\n  {\"kind\": \"glossary\"}\n]"),
+            "2:24 this is not valid JSON: a comma where a value was expected | a comma is doubled, or a value is missing before it"
+        );
+        assert_eq!(
+            said("{\n  \"kind\": \"model\",\n}"),
+            "3:1 this is not valid JSON: a comma before `}`, where nothing follows it | JSON allows no comma after the last item; remove it"
+        );
+        assert_eq!(
+            said("{\n  \"kind\": \"model\"\n  \"name\": \"A\"\n}"),
+            "3:3 this is not valid JSON: expected `,` or `}`, but found `\"` | a comma is probably missing at the end of the item before it"
+        );
+        assert_eq!(
+            said("{\n  kind: \"model\"\n}"),
+            "2:3 this is not valid JSON: the key `kind` is not in double quotes | write every key in double quotes: `\"name\": …`"
+        );
+        assert_eq!(said("{\"kind\": 'model'}"), "1:10 this is not valid JSON: a text in single quotes | JSON writes texts in double quotes: `\"paid\"`");
+        assert!(said("").contains("the file is empty"));
     }
 }

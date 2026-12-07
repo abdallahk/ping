@@ -392,10 +392,39 @@ pub fn renames(app: &AppManifest) -> Renames {
     renames
 }
 
+/// A change to the schema that cannot be made safely, with the table and
+/// column it is about, so that it can be shown on the entry that asks for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Problem {
+    pub why: Why,
+    pub table: String,
+    /// `None` when it is about the table as a whole.
+    pub column: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Why {
+    /// The table is on another connection than it was applied on.
+    Moved,
+    /// A new column that rows already there would have no value for.
+    NewRequired,
+    /// A relation column that points to another table.
+    Retargeted,
+    /// An optional column made required, with nothing for the rows without a value.
+    NowRequired,
+}
+
+impl Problem {
+    fn new(why: Why, table: &str, column: Option<&str>, message: String) -> Problem {
+        Problem { why, table: table.to_string(), column: column.map(str::to_string), message }
+    }
+}
+
 /// Compare the applied schema with the one the models now imply.
 ///
 /// Returns the changes to make, or the reasons the change cannot be made safely.
-pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) -> Result<Vec<Change>, Vec<String>> {
+pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) -> Result<Vec<Change>, Vec<Problem>> {
     // The applied tables, renamed step by step until only real differences are left.
     let mut old = state.schema.tables.clone();
     let mut renamed = Vec::new();
@@ -424,10 +453,10 @@ pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) ->
             continue;
         };
         if before.connection != table.connection {
-            errors.push(format!(
+            errors.push(Problem::new(Why::Moved, name, None, format!(
                 "`{name}` moved to another database connection. Moving a table between \
                  connections is not supported; create a new model and move the data."
-            ));
+            )));
             continue;
         }
         for column in &table.columns {
@@ -447,11 +476,11 @@ pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) ->
         for column in &table.columns {
             let Some(prev) = before.columns.iter().find(|c| c.name == column.name) else {
                 if !column.nullable && column.default.is_none() {
-                    errors.push(format!(
+                    errors.push(Problem::new(Why::NewRequired, name, Some(&column.name), format!(
                         "new field `{name}.{}` is required but has no default, so existing \
                          rows would have no value. Make it optional or give it a default.",
                         column.name
-                    ));
+                    )));
                 } else {
                     added.push(Change::AddColumn {
                         table: name.clone(),
@@ -465,17 +494,17 @@ pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) ->
                 continue;
             }
             if prev.kind != column.kind && (prev.target().is_some() || column.target().is_some()) {
-                errors.push(format!(
+                errors.push(Problem::new(Why::Retargeted, name, Some(&column.name), format!(
                     "`{name}.{}` changed what it relates to. A relation cannot be pointed \
                      somewhere else in place; add a new field and move the data.",
                     column.name
-                ));
+                )));
             } else if prev.nullable && !column.nullable && column.default.is_none() {
-                errors.push(format!(
+                errors.push(Problem::new(Why::NowRequired, name, Some(&column.name), format!(
                     "`{name}.{}` is now required but has no default, so existing rows \
                      without a value would be rejected. Give it a default.",
                     column.name
-                ));
+                )));
             } else {
                 changed.push(Change::ChangeColumn {
                     table: name.clone(),
@@ -590,7 +619,8 @@ mod tests {
         let before = state(vec![table("orders", vec![optional])]);
         let errors = diff(&before, &schema(vec![table("orders", vec![column("note", "text")])]), false, &Renames::default())
             .unwrap_err();
-        assert!(errors[0].contains("now required but has no default"), "{errors:?}");
+        assert!(errors[0].message.contains("now required but has no default"), "{errors:?}");
+        assert_eq!((errors[0].table.as_str(), errors[0].column.as_deref()), ("orders", Some("note")));
         let mut with_default = column("note", "text");
         with_default.default = Some(Value::Str("none".into()));
         assert!(diff(&before, &schema(vec![table("orders", vec![with_default])]), false, &Renames::default()).is_ok());
