@@ -6,6 +6,7 @@ package highlevel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -288,5 +289,95 @@ func TestAQueryIsReadAsPHPReadsIt(t *testing.T) {
 	}
 	if kept, _ := json.Marshal(read["records"]); string(kept) != `{"sort":"-total","page":"2"}` {
 		t.Errorf("order lost: %s", kept)
+	}
+}
+
+type stepOrder struct{ ID int64 }
+
+func (o stepOrder) Key() int64 { return o.ID }
+
+func TestAStepsValuesCompareAndReadAsPHPReadsThem(t *testing.T) {
+	note := "draft"
+	var none *string
+	for _, c := range []struct {
+		a, b any
+		same bool
+	}{
+		{"48.50", 48.5, true}, {MoneyOf("48.50"), int64(48), false}, {MoneyOf("48.00"), int64(48), true},
+		{nil, "", true}, {int64(0), nil, true}, {"0", nil, false}, {"draft", "paid", false}, {"abc", int64(0), false},
+		{&note, "draft", true}, {none, nil, true}, {true, "no", true}, {false, "0", true},
+		{&stepOrder{2}, &stepOrder{2}, true}, {&stepOrder{2}, stepOrder{3}, false},
+	} {
+		if Same(c.a, c.b) != c.same {
+			t.Errorf("Same(%#v, %#v) is %v", c.a, c.b, !c.same)
+		}
+	}
+	if Truthy("0") || !Truthy("no") || Truthy([]stepOrder{}) || !Truthy(MoneyOf("0.00")) || Truthy(none) {
+		t.Errorf("truthy read apart from PHP")
+	}
+	if !Blank("  ") || Blank(int64(0)) || Blank(false) || !Blank(Tags{}) || !Blank(none) {
+		t.Errorf("blank read apart from Laravel")
+	}
+	for value, want := range map[any]string{true: "1", false: "", 0.1 + 0.2: "0.3", 6.0 / 3.0: "2", int64(7): "7", MoneyOf("19.5"): "19.50"} {
+		if got := TextOf(value); got != want {
+			t.Errorf("TextOf(%#v) is %q, not %q", value, got, want)
+		}
+	}
+	if got := TextOf(&stepOrder{4}); got != "stepOrder #4" {
+		t.Errorf("a record reads as %q", got)
+	}
+	if got := TextOf(MomentFrom("2026-03-14T09:12:30Z")); got != "2026-03-14 09:12:30" {
+		t.Errorf("a moment reads as %q", got)
+	}
+	if Compare("10", int64(9)) != 1 || Compare("2026-03-14 09:00:00", "2026-03-02") != 1 || Compare("apple", "pear") != -1 || Compare(nil, int64(-5)) != -1 {
+		t.Errorf("compared apart from PHP")
+	}
+	if Count([]stepOrder{{1}, {2}}) != 2 || Count(nil) != 0 {
+		t.Errorf("counted apart")
+	}
+}
+
+func TestAStepsTextsNumbersAndDatesAreShapedAsLaravelShapesThem(t *testing.T) {
+	for got, want := range map[string]string{
+		Slug("Hello,  World!"):                              "hello-world",
+		Title("the quick-brown FOX"):                        "The Quick-Brown Fox",
+		NumberFormat(1234.5, int64(2)):                      "1,234.50",
+		NumberFormat(-1234567.891, 0):                       "-1,234,568",
+		NumberFormat(MoneyOf("12"), 0):                      "12",
+		Limit("The quick brown fox", 9):                     "The quick...",
+		Limit("Short", 9):                                   "Short",
+		Replace("a-b-c", "-", "+"):                          "a+b+c",
+		Replace("abc", "", "+"):                             "abc",
+		FormatDate("2026-03-14 09:12:30", "D j M Y, g:i a"): "Sat 14 Mar 2026, 9:12 am",
+		FormatDate("2024-02-29", "l, F jS"):                 "Thursday, February 29S",
+		TextOf(AddDays("1999-12-31 23:59", 1)):              "2000-01-01 23:59:00",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	for got, want := range map[float64]float64{Round(2.5, 0): 3, Round(1.005, 2): 1.01, Round(-2.5, 0): -3} {
+		if got != want {
+			t.Errorf("rounded to %v, not %v", got, want)
+		}
+	}
+	if DiffDays("2026-03-01", "2026-03-14 09:00") != 13 || Length("héllo") != 5 {
+		t.Errorf("counted apart")
+	}
+	if len(UUID()) != 36 || UUID()[14] != '4' || len(Random(int64(12))) != 12 {
+		t.Errorf("made apart")
+	}
+	defer func() {
+		if recover() == nil {
+			t.Errorf("a text that is no number was added")
+		}
+	}()
+	Num("abc")
+}
+
+func TestAFailAnswersWithItsStatus(t *testing.T) {
+	err := Fail(409, "Order "+TextOf("A-1")+" is not a draft.")
+	if failed, ok := errors.AsType[*FailedError](err); !ok || failed.Status != 409 || failed.Message != "Order A-1 is not a draft." {
+		t.Errorf("failed as %v", err)
 	}
 }

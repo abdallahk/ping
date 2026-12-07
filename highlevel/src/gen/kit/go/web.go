@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -154,6 +155,10 @@ func ListURL(r *web.Request) string {
 func RenderError(r *web.Request, err error) *web.Response {
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
 		return nil
+	}
+	// A `fail` step answers with its message and its status.
+	if failed, ok := errors.AsType[*FailedError](err); ok {
+		return Message(failed.Status, failed.Message)
 	}
 	if web.StatusOf(err) == http.StatusNotFound {
 		return Message(http.StatusNotFound, "The route "+strings.TrimPrefix(r.URL.Path, "/")+" could not be found.")
