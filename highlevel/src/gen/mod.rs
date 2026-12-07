@@ -17,6 +17,8 @@ pub mod php_tidy;
 // The Rust emitter, written a part at a time; not served by `apply` yet.
 #[allow(dead_code)]
 pub mod rust;
+#[allow(dead_code)]
+mod rust_kit;
 pub mod screens;
 
 #[derive(Debug, Clone)]
