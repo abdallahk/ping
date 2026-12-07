@@ -74,6 +74,10 @@ const SHELL: [(&str, &str); 42] = [
     ("types/vite-env.d.ts", include_str!("kit/shell/types/vite-env.d.ts")),
 ];
 
+/// What each file of the shell says of itself, at its top: where it came
+/// from, and that it is the app's now. They are all TypeScript.
+const SHELL_HEADER: &str = "// Copied from the php-react starter kit by Highlevel. It is yours now:\n// Highlevel wrote it once and will not overwrite it.\n\n";
+
 /// php-react's start, which `kit::wire_go` puts in place of go-react's.
 const START: &str = include_str!("kit/shell/app.tsx");
 
@@ -127,7 +131,7 @@ pub(super) fn front(app: &AppManifest, icons_at: &str, icons: fn(&str) -> String
     }
     // The kit's shell, once, then the app's.
     for (path, text) in SHELL {
-        files.push(GenFile::new(format!("resources/js/{path}"), chisel(text, &OFF)).owned().of("ui", "shell"));
+        files.push(GenFile::new(format!("resources/js/{path}"), format!("{SHELL_HEADER}{}", chisel(text, &OFF))).owned().of("ui", "shell"));
     }
     files.extend(route_modules(app, ui.prefix.as_deref()));
     files
@@ -833,6 +837,21 @@ mod tests {
     fn a_feature_inside_a_line_goes_with_what_is_between_its_markers() {
         let text = "type Props = {\n    passwordRules: string;\n} /* @chisel-passkeys */ & ManagePasskeysProps /* @end-chisel-passkeys */ /* @chisel-2fa */ &\n    ManageTwoFactorProps; /* @end-chisel-2fa */\n\nexport default 1;\n";
         assert_eq!(chisel(text, &["passkeys", "2fa"]), "type Props = {\n    passwordRules: string;\n}\n\nexport default 1;\n");
+    }
+
+    #[test]
+    fn each_file_of_the_shell_says_where_it_came_from_and_whose_it_is() {
+        let mut app = AppManifest::default();
+        app.ui = Some(serde_json::from_value(serde_json::json!({ "kit": "react", "api": "v1" })).unwrap());
+        let shell: Vec<GenFile> = front(&app, ICONS, icons).into_iter().filter(|f| f.owned).collect();
+        assert_eq!(shell.len(), SHELL.len());
+        for f in shell {
+            assert!(f.path.ends_with(".ts") || f.path.ends_with(".tsx"), "{}: a header in another language", f.path);
+            assert!(f.content.starts_with("// Copied from the php-react starter kit by Highlevel. It is yours now:\n"), "{}", f.path);
+            assert!(f.content.contains("will not overwrite it"), "{}", f.path);
+            // Not taken for a file Highlevel writes each time.
+            assert_eq!(crate::project::without_header(&f.content), f.content, "{}", f.path);
+        }
     }
 
     #[test]

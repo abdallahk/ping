@@ -535,7 +535,12 @@ In a Rust app (rust-react):
 | `src/http/middleware/handle_inertia_requests.rs` | The user signed in and the sidebar's state shared with every page. | With pages. |
 | `src/routes/web.rs` | The kit's shell and the app's pages served. | With pages. |
 
-In Go and Rust the kit has no sidebar, header or settings pages of its own. The first `apply` with pages writes php-react's, as yours from now on (`+` in the plan), wired as in a Laravel app.
+In Go and Rust the kit has no sidebar, header or settings pages of its own. The first `apply` with pages writes php-react's (its layouts, sidebar and header, user menu, sign-in, dashboard and settings pages, hooks and types), as yours from now on (`+` in the plan), wired as in a Laravel app. Each says so at its top:
+
+```tsx
+// Copied from the php-react starter kit by Highlevel. It is yours now:
+// Highlevel wrote it once and will not overwrite it.
+```
 
 ## `diff`
 
