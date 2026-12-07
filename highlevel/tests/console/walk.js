@@ -854,6 +854,8 @@ async function main() {
   await page.waitForSelector('.refused');
   check('a required field with no default is refused once the table exists', (await page.innerText('.refused')).includes('required but has no default')
     && !entry(shop, 'domains/sales/models/Customer.json').fields.some((f) => f.name === 'nickname'));
+  check('beside the form, in the words of its tick boxes', await page.isVisible('.error-slot.near .refused') && /Tick “May be empty”/.test(await page.innerText('.refused')));
+  await shot('field-refused');
   await press('Cancel');
   // ...and one written by hand is a problem, never "Applied".
   const customer = path.join(shop, 'highlevel', 'domains', 'sales', 'models', 'Customer.json');
