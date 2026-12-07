@@ -124,7 +124,7 @@ fn leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
+pub(super) fn days_in_month(year: i64, month: i64) -> i64 {
     match month {
         2 if leap(year) => 29,
         2 => 28,
@@ -134,7 +134,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 }
 
 /// Days from 1970-01-01 to a day of the calendar.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let of_era = year - era * 400;
@@ -159,7 +159,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 /// The day and the time of day, in UTC, of seconds since 1970.
-fn civil_of(seconds: i64) -> (i64, i64, i64, i64, i64, i64) {
+pub(super) fn civil_of(seconds: i64) -> (i64, i64, i64, i64, i64, i64) {
     let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
     let of_day = seconds.rem_euclid(86_400);
     (year, month, day, of_day / 3600, of_day % 3600 / 60, of_day % 60)
