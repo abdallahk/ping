@@ -15,6 +15,12 @@
 //!                             or was last asked: the mail it sent, the
 //!                             jobs of its own it started and the events of
 //!                             its own it announced, each in order
+//! POST /__highlevel/command   run one of the app's commands here, as the
+//!                             app's main runs it: what it exits with and
+//!                             what it printed on standard output
+//! POST /__highlevel/due       run the scheduler at the given minute, as
+//!                             `schedule:run` does then: the tasks of the
+//!                             app's own that started, by name
 //! X-Highlevel-As: <id>        act as that user on the web pages
 //!
 //! PORT=8765 cargo test --test highlevel -- --ignored --exact serve --nocapture
@@ -52,17 +58,21 @@ use laravel::config::database::{ConnectionConfig, Database, Source};
 use laravel::config::mail::MailerConfig;
 use laravel::db::sqlx::AssertSqlSafe;
 use laravel::db::{self, AnyConnection, Values};
+use laravel::event::Event;
 use laravel::http::middleware::LimitBody;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response};
 use laravel::inertia::Middleware as _;
 use laravel::mail::{Email, SentMessage, Transport, TransportOption};
 use laravel::model::Model;
+use laravel::schedule::events::ScheduledTaskStarting;
 use laravel::testing::MakesConsoleRequests;
 use serde_json::{Map, Value, json};
 
 const START: &str = "/__highlevel/start";
 const RECORDS: &str = "/__highlevel/records";
 const TOLD: &str = "/__highlevel/told";
+const COMMAND: &str = "/__highlevel/command";
+const DUE: &str = "/__highlevel/due";
 /// The header a web page is asked for with, to be asked for as that user.
 const AS: &str = "x-highlevel-as";
 /// The mailer the host is, which keeps what the app sends.
@@ -70,6 +80,9 @@ const MAILER: &str = "highlevel";
 
 /// The mail the app sent since the run last asked.
 static MAIL: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+
+/// The scheduled tasks of the app's that started since the run last asked.
+static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The app as it serves, its clock held from here, and the named
 /// connections, each on a database file of the run's own.
@@ -157,7 +170,12 @@ fn serve() {
                 route.post(START, start).middleware(LimitBody::none());
                 route.post(RECORDS, records).middleware(LimitBody::none());
                 route.post(TOLD, told);
+                route.post(COMMAND, command);
+                route.post(DUE, due);
             });
+        })
+        .with_events(|events, _| {
+            events.listen(task_started);
         })
         .with_middleware(|middleware, _| {
             middleware.prepend(OneAtATime);
@@ -289,6 +307,64 @@ async fn records(mut request: Request) -> Response {
 
 async fn told(_request: Request) -> Response {
     answer(200, &taken())
+}
+
+async fn command(mut request: Request) -> Response {
+    match asked(&mut request).await {
+        Ok(asked) => answered(COMMAND, ran(&asked).await),
+        Err(wrong) => wrong,
+    }
+}
+
+async fn due(mut request: Request) -> Response {
+    match asked(&mut request).await {
+        Ok(asked) => answered(DUE, scheduled(&asked).await),
+        Err(wrong) => wrong,
+    }
+}
+
+/// One of the app's commands, by its name and with what it is given, run
+/// here as the app's main runs it: what it exits with, and what it printed
+/// on standard output, as plain text, as artisan prints what a command says.
+/// What it printed on standard error is given beside it.
+async fn ran(asked: &Value) -> laravel::Result<Value> {
+    let run = run()?;
+    let mut arguments = vec![asked["name"].as_str().unwrap_or_default().to_string()];
+    let given = asked["args"].as_array().into_iter().flatten();
+    arguments.extend(given.filter_map(Value::as_str).map(str::to_string));
+    let ran = run.app.command_args(arguments).await;
+    Ok(json!({ "exit": ran.exit_code(), "output": ran.output(), "errors": ran.error_output() }))
+}
+
+/// The scheduler run at a minute, the clock held there, as `schedule:run`
+/// runs it then: each task that is due and lets itself run starts, and each
+/// of the app's own is named.
+async fn scheduled(asked: &Value) -> laravel::Result<Value> {
+    let run = run()?;
+    if let Some(at) = asked["at"].as_str() {
+        let moment = read_moment(at).ok_or_else(|| fail(format!("{at:?} is not a moment")))?;
+        run.app.travel_to(moment);
+    }
+    take_started();
+    let ran = run.app.command("schedule:run").await;
+    if ran.exit_code() != 0 {
+        eprintln!("{DUE}: schedule:run: {}{}", ran.output(), ran.error_output());
+    }
+    Ok(json!({ "due": take_started() }))
+}
+
+/// Each scheduled task of the app's, heard as it starts: the kit's own, such
+/// as `inspire`, are not the app's.
+async fn task_started(event: Event<ScheduledTaskStarting>) {
+    if event.task.name.starts_with("highlevel:") {
+        let mut started = STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        started.push(event.task.name.clone());
+    }
+}
+
+/// The tasks of the app's that started since they were last taken; then forgotten.
+fn take_started() -> Vec<String> {
+    std::mem::take(&mut *STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 /// What the app set off since it started again or was last asked, kind by

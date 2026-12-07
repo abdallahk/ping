@@ -273,7 +273,7 @@ function command(array $asked): array
     try {
         $exit = Artisan::call($line);
     } catch (Throwable $e) {
-        return ['exit' => 1, 'output' => Artisan::output(), 'error' => $e->getMessage()];
+        return ['exit' => 1, 'output' => Artisan::output(), 'errors' => $e->getMessage()];
     }
 
     return ['exit' => $exit, 'output' => Artisan::output()];
@@ -281,7 +281,8 @@ function command(array $asked): array
 
 /**
  * The scheduler run at a minute, as `schedule:run` runs it then: each task
- * that is due and lets itself run starts, and is named, in order.
+ * that is due and lets itself run starts, and each of the app's own (named
+ * `highlevel:<Job>:<n>`, not the starter kit's) is named, in order.
  *
  * @param  array<string, mixed>  $asked
  * @return array<string, list<string>>
@@ -291,7 +292,9 @@ function due(array $asked): array
     hold(is_string($asked['at'] ?? null) ? $asked['at'] : null);
     $due = [];
     Event::listen(ScheduledTaskStarting::class, function (ScheduledTaskStarting $event) use (&$due): void {
-        $due[] = $event->task->description;
+        if (str_starts_with((string) $event->task->description, 'highlevel:')) {
+            $due[] = $event->task->description;
+        }
     });
     Artisan::call('schedule:run');
 

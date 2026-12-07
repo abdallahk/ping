@@ -16,6 +16,12 @@
 //	                            or was last asked: the mail it sent, the
 //	                            jobs of its own it started and the events of
 //	                            its own it announced, each in order
+//	POST /__highlevel/command   run one of the app's commands here, as the
+//	                            app's main runs it: what it exits with and
+//	                            what it printed on standard output
+//	POST /__highlevel/due       run the scheduler at the given minute, as
+//	                            `schedule:run` does then: the tasks of the
+//	                            app's own that started, by name
 //	X-Highlevel-As: <id>        act as that user on the web pages
 //
 //	PORT=8765 go test -tags conformance -run TestServe -timeout 0 ./tests/highlevel
@@ -40,6 +46,7 @@ import (
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
@@ -47,6 +54,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/model"
 	"go.laravel.com/queue"
+	"go.laravel.com/schedule"
 	"go.laravel.com/schema"
 	"go.laravel.com/vite"
 
@@ -108,12 +116,21 @@ func TestServe(t *testing.T) {
 	// The app's events are heard before its own listeners hear them, and its
 	// mail is kept rather than sent.
 	options.Listeners = append(heard(said), options.Listeners...)
+	// Each scheduled task of the app's is heard as it starts: the kit's own,
+	// such as `inspire`, are not the app's.
+	started := &tasks{}
+	options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e schedule.TaskStarting) error {
+		if strings.HasPrefix(e.Task.Name, "highlevel:") {
+			started.keep(e.Task.Name)
+		}
+		return nil
+	}))
 	options.Mailers = maps.Clone(options.Mailers)
 	if options.Mailers == nil {
 		options.Mailers = map[string]mail.Transport{}
 	}
 	options.Mailers["highlevel"] = said
-	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said}
+	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said, started: started}
 	// Each job of the app's is heard as it starts, and then runs as it would.
 	queue.From(host.client.Context()).Fake(said)
 
@@ -132,6 +149,8 @@ type host struct {
 	log *os.File
 	// What the app sets off.
 	told *told
+	// The scheduled tasks that start.
+	started *tasks
 	// One request at a time, as PHP's own server answers them.
 	mu sync.Mutex
 }
@@ -170,9 +189,12 @@ func (h *host) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // own answers what a run asks of the host itself.
 func (h *host) own(w http.ResponseWriter, req *http.Request) {
 	var asked struct {
-		Now    *string `json:"now"`
-		Fresh  bool    `json:"fresh"`
-		Tables []place `json:"tables"`
+		Now    *string  `json:"now"`
+		Fresh  bool     `json:"fresh"`
+		Tables []place  `json:"tables"`
+		Name   string   `json:"name"`
+		Args   []string `json:"args"`
+		At     *string  `json:"at"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
 		answer(w, http.StatusBadRequest, map[string]any{"message": err.Error()})
@@ -187,6 +209,10 @@ func (h *host) own(w http.ResponseWriter, req *http.Request) {
 		out, err = h.records(asked.Tables)
 	case "/__highlevel/told":
 		out = h.told.take()
+	case "/__highlevel/command":
+		out = h.command(asked.Name, asked.Args)
+	case "/__highlevel/due":
+		out, err = h.due(asked.At)
 	default:
 		answer(w, http.StatusNotFound, map[string]any{"message": "Not found."})
 		return
@@ -315,6 +341,57 @@ func (h *host) start(now *string, fresh bool, tables []place) (any, error) {
 	// Nothing is set off yet: what starting again sets off is not the app's.
 	h.told.take()
 	return map[string]any{"tokens": tokens, "version": version}, nil
+}
+
+// command runs one of the app's commands here, by its name and with what it
+// is given, as the app's main runs it: what it exits with, and what it
+// printed on standard output, as plain text, as artisan prints what a
+// command says. What it printed on standard error is given beside it.
+func (h *host) command(name string, args []string) any {
+	ran := h.client.CommandArgs(append([]string{name}, args...))
+	return map[string]any{"exit": ran.Code, "output": ran.Stdout, "errors": ran.Stderr}
+}
+
+// due runs the scheduler at a minute, the clock held there, as
+// `schedule:run` runs it then: each task that is due and lets itself run
+// starts, and each of the app's own is named.
+func (h *host) due(at *string) (any, error) {
+	if at != nil {
+		moment, ok := highlevel.ReadMoment(*at)
+		if !ok {
+			return nil, fmt.Errorf("%q is not a moment", *at)
+		}
+		h.client.TravelTo(moment)
+	}
+	h.started.take()
+	if ran := h.client.Command("schedule:run"); ran.Err != nil {
+		fmt.Fprintf(h.log, "schedule:run: %v\n%s", ran.Err, ran.Stderr)
+	}
+	return map[string]any{"due": h.started.take()}, nil
+}
+
+// tasks are the scheduled tasks that started, by name, in the order they did.
+type tasks struct {
+	mu    sync.Mutex
+	names []string
+}
+
+func (t *tasks) keep(name string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.names = append(t.names, name)
+}
+
+// take gives the tasks that started since it was last taken, and forgets them.
+func (t *tasks) take() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := t.names
+	if out == nil {
+		out = []string{}
+	}
+	t.names = nil
+	return out
 }
 
 // empty empties every table of a connection but the migrations', and starts
