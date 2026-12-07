@@ -706,6 +706,14 @@ With `--json` each entry is given exactly as `app.json` holds it.
 
 All of it belongs in version control. Everything in `state/` is written by the tool; a hand edit there is flagged like any other escaped file.
 
+**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`. A state written by a newer Highlevel is refused by every command, which names both versions and writes nothing: use that version, or a later one, in the project. A state written by an older Highlevel is read as it is. Where that version wrote it in another format, the next `apply` writes it in this one's and says so once:
+
+```console
+Note: highlevel/state was written by Highlevel 0.3.0; it is now in the format of Highlevel 0.6.0.
+```
+
+Moving a project to a newer Highlevel, with the changes to its code shown first, is the planned `highlevel upgrade`.
+
 ## Migrations
 
 Highlevel writes a migration for each batch of schema changes, and the framework's migrator runs it. Each is named with a fixed date and the batch's number:

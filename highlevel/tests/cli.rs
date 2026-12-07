@@ -1501,6 +1501,33 @@ fn state_is_checked_and_can_be_rebuilt() {
     assert_eq!(highlevel(&dir, &["plan"]).code, 1);
     assert_eq!(highlevel(&dir, &["state", "--repair"]).code, 0);
     assert_eq!(fs::read_to_string(&schema).unwrap(), good);
+
+    // A state written by a newer Highlevel is refused by every command, and nothing is written.
+    let files = dir.join("highlevel/state/files.json");
+    let ours = fs::read_to_string(&files).unwrap();
+    let version = format!("\"tool_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(ours.contains(&version), "{ours}");
+    let newer = ours.replace(&version, "\"tool_version\": \"99.0.0\"");
+    fs::write(&files, &newer).unwrap();
+    let entries = fs::read_to_string(dir.join("highlevel/app.json")).unwrap();
+    for args in [&["plan"][..], &["apply", "--no-app", "--force"], &["status"], &["doctor"], &["add", "field", "Order", "late:text?"], &["state", "--repair"]] {
+        let refused = highlevel(&dir, args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
+        let said = format!("error: highlevel/state was written by Highlevel 99.0.0, and this is Highlevel {}", env!("CARGO_PKG_VERSION"));
+        assert!(refused.err.starts_with(&said) && refused.err.contains("Nothing was changed."), "{args:?}: {}", refused.err);
+    }
+    assert_eq!(fs::read_to_string(&files).unwrap(), newer);
+    assert_eq!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap(), entries);
+    assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/models/Order.json")).unwrap().contains("late"));
+
+    // An older one is read, and the apply that rewrites it says so, once.
+    fs::write(&files, ours.replace(&version, "\"tool_version\": \"0.3.0\"")).unwrap();
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    let note = format!("Note: highlevel/state was written by Highlevel 0.3.0; it is now in the format of Highlevel {}.\n", env!("CARGO_PKG_VERSION"));
+    assert!(applied.out.contains(&note), "{}", applied.out);
+    assert!(fs::read_to_string(&files).unwrap().contains(&version));
+    assert!(!highlevel(&dir, &["apply", "--no-app"]).out.contains("written by Highlevel"));
 }
 
 #[test]

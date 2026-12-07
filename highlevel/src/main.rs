@@ -1645,6 +1645,8 @@ struct Loaded {
 /// The project in a folder, or the nearest above, with its entries read and checked.
 fn load(explicit: Option<&Path>) -> Result<Loaded, String> {
     let project = Project::locate(explicit)?;
+    // A newer Highlevel's state is not read, nor written over.
+    project.state_version()?;
     let files = project.sources()?;
     let (mut source, mut diags) = source::load(&files);
     source.assets = source::Assets::read(&project.root, &source);
@@ -1853,6 +1855,10 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
         return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
     }
+    // A newer Highlevel's project is refused, not taken for none.
+    if let Some(Err(e)) = Project::locate(cli.project.as_deref()).ok().map(|p| p.state_version()) {
+        return fail(cli, &e);
+    }
     // Before `init` there are no entries: the folder and the toolchain are still checked.
     let loaded = match load(cli.project.as_deref()) {
         Ok(l) => Some(l),
@@ -2011,6 +2017,9 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
     if let Err(e) = &plan.own {
         out["own_files_error"] = json!(e);
     }
+    if let Some(was) = &plan.state_from {
+        out["state_from"] = json!(was);
+    }
     out
 }
 
@@ -2141,6 +2150,7 @@ fn print_applied(l: &Loaded, plan: &Plan, verbose: bool) {
         if !plan.is_empty() {
             println!("Applied.");
         }
+        print_state_from(plan);
         return;
     }
     let noted: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Unchanged && f.note.is_some()).collect();
@@ -2175,6 +2185,14 @@ fn print_applied(l: &Loaded, plan: &Plan, verbose: bool) {
     // Said once per apply by hand; `dev` says it when it starts.
     if !plan.is_empty() && std::env::var_os(dev::CONSOLE).is_none() {
         println!("(`highlevel apply --verbose` lists every file.)");
+    }
+    print_state_from(plan);
+}
+
+/// Said by the one apply that rewrites an older Highlevel's state.
+fn print_state_from(plan: &Plan) {
+    if let Some(was) = &plan.state_from {
+        println!("Note: {} was written by Highlevel {was}; it is now in the format of Highlevel {}.", project::STATE, project::VERSION);
     }
 }
 
@@ -4267,7 +4285,12 @@ fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
 fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
     // The console also starts a project: a folder without one is where its wizard begins.
     let root = match Project::locate(cli.project.as_deref()) {
-        Ok(project) => project.root,
+        Ok(project) => {
+            if let Err(e) = project.state_version() {
+                return fail(cli, &e);
+            }
+            project.root
+        }
         Err(_) => match &cli.project {
             Some(dir) if dir.is_dir() => dir.clone(),
             Some(dir) => return fail(cli, &format!("{} is not a folder.", dir.display())),

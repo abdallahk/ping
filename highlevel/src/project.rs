@@ -13,6 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The first version that writes the state as this one does. A state from
+/// it or later is read and written the same way; an older one is read, and
+/// the next apply writes it in this version's format.
+pub const STATE_FORMAT: &str = "0.6.0";
 pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
@@ -109,6 +113,9 @@ pub struct Plan {
     pub own: Result<Vec<crate::wiring::OwnEdit>, String>,
     /// Models whose table changes while files written from them are ejected.
     pub behind: Vec<Behind>,
+    /// The older Highlevel that wrote the state in another format, which
+    /// apply rewrites in this version's.
+    pub state_from: Option<String>,
 }
 
 /// A model whose table changes while files written from it are ejected:
@@ -387,7 +394,33 @@ impl Project {
     }
 
     pub fn manifest(&self) -> Result<Manifest, String> {
+        // Nothing is read from, or written over, a newer version's state.
+        self.state_version()?;
         self.json(&format!("{STATE}/files.json"))
+    }
+
+    /// The version of Highlevel that last wrote the state, when that is
+    /// older than this one and wrote it in another format: the next apply
+    /// rewrites it. A state written by a newer Highlevel is refused, naming
+    /// both versions: this one cannot tell what it holds.
+    pub fn state_version(&self) -> Result<Option<String>, String> {
+        let path = format!("{STATE}/files.json");
+        let Some(text) = self.read(&path) else { return Ok(None) };
+        // Read as plain JSON: a newer format may not fit this version's.
+        let Some(written) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["tool_version"].as_str().map(String::from)) else {
+            return Ok(None);
+        };
+        let refused = || {
+            format!(
+                "{STATE} was written by Highlevel {written}, and this is Highlevel {VERSION}: an older Highlevel cannot tell what a newer one's state holds. \
+                 Use Highlevel {written} or later in this project. Nothing was changed."
+            )
+        };
+        let Some(was) = version(&written) else { return Err(refused()) };
+        if was > version(VERSION).unwrap_or_default() {
+            return Err(refused());
+        }
+        Ok((was < version(STATE_FORMAT).unwrap_or_default()).then_some(written))
     }
 
     /// The app as of the last apply.
@@ -586,6 +619,7 @@ impl Project {
                 "this build does not generate {lang}. It generates php, go and rust."
             )]);
         }
+        let state_from = self.state_version().map_err(|e| vec![e])?;
         let manifest = self.manifest().map_err(|e| vec![e])?;
         // Nothing is planned on top of a state that does not add up.
         self.verify_state().map_err(|e| vec![e])?;
@@ -744,7 +778,7 @@ impl Project {
         // What apply goes on to change in the app's own files, worked out on a copy.
         let own = crate::wiring::preview(self, app, lang, &files);
         let behind = behind(app, &changes, &files);
-        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own, behind })
+        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own, behind, state_from })
     }
 
     /// Classes of yours that a renamed entity takes with it. A class you
@@ -832,6 +866,17 @@ impl Project {
     }
 }
 
+/// A version as numbers to compare: `0.6.0` is (0, 6, 0). A pre-release
+/// counts as its release. Not a version: `None`.
+fn version(text: &str) -> Option<(u64, u64, u64)> {
+    let core = text.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let major = parts.next()??;
+    let minor = parts.next().unwrap_or(Some(0))?;
+    let patch = parts.next().unwrap_or(Some(0))?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
 /// Every file Highlevel writes for an app in a language, but the state:
 /// the code, the OpenAPI documents, and a migration for each batch.
 fn generate(app: &AppManifest, lang: &str, batches: &[Batch]) -> Vec<GenFile> {
@@ -866,7 +911,34 @@ fn generate(app: &AppManifest, lang: &str, batches: &[Batch]) -> Vec<GenFile> {
 
 #[cfg(test)]
 mod header_tests {
-    use super::{base_of, without_header};
+    use super::{base_of, version, without_header, Project, STATE, VERSION};
+
+    #[test]
+    fn a_state_from_a_newer_highlevel_is_refused_and_an_older_one_is_read() {
+        assert_eq!(version("0.6.0"), Some((0, 6, 0)));
+        assert_eq!(version("0.7"), Some((0, 7, 0)));
+        assert_eq!(version("1.0.0-beta.2"), Some((1, 0, 0)));
+        assert_eq!(version("next"), None);
+        let dir = std::env::temp_dir().join(format!("highlevel-state-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(STATE)).unwrap();
+        let project = Project { root: dir.clone() };
+        let written = |v: &str| std::fs::write(dir.join(STATE).join("files.json"), format!("{{\"tool_version\": \"{v}\", \"lang\": \"php\", \"files\": {{}}}}")).unwrap();
+        written("0.7.0");
+        let refused = project.state_version().unwrap_err();
+        assert!(refused.contains("Highlevel 0.7.0") && refused.contains(&format!("this is Highlevel {VERSION}")), "{refused}");
+        assert!(project.manifest().is_err());
+        written("7");
+        assert!(project.state_version().is_err());
+        written("a later one");
+        assert!(project.state_version().is_err());
+        written(VERSION);
+        assert_eq!(project.state_version(), Ok(None));
+        written("0.3.0");
+        assert_eq!(project.state_version(), Ok(Some("0.3.0".to_string())));
+        assert!(project.manifest().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_class_of_yours_has_its_base_where_each_language_writes_it() {
