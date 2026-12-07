@@ -108,6 +108,52 @@ pub fn find(name: &str) -> Option<&'static StdFn> {
     FUNCTIONS.iter().find(|f| f.name == name)
 }
 
+/// What other languages call some of these, and what they are called here.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("is.eq", "is.equal"),
+    ("is.same", "is.equal"),
+    ("is.gt", "is.greater"),
+    ("is.greater_than", "is.greater"),
+    ("is.lt", "is.less"),
+    ("is.less_than", "is.less"),
+    ("is.gte", "is.at_least"),
+    ("is.lte", "is.at_most"),
+    ("is.and", "is.both"),
+    ("is.or", "is.either"),
+    ("is.blank", "is.empty"),
+    ("is.null", "is.empty"),
+    ("is.filled", "is.present"),
+    ("is.set", "is.present"),
+    ("str.concat", "str.join"),
+    ("num.sum", "num.add"),
+    ("num.plus", "num.add"),
+    ("num.minus", "num.subtract"),
+    ("num.times", "num.multiply"),
+    ("list.length", "list.count"),
+    ("list.size", "list.count"),
+];
+
+/// Help for a standard function there is not: the one meant, or how to
+/// write it with the ones there are.
+pub fn near(name: &str) -> Option<String> {
+    // `is.not_equal`: no such function, but `is.not` of `is.equal` says it.
+    let negated = ["not_", "not"].iter().find_map(|not| {
+        let (space, rest) = name.split_once('.')?;
+        let inner = format!("{space}.{}", rest.strip_prefix(not)?);
+        let inner = find(&inner).map(|f| f.name).or_else(|| OTHER_NAMES.iter().find(|(o, _)| *o == inner).map(|(_, f)| *f))?;
+        Some(inner)
+    });
+    if let Some(inner) = negated.filter(|_| find("is.not").is_some()) {
+        return Some(format!(
+            "there is no `{name}`: put `{inner}` inside `is.not`, as in `{{\"call\": \"is.not\", \"args\": [{{\"call\": \"{inner}\", \"args\": [\"$order.status\", \"draft\"]}}]}}`"
+        ));
+    }
+    if let Some((_, meant)) = OTHER_NAMES.iter().find(|(other, _)| *other == name) {
+        return Some(format!("did you mean `{meant}`?"));
+    }
+    crate::check::suggest(name, FUNCTIONS.iter().map(|f| f.name))
+}
+
 /// Whether a value of type `actual` can be passed where `expected` is asked for.
 pub fn fits(actual: &str, expected: &str) -> bool {
     let class = |t: &str| {

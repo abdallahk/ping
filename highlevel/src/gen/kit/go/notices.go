@@ -5,9 +5,9 @@ package highlevel
 
 import (
 	"context"
-	"strings"
 	"time"
 
+	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/mail"
@@ -54,28 +54,35 @@ var Notices = notification.NewChannel("database", Notifiable.Notified, func(ctx 
 	})
 })
 
-// Letter is the email of a notification, as Laravel's MailMessage lays one
-// out: a greeting, its lines, a link to follow, and a sign-off. Each line is
-// kept as MailMessage keeps it: its own lines joined by a space, trimmed.
-// What it says goes with it, for a test to read back.
-func Letter(subject string, lines []string, action, url string) mail.Message {
-	said := Wrote{Lines: make([]string, 0, len(lines))}
-	var body strings.Builder
-	body.WriteString("Hello!\n\n")
-	for _, line := range lines {
-		line = mailLine(line)
-		said.Lines = append(said.Lines, line)
-		body.WriteString(line + "\n\n")
-	}
-	if url != "" {
-		said.Action = &MailAction{Text: action, URL: url}
-		body.WriteString(action + ": " + url + "\n\n")
-	}
-	body.WriteString("Regards")
-	return mail.Message{Subject: subject, Text: body.String(), Options: []mail.TransportOption{said}}
+// Letter is the email of a notification, as Laravel's MailMessage writes one
+// with Laravel's own templates: the app's name, a greeting, its lines, a
+// button to follow (none where action is nil) and the lines after it, a
+// sign-off, and a footer; as text, and as HTML in the same words, word for
+// word as Laravel sends them (see LetterHTML). It is from the app of ctx, as
+// app.name and app.url name it, dated on the app's clock.
+func Letter(ctx context.Context, subject string, lines []string, action *MailAction, outro ...string) mail.Message {
+	app := config.From(ctx).App
+	return Sender{Name: app.Name, URL: app.URL, Year: date.Now(ctx).UTC().Year()}.Letter(subject, lines, action, outro...)
 }
 
-// Wrote is what a notification's email says, line by line, and the link it
+// Letter is the email of a notification from an app, as Letter writes it.
+// Each line is kept as MailMessage keeps it: its own lines joined by a space,
+// trimmed. What it says goes with it, for a test to read back.
+func (from Sender) Letter(subject string, lines []string, action *MailAction, outro ...string) mail.Message {
+	said := MailLines{Intro: keptLines(lines), Action: action, Outro: keptLines(outro)}
+	wrote := Wrote{Lines: append(append([]string{}, said.Intro...), said.Outro...), Action: action}
+	return mail.Message{Subject: subject, HTML: LetterHTML(from, said), Text: LetterText(from, said), Options: []mail.TransportOption{wrote}}
+}
+
+func keptLines(lines []string) []string {
+	kept := make([]string, len(lines))
+	for i, line := range lines {
+		kept[i] = KeptLine(line)
+	}
+	return kept
+}
+
+// Wrote is what a notification's email says, line by line, and the button it
 // gives, as Laravel's MailMessage keeps them. It goes with the email for a
 // test to read back; no mailer reads it.
 type Wrote struct {
@@ -91,14 +98,3 @@ type MailAction struct {
 
 // TransportOption names what an email carries beside it.
 func (Wrote) TransportOption() string { return "highlevel.wrote" }
-
-// mailLine is a line as MailMessage keeps it: its own lines joined by a
-// space, each trimmed as PHP's trim trims.
-func mailLine(line string) string {
-	const space = " \t\n\r\x00\x0B"
-	parts := strings.Split(strings.ReplaceAll(strings.ReplaceAll(line, "\r\n", "\n"), "\r", "\n"), "\n")
-	for i, part := range parts {
-		parts[i] = strings.Trim(part, space)
-	}
-	return strings.Trim(strings.Join(parts, " "), space)
-}

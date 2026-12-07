@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"math"
 	"reflect"
 	"strings"
@@ -811,5 +812,69 @@ func TestASheetsColumnsAreLettered(t *testing.T) {
 		if got := sheetColumn(index); got != want {
 			t.Errorf("column %d lettered %s, want %s", index, got, want)
 		}
+	}
+}
+
+func TestALetterIsWrittenWordForWordAsLaravelWritesIt(t *testing.T) {
+	// Laravel 13's MailMessage, rendered as its mailer renders it (highlevel/tests/letters):
+	// the app's name and address, the lines, the button, the lines after it, in 2026.
+	cases := []struct {
+		name, app, url string
+		lines          []string
+		action         *MailAction
+		outro          []string
+		text           string
+		length         int
+		hash           uint64
+	}{
+		{"01-no-action", "Laravel", "http://localhost", []string{"Order A-1 is on its way."}, nil, []string{}, "Laravel: http://localhost\n\n# Hello!\n\nOrder A-1 is on its way.\n\nRegards,\nLaravel\n\n© 2026 Laravel. All rights reserved.\n", 6931, 0x6b1ab8fb37d8cf1a},
+		{"02-action", "Laravel", "http://localhost:8000", []string{"Order A-1 is on its way."}, &MailAction{Text: "See the order", URL: "https://shop.test/orders/1?a=1&b=2"}, []string{"Thank you."}, "Laravel: http://localhost:8000\n\n# Hello!\n\nOrder A-1 is on its way.\n\nSee the order: https://shop.test/orders/1?a=1&b=2\n\nThank you.\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"See the order\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1?a=1&b=2](https://shop.test/orders/1?a=1&b=2)\n\n© 2026 Laravel. All rights reserved.\n", 11268, 0xd3ad5b44c8bc8f9a},
+		{"03-lines-around-the-action", "Shop", "https://shop.test", []string{"Hello Ada Lovelace,", "We received 12.50 for order A-1001.", "It ships tomorrow."}, &MailAction{Text: "See the order", URL: "https://shop.test/orders/1"}, []string{"Thank you for shopping with us.", "Write back with any question."}, "Shop: https://shop.test\n\n# Hello!\n\nHello Ada Lovelace,\n\nWe received 12.50 for order A-1001.\n\nIt ships tomorrow.\n\nSee the order: https://shop.test/orders/1\n\nThank you for shopping with us.\n\nWrite back with any question.\n\nRegards,\nShop\n\nIf you're having trouble clicking the \"See the order\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)\n\n© 2026 Shop. All rights reserved.\n", 11762, 0xac0bd309cd4e3d14},
+		{"04-escaping", "Fish & Chips <Ltd>", "https://fish.test/?a=1&b=\"2\"", []string{"Tom & Jerry <b>bold</b> \"quoted\" 'single' > x < y", "Tom &amp; Jerry &copy; &#65; \\& \\* \\\\[ x", "ends with a backslash \\", "a\ttab"}, &MailAction{Text: "Q&A \"now\" it's", URL: "https://shop.test/a?x=1&y=<2>&z='3'"}, []string{}, "Fish & Chips <Ltd>: https://fish.test/?a=1&b=\"2\"\n\n# Hello!\n\nTom & Jerry <b>bold</b> \"quoted\" 'single' > x < y\n\nTom &amp; Jerry &copy; &#65; \\& \\* \\\\[ x\n\nends with a backslash \\\n\na\ttab\n\nQ&A \"now\" it's: https://shop.test/a?x=1&y=<2>&z='3'\n\nRegards,\nFish & Chips <Ltd>\n\nIf you're having trouble clicking the \"Q&A \"now\" it's\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/a?x=1&y=<2>&z='3'](https://shop.test/a?x=1&y=<2>&z='3')\n\n© 2026 Fish & Chips <Ltd>. All rights reserved.\n", 11691, 0xbc767281d3c3c852},
+		{"07-long-url", "Laravel", "http://localhost", []string{"Your report is ready."}, &MailAction{Text: "Download the report", URL: "https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é"}, []string{}, "Laravel: http://localhost\n\n# Hello!\n\nYour report is ready.\n\nDownload the report: https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"Download the report\" button, copy and paste the URL below\ninto your web browser: [https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é](https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é)\n\n© 2026 Laravel. All rights reserved.\n", 11681, 0x17739dcc923db15a},
+		{"08-non-ascii", "Café Zoë", "https://café.test", []string{"Grüße, Zoë — your order “A-1” is on its way to 東京 🎉", "a b c", "Ça coûte 12,50 €."}, &MailAction{Text: "Voir la commande →", URL: "https://shop.test/commandes/é?q=ü"}, []string{"Merci !"}, "Café Zoë: https://café.test\n\n# Hello!\n\nGrüße, Zoë — your order “A-1” is on its way to 東京 🎉\n\na b c\n\nÇa coûte 12,50 €.\n\nVoir la commande →: https://shop.test/commandes/é?q=ü\n\nMerci !\n\nRegards,\nCafé Zoë\n\nIf you're having trouble clicking the \"Voir la commande →\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/commandes/é?q=ü](https://shop.test/commandes/é?q=ü)\n\n© 2026 Café Zoë. All rights reserved.\n", 11533, 0x9830951a58956746},
+		{"05-markdown-inline", "Laravel", "http://localhost", []string{"a *em* **strong** ***both*** _u_ __uu__ `code & <x>` x_y_z a*b*c snake_case_name", "[a link](https://x.test/a?b=1&c=2) and ![an image](https://x.test/i.png) and [![in a link](https://x.test/i.png)](https://y.test/(z))", "**Total:** 12.50 *(paid)* and *nested **strong** here* and **bold *em***", "unmatched * star and _ underscore and ** two and [bracket] and ]x[ and `tick", "[title](https://x.test (a title)) [empty]() [spaced](https://x.test/a b) [js](javascript:alert(1))", "*a **b** c* __a *b* c__ *a*b* _a_b_ **a**b **", "`` a ` b `` ` x ` `  ` \\`not code\\`"}, &MailAction{Text: "See *it*", URL: "https://shop.test/orders/1"}, []string{}, "Laravel: http://localhost\n\n# Hello!\n\na *em* **strong** ***both*** _u_ __uu__ `code & <x>` x_y_z a*b*c snake_case_name\n\n[a link](https://x.test/a?b=1&c=2) and ![an image](https://x.test/i.png) and [![in a link](https://x.test/i.png)](https://y.test/(z))\n\n**Total:** 12.50 *(paid)* and *nested **strong** here* and **bold *em***\n\nunmatched * star and _ underscore and ** two and [bracket] and ]x[ and `tick\n\n[title](https://x.test (a title)) [empty]() [spaced](https://x.test/a b) [js](javascript:alert(1))\n\n*a **b** c* __a *b* c__ *a*b* _a_b_ **a**b **\n\n`` a ` b `` ` x ` `  ` \\`not code\\`\n\nSee *it*: https://shop.test/orders/1\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"See *it*\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)\n\n© 2026 Laravel. All rights reserved.\n", 19544, 0xc05fe3b6123c29d8},
+		{"06-markdown-blocks", "Laravel", "http://localhost", []string{"# A heading", "## Second *level* ##", "- first item", "- second item", "1. one", "1. two", "---", "2) from two", "* * *", "+ plus *em*", "- - nested", "1. - in an ordered one", "####### seven", "#notheading", "-", "3.not a list"}, nil, []string{}, "Laravel: http://localhost\n\n# Hello!\n\n# A heading\n\n## Second *level* ##\n\n- first item\n\n- second item\n\n1. one\n\n1. two\n\n---\n\n2) from two\n\n* * *\n\n+ plus *em*\n\n- - nested\n\n1. - in an ordered one\n\n####### seven\n\n#notheading\n\n-\n\n3.not a list\n\nRegards,\nLaravel\n\n© 2026 Laravel. All rights reserved.\n", 14912, 0x88ba323086dea088},
+		{"09-lines-as-mail-message-keeps-them", "Laravel", "http://localhost", []string{"", "   padded   ", "two\nlines", "a\r\nb\rc"}, &MailAction{Text: "  Spaced action  ", URL: "https://shop.test/x"}, []string{"", "Bye."}, "Laravel: http://localhost\n\n# Hello!\n\npadded\n\ntwo lines\n\na b c\n\nSpaced action: https://shop.test/x\n\nBye.\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"  Spaced action  \" button, copy and paste the URL below\ninto your web browser: [https://shop.test/x](https://shop.test/x)\n\n© 2026 Laravel. All rights reserved.\n", 11772, 0xa4a281ab21137746},
+		{"10-mailto", "Laravel", "http://localhost", []string{"Write to us."}, &MailAction{Text: "Write", URL: "mailto:ada@example.com"}, []string{}, "Laravel: http://localhost\n\n# Hello!\n\nWrite to us.\n\nWrite: mailto:ada@example.com\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"Write\" button, copy and paste the URL below\ninto your web browser: [ada@example.com](mailto:ada@example.com)\n\n© 2026 Laravel. All rights reserved.\n", 10884, 0x3d29c38502c71f51},
+	}
+	for _, c := range cases {
+		letter := Sender{Name: c.app, URL: c.url, Year: 2026}.Letter("Subject", c.lines, c.action, c.outro...)
+		if letter.Text != c.text {
+			t.Errorf("%s: its text is\n%q\nwhere\n%q\nwas expected", c.name, letter.Text, c.text)
+		}
+		hash := fnv.New64a()
+		hash.Write([]byte(letter.HTML))
+		if len(letter.HTML) != c.length || hash.Sum64() != c.hash {
+			t.Errorf("%s: its HTML is %d bytes (%#x) where %d (%#x) were expected:\n%s", c.name, len(letter.HTML), hash.Sum64(), c.length, c.hash, letter.HTML)
+		}
+	}
+}
+
+func TestALetterKeepsItsLinesAsMailMessageKeepsThemAndCarriesThem(t *testing.T) {
+	// What PHP's MailMessage keeps of the same lines and button.
+	action := &MailAction{Text: "See the order", URL: "https://shop.test/orders/1"}
+	from := Sender{Name: "Laravel", URL: "http://localhost", Year: 2026}
+	letter := from.Letter("Order A-1 has shipped", []string{"  Order A-1\n  is on its way.  ", "a\r\nb\rc"}, action, "\t x \x00", "  \n  ")
+	wrote, ok := letter.Options[0].(Wrote)
+	if !ok || letter.Subject != "Order A-1 has shipped" {
+		t.Fatalf("%#v", letter)
+	}
+	got, _ := json.Marshal(wrote)
+	if want := `{"lines":["Order A-1 is on its way.","a b c","x",""],"action":{"text":"See the order","url":"https://shop.test/orders/1"}}`; string(got) != want {
+		t.Errorf("it carries %s where %s was expected", got, want)
+	}
+	if !strings.Contains(letter.Text, "Order A-1 is on its way.\n\na b c\n\nSee the order: https://shop.test/orders/1\n\nx\n\nRegards,") {
+		t.Errorf("%q", letter.Text)
+	}
+	got, _ = json.Marshal(from.Letter("x", []string{"Paid."}, nil).Options[0])
+	if want := `{"lines":["Paid."],"action":null}`; string(got) != want {
+		t.Errorf("it carries %s where %s was expected", got, want)
+	}
+	if (Wrote{}).TransportOption() != "highlevel.wrote" {
+		t.Error("the option is not named as the host reads it")
+	}
+	if got := KeptLine("  two\n  lines\r\nand\rmore  "); got != "two lines and more" {
+		t.Errorf("%q", got)
 	}
 }

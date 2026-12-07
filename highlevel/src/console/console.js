@@ -293,6 +293,23 @@ function pendingCount() {
 
 const diagnostics = () => (S.state.check && S.state.check.diagnostics) || [];
 
+// Why nothing can be applied when the entries show no problem for it: the
+// plan could not be made, or the app could not even be checked. Never shown
+// as "applied".
+function unplanned() {
+  if (diagnostics().length) return [];
+  const check = S.state.check || {};
+  const status = S.state.status || {};
+  if (check.ok === false) return [{ message: check.error || 'The entries could not be checked.' }];
+  if ((status.plan_errors || []).length) return status.plan_errors;
+  if (status.ok === false || !status.pending) return [{ message: status.error || 'The plan cannot be made.' }];
+  return [];
+}
+
+// What stops the app from being applied, as a list of problems to show.
+const blockers = () => (diagnostics().length ? diagnostics() : unplanned())
+  .map((x) => ({ text: x.message, at: [x.file, x.at].filter(Boolean).join(' · '), help: x.help }));
+
 // ---------------------------------------------------------------- the frame
 
 function openPanel(type, more, clicked) {
@@ -314,22 +331,28 @@ function closeDrawer() {
 function TopBar() {
   const st = S.state;
   const bad = diagnostics().length;
+  const stuck = blockers();
   const pending = pendingCount();
   const live = !!st.app;
+  // The first problem itself, so the header says what is wrong and not only that something is.
+  const said = stuck.length ? h('span', { class: 'said' }, stuck[0].text) : '';
   return h('header', { class: 'top' },
     h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel'), h('span', { class: 'app-name' }, appEntry().name || st.folder)),
     h('div', { class: 'seg' }, VIEWS.map(([view, label]) => h('button', { class: view === S.view ? 'on' : '', onclick: () => switchView(view) },
       label, view === 'entry' && h('span', { class: 'n' }, entryCount()), view === 'library' && h('span', { class: 'n' }, functions().length)))),
     h('div', { class: 'top-mid' },
-      bad
-        ? h('button', { class: 'pill bad', onclick: () => openPanel('review') }, bad === 1 ? '1 problem' : bad + ' problems')
+      stuck.length
+        ? h('button', { class: 'pill bad', title: stuck[0].text, onclick: () => openPanel('review') },
+          bad ? (bad === 1 ? '1 problem' : bad + ' problems') : 'The plan cannot be made', said)
         : h('span', { class: 'pill ok' }, 'No problems'),
       live
         ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
         : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
     h('div', { class: 'top-end' },
-      h('button', { class: 'btn ' + (pending && !live ? 'primary' : ''), onclick: () => openPanel('review') },
-        pending ? (live ? 'Applying ' : 'Review and apply ') : 'Applied', pending ? h('b', { class: 'count' }, pending) : ''),
+      stuck.length
+        ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Cannot apply')
+        : h('button', { class: 'btn ' + (pending && !live ? 'primary' : ''), onclick: () => openPanel('review') },
+          pending ? (live ? 'Applying ' : 'Review and apply ') : 'Applied', pending ? h('b', { class: 'count' }, pending) : ''),
       h('button', { class: 'btn agent-btn' + (S.drawer && S.drawer.type === 'agent' ? ' on' : ''), onclick: () => openPanel('agent') },
         h('i', { class: 'spark' + (S.agent && S.agent.running ? ' working' : '') }), 'Agent')));
 }

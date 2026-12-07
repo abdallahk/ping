@@ -255,6 +255,58 @@ fn is_path(path: &str) -> bool {
     !path.is_empty() && path.split('.').all(is_lower)
 }
 
+/// The comparisons people write in other languages, longest first, and the
+/// standard function each one is.
+const COMPARISONS: [(&str, &str); 8] = [
+    ("!==", "!="),
+    ("===", "is.equal"),
+    ("!=", "!="),
+    ("==", "is.equal"),
+    (">=", "is.at_least"),
+    ("<=", "is.at_most"),
+    (">", "is.greater"),
+    ("<", "is.less"),
+];
+
+/// A test written as an expression: what is compared, the function, and what with.
+fn expression(text: &str) -> Option<(&str, &'static str, &str)> {
+    (0..text.len()).filter(|i| text.is_char_boundary(*i)).find_map(|i| {
+        let (op, function) = COMPARISONS.iter().find(|(op, _)| text[i..].starts_with(op))?;
+        let (left, right) = (text[..i].trim(), text[i + op.len()..].trim());
+        (!left.is_empty() && !right.is_empty()).then_some((left, *function, right))
+    })
+}
+
+/// The test an expression means, written as calls: `$order.status != 'draft'`
+/// is `is.not` of `is.equal` of the status and the text. One that cannot be
+/// read gives an example of the same shape.
+fn condition_example(text: &str) -> Value {
+    let side = |part: &str, left: bool| -> Value {
+        let unquoted = ['\'', '"'].iter().find_map(|q| part.strip_prefix(*q).and_then(|p| p.strip_suffix(*q)));
+        match unquoted {
+            Some(inner) => Value::from(inner),
+            None if part.starts_with('$') => Value::from(part),
+            None => match serde_json::from_str::<Value>(part) {
+                Ok(literal @ (Value::Number(_) | Value::Bool(_) | Value::Null)) => literal,
+                // What is tested is read; what it is tested against is a text.
+                _ if left && is_path(part) => Value::from(format!("${part}")),
+                _ => Value::from(part),
+            },
+        }
+    };
+    let plain = !text.contains("&&") && !text.contains("||");
+    match expression(text).filter(|_| plain) {
+        Some((left, "!=", right)) => {
+            serde_json::json!({"call": "is.not", "args": [{"call": "is.equal", "args": [side(left, true), side(right, false)]}]})
+        }
+        Some((left, function, right)) => serde_json::json!({"call": function, "args": [side(left, true), side(right, false)]}),
+        None => {
+            let reference = text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '$')).find(|w| w.starts_with('$') && is_path(&w[1..]));
+            serde_json::json!({"call": "is.equal", "args": [reference.unwrap_or("$order.status"), "paid"]})
+        }
+    }
+}
+
 struct Parser {
     problems: Vec<Problem>,
 }
@@ -337,6 +389,23 @@ impl Parser {
             self.bad_help(at, format!("`{verb}` reads something, so it needs a name for it"), "add `\"as\": \"name\"`");
         }
         name
+    }
+
+    /// What `when` and `if` test. A test written as an expression,
+    /// `$order.status != 'draft'`, is refused with the same test written as
+    /// calls, and left out.
+    fn condition(&mut self, value: &Value, key: &str, at: &str) -> Option<Arg> {
+        if let Value::String(text) = value {
+            let reference = text.strip_prefix('$').is_some_and(|path| is_path(path));
+            let dollar = text.starts_with('$') && !text.starts_with("$$");
+            if !reference && (dollar || expression(text).is_some()) {
+                let example = crate::source::inline(&condition_example(text));
+                let what = if dollar { "is not a reference" } else { "is an expression, which steps do not read" };
+                self.bad_help(at, format!("`{text}` {what}"), format!("`{key}` takes a reference or a call; this test is written `\"{key}\": {example}`"));
+                return None;
+            }
+        }
+        Some(self.arg(value, at))
     }
 
     fn args(&mut self, step: &Map<String, Value>, at: &str) -> Vec<Arg> {
@@ -550,7 +619,7 @@ impl Parser {
             };
             self.bad_help(at, format!("unknown key `{key}` in a `{verb}` step"), hint);
         }
-        let when = step.get("when").map(|value| self.arg(value, at));
+        let when = step.get("when").and_then(|value| self.condition(value, "when", at));
         let subject = &step[verb];
         let model = |parser: &mut Parser| match subject {
             Value::String(name) if !name.is_empty() => Some(name.clone()),
@@ -567,7 +636,7 @@ impl Parser {
                 Does::Call { call: Call { kind: call_kind(&function).to_string(), function, args }, result }
             }
             "if" => {
-                let cond = self.arg(subject, at);
+                let cond = self.condition(subject, "if", at)?;
                 let then = self.block(step, "then", verb, at, true);
                 let otherwise = self.block(step, "else", verb, at, false);
                 Does::If { cond, then, otherwise }
