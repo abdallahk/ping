@@ -443,3 +443,225 @@ func (c *HighlevelUser) make(ctx context.Context, out *console.Console, email st
     );
     GenFile::new("commands/highlevel_user_gen.go", content)
 }
+
+// ------------------------------------------------------------ Rust
+
+/// A `const` of text, as rustfmt writes it: on one line where it fits, or
+/// else with the text on the next.
+fn rust_const(doc: &str, name: &str, text: &str) -> String {
+    let lit = super::rust::lit(text);
+    let line = format!("const {name}: &str = {lit};");
+    if line.len() <= 120 {
+        format!("/// {doc}\n{line}\n\n")
+    } else {
+        format!("/// {doc}\nconst {name}: &str =\n    {lit};\n\n")
+    }
+}
+
+/// The command in Rust: a `#[command]` beside the bridges, which the kit's
+/// console finds as it finds its own. The password is hashed as the model's
+/// `PasswordHash` column hashes what fills it, which the sign-in checks.
+pub fn rust(app: &AppManifest) -> GenFile {
+    let lit = super::rust::lit;
+    let roles = app.roles();
+    let (consts, role_check, role_made, role_change, nothing) = if app.uses_roles() {
+        (
+            rust_const("The roles the app's policies name, between spaces.", "ROLES", &roles.join(" "))
+                + &rust_const(
+                    "What a role the policies do not name is told, after the role.",
+                    "NOT_NAMED",
+                    &format!("is not a role of the app: its policies name {}.", joined(&roles, "and")),
+                ),
+            "    if let Some(role) = &role\n        && !ROLES.split(' ').any(|named| named == role)\n    {\n        return Ok(refuse(console, &format!(\"`{role}` {NOT_NAMED}\")));\n    }\n".to_string(),
+            (
+                "            .role(role.as_deref())\n",
+                "        let role = role.map_or(\" and no role\".to_string(), |role| format!(\" and the role {role}\"));\n",
+                "{role}",
+            ),
+            "    if let Some(role) = &role {\n        update = update.role(role.as_str());\n        now.push(format!(\"the role {role}\"));\n    }\n",
+            "    if name.is_none() && role.is_none() && password.is_none() {\n",
+        )
+    } else {
+        (
+            String::new(),
+            "    if role.is_some() {\n        return Ok(refuse(console, NO_ROLES));\n    }\n".to_string(),
+            ("", "", ""),
+            "",
+            "    if name.is_none() && password.is_none() {\n",
+        )
+    };
+    let (role_fill, role_said, role_shown) = role_made;
+    // Words too long for the call that says them, as consts.
+    let mut consts = consts + &rust_const("What a password too long is told.", "TOO_LONG", LONG);
+    if !app.uses_roles() {
+        consts += &rust_const("What a role is told, where the policies name none.", "NO_ROLES", NO_ROLES);
+    }
+    let header = super::go::HEADER;
+    let content = format!(
+        r#"{header}//! `cargo run -- highlevel:user <email>`: makes a user, or changes the name, role or password of the user with that
+//! email. It is how the first admin is made, where the pages have no sign-up, and how a user is given a role. A new
+//! user given no password is given one made at random, shown once.
+
+use laravel::console::{{Console, command}};
+use laravel::db::col;
+
+use super::is_email;
+use crate::models::User;
+
+{consts}/// {about}
+#[command("highlevel:user")]
+async fn highlevel_user(
+    /// {email_help}
+    email: Option<String>,
+    /// {name_help}
+    #[arg(long)]
+    name: Option<String>,
+    /// {role_help}
+    #[arg(long)]
+    role: Option<String>,
+    /// {password_help}
+    #[arg(long)]
+    password: Option<String>,
+    console: &mut Console,
+) -> laravel::Result<u8> {{
+    let given = |value: Option<String>| value.filter(|value| !value.is_empty());
+    let (name, role, password) = (given(name), given(role), given(password));
+    let Some(email) = given(email) else {{
+        return Ok(refuse(console, {no_email}));
+    }};
+    if !is_email(&email) {{
+        return Ok(refuse(console, &format!("`{{email}}` is not an email address.")));
+    }}
+{role_check}    if password.as_deref().is_some_and(|password| password.chars().count() < {shortest}) {{
+        return Ok(refuse(console, {short}));
+    }}
+    if password.as_deref().is_some_and(|password| password.len() > {longest}) {{
+        return Ok(refuse(console, TOO_LONG));
+    }}
+
+    let Some(mut user) = User::query().filter(col("email").eq(email.as_str())).first().await? else {{
+        let made = password.is_none();
+        let password = password.unwrap_or_else(|| laravel::str::random({random}));
+        let name = name.unwrap_or_else(|| email.split('@').next().unwrap_or_default().to_string());
+        User::create()
+            .name(name.as_str())
+            .email(email.as_str())
+            .password(password.clone())
+{role_fill}            .email_verified_at(laravel::now())
+            .await?;
+{role_said}        console.line(format!("Made the user {{email}}, with the name {{name}}{role_shown}."));
+        if made {{
+            console.line(format!("{random_said}{{password}}"));
+            console.line({shown_once});
+        }}
+        return Ok(0);
+    }};
+
+{nothing}        console.line(format!(
+            "The user {{email}} is there already. Give {options} to change it."
+        ));
+        return Ok(0);
+    }}
+    let mut now = Vec::new();
+    let mut update = user.update();
+    if let Some(name) = &name {{
+        update = update.name(name.as_str());
+        now.push(format!("the name {{name}}"));
+    }}
+{role_change}    if let Some(password) = password {{
+        update = update.password(password);
+        now.push("the password given".to_string());
+    }}
+    update.await?;
+    let last = now.pop().unwrap_or_default();
+    let said = if now.is_empty() {{
+        last
+    }} else {{
+        format!("{{}} and {{last}}", now.join(", "))
+    }};
+    console.line(format!("The user {{email}} now has {{said}}."));
+    Ok(0)
+}}
+
+/// Says why nothing was done, and fails.
+fn refuse(console: &mut Console, why: &str) -> u8 {{
+    console.line(format!("{{why}}{unchanged}"));
+    1
+}}
+"#,
+        about = ABOUT,
+        email_help = EMAIL_HELP,
+        name_help = NAME_HELP,
+        role_help = role_help(app),
+        password_help = PASSWORD_HELP,
+        no_email = lit(NO_EMAIL),
+        shortest = SHORTEST,
+        longest = LONGEST,
+        random = RANDOM,
+        short = lit(SHORT),
+        random_said = RANDOM_SAID,
+        shown_once = lit(SHOWN_ONCE),
+        unchanged = UNCHANGED,
+        options = if app.uses_roles() { "--name, --role or --password" } else { "--name or --password" },
+    );
+    GenFile::new("src/highlevel/users.rs", content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shop() -> AppManifest {
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop"));
+        let project = crate::project::Project::locate(Some(dir)).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        crate::app::from_source(&source).unwrap()
+    }
+
+    /// The shop, with policies that name no role.
+    fn shop_without_roles() -> AppManifest {
+        let mut app = shop();
+        app.policies.clear();
+        app
+    }
+
+    #[test]
+    fn each_language_takes_the_roles_the_policies_name_and_no_other() {
+        let app = shop();
+        assert_eq!(app.roles(), ["admin", "staff"]);
+        assert_eq!(unknown_role(&app, "owner"), "`owner` is not a role of the app: its policies name admin and staff.");
+        for file in [php(&app), go(&app), rust(&app)] {
+            assert!(file.content.contains("admin and staff."), "{}", file.path);
+            assert!(file.content.contains("--name, --role or --password"), "{}", file.path);
+        }
+        let rust_file = rust(&app).content;
+        assert!(rust_file.contains("const ROLES: &str = \"admin staff\";"));
+        assert!(rust_file.contains(".role(role.as_deref())"));
+
+        let bare = shop_without_roles();
+        assert_eq!(unknown_role(&bare, "admin"), NO_ROLES);
+        assert_eq!(nothing(&bare, "ada@example.com"), "The user ada@example.com is there already. Give --name or --password to change it.");
+        for file in [php(&bare), go(&bare), rust(&bare)] {
+            assert!(!file.content.contains("--name, --role or --password"), "{}", file.path);
+            assert!(file.content.contains("--name or --password"), "{}", file.path);
+        }
+        assert!(!rust(&bare).content.contains(".role("));
+        assert!(!php(&bare).content.contains("'role' =>"));
+        assert!(!go(&bare).content.contains("user.Role"));
+    }
+
+    #[test]
+    fn a_password_shown_once_is_found_in_what_the_command_says() {
+        let said = format!("{}\n{}\n", made(&shop(), "ada@example.com", "ada", Some("admin")), random_password("Xy12"));
+        assert_eq!(said.lines().find_map(|line| line.strip_prefix(RANDOM_SAID)), Some("Xy12"));
+    }
+
+    #[test]
+    #[ignore = "writes files: HIGHLEVEL_DUMP=<dir> cargo test -- --ignored dump"]
+    fn dump() {
+        let dir = std::env::var("HIGHLEVEL_DUMP").unwrap();
+        std::fs::write(format!("{dir}/users_roles.rs"), rust(&shop()).content).unwrap();
+        std::fs::write(format!("{dir}/users_bare.rs"), rust(&shop_without_roles()).content).unwrap();
+    }
+}
