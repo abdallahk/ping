@@ -59,6 +59,11 @@ impl Table {
     pub const fn named(name: &'static str) -> Self {
         Self { connection: "", name }
     }
+
+    /// A table on a named connection.
+    pub const fn on(connection: &'static str, name: &'static str) -> Self {
+        Self { connection, name }
+    }
 }
 
 /// The column a value must be the only one in, and the record that may keep

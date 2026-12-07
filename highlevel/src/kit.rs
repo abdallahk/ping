@@ -257,7 +257,6 @@ const RUST_COOKIES: &str = "middleware.replace(laravel::cookie::EncryptCookies::
 /// read unencrypted. Then the shell is wired as `wire` wires php-react's.
 /// `unwire` takes out again what names the shell's handlers, once they are gone.
 // Called by `apply --lang rust` once it serves Rust.
-#[allow(dead_code)]
 pub fn wire_rust(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     let mut out = Wired::default();
     change(files, &mut out, START, "Drew the pages in the kit's shell, as php-react draws them", rust_start)?;

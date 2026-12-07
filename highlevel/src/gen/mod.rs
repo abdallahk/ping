@@ -14,13 +14,9 @@ mod php_fn_tests;
 mod php_page_tests;
 mod php_tests;
 pub mod php_tidy;
-// The Rust emitter, written a part at a time; not served by `apply` yet.
-#[allow(dead_code)]
 pub mod rust;
-#[allow(dead_code)]
+mod rust_api;
 mod rust_kit;
-// The front end of a Rust app's pages; written by `apply --lang rust` once it serves Rust.
-#[allow(dead_code)]
 pub mod rust_front;
 pub mod screens;
 
@@ -59,7 +55,7 @@ impl GenFile {
 
 /// Languages this build can emit code for.
 pub fn has_emitter(lang: &str) -> bool {
-    matches!(lang, "php" | "go")
+    matches!(lang, "php" | "go" | "rust")
 }
 
 /// Fill `{{key}}` placeholders in a template.
