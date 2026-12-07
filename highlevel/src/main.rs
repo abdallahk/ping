@@ -155,8 +155,8 @@ enum Cmd {
     ///
     /// Each case starts from the same records at the same moment, and its
     /// status, its body and the records afterwards must fit what the dry run
-    /// gives. Without --host, PHP's conformance host is started in the project
-    /// on a database of its own, and stopped after.
+    /// gives. Without --host, the language's conformance host is started in
+    /// the project on databases of its own, and stopped after.
     Conform {
         /// An app already served by its conformance host: `127.0.0.1:8765`
         #[arg(long, value_name = "ADDRESS")]
@@ -165,7 +165,7 @@ enum Cmd {
         #[arg(long, value_name = "TEXT")]
         only: Option<String>,
         /// The language whose app is played (default: the one last applied)
-        #[arg(long, value_name = "php|go")]
+        #[arg(long, value_name = "php|go|rust")]
         lang: Option<String>,
     },
     /// Print the OpenAPI document of an API version, as the entries now define it
@@ -2715,18 +2715,26 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
     let mut server: Option<std::process::Child> = None;
     let address = match host {
         Some(address) => address.to_string(),
-        None => match if lang == "go" { serve_go(l) } else { serve_php(l) } {
-            Ok((address, child)) => {
-                server = Some(child);
-                address
+        None => {
+            let served = match lang.as_str() {
+                "go" => serve_go(l),
+                "rust" => serve_rust(l, !cli.json),
+                _ => serve_php(l),
+            };
+            match served {
+                Ok((address, child)) => {
+                    server = Some(child);
+                    address
+                }
+                Err(e) => return fail(cli, &e),
             }
-            Err(e) => return fail(cli, &e),
-        },
+        }
     };
-    // Go builds the app before it serves it.
+    // Go builds the app before it serves it; Rust's is built by then, and migrates first.
     let wait = std::time::Duration::from_secs(match (&server, lang.as_str()) {
         (None, _) => 2,
         (Some(_), "go") => 300,
+        (Some(_), "rust") => 60,
         (Some(_), _) => 20,
     });
     let aside = |_: &conform::Case| -> Option<String> { None };
@@ -2735,10 +2743,13 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
         let until = std::time::Instant::now() + wait;
         while std::net::TcpStream::connect(&address).is_err() && std::time::Instant::now() < until {
             if let Ok(Some(_)) = child.try_wait() {
-                let log = l.project.root.join("storage/framework/testing/highlevel").join(if lang == "go" { "go-test.log" } else { "server.log" });
-                let said = std::fs::read_to_string(&log).unwrap_or_default();
-                let tail: Vec<&str> = said.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
-                return fail(cli, &format!("the {lang} host stopped before it answered:\n{}", tail.join("\n")));
+                let log = match lang.as_str() {
+                    "go" => "go-test.log",
+                    "rust" => "rust-test.log",
+                    _ => "server.log",
+                };
+                let said = log_tail(&l.project.root.join("storage/framework/testing/highlevel").join(log), 20);
+                return fail(cli, &format!("the {lang} host stopped before it answered:\n{said}"));
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
@@ -2751,8 +2762,9 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
         })
     });
     if let Some(mut child) = server {
-        // Go's host is the test binary `go test` starts: the whole group is
-        // asked to stop, so that `go test` sees its test end, then made to.
+        // Go's host is the test binary `go test` starts, and Rust's a test
+        // binary too: the whole group is asked to stop, so that the test
+        // ends as tests do, then made to.
         #[cfg(unix)]
         {
             dev::signal(&child, false);
@@ -2853,6 +2865,66 @@ fn serve_go(l: &Loaded) -> Result<(String, std::process::Child), String> {
         .spawn()
         .map_err(|e| format!("go could not be started: {e}"))?;
     Ok((format!("127.0.0.1:{port}"), child))
+}
+
+/// Rust's conformance host: the app's `highlevel` test, built first, then
+/// serving the app on a free port of this machine, the build and its errors
+/// kept beside its databases. `say` tells the person waiting what the wait is.
+fn serve_rust(l: &Loaded, say: bool) -> Result<(String, std::process::Child), String> {
+    let root = &l.project.root;
+    if !root.join("tests/highlevel/main.rs").is_file() {
+        return Err("tests/highlevel/main.rs is missing: run `highlevel apply --lang rust` first".into());
+    }
+    if say {
+        eprintln!("Building the app's conformance host (cargo test --no-run --test highlevel); a first build takes minutes.");
+    }
+    let dir = root.join("storage/framework/testing/highlevel");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let log_path = dir.join("rust-test.log");
+    let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
+    // Cargo says what it built on stdout and how the build went, warnings and errors, in the log.
+    let built = Command::new("cargo")
+        .args(["test", "--no-run", "--test", "highlevel", "--message-format=json-render-diagnostics"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(log.try_clone().map_err(|e| e.to_string())?)
+        .output()
+        .map_err(|e| format!("cargo could not be started: {e}"))?;
+    if !built.status.success() {
+        return Err(format!("the Rust host did not build (the whole build is in {}):\n{}", log_path.display(), log_tail(&log_path, 30)));
+    }
+    let Some(host) = conform::built_test(&String::from_utf8_lossy(&built.stdout), "highlevel") else {
+        return Err(format!("cargo built no `highlevel` test (the build is in {})", log_path.display()));
+    };
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let named: Vec<&str> = l.app.named_connections().into_iter().map(|(name, _)| name).collect();
+    // The test binary itself, as `cargo test --test highlevel -- --ignored --exact serve` runs it,
+    // in a group of its own, so that stopping it stops all of it.
+    let mut command = Command::new(host);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command
+        .args(["--ignored", "--exact", "serve", "--nocapture"])
+        .current_dir(root)
+        .env("PORT", port.to_string())
+        .env("HIGHLEVEL_DIR", &dir)
+        .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("the Rust host could not be started: {e}"))?;
+    Ok((format!("127.0.0.1:{port}"), child))
+}
+
+/// The last lines of a log, as a host left it.
+fn log_tail(path: &Path, lines: usize) -> String {
+    conform::tail(&std::fs::read_to_string(path).unwrap_or_default(), lines)
 }
 
 /// `highlevel fn test`: play the tests of the actions.
