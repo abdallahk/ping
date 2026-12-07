@@ -17,6 +17,7 @@ pub mod page;
 mod paginator;
 mod steps;
 mod rich;
+pub mod schedule;
 mod values;
 mod world;
 
@@ -42,7 +43,7 @@ pub const TOKEN: &str = "dry-run-token";
 /// notification.
 pub const UUID: &str = "dry-run-uuid";
 
-use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
+use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, CommandInfo, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};
 use steps::{Failure, Run, Why};
 use values::{as_text, date_text, day_text, iso_text, loose_eq, parse_date, slug, V};
@@ -51,7 +52,8 @@ use world::{id_of, sample_of, World, USER};
 /// What to play, and from where.
 #[derive(Debug, Default)]
 pub struct Scenario {
-    /// `POST /api/v1/orders/1/pay`, `job PruneDrafts`, `action PayOrder`, `event OrderCreated 1`.
+    /// `POST /api/v1/orders/1/pay`, `job PruneDrafts`, `action PayOrder`,
+    /// `event OrderCreated 1`, `command job:prune-drafts --queue`, `schedule`.
     pub entry: Vec<String>,
     /// Who is calling: `guest`, a user's id, or a role.
     pub who: Option<String>,
@@ -73,6 +75,10 @@ enum Entry<'a> {
     Job(&'a JobInfo),
     Action(&'a ActionInfo),
     Event(&'a EventInfo, Option<u64>),
+    /// A command, and whether it hands its job to the queue (`--queue`).
+    Command(&'a CommandInfo, bool),
+    /// The scheduler, at the moment played.
+    Schedule,
 }
 
 const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -134,7 +140,7 @@ fn find_route<'a>(app: &'a AppManifest, method: &str, path: &str) -> Result<(&'a
 
 fn entry_of<'a>(app: &'a AppManifest, words: &[String]) -> Result<Entry<'a>, String> {
     let words: Vec<&str> = words.iter().flat_map(|word| word.split_whitespace()).collect();
-    let usage = "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>` or `event <Name> [id]`";
+    let usage = "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`, `command <name> [--queue]` or `schedule`";
     let Some(first) = words.first() else { return Err(usage.to_string()) };
     let named = |kind: &str| words.get(1).copied().ok_or_else(|| format!("which {kind}? `highlevel try {kind} <Name>`"));
     match *first {
@@ -164,6 +170,20 @@ fn entry_of<'a>(app: &'a AppManifest, words: &[String]) -> Result<Entry<'a>, Str
             let id = words.get(2).map(|id| id.parse::<u64>().unwrap_or(0));
             app.event(name).map(|event| Entry::Event(event, id)).ok_or_else(|| format!("there is no event `{name}`"))
         }
+        // By the name artisan knows it by, or its entry's.
+        "command" => {
+            let name = named("command")?;
+            let command = app.commands.iter().find(|c| c.signature == name || c.name == name).ok_or_else(|| format!("there is no command `{name}`"))?;
+            let mut queue = false;
+            for option in &words[2..] {
+                match *option {
+                    "--queue" => queue = true,
+                    other => return Err(format!("`{}` takes no `{other}`. It takes: --queue", command.signature)),
+                }
+            }
+            Ok(Entry::Command(command, queue))
+        }
+        "schedule" => Ok(Entry::Schedule),
         _ => Err(usage.to_string()),
     }
 }
@@ -1298,6 +1318,54 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
                 None => json!({ "kind": "done" }),
             };
         }
+        // As the command the app's entry writes does: its job run here, or
+        // handed to the queue, and a line to say which.
+        Entry::Command(command, queue) => {
+            run.caller = caller_of(&run.world, who, None, None, false)?;
+            let line = if queue { format!("{} --queue", command.signature) } else { command.signature.clone() };
+            run.say("trigger", "done", json!({ "kind": "trigger", "step": format!("{line} is run") }));
+            described = json!({ "kind": "command", "command": command.signature, "job": command.job, "inputs": [{ "name": "--queue", "type": "boolean", "required": false, "in": "options" }] });
+            if queue {
+                used.insert("--queue".into(), json!(true));
+            }
+            let ran = match app.job(&command.job) {
+                Some(job) if !job.params.is_empty() => Err(Failure::broken(format!("the job {} is given values a command does not give", job.name))),
+                _ if queue => {
+                    run.say(&command.job, "queued", json!({ "kind": "job", "result": "handed to the queue" }));
+                    run.enqueue(&command.job, Vec::new(), "");
+                    Ok(format!("{} was handed to the queue.\n", command.job))
+                }
+                _ => run.job(&command.job, Vec::new(), "", "in place").map(|_| format!("{} ran.\n", command.job)),
+            };
+            outcome = match ran {
+                Ok(output) => json!({ "kind": "command", "exit": 0, "output": output }),
+                Err(failure) => json!({ "kind": "command", "exit": 1, "message": failure.message }),
+            };
+        }
+        // As `schedule:run` does at the minute played: each task due then,
+        // on its own zone's clock, runs its job here or hands it to the
+        // queue, in the order the app keeps them. One that fails does not
+        // stop the others.
+        Entry::Schedule => {
+            let due = schedule::due(app, now);
+            described = json!({
+                "kind": "schedule",
+                "at": date_text(now),
+                "tasks": app.schedules.iter().map(|s| json!({ "when": s.when, "cron": s.cron, "timezone": s.timezone, "job": s.job, "run": s.run })).collect::<Vec<_>>(),
+            });
+            let mut names = Vec::new();
+            for (name, task) in due {
+                run.say("trigger", "done", json!({ "kind": "trigger", "step": format!("{name} is due: {}{}", task.when, if task.timezone == app.timezone { String::new() } else { format!(", in {}", task.timezone) }) }));
+                if task.run == "sync" {
+                    let _ = run.job(&task.job, Vec::new(), "", "in place");
+                } else {
+                    run.say(&task.job, "queued", json!({ "kind": "job", "result": "handed to the queue" }));
+                    run.enqueue(&task.job, Vec::new(), "");
+                }
+                names.push(name);
+            }
+            outcome = json!({ "kind": "schedule", "due": names });
+        }
     }
     run.drain();
 
@@ -1340,6 +1408,8 @@ pub fn render(result: &Value) -> String {
         Some("http") => format!("{} {}", entry["method"].as_str().unwrap_or_default(), entry["address"].as_str().unwrap_or_default()),
         Some("job") => format!("job {}", entry["job"].as_str().unwrap_or_default()),
         Some("action") => format!("action {}", entry["action"].as_str().unwrap_or_default()),
+        Some("command") => format!("command {}", entry["command"].as_str().unwrap_or_default()),
+        Some("schedule") => format!("the schedule at {} UTC", entry["at"].as_str().unwrap_or_default()),
         _ => format!("event {} for {} #{}", entry["event"].as_str().unwrap_or_default(), entry["model"].as_str().unwrap_or_default(), entry["id"]),
     };
     let caller = result["scenario"]["as"]["name"].as_str().map(|name| format!("as {name}")).unwrap_or_else(|| "as nobody signed in".to_string());
@@ -1399,6 +1469,14 @@ pub fn render(result: &Value) -> String {
         }
         Some("returned") => out.push_str(&format!("Gives back {}\n", outcome["shown"].as_str().unwrap_or_default())),
         Some("failed") => out.push_str(&format!("Fails: {}\n", outcome["message"].as_str().unwrap_or_default())),
+        Some("command") => match outcome["output"].as_str() {
+            Some(output) => out.push_str(&format!("Exits with {}, saying\n{}", outcome["exit"], output.lines().map(|line| format!("  {line}\n")).collect::<String>())),
+            None => out.push_str(&format!("Exits with {}: {}\n", outcome["exit"], outcome["message"].as_str().unwrap_or_default())),
+        },
+        Some("schedule") => {
+            let due: Vec<&str> = outcome["due"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            out.push_str(&if due.is_empty() { "Nothing is due\n".to_string() } else { format!("Due: {}\n", due.join(", ")) });
+        }
         _ => out.push_str("Done\n"),
     }
     let effects = &result["effects"];

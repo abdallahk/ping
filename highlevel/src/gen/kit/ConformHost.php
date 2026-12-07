@@ -21,6 +21,7 @@
 use App\Http\Middleware\HandleInertiaRequests;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Bootstrap\LoadConfiguration;
@@ -88,6 +89,8 @@ if (str_starts_with($path, '/__highlevel/')) {
         '/__highlevel/start' => start($asked, $connections, $state, $told),
         '/__highlevel/records' => records($asked),
         '/__highlevel/told' => told($told),
+        '/__highlevel/command' => command($asked),
+        '/__highlevel/due' => due($asked),
         default => null,
     };
     http_response_code($answer === null ? 404 : 200);
@@ -251,6 +254,48 @@ function told(string $told): array
     file_put_contents($told, '');
 
     return $out;
+}
+
+/**
+ * One of the app's commands, by the name artisan knows it by and with what
+ * it is given, run here as artisan runs it: what it exits with and what it
+ * printed, as plain text. A command that throws exits with 1.
+ *
+ * @param  array<string, mixed>  $asked
+ * @return array<string, mixed>
+ */
+function command(array $asked): array
+{
+    $line = (string) ($asked['name'] ?? '');
+    foreach ($asked['args'] ?? [] as $arg) {
+        $line .= ' "'.addcslashes((string) $arg, '"\\').'"';
+    }
+    try {
+        $exit = Artisan::call($line);
+    } catch (Throwable $e) {
+        return ['exit' => 1, 'output' => Artisan::output(), 'error' => $e->getMessage()];
+    }
+
+    return ['exit' => $exit, 'output' => Artisan::output()];
+}
+
+/**
+ * The scheduler run at a minute, as `schedule:run` runs it then: each task
+ * that is due and lets itself run starts, and is named, in order.
+ *
+ * @param  array<string, mixed>  $asked
+ * @return array<string, list<string>>
+ */
+function due(array $asked): array
+{
+    hold(is_string($asked['at'] ?? null) ? $asked['at'] : null);
+    $due = [];
+    Event::listen(ScheduledTaskStarting::class, function (ScheduledTaskStarting $event) use (&$due): void {
+        $due[] = $event->task->description;
+    });
+    Artisan::call('schedule:run');
+
+    return ['due' => $due];
 }
 
 /**

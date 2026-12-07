@@ -126,13 +126,13 @@ enum Cmd {
     Diff,
     /// List the API endpoints the app defines
     Routes,
-    /// Dry-run one way into the app: an endpoint, a job, an action or an event
+    /// Dry-run one way into the app: an endpoint, a job, an action, an event, a command or the schedule
     ///
     /// Plays it from the entries against sample records held in memory, and
     /// reports each check and step, the answer, and what would have been
     /// written, sent and queued. Nothing is touched, and no PHP is run.
     Try {
-        /// What to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`
+        /// What to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`, `command <name>` (`-- --queue` to hand its job to the queue), or `schedule` (the tasks due at --now)
         #[arg(required = true)]
         entry: Vec<String>,
         /// Who is calling: `guest`, a user's id, or a role (default: the first user the policy lets in)

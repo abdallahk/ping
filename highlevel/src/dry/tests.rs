@@ -311,7 +311,9 @@ fn a_scenario_that_cannot_be_played_says_why() {
     assert_eq!(said(scene("POST /api/v1/nowhere")), "no endpoint answers POST /api/v1/nowhere. `highlevel routes` lists them");
     assert_eq!(said(scene("PUT /api/v1/orders")), "/api/v1/orders answers GET, POST, not PUT");
     assert_eq!(said(scene("job Nothing")), "there is no job `Nothing`");
-    assert_eq!(said(scene("dance")), "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>` or `event <Name> [id]`");
+    assert_eq!(said(scene("dance")), "say what to try: `POST /api/v1/orders/1/pay`, `job <Name>`, `action <Name>`, `event <Name> [id]`, `command <name> [--queue]` or `schedule`");
+    assert_eq!(said(scene("command job:nothing")), "there is no command `job:nothing`");
+    assert_eq!(said(scene("command job:prune-drafts --force")), "`job:prune-drafts` takes no `--force`. It takes: --queue");
     let mut scenario = scene("GET /api/v1/orders");
     scenario.who = Some("pirate".into());
     assert!(said(scenario).starts_with("no user has the role `pirate`"));
@@ -391,4 +393,44 @@ fn a_yes_or_no_is_held_to_laravels_boolean() {
     for value in [json!("true"), json!("false"), json!("on"), json!("1.0"), json!(1.0), json!(2), json!(" 1"), json!(null), json!("")] {
         assert!(!crate::dry::laravel_boolean(&value), "{value}");
     }
+}
+
+#[test]
+fn a_command_runs_its_job_here_or_hands_it_to_the_queue() {
+    let app = shop();
+    // By the name artisan knows it by, or its entry's.
+    for entry in ["command job:prune-drafts", "command RunPruneDrafts"] {
+        let ran = tried(&app, entry, None, None);
+        assert_eq!(ran["outcome"], json!({"kind": "command", "exit": 0, "output": "PruneDrafts ran.\n"}));
+        assert_eq!(ran["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
+    }
+    let handed = tried(&app, "command job:prune-drafts --queue", None, None);
+    assert_eq!(handed["outcome"], json!({"kind": "command", "exit": 0, "output": "PruneDrafts was handed to the queue.\n"}));
+    assert_eq!(handed["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
+    assert!(crate::dry::render(&handed).contains("Exits with 0, saying\n  PruneDrafts was handed to the queue.\n"));
+}
+
+#[test]
+fn the_scheduler_runs_what_is_due_on_the_clock_of_each_task() {
+    let app = shop();
+    let at = |now: &str| {
+        let mut scenario = scene("schedule");
+        scenario.now = Some(now.to_string());
+        play(&app, &scenario).unwrap()
+    };
+    let daily = at("2026-01-16 02:00");
+    assert_eq!(daily["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:1"]}));
+    assert_eq!(daily["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
+    // Monday at 09:00 in London is 09:00 UTC in the winter and 08:00 in the summer, and is handed to the queue.
+    for now in ["2026-03-23 09:00", "2026-03-30 08:00"] {
+        let weekly = at(now);
+        assert_eq!(weekly["outcome"]["due"], json!(["highlevel:PruneDrafts:2"]), "{now}");
+        assert_eq!(weekly["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]), "{now}");
+    }
+    for now in ["2026-03-23 08:00", "2026-03-30 09:00", "2026-03-31 08:00", "2026-01-16 02:01"] {
+        let idle = at(now);
+        assert_eq!(idle["outcome"]["due"], json!([]), "{now}");
+        assert_eq!(idle["set_off"]["jobs"], json!([]), "{now}");
+    }
+    assert!(crate::dry::render(&at("2026-03-31 08:00")).contains("Nothing is due"));
 }

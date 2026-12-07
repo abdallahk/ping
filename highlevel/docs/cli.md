@@ -124,6 +124,8 @@ highlevel try GET "/api/v1/orders?status=paid&sort=-total" --as guest
 highlevel try job PruneDrafts --pretend '{"prune_drafts": 4}'
 highlevel try action Revenue --data '{"since": "2026-01-01"}'
 highlevel try event OrderCreated 2
+highlevel try command job:prune-drafts -- --queue
+highlevel try schedule --now "2026-03-30 08:00"
 ```
 
 | Entry point | Written as |
@@ -132,6 +134,8 @@ highlevel try event OrderCreated 2
 | A job, as a schedule or a command starts it | `job <Name>` |
 | An action, called directly | `action <Name>` |
 | A record changing | `event <Name> [id]`: the jobs that listen are played |
+| A command, as artisan runs it | `command <name> [--queue]`, by the name artisan knows it by (`job:prune-drafts`) or its entry's: its job run in place, or handed to the queue, and the line it prints |
+| The scheduler, at a minute | `schedule`, at `--now`: each task due then, on the clock of its own time zone as Laravel's `->timezone()` reads it (so a task kept in London moves when the clocks change), runs its job in place or hands it to the queue, as `schedule:run` does |
 
 It is played in the order the generated code works: the token (401), the record in the address (404), the policy (403), what is sent (422), then the work and the answer. An action or a job in a transaction is rolled back when a step fails, and what waited for the writes to be kept (a queued job, a notification) is then dropped. Queued jobs run after the entry point has finished. A refusal is a result: the command still exits with 0. It exits with 1 only when the scenario cannot be played, such as an endpoint that does not exist.
 
