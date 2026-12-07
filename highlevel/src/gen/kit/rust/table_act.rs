@@ -73,6 +73,25 @@ impl Edit {
     pub const fn new(field: &'static str, column: &'static str, rule: Rule) -> Self {
         Self { field, column, rule }
     }
+
+    /// A yes or no, set to true or false.
+    pub const fn boolean(field: &'static str, column: &'static str) -> Self {
+        let rule = Rule {
+            required: true,
+            ..Rule::new("value", Kind::Boolean)
+        };
+        Self::new(field, column, rule)
+    }
+
+    /// A field set to one of its values.
+    pub const fn one_of(field: &'static str, column: &'static str, values: &'static [&'static str]) -> Self {
+        let rule = Rule {
+            required: true,
+            values,
+            ..Rule::new("value", Kind::OneOf)
+        };
+        Self::new(field, column, rule)
+    }
 }
 
 /// Something a table's rows can have done to them: whether the user may do
@@ -629,6 +648,27 @@ impl ImportField {
             kind,
             values: &[],
             names: None,
+        }
+    }
+
+    /// An enum, matched to one of its values.
+    pub const fn one_of(name: &'static str, label: &'static str, values: &'static [&'static str]) -> Self {
+        Self {
+            values,
+            ..Self::new(name, label, "enum")
+        }
+    }
+
+    /// A record it points to, found by the columns of its table that name it.
+    pub const fn naming(
+        name: &'static str,
+        label: &'static str,
+        table: Table,
+        columns: &'static [&'static str],
+    ) -> Self {
+        Self {
+            names: Some(Names::new(table, columns)),
+            ..Self::new(name, label, "belongs_to")
         }
     }
 }
