@@ -96,7 +96,7 @@ func SendBack(r *web.Request, wrong *Invalid) *web.Response {
 // the page does not have.
 func PageAnswer(r *web.Request, data Ordered, err error) *web.Response {
 	if errors.Is(err, ErrNoBlock) {
-		return web.Abort(http.StatusNotFound)
+		return NotFound()
 	}
 	return BlockAnswer(r, data, err)
 }

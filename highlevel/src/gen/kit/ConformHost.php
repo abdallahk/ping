@@ -19,6 +19,7 @@ use Carbon\Carbon;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Bootstrap\LoadConfiguration;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
@@ -56,6 +57,10 @@ $app->afterBootstrapping(LoadConfiguration::class, function ($app) use ($dir, $c
 
 $kernel = $app->make(Kernel::class);
 $kernel->bootstrap();
+
+// A form is sent as a signed-in browser sends it, as Laravel's own tests
+// send one: the CSRF token is the browser's to keep, and not checked here.
+ValidateCsrfToken::except(['*']);
 
 $held = is_file($state) ? (array) json_decode((string) file_get_contents($state), true) : [];
 hold($held['now'] ?? null);

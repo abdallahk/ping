@@ -281,23 +281,23 @@ pub(super) fn placeholders(text: &str) -> Vec<String> {
 }
 
 /// A table whose rows can be acted on: from a menu, chosen, or in a cell.
-pub(super) fn acts(b: &Value) -> bool {
+pub fn acts(b: &Value) -> bool {
     let editable = b["columns"].as_array().is_some_and(|c| c.iter().any(|c| c["editable"] == json!(true)));
     s(b, "type") == "table" && (editable || b["actions"].as_array().is_some_and(|a| !a.is_empty()))
 }
 
 /// A table whose rows can be downloaded.
-pub(super) fn exports(b: &Value) -> bool {
+pub fn exports(b: &Value) -> bool {
     s(b, "type") == "table" && b["export"].as_array().is_some_and(|e| !e.is_empty())
 }
 
 /// A table whose records can be made from the rows of a file.
-pub(super) fn imports(b: &Value) -> bool {
+pub fn imports(b: &Value) -> bool {
     s(b, "type") == "table" && b["import"].is_object()
 }
 
 /// What a downloaded file of a table's rows is called: its title, or its records.
-pub(super) fn file_name(b: &Value, model: &str) -> String {
+pub fn file_name(b: &Value, model: &str) -> String {
     let title = b.get("title").and_then(Value::as_str).unwrap_or_default();
     let mut out = String::new();
     for ch in title.chars() {

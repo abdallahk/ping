@@ -47,6 +47,9 @@ func Message(status int, message string) *web.Response {
 // Unauthenticated is Laravel's answer to a request that needs a user and has none.
 func Unauthenticated() *web.Response { return Message(http.StatusUnauthorized, "Unauthenticated.") }
 
+// NotFound is Laravel's answer to `abort(404)`: the status, and no message.
+func NotFound() *web.Response { return Message(http.StatusNotFound, "") }
+
 // Forbidden is Laravel's answer to a request a policy refuses.
 func Forbidden() *web.Response { return Message(http.StatusForbidden, "This action is unauthorized.") }
 

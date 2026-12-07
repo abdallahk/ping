@@ -932,10 +932,9 @@ impl<'a> Gen<'a> {
             .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
             .collect();
         Some(format!(
-            "&highlevel.Import{{\n\t\t\tAllowed: {},\n\t\t\tFields: []highlevel.ImportField{{\n{fields}\t\t\t}},\n\t\t\tRules: []highlevel.Rule{{\n{rules}\t\t\t}},\n{given}\t\t\tMake: func(ctx context.Context, passed map[string]any) error {{\n\t\t\t\trecord := {ty}{{{}}}\n\t\t\t\trecord.Fill(passed)\n\t\t\t\treturn model.Create({}, &record)\n\t\t\t}},\n\t\t}}",
+            "&highlevel.Import{{\n\t\t\tAllowed: {},\n\t\t\tFields: []highlevel.ImportField{{\n{fields}\t\t\t}},\n\t\t\tRules: []highlevel.Rule{{\n{rules}\t\t\t}},\n{given}\t\t\tMake: func(ctx context.Context, passed map[string]any) error {{\n\t\t\t\trecord := {ty}{{{}}}\n\t\t\t\trecord.Fill(passed)\n\t\t\t\treturn model.Create(ctx, &record)\n\t\t\t}},\n\t\t}}",
             may(app, model, "create", "user"),
-            defaults.join(", "),
-            ctx_in(app, model, "ctx")
+            defaults.join(", ")
         ))
     }
 
@@ -1181,7 +1180,7 @@ impl<'a> Gen<'a> {
             self.push(
                 &name,
                 format!(
-                    "\n// {name} moves a card to another lane of a board: its field is set, when\n// the user may update the record.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn web.Abort(http.StatusNotFound)\n}}\n"
+                    "\n// {name} moves a card to another lane of a board: its field is set, when\n// the user may update the record.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn highlevel.NotFound()\n}}\n"
                 ),
             );
         }
@@ -1194,7 +1193,7 @@ impl<'a> Gen<'a> {
             let cases = table_cases(&acting, &|f, b| format!("highlevel.Act({}, r, {f}Query({args}), {f}Table({args}))", ctx(b)));
             self.push(
                 &name,
-                format!("\n// {name} does something to rows of a table: one, the ones chosen, or every\n// one that matches, each as its policy allows.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn web.Abort(http.StatusNotFound)\n}}\n"),
+                format!("\n// {name} does something to rows of a table: one, the ones chosen, or every\n// one that matches, each as its policy allows.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn highlevel.NotFound()\n}}\n"),
             );
         }
         if !importing.is_empty() {
@@ -1202,7 +1201,7 @@ impl<'a> Gen<'a> {
             let cases = table_cases(&importing, &|f, b| format!("highlevel.ImportRows({}, r, {f}Table({args}))", ctx_in(app, s(b, "model"), "r")));
             self.push(
                 &name,
-                format!("\n// {name} makes records from the rows of a CSV file, or only checks them,\n// as the form for a new one checks them.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn web.Abort(http.StatusNotFound)\n}}\n"),
+                format!("\n// {name} makes records from the rows of a CSV file, or only checks them,\n// as the form for a new one checks them.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn highlevel.NotFound()\n}}\n"),
             );
         }
         if !exporting.is_empty() {
@@ -1210,7 +1209,7 @@ impl<'a> Gen<'a> {
             let cases = table_cases(&exporting, &|f, b| format!("highlevel.ExportRows({}, r, {f}Query({args}), {f}Table({args}))", ctx_in(app, s(b, "model"), "r")));
             self.push(
                 &name,
-                format!("\n// {name} is a table's rows as a CSV or an Excel file: the ones that match,\n// or the ones chosen.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn web.Abort(http.StatusNotFound)\n}}\n"),
+                format!("\n// {name} is a table's rows as a CSV or an Excel file: the ones that match,\n// or the ones chosen.\nfunc {name}(r *web.Request) *web.Response {{\n{take}\tswitch r.PathValue(\"block\") {{\n{cases}\t}}\n\treturn highlevel.NotFound()\n}}\n"),
             );
         }
         for b in &server {

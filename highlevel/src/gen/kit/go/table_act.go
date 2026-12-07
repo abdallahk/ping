@@ -57,6 +57,8 @@ type ExportColumn struct {
 // Import is how records are made from the rows of a file: whether the user
 // may make one, the fields a column of it can be matched to, the rules each
 // row is checked by, the values every record is given, and how one is made.
+// Make is given a context already on the model's connection, in the row's
+// transaction: it writes there, and asks for no connection of its own.
 type Import struct {
 	Allowed bool
 	Fields  []ImportField
@@ -172,7 +174,7 @@ func Act[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], sp
 		allows = act.Allows
 		run = func(ctx context.Context, record *T) error { return act.Run(ctx, record, input) }
 	default:
-		return web.Abort(http.StatusNotFound)
+		return NotFound()
 	}
 
 	if Bool(sent["all"]) {
@@ -587,7 +589,7 @@ func upperFirst(text string) string {
 func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) *web.Response {
 	in := spec.Import
 	if in == nil {
-		return web.Abort(http.StatusNotFound)
+		return NotFound()
 	}
 	if !in.Allowed {
 		return Forbidden()
@@ -711,7 +713,9 @@ func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) 
 				continue
 			}
 			if f.Kind == "belongs_to" && f.Names != nil {
-				key, err := recordCalled(ctx, cell, *f.Names, found, f.Name)
+				// The record named is looked for on its own connection, not
+				// on the one the model imported is kept on.
+				key, err := recordCalled(r, cell, *f.Names, found, f.Name)
 				if err != nil {
 					return Broken(r, err)
 				}
@@ -727,7 +731,9 @@ func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) 
 		for _, entry := range in.Given {
 			data[entry.Key] = entry.Value
 		}
-		passed, invalid := Check(ctx, Database{}, rules, data)
+		// The rules look in the tables they name on their own connections,
+		// as a form's request does.
+		passed, invalid := Check(r, Database{}, rules, data)
 		if len(said) == 0 && invalid == nil {
 			if checking {
 				ready++

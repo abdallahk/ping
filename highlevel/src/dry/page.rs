@@ -20,6 +20,9 @@ use std::collections::BTreeMap;
 
 use crate::pages::PAGE_RANGES;
 
+mod ops;
+pub use ops::{csv_line, table_op, Upload};
+
 /// Records of every model in the pretend database of a page.
 const SAMPLES: usize = 120;
 
@@ -58,8 +61,26 @@ pub fn find<'a>(app: &'a AppManifest, name: &str) -> Result<&'a PageInfo, String
     })
 }
 
-/// Read a page's blocks against sample records.
-pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, String> {
+/// A page opened by someone: the pretend database it reads, who opens it,
+/// and whether they may.
+struct Opened<'a> {
+    page: &'a PageInfo,
+    now: i64,
+    /// The range the page is set to.
+    range: Option<String>,
+    /// What each block is asked, by its id.
+    asked: Map<String, Value>,
+    run: Run<'a>,
+    user: Option<Row>,
+    record: Option<(String, u64)>,
+    opens: bool,
+    why: Option<String>,
+    rule_text: String,
+}
+
+/// Open a page as the scenario says: the records it starts from, at its
+/// moment, by its user, and the page's own check of them.
+fn open<'a>(app: &'a AppManifest, scenario: &PageScenario) -> Result<Opened<'a>, String> {
     let page = find(app, &scenario.page)?;
     let now = match &scenario.now {
         Some(text) => parse_date(text).ok_or_else(|| format!("`{text}` is not a moment. Write it as 2026-03-14 or 2026-03-14 09:30"))?,
@@ -114,7 +135,7 @@ pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, St
         _ => (None, String::new()),
     };
     let caller = caller_of(&world, scenario.who.as_deref(), rule.as_deref(), record_row.as_ref(), false)?;
-    let mut run = Run::new(app, world, now, caller, Map::new());
+    let run = Run::new(app, world, now, caller, Map::new());
     let user = caller.and_then(|id| run.world.get(USER, id).cloned());
     let opens = rule.as_ref().is_some_and(|r| r.iter().any(|allow| lets_in(allow, user.as_ref(), record_row.as_ref())));
     let why = if opens {
@@ -126,7 +147,12 @@ pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, St
             _ => "the policy has no rule for it, so nobody may".to_string(),
         })
     };
+    Ok(Opened { page, now, range, asked, run, user, record, opens, why, rule_text })
+}
 
+/// Read a page's blocks against sample records.
+pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, String> {
+    let Opened { page, now, range, asked, mut run, user, record, opens, why, rule_text } = open(app, scenario)?;
     let mut blocks = Map::new();
     if opens {
         let reader = Reader { app, page, now, range: range.clone(), user: user.clone(), record: record.clone() };
