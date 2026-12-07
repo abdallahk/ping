@@ -138,7 +138,7 @@ func BellCount(r *web.Request, to *Recipient) any {
 		r.Report(err)
 		unread = 0
 	}
-	return Ordered{{"url", RouteTo(r, "highlevel.notifications.index")}, {"unread", unread}}
+	return Ordered{{"url", pathOf(RouteTo(r, "highlevel.notifications.index"))}, {"unread", unread}}
 }
 
 func oneOf(r *web.Request, to Recipient, id string) (kept, *web.Response) {
@@ -147,7 +147,7 @@ func oneOf(r *web.Request, to Recipient, id string) (kept, *web.Response) {
 		return kept{}, Broken(r, err)
 	}
 	if len(rows) == 0 {
-		return kept{}, Missing("Illuminate\\Notifications\\DatabaseNotification", id)
+		return kept{}, Missing("DatabaseNotification", id)
 	}
 	return rows[0], nil
 }
@@ -227,28 +227,30 @@ func linkOf(value any) any {
 	return nil
 }
 
-// headline is a class's name as words, the first one capitalised:
-// `OrderShipped` is `Order shipped`.
+// headline is a class's name as words, the first one capitalised, as PHP's
+// `Str::headline` splits it, before every capital: `OrderShipped` is `Order
+// shipped`, and `InvoiceHTMLNotice` is `Invoice h t m l notice`.
 func headline(name string) string {
-	var words []string
-	var word []rune
-	runes := []rune(name)
-	for i, c := range runes {
-		if c == '_' || c == '-' || c == ' ' {
-			if len(word) > 0 {
-				words = append(words, string(word))
-				word = nil
+	spaced := strings.Fields(name)
+	var parts []string
+	if len(spaced) > 1 {
+		parts = spaced
+	} else {
+		for _, c := range strings.Join(spaced, "") {
+			if len(parts) == 0 || unicode.IsUpper(c) {
+				parts = append(parts, string(c))
+			} else {
+				parts[len(parts)-1] += string(c)
 			}
-			continue
 		}
-		if unicode.IsUpper(c) && len(word) > 0 && (unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1]))) {
-			words = append(words, string(word))
-			word = nil
-		}
-		word = append(word, c)
 	}
-	if len(word) > 0 {
-		words = append(words, string(word))
+	joined := strings.NewReplacer("-", "_", " ", "_").Replace(strings.Join(parts, "_"))
+	var words []string
+	// PHP's array_filter drops a word that is `0`, as it drops an empty one.
+	for _, word := range strings.Split(joined, "_") {
+		if word != "" && word != "0" {
+			words = append(words, word)
+		}
 	}
 	text := strings.ToLower(strings.Join(words, " "))
 	if text == "" {
@@ -257,6 +259,21 @@ func headline(name string) string {
 	first := []rune(text)
 	first[0] = unicode.ToUpper(first[0])
 	return string(first)
+}
+
+// pathOf is a link on this site without its scheme and host, as Laravel's
+// `route(…, absolute: false)` writes one.
+func pathOf(link any) any {
+	text, ok := link.(string)
+	if !ok {
+		return link
+	}
+	parsed, err := url.Parse(text)
+	if err != nil || parsed.Host == "" {
+		return text
+	}
+	parsed.Scheme, parsed.Host, parsed.User = "", "", nil
+	return parsed.String()
 }
 
 // cursorOf is where the page after a notification starts, as Laravel writes

@@ -740,6 +740,26 @@ func TestAFloatIsWrittenAsPHPWritesIt(t *testing.T) {
 	}
 }
 
+func TestANoticeWithoutATitleIsNamedAsPHPNamesIt(t *testing.T) {
+	// As Str::ucfirst(Str::lower(Str::headline($class))) names each in PHP.
+	for name, want := range map[string]string{
+		"OrderShipped": "Order shipped", "InvoicePaidHTMLNotice": "Invoice paid h t m l notice",
+		"Order2Shipped": "Order2 shipped", "order_shipped": "Order shipped", "URLChanged": "U r l changed",
+		"ÉtéArrivé": "Été arrivé", "Ship-It now": "Ship it now", "A": "A", "X0Y": "X0 y",
+	} {
+		if got := headline(name); got != want {
+			t.Errorf("headline(%q) = %q, want %q", name, got, want)
+		}
+	}
+	for link, want := range map[string]string{
+		"http://localhost/_notifications": "/_notifications", "https://shop.test/a/b?c=d": "/a/b?c=d", "/_notifications": "/_notifications",
+	} {
+		if got := pathOf(link); got != want {
+			t.Errorf("pathOf(%q) = %q, want %q", link, got, want)
+		}
+	}
+}
+
 func TestASheetsColumnsAreLettered(t *testing.T) {
 	for index, want := range map[int]string{0: "A", 25: "Z", 26: "AA", 51: "AZ", 52: "BA", 701: "ZZ", 702: "AAA"} {
 		if got := sheetColumn(index); got != want {
