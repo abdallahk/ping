@@ -71,7 +71,7 @@ fn an_endpoint_is_played_from_the_token_to_the_answer() {
     assert_eq!(record(&paid, "Order", 1)["status"], "paid");
     assert_eq!(record(&paid, "Order", 1)["updated_at"], "2026-03-14 09:30:00");
     let text = render(&paid);
-    assert!(text.contains("POST /api/v1/orders/1/pay   as Ada Lovelace (admin)"), "{text}");
+    assert!(text.starts_with("200 POST /api/v1/orders/1/pay   as Ada Lovelace (admin)\n"), "{text}");
     assert!(text.contains("SendReceipt(Order #1 (A-1001)), on a queue worker"), "{text}");
     assert!(text.contains("A dry run: nothing was written, sent or queued."), "{text}");
 }
