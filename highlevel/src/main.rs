@@ -250,7 +250,7 @@ enum Cmd {
     /// Work with schedules
     #[command(subcommand)]
     Schedule(ScheduleCmd),
-    /// Run the app, a queue worker and the scheduler, applying the entries whenever they change
+    /// Run a PHP app, a queue worker and the scheduler, applying the entries whenever they change
     Dev(DevArgs),
     /// Compose the app in the browser: a wizard to start, then storyboards of every model
     Console(ConsoleArgs),

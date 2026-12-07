@@ -1,0 +1,221 @@
+# The console
+
+```
+highlevel console [--host <address>] [--port <n>] [--open]
+```
+
+```console
+$ highlevel console
+Highlevel console: http://127.0.0.1:7878/
+Press Ctrl-C to stop.
+```
+
+The app composed in the browser: everything the command line does, drawn. `highlevel dev` serves the same console, with a PHP app running beside it (see [running](run.md#dev)).
+
+The page is built into the binary; nothing is installed or downloaded. It reads the entries and changes them only through the same operations as the command line, each run exactly as its command would be. So every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
+
+It follows the computer's light or dark. Its look is neutral greys, hairlines and spacing. Colour is kept for state (valid, failing, waiting, running) and for the data, and its one accent marks what is selected or has focus.
+
+| Option | Meaning |
+| --- | --- |
+| `--host <address>` | Address the console listens on. Default `127.0.0.1`. |
+| `--port <n>` | Port. Default `7878`; `0` picks a free one. |
+| `--open` | Open it in the browser. |
+
+**Who may use it.** The console is for the person at the computer. It listens on this computer only unless told otherwise. It answers only requests that carry the token its own page was given, and refuses requests addressed to any other host name. It has no sign-in of its own: do not put it on an address others can reach.
+
+The console's nouns are the entries' own: model, job, action, hook (a job started when a record is created, updated or deleted), resource, policy, endpoint, schedule, command, notification and page.
+
+- [The wizard](#the-wizard)
+- [Storyboards](#storyboards), and [the art board](#the-art-board)
+- [Entry points](#entry-points), [composing](#composing) and [play](#play)
+- [Functions](#functions)
+- [Design](#design) and [Pages](#pages)
+- [Review and apply](#review-and-apply)
+- [The agent panel](#the-agent-panel)
+
+## The wizard
+
+In a folder with no project, or a project with no models, the console opens as a wizard of six steps:
+
+1. the app: its name, its language (PHP, Go or Rust), time zone and database;
+2. its services: queue, scheduler, mail, search, cache, storage;
+3. the API: sign-in, registration, version;
+4. the models with their fields, from nothing or from an example;
+5. each model's policy, and whether the app has pages (`add ui`);
+6. a last step that lists what will be written, each with the command or the file that does the same, and writes it.
+
+The language is the first of the app's `targets`. When the folder is not yet an app of that language, the wizard ends with the commands that make the app around the entries:
+
+```
+cd ..
+highlevel new shop --lang go
+cd shop
+npm run dev
+```
+
+`highlevel new` makes the app from the language's starter kit around the `highlevel/` folder the wizard wrote (see [starting](start.md#new)). It adds `--no-pages` when the app has no pages. The last line is `highlevel dev` for PHP, and the kit's `npm run dev` for Go and Rust. Offline, or from a fork of the kit, add `--from <path>` with a copy of the kit.
+
+The storyboard's notice gives the same commands until the app is there. The wizard can be opened again from the storyboard.
+
+## Storyboards
+
+After the wizard, every model is a lane of seven frames, each what is made from it:
+
+| Frame | Shows | Changes |
+| --- | --- | --- |
+| Model | its fields, types, rules and relations | add, change, rename and remove fields; what it means; search; rename or remove the model |
+| Table | the list its resource draws: columns, filters, sorting, search, sample rows, the endpoint behind it | columns and their order, filters, sorts, which operations are in the API; adding its resource (`add resource`) when it has none |
+| New form | the inputs of its create request | which inputs, in which order |
+| Edit form | the inputs of its update request | the same |
+| Policy | who may list, show, create, update and delete | add and remove: anyone, signed-in users, a role, its owner |
+| Hooks | the jobs started when a record is created, updated or deleted: each hook an event and a listener | add and remove |
+| Endpoints | what can be done with a record beyond the usual five: a button for each endpoint, the action it runs and who may | add and remove endpoints; start a new action for the model |
+
+The frames are drawn from the entries: a column is a resource field, and an input is a request field with the control its type calls for. The pages are generated from the same entries.
+
+The seven frames are laid out in one row, or in two or three: whichever is the first the window shows at nine tenths of their size or more. A job's or an action's steps wrap at the same width. Zooming by hand keeps the rows as they are. A role is named as a role (`admin role`), as the policy names it.
+
+**Jobs, actions and notifications.** Every job is a lane: what starts it (a hook, a schedule, a command), then one frame per step, in words: `orders = all Orders where status = "paid"`, `for each order in orders` with the steps inside it, `tell order.owner: OrderShipped(order)`. Every action is a lane of the same kind: what calls it (the endpoints that serve it, the steps that call it), what it is given and gives back, then its steps. Every notification is drawn as what it is: who sends it, the mail as it will read, and what is kept in the app.
+
+**Steps.** Steps are added, changed, reordered and removed in the job's or the action's panel. Each kind of step has a form of its own:
+
+- a call: the function and its arguments;
+- a query: the model, the conditions and the order;
+- `create` and `update`: the fields they set;
+- `dispatch`: the job to start; `notify`: the notification and who it goes to.
+
+`if` and `each` hold steps of their own, edited in place, blocks inside blocks. A condition is two values and a comparison, or written out when it is more than that. The form lists what can be referred to at that point: the parameters, and what earlier steps kept.
+
+Functions, the app's settings and each entry's raw JSON have panels of their own.
+
+## The art board
+
+The storyboards are laid out on one surface. Drag it to move around, or hold Ctrl or Cmd and scroll to zoom around the pointer. The tools in the corner: `+` and `-` zoom, `0` is actual size, `F` fits everything.
+
+A map of the whole board sits in the other corner, with the part in view marked on it; click or drag in it to go there. The list on the left brings a lane into view. Each view keeps its own zoom and place.
+
+## Entry points
+
+The second view, next to Storyboard, lists every way into the app and draws what happens then:
+
+| Entry point | Drawn as |
+| --- | --- |
+| An endpoint of the API | the method and path, then each thing in the request's way with the status it refuses with: the throttle (429), signed in (401), finding the record (404), the policy's rule (403), what is sent or asked for (422); then the work, and the answer with its status and fields |
+| Signing in | `register`, `login`, `logout` and `me`, the same way |
+| A schedule | when it fires and in which time zone, then the job |
+| A command | its line (`php artisan job:prune-drafts`; `go run . …` in Go, `cargo run -- …` in Rust), then the job |
+| An event | a record created, updated or deleted, then each job that listens |
+
+An action or a job is a box around its steps, one card per step, with `if`, `else` and `for each` as boxes inside it. A `fail` shows the status it answers with. The list on the left filters as you type. Clicking a card opens the panel where it is decided: a step in its action or job, a check in the Policy frame, the inputs in the form.
+
+**What a step sets off.** The side effects of a step are drawn to its right on a dashed line: the job a `dispatch` starts, the notification a `notify` sends, the event a `create`, `update` or `delete` raises, and the jobs listening to it. Each is followed as far as it goes. An action called by a step is drawn in place, so one picture holds everything a request can cause.
+
+## Composing
+
+A workflow is built where it is drawn. `+ New entry point` makes a way in together with the work behind it, in one form:
+
+- a request to the API: the model, one record or all of them, the endpoint's name and method, who may call it, and the action it runs;
+- a schedule: when, and the job it starts;
+- a hook: which model, when, and the job that listens.
+
+The form takes the first step. The entries it needs are written together, and if the way in is refused, the work made for it is taken back. The new workflow comes into view with the form for its next step open.
+
+Every box of steps has a plus on the line between two steps, before the first and after the last. It opens the form for a step at exactly that place, inside an `if` or a `for each` as well. A step is changed, moved or removed from its card. Then press play.
+
+## Play
+
+Every entry point has a play button. It runs [`highlevel try`](run.md#try) on it and plays the result back over the workflow, card by card:
+
+- each card that was reached says what happened there: who was signed in, which record was found, what a step read or wrote, what a condition came to;
+- a step that was skipped, or a branch that was not taken, is marked so;
+- the check or step that refused is marked in red, and what was never reached steps back;
+- boxes show whether their job ran in place or from the queue, and whether an action's writes were kept or undone;
+- a loop shows its last round and how many there were.
+
+A command is played as `try command <name>`, run in place or with `--queue`, and shows its exit code and what it prints. A schedule is played as `try schedule`: the scheduler at the next minute that schedule is due, or at a minute you give, and says which tasks are due then. The minute is in UTC, and each task is read on the clock of its own time zone.
+
+**The panel beside it** holds the rest: the answer with its status and body, and what the run would do (records stored, changed and deleted, each notification as the mail it would send, jobs, log lines). It shows every round step by step, and the scenario.
+
+Change the scenario and play again. Each part sits beside the option of `try` it is:
+
+- who calls, each sample user or nobody (`--as`);
+- which record, how a command is run, and what is sent, the request field by field (`--data`);
+- what stands in for code that cannot run, its stubs or mocks (`--pretend`);
+- the moment (`--now`), and the records it starts from (`--records`).
+
+A dry run stays on the board until it is cleared or the entries change.
+
+## Functions
+
+The third view is the function library: everything a step can call.
+
+- Your actions come first, each with its signature, what it is for, how many steps it has, where it is used and how its tests stand (`3 tests pass`, `1 of 3 fails`, `no tests`).
+- Then your native functions, written or still a stub.
+- Then the standard ones by family: `str`, `num`, `is`, `list`, `date`, `auth`, `log`, `mail`, `cache`, `http`, `storage`.
+
+A box at the top filters as you type. `+ New function` composes an action: its name, what it is given and gives back, and its first step. The rest of its steps are added in its panel or on its workflow.
+
+Opening a standard or a native function shows what it takes, and calls it with the arguments you type: [`fn call`](run.md#fn-call), a dry run. A native function answers with what you say it returns.
+
+**Tests.** Opening an action shows its steps and, under them, its tests. `+ Test` takes what the action is given, the records it starts from and what is expected. `Try it` plays that as a dry run and shows what happened: the answer, the records written, the mail, the jobs. `Expect exactly this` turns what happened into the expectation, to be trimmed to what matters.
+
+The tests are played again each time the entries change, whoever changes them: a step edited in the console, by an agent, or in the file. A test that no longer holds turns red on the action's card and in its panel, and says what happened in place of what it expected.
+
+## Design
+
+The fourth view is the look of the app's own pages (see [pages](pages.md#design-tokens)). On the right, a page of the app as the kit draws it, in light and in dark, drawn from nothing but the tokens: its sidebar or its header with the app's pages, a list with its search and filters, a dialog, a chart.
+
+On the left, in order:
+
+- the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); and whether pages are grouped by domain;
+- light and dark: whether there is a dark mode, which mode the app opens in, and whether its switch is in the navigation. Without a dark mode the dark preview is set aside, and a switch with nothing to switch cannot be turned on;
+- every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the type.
+
+Each token has its value and the kit's beside it, a colour picker that writes `oklch()` as the kit does, and a button to give it back to the kit. Presets set the brand colour in both modes at once, with the text on it chosen by contrast. A token of your own can be added, for a class of your own.
+
+Changes are a draft: they are seen at once in both previews, and `Save` writes `highlevel/ui.json` with only what differs from the kit. `Import a shadcn theme` takes a registry item, its `cssVars`, or the CSS tweakcn and ui.shadcn.com/themes give (`:root { … } .dark { … }`), into the draft. `Export as a registry item` shows the item to copy.
+
+Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. Before the pages are on, the view turns them on, and says that they need an app made from the starter kit, as `highlevel new` makes one, and that `highlevel doctor` says whether this app has what they need. The tokens can be tried on the kit's own look until then, and what was tried is kept.
+
+## Pages
+
+The fifth view is the app's pages, block by block. The rail lists the pages of their own and each model's list, create and record pages.
+
+In the middle, the outline: the page's blocks as a tree. A block is dragged before, after or into another, or moved with Alt+↑ and Alt+↓. Under it, the chosen block's props, each as its type calls for: a switch, a choice of its values, a field of the model or a path through a relation, fields in order as chips, a measure, a sort, tab labels, JSON for `where`. A prop left alone shows what the block does without it, and one that was set can be given back to the default. `Save` is one [`change block`](pages.md#change-block).
+
+On the right, the page as the app draws it, inside the app's own sidebar or header, in its tokens, light or dark, with the data [`page data`](pages.md#page-data) reads from sample records. The sidebar's or header's links open the other pages, and it can be turned off to see the page alone. Its range control, the record of a record's page and who opens it change what is read. A block hidden from that user, or refused, says why in place.
+
+A block clicked in the page is chosen in the outline. Blocks are added from a palette of the components, where they were asked for. A page of its own is added and removed here, and a model's page can be given its default blocks back.
+
+## Review and apply
+
+One button shows what [`plan`](change.md#plan) shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev`, changes are applied as they are made, and the button lists only what is waiting.
+
+When the entries have a problem, or the plan cannot be made, the header says what it is and the button says "Cannot apply". The panel lists the reasons and offers nothing to apply.
+
+**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder.
+
+**Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
+
+## The agent panel
+
+The console's Agent button opens a conversation with a coding agent. It works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is Claude, through Claude Code; an OpenAI agent is planned (see the [changelog](../CHANGELOG.md)).
+
+Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the **Claude Code installed on this computer**, run without its screen:
+
+- With a **Claude subscription**: the panel's sign-in button starts Claude Code's own `claude auth login`, which opens the browser. Highlevel shows what it prints, and passes on a code if one has to be pasted. The sign-in is kept by Claude Code.
+- With an **API key**: set `ANTHROPIC_API_KEY` in the terminal before starting Highlevel. The console shows whether one is set, never the key.
+
+For each request the console runs `claude -p` in the project with:
+
+| Setting | Why |
+| --- | --- |
+| Highlevel's MCP server, and no other (`--strict-mcp-config`) | the agent changes the app through the same operations as you |
+| Claude Code's file tools only: read, search, edit, write. No shell | it has no way around the operations |
+| `--permission-mode dontAsk`, allowing the Highlevel tools and edits under `highlevel/native/` | nobody is at a terminal to be asked, so what is not allowed is refused. Native function bodies are the one kind of code written by hand |
+| a short brief | use the tools, never edit generated code, apply only when asked, never pass a consent you did not give |
+
+Each tool call is shown as it happens, with what it was given and what came back. A conversation carries on from one request to the next until you start a new one. Stop ends the agent where it is; what it already changed stays, and is checked like any other change.
+
+`HIGHLEVEL_CLAUDE` names another program to run as Claude Code, for one installed somewhere unusual. For the tools themselves, see [agents](agents.md).
