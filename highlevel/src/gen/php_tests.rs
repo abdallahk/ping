@@ -14,10 +14,14 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     for e in &app.entities {
         files.push(factory(app, e).of("models", &e.name));
     }
+    let tested = app.actions.iter().any(|a| !a.tests.is_empty());
+    if !app.routes.is_empty() || tested {
+        files.push(base_case(app));
+    }
     if app.routes.is_empty() {
         return files;
     }
-    files.push(base_case(app));
+    files.push(api_case(app));
     for api in app.apis.iter().filter(|a| a.auth == "token") {
         files.push(auth_test(api).of("routes", &format!("{}/auth", api.version)));
     }
@@ -125,12 +129,7 @@ fn upload(f: &FieldInfo, name: &str) -> String {
 fn base_case(app: &AppManifest) -> GenFile {
     let named: Vec<String> = app.named_connections().iter().map(|(name, _)| q(name)).collect();
     let searchable = app.entities.iter().any(|e| !e.searchable.is_empty());
-    let mut uses = vec![
-        "use App\\Models\\User;",
-        "use Illuminate\\Foundation\\Testing\\RefreshDatabase;",
-        "use Illuminate\\Support\\Facades\\Queue;",
-        "use Tests\\TestCase;",
-    ];
+    let mut uses = vec!["use Illuminate\\Foundation\\Testing\\RefreshDatabase;", "use Tests\\TestCase;"];
     let mut body = String::new();
     if !named.is_empty() {
         uses.push("use Illuminate\\Foundation\\Testing\\RefreshDatabaseState;");
@@ -151,19 +150,29 @@ fn base_case(app: &AppManifest) -> GenFile {
     } else {
         ""
     };
-    body.push_str(&format!(
-        "    protected function setUp(): void\n    {{\n        parent::setUp();\n\n        // Jobs are recorded, not run.\n        Queue::fake();\n{scout}    }}\n\n"
-    ));
+    if !scout.is_empty() {
+        body.push_str(&format!("    protected function setUp(): void\n    {{\n        parent::setUp();\n\n{scout}    }}\n"));
+    }
+    uses.sort();
+    let body = body.trim_end().to_string();
+    let content = format!(
+        "{HEADER}namespace Tests\\Feature\\Highlevel;\n\n{}\n\n/**\n * What every generated test starts from: empty databases.\n */\nabstract class HighlevelTestCase extends TestCase\n{{\n    use RefreshDatabase;\n{}}}\n",
+        uses.join("\n"),
+        if body.is_empty() { String::new() } else { format!("\n{body}\n") }
+    );
+    GenFile::new("tests/Feature/Highlevel/HighlevelTestCase.php", content)
+}
+
+fn api_case(app: &AppManifest) -> GenFile {
+    let mut body = String::from("    protected function setUp(): void\n    {\n        parent::setUp();\n\n        // Jobs are recorded, not run.\n        Queue::fake();\n    }\n\n");
     let role = if app.uses_roles() {
         "    protected function user(?string $role = null): User\n    {\n        $user = User::factory()->create();\n        if ($role !== null) {\n            $user->forceFill(['role' => $role])->save();\n        }\n\n        return $user;\n    }\n"
     } else {
         "    protected function user(): User\n    {\n        return User::factory()->create();\n    }\n"
     };
     body.push_str(role);
-    uses.sort();
     let content = format!(
-        "{HEADER}namespace Tests\\Feature\\Highlevel;\n\n{}\n\n/**\n * What every generated API test starts from: empty databases and a user to sign in as.\n */\nabstract class ApiTestCase extends TestCase\n{{\n    use RefreshDatabase;\n\n{body}}}\n",
-        uses.join("\n")
+        "{HEADER}namespace Tests\\Feature\\Highlevel;\n\nuse App\\Models\\User;\nuse Illuminate\\Support\\Facades\\Queue;\n\n/**\n * What every generated API test starts from: empty databases and a user to sign in as.\n */\nabstract class ApiTestCase extends HighlevelTestCase\n{{\n{body}}}\n"
     );
     GenFile::new("tests/Feature/Highlevel/ApiTestCase.php", content)
 }

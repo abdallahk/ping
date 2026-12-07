@@ -18,7 +18,7 @@ mod rich;
 mod values;
 mod world;
 
-pub use fns::{call, render_call, render_tests, test};
+pub use fns::{call, played, render_call, render_tests, sample_records, test, TEST_MOMENT};
 
 use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};

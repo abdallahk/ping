@@ -6,6 +6,7 @@ pub mod openapi;
 pub mod pages;
 pub mod php;
 mod php_steps;
+mod php_fn_tests;
 mod php_tests;
 pub mod php_tidy;
 pub mod screens;

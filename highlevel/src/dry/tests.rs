@@ -325,3 +325,31 @@ fn a_queued_job_whose_record_was_undone_fails_when_it_starts() {
     assert_eq!(job["state"], "failed");
     assert_eq!(job["message"], "OrderItem #4 is gone by the time the job starts, so it fails before its first step");
 }
+
+#[test]
+fn given_records_are_held_together_as_foreign_keys_hold_them() {
+    let app = shop();
+    // The sample lines of orders that are not among the given ones go with them.
+    let mut scenario = scene("action");
+    scenario.entry = vec!["action".into(), "Revenue".into()];
+    scenario.records = Some(json!({"Order": [{"id": 1, "status": "paid", "total": 10}]}));
+    let played = play(&app, &scenario).unwrap();
+    let lines = played["scenario"]["records"]["OrderItem"].as_array().unwrap();
+    assert!(lines.iter().all(|line| line["order"] == 1), "{lines:?}");
+    // Across connections there is no key: page views keep their customers' ids.
+    assert_eq!(played["scenario"]["records"]["PageView"].as_array().unwrap().len(), 3);
+    // A given record that points to one that is not there is refused, as the database would refuse it.
+    scenario.records = Some(json!({"Order": [{"id": 1, "status": "paid"}], "OrderItem": [{"id": 1, "order": 9}]}));
+    let refused = play(&app, &scenario).unwrap_err();
+    assert_eq!(refused, "OrderItem #1 points to Order #9, which is not among the records");
+}
+
+#[test]
+fn a_test_with_no_moment_is_played_at_the_same_one_every_time() {
+    let app = shop();
+    let action = app.action("Revenue").unwrap();
+    let case = action.tests.iter().find(|case| case.now.is_none()).unwrap();
+    let played = fns::played(&app, "Revenue", case).unwrap();
+    assert_eq!(played["scenario"]["now"], fns::TEST_MOMENT);
+    assert_eq!(fns::sample_records(&app)["User"], played["scenario"]["records"]["User"]);
+}

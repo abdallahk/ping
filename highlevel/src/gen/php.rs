@@ -224,6 +224,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         files.push(routes(app, api).of("routes", &api.version));
     }
     files.extend(super::php_tests::generate(app));
+    files.extend(super::php_fn_tests::generate(app));
     files.extend(super::screens::generate(app));
     if app.stores_notifications() {
         files.push(GenFile::new("database/migrations/2026_01_01_000000_highlevel_notifications.php", NOTIFICATIONS_TABLE));
@@ -1604,7 +1605,7 @@ fn native_class(app: &AppManifest) -> GenFile {
         ));
     }
     let content = fill(
-        "{{header}}namespace App\\Highlevel;\n\n/**\n * Typed entry points for the app's services: its native functions.\n * The bodies live in highlevel/native/<name>.php.\n */\nfinal class Native\n{\n    /** @var array<string, \\Closure> */\n    private static array $bodies = [];\n\n{{methods}}    private static function body(string $name): \\Closure\n    {\n        return self::$bodies[$name] ??= require base_path(\"highlevel/native/{$name}.php\");\n    }\n}\n",
+        "{{header}}namespace App\\Highlevel;\n\n/**\n * Typed entry points for the app's services: its native functions.\n * The bodies live in highlevel/native/<name>.php.\n */\nfinal class Native\n{\n    /** @var array<string, \\Closure> */\n    private static array $bodies = [];\n\n{{methods}}    /** In a test: what a function gives back in place of running its body. */\n    public static function pretend(string $name, mixed $value): void\n    {\n        self::$bodies[$name] = $value instanceof \\Closure ? $value : fn () => $value;\n    }\n\n    /** The bodies as they are written, again. */\n    public static function forget(): void\n    {\n        self::$bodies = [];\n    }\n\n    private static function body(string $name): \\Closure\n    {\n        return self::$bodies[$name] ??= require base_path(\"highlevel/native/{$name}.php\");\n    }\n}\n",
         &[("header", HEADER), ("methods", &methods)],
     );
     GenFile::new("app/Highlevel/Native.php", content)

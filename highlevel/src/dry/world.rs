@@ -239,7 +239,45 @@ pub fn give(app: &AppManifest, world: &mut World, records: &Map<String, Value>, 
         }
         world.tables.insert(model.clone(), table);
     }
+    if !records.is_empty() {
+        held_by_keys(app, world, records)?;
+    }
     Ok(())
+}
+
+/// The records a database could hold together. A sample record that points
+/// to one that is not there goes, and so do those that pointed to it; a
+/// given record that does is refused, as a foreign key would refuse it.
+/// Relations across connections have no key, and are left as they are.
+fn held_by_keys(app: &AppManifest, world: &mut World, records: &Map<String, Value>) -> Result<(), String> {
+    loop {
+        let mut gone: Vec<(String, u64)> = Vec::new();
+        for entity in &app.entities {
+            for field in entity.fields.iter().filter(|f| f.kind == "belongs_to") {
+                let Some(target) = field.target.as_deref() else { continue };
+                let across = app.entity(target).is_some_and(|t| t.connection != entity.connection) || (target == USER && entity.connection != "default");
+                if across {
+                    continue;
+                }
+                for row in world.rows(&entity.name) {
+                    let Some(points) = row.get(&field.name).and_then(Value::as_u64) else { continue };
+                    if world.get(target, points).is_some() {
+                        continue;
+                    }
+                    if records.contains_key(&entity.name) {
+                        return Err(format!("{} #{} points to {target} #{points}, which is not among the records", entity.name, id_of(row)));
+                    }
+                    gone.push((entity.name.clone(), id_of(row)));
+                }
+            }
+        }
+        if gone.is_empty() {
+            return Ok(());
+        }
+        for (model, id) in gone {
+            world.remove(&model, id);
+        }
+    }
 }
 
 #[cfg(test)]

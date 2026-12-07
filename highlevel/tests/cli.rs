@@ -1440,6 +1440,52 @@ fn models_get_factories_and_endpoints_get_tests() {
 }
 
 #[test]
+fn tests_written_on_actions_are_generated_as_phpunit_tests() {
+    let dir = project("action-tests");
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let tests = dir.join("tests/Feature/Highlevel");
+    // One base for every generated test; the API's and the actions' own on top of it.
+    let base = fs::read_to_string(tests.join("HighlevelTestCase.php")).unwrap();
+    assert!(base.contains("abstract class HighlevelTestCase extends TestCase") && base.contains("use RefreshDatabase;"), "{base}");
+    let api = fs::read_to_string(tests.join("ApiTestCase.php")).unwrap();
+    assert!(api.contains("abstract class ApiTestCase extends HighlevelTestCase"), "{api}");
+    let actions = fs::read_to_string(tests.join("ActionTestCase.php")).unwrap();
+    assert!(actions.contains("abstract class ActionTestCase extends HighlevelTestCase"), "{actions}");
+    // The records the dry run starts from, at the moment tests are played.
+    assert!(actions.contains("private const SAMPLE = [\n        User::class => [\n"), "{actions}");
+    assert!(actions.contains("SendReceipt::class => 'SendReceipt',") && actions.contains("Native::forget();"), "{actions}");
+
+    // A test starts from what it gives, and the same stand-ins as its dry run.
+    let pay = fs::read_to_string(tests.join("Actions/PayOrderTest.php")).unwrap();
+    for line in [
+        "class PayOrderTest extends ActionTestCase",
+        "public function test_a_draft_with_a_line_is_paid(): void",
+        "$this->startFrom('2026-01-15 09:00:00', [\n            Order::class => [\n",
+        "Native::pretend('send_receipt', null);",
+        "$result = app(PayOrder::class)->handle(Order::query()->findOrFail(1));",
+        "$this->assertFits(['status' => 'paid'], $result);",
+        "$this->assertRecord(Order::class, 1, ['status' => 'paid']);",
+        "$this->assertTold(['OrderPaid']);",
+        "$this->assertStarted(['SendReceipt']);",
+        "$this->assertRefused('Order A-1 is not a draft.', 409, fn () => app(PayOrder::class)->handle(Order::query()->findOrFail(1)));",
+    ] {
+        assert!(pay.contains(line), "{line}: {pay}");
+    }
+    // A test played at another moment starts from the records of that moment.
+    let revenue = fs::read_to_string(tests.join("Actions/RevenueTest.php")).unwrap();
+    assert!(revenue.contains("$this->startFrom('2026-03-14 09:00:00', [") && revenue.contains("handle(Carbon::parse('2026-03-01'))"), "{revenue}");
+
+    // They are generated files: they go when their tests go.
+    let entry = dir.join("highlevel/domains/sales/actions/PayOrder.json");
+    let mut pay_order: serde_json::Value = serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
+    pay_order.as_object_mut().unwrap().remove("tests");
+    fs::write(&entry, serde_json::to_string_pretty(&pay_order).unwrap()).unwrap();
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    assert!(!tests.join("Actions/PayOrderTest.php").exists());
+    assert!(tests.join("Actions/RevenueTest.php").exists());
+}
+
+#[test]
 fn pages_are_drawn_on_the_kit_with_their_tokens() {
     let dir = project("pages");
     write_bodies(&dir);

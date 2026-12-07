@@ -6,7 +6,7 @@ use super::steps::{Run, Why};
 use super::values::{date_text, day_text, parse_date, V};
 use super::world;
 use super::{answer_json, caller_of, object, play, Scenario};
-use crate::app::{AppManifest, Expect, ParamInfo, TypeInfo};
+use crate::app::{AppManifest, Expect, ParamInfo, TestCase, TypeInfo};
 use crate::stdlib;
 use serde_json::{json, Map, Value};
 
@@ -180,6 +180,30 @@ fn compare(expect: &Expect, result: &Value) -> Vec<String> {
     problems
 }
 
+/// The moment a test is played at when it names none, so that it plays the
+/// same way every time, here and as the generated app's test.
+pub const TEST_MOMENT: &str = "2026-01-15 09:00:00";
+
+/// The records a test starts from when it gives none, at the moment it is
+/// played when it names none.
+pub fn sample_records(app: &AppManifest) -> Value {
+    world::sample(app, parse_date(TEST_MOMENT).unwrap_or(0)).to_json()
+}
+
+/// One test of an action, played: where it started, what it was given and
+/// what was stood in for, as well as what came of it.
+pub fn played(app: &AppManifest, action: &str, case: &TestCase) -> Result<Value, String> {
+    let scenario = Scenario {
+        entry: vec!["action".into(), action.to_string()],
+        who: case.who.clone(),
+        data: Some(Value::Object(case.given.clone())),
+        records: case.records.clone().map(Value::Object),
+        pretend: case.pretend.clone().map(Value::Object),
+        now: Some(case.now.clone().unwrap_or_else(|| TEST_MOMENT.to_string())),
+    };
+    play(app, &scenario)
+}
+
 /// Play the tests of one action, or of every action.
 pub fn test(app: &AppManifest, only: Option<&str>) -> Result<Value, String> {
     if let Some(name) = only.filter(|name| app.action(name).is_none()) {
@@ -198,15 +222,7 @@ pub fn test(app: &AppManifest, only: Option<&str>) -> Result<Value, String> {
         }
         let mut tests = Vec::new();
         for case in &action.tests {
-            let scenario = Scenario {
-                entry: vec!["action".into(), action.name.clone()],
-                who: case.who.clone(),
-                data: Some(Value::Object(case.given.clone())),
-                records: case.records.clone().map(Value::Object),
-                pretend: case.pretend.clone().map(Value::Object),
-                now: case.now.clone(),
-            };
-            let (problems, outcome) = match play(app, &scenario) {
+            let (problems, outcome) = match played(app, &action.name, case) {
                 Ok(result) => (compare(&case.expect, &result), result["outcome"].clone()),
                 Err(message) => (vec![format!("it cannot be played: {message}")], Value::Null),
             };

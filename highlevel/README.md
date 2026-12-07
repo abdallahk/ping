@@ -145,7 +145,7 @@ php artisan migrate
 - **Signing in**: a token API gets `auth/login`, `auth/logout` and `auth/me`, and `auth/register` when the API opens it. Tokens are Laravel Sanctum's.
 - **Search**: a model's `searchable` fields give it Laravel Scout's `Searchable` trait and its lists `?search=`, with the same filters, sorts and pages. Engines: database, collection, Meilisearch.
 - **OpenAPI**: `apply` writes an OpenAPI 3.1 document for each API version, and `highlevel openapi` prints it.
-- **Factories and tests**: a factory for every model, and feature tests for every endpoint that check who is let in, what it takes and what it answers. `php artisan test tests/Feature/Highlevel` runs them.
+- **Factories and tests**: a factory for every model, feature tests for every endpoint that check who is let in, what it takes and what it answers, and every test written on an action as a PHPUnit test of the generated code, played from the same records and moment as its dry run. `php artisan test tests/Feature/Highlevel` runs them.
 - **Breaking API changes**: a removed route or field is caught by comparing with the app as last applied, and `apply` stops without `--allow-breaking`.
 - **Migrations**: Highlevel writes them from the batch records; Laravel's migrator runs them. A renamed model or field keeps its data, a changed field is altered in place, and fields that clients filter or sort by are indexed.
 - **Editing**: `add`, `remove`, `rename` and `change` edit the entries and keep every reference in step, inside steps and notification texts too; `diff` shows what changed since the last apply. Hand-written code that names what was renamed or removed is pointed out, not rewritten.
@@ -157,7 +157,7 @@ php artisan migrate
 - **Components**: pages are made of blocks: layout (header, grid, section, tabs, text, callout, divider), data (stat, progress, chart, table, list, timeline, kanban) and input (details, form, action). A model's pages are default compositions of them, changed block by block, and pages of their own hold whatever they are given: `highlevel add page Overview --range 30d`, `add block Overview chart model=Order x=created_at series=status`. A block that reads records is a server component: a method of its page's controller, under the model's policy, read as a deferred prop, with its search, sort, page, range and moved cards answered by endpoints that follow from it. `highlevel page data Overview` is a dry run of a page on sample records. Their look is design tokens in shadcn's registry format, laid over the kit's: `highlevel ui token primary "oklch(0.55 0.22 263)"`, `ui import` for a shadcn theme, `ui export` for a registry item `npx shadcn add` takes.
 - **Native functions**: declaring one reserves its name in PHP, Go and Rust with a stub. A language can be generated only when every function is written in it.
 
-Not yet: the kit's Vue and Svelte versions; PHPUnit tests of the pages and of the actions; the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
+Not yet: the kit's Vue and Svelte versions; PHPUnit tests of the pages; the agent panel with OpenAI; deploy. Go and Rust come after PHP is complete, UI included. See the roadmap in `docs/cli.md`.
 
 ## Documents
 
