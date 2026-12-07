@@ -1345,6 +1345,60 @@ mod tests {
     }
 
     #[test]
+    fn records_are_made_from_a_file_on_their_own_list() {
+        let mut app = shop();
+        fn find(list: &[Value], id: &str) -> Option<Value> {
+            list.iter().find_map(|b| if b["id"] == id { Some(b.clone()) } else { crate::pages::children(b).into_iter().find_map(|l| find(l, id)) })
+        }
+        let list = app.pages.iter().position(|p| p.name == "Order.list").unwrap();
+        let record = app.pages.iter().position(|p| p.name == "Order.record").unwrap();
+        // The model's own list takes a file, with the fields of its form for a new one.
+        let import = find(&app.pages[list].blocks, "records").unwrap()["import"].clone();
+        let names: Vec<&Value> = import["fields"].as_array().unwrap().iter().map(|f| &f["name"]).collect();
+        assert_eq!(names, [&json!("number"), &json!("status"), &json!("total"), &json!("customer_id"), &json!("owner_id"), &json!("note")]);
+        assert_eq!(import["fields"][3], json!({"name": "customer_id", "label": "Customer", "kind": "belongs_to", "required": true, "options": "Customer"}));
+        // What belongs to a record does not, unless its table says so.
+        assert_eq!(find(&app.pages[record].blocks, "items").unwrap()["import"], json!(false));
+
+        let page = &app.pages[list];
+        let place = crate::gen::pages::place(&app, page).unwrap();
+        assert!(crate::gen::pages::routes(page, &place).iter().any(|(verb, path, _, name)| verb == "post" && path == "orders/import/{block}" && name == "orders.index.import"));
+        let methods = crate::gen::pages::methods(&app, page, &place).methods.join("\n");
+        assert!(methods.contains("'records.import' => Gate::allows('create', Order::class) ? route('highlevel.orders.index.import', ['block' => 'records']) : null,"), "{methods}");
+        assert!(methods.contains("'records' => Blocks::import($request, $this->indexRecordsTable()),"), "{methods}");
+        assert!(methods.contains("'request' => StoreOrderRequest::class,"), "{methods}");
+        assert!(methods.contains("'customer_id' => ['Customer', 'belongs_to', [Customer::class, ['name', 'email']]],"), "{methods}");
+        assert!(methods.contains("'status' => ['Status', 'enum', ['draft', 'paid', 'shipped']],"), "{methods}");
+
+        // On a record's page, the record is given to every row.
+        let at = app.pages[record].blocks.iter().position(|b| find(std::slice::from_ref(b), "items").is_some()).unwrap();
+        fn set(b: &mut Value, id: &str, import: &Value) {
+            if b["id"] == id {
+                b["import"] = import.clone();
+            }
+            for key in ["blocks"] {
+                if let Some(list) = b.get_mut(key).and_then(Value::as_array_mut) {
+                    list.iter_mut().for_each(|c| set(c, id, import));
+                }
+            }
+            if let Some(tabs) = b.get_mut("tabs").and_then(Value::as_array_mut) {
+                for tab in tabs {
+                    if let Some(list) = tab.get_mut("blocks").and_then(Value::as_array_mut) {
+                        list.iter_mut().for_each(|c| set(c, id, import));
+                    }
+                }
+            }
+        }
+        let fields = json!({"fields": [{"name": "description", "label": "Description", "kind": "text", "required": true}]});
+        set(&mut app.pages[record].blocks[at], "items", &fields);
+        let page = &app.pages[record];
+        let place = crate::gen::pages::place(&app, page).unwrap();
+        let methods = crate::gen::pages::methods(&app, page, &place).methods.join("\n");
+        assert!(methods.contains("'given' => ['order_id' => $record->getKey()],"), "{methods}");
+        assert!(methods.contains("'items' => Blocks::import($request, $this->showItemsTable($record)),"), "{methods}");
+    }
+
+    #[test]
     fn a_models_form_lays_out_every_form_of_it() {
         let mut app = shop();
         let form = crate::pages::form_of(&app, "Order", "update", None, None);

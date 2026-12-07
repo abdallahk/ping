@@ -12,9 +12,12 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
@@ -503,6 +506,236 @@ final class Blocks
             }
             fclose($out);
         }, $name, ['Content-Type' => 'text/csv; charset=UTF-8']);
+    }
+
+    /** The most rows a file may hold, besides the first, which names the columns. */
+    public const IMPORT_ROWS = 10000;
+
+    /**
+     * Records made from the rows of a CSV file: each row's cells, in the
+     * columns the user matched to the fields, checked by the rules of the
+     * model's own request for a new one and made as its form makes one.
+     * A row that breaks a rule is left out, with what was wrong with it;
+     * the rest are made. Asked only to check, it makes nothing and says
+     * which rows would not be made. Who may make one may import them.
+     *
+     * @param  array<string, mixed>  $spec
+     * @return array<string, mixed>
+     */
+    public static function import(Request $request, array $spec): array
+    {
+        $import = $spec['import'];
+        Gate::authorize('create', $import['model']);
+        $fields = $import['fields'];
+        $asked = $request->validate([
+            'file' => ['required', 'file', 'max:10240', 'mimes:csv,txt'],
+            'columns' => ['required', 'array:'.implode(',', array_keys($fields))],
+            'columns.*' => ['nullable', 'integer', 'min:0'],
+            'check' => ['boolean'],
+        ]);
+        $columns = array_filter($asked['columns'], fn ($index) => $index !== null);
+        $check = (bool) ($asked['check'] ?? false);
+
+        // Each row by its number in the file, as a spreadsheet numbers it: the first names the columns.
+        $rows = self::readCsv((string) $asked['file']->getRealPath());
+        $header = $rows === [] ? [] : $rows[array_key_first($rows)];
+        unset($rows[array_key_first($rows) ?? 0]);
+        if ($rows === []) {
+            throw ValidationException::withMessages(['file' => __('The file has no rows under its first.')]);
+        }
+        if (count($rows) > self::IMPORT_ROWS) {
+            throw ValidationException::withMessages(['file' => __('The file has :count rows; :most can be imported at once. Split it, and import each part.', ['count' => number_format(count($rows)), 'most' => number_format(self::IMPORT_ROWS)])]);
+        }
+        foreach ($columns as $field => $index) {
+            if ($index >= count($header)) {
+                throw ValidationException::withMessages(["columns.{$field}" => __('The file has no column :n.', ['n' => $index + 1])]);
+            }
+        }
+
+        // The rules of the model's request, and what its fields are called in them.
+        $form = $import['request']::createFrom($request);
+        $rules = $form->rules();
+        $attributes = $form->attributes();
+        foreach ($fields as $name => [$label]) {
+            $attributes[$name] ??= Str::lower($label);
+        }
+        $given = $import['given'] ?? [];
+        $missing = [];
+        foreach ($fields as $name => [$label]) {
+            $rule = $rules[$name] ?? [];
+            $required = in_array('required', is_string($rule) ? explode('|', $rule) : array_filter((array) $rule, 'is_string'), true);
+            if ($required && ! isset($columns[$name]) && ! array_key_exists($name, $given)) {
+                $missing[] = $label;
+            }
+        }
+        if ($missing !== []) {
+            throw ValidationException::withMessages(['columns' => __('Every row needs :fields: choose the column each is in.', ['fields' => implode(', ', $missing)])]);
+        }
+
+        $made = 0;
+        $ready = 0;
+        $failures = [];
+        $found = [];
+        foreach ($rows as $number => $cells) {
+            $data = [];
+            $wrong = [];
+            foreach ($columns as $name => $index) {
+                [$label, $kind, $extra] = $fields[$name] + [null, 'text', null];
+                $cell = trim((string) ($cells[$index] ?? ''));
+                if ($cell === '') {
+                    continue;
+                }
+                if ($kind === 'belongs_to') {
+                    $key = self::recordCalled($cell, $extra, $found[$name]);
+                    if ($key === null) {
+                        $wrong[] = __('No :what is called “:name”.', ['what' => Str::lower($label), 'name' => $cell]);
+
+                        continue;
+                    }
+                    $data[$name] = $key;
+                } else {
+                    $data[$name] = self::cellValue($cell, $kind, $extra);
+                }
+            }
+            $data = $given + $data;
+            $validator = Validator::make($data, $rules, $form->messages(), $attributes);
+            if ($wrong === [] && ! $validator->fails()) {
+                if ($check) {
+                    $ready++;
+
+                    continue;
+                }
+                try {
+                    DB::transaction(fn () => $import['model']::create($validator->validated()));
+                    $made++;
+
+                    continue;
+                } catch (\Highlevel\Failed $refused) {
+                    $wrong[] = $refused->getMessage();
+                } catch (QueryException $refused) {
+                    report($refused);
+                    $wrong[] = __('The database would not allow it.');
+                }
+            } else {
+                $wrong = [...$wrong, ...$validator->errors()->all()];
+            }
+            $failures[] = ['row' => $number, 'cells' => array_values($cells), 'errors' => array_values(array_unique($wrong))];
+        }
+
+        return [
+            'checked' => $check,
+            'rows' => count($rows),
+            'made' => $made,
+            'ready' => $ready,
+            'failed' => count($failures),
+            'header' => $header,
+            'failures' => array_slice($failures, 0, 1000),
+        ];
+    }
+
+    /**
+     * A CSV file's rows, each a list of its cells. It may be separated by
+     * commas, semicolons or tabs, as its first line is; it is read as
+     * UTF-8, or as Windows' Western encoding when it is not UTF-8. Rows
+     * with nothing in them are left out; the rest keep their number.
+     *
+     * @return array<int, list<string>>
+     */
+    private static function readCsv(string $path): array
+    {
+        $text = (string) file_get_contents($path);
+        if (str_starts_with($text, "\u{FEFF}")) {
+            $text = substr($text, 3);
+        }
+        if (! mb_check_encoding($text, 'UTF-8')) {
+            $text = mb_convert_encoding($text, 'UTF-8', 'Windows-1252');
+        }
+        $first = strtok($text, "\n") ?: '';
+        $counts = [',' => substr_count($first, ','), ';' => substr_count($first, ';'), "\t" => substr_count($first, "\t")];
+        $delimiter = (string) array_search(max($counts), $counts, true);
+
+        $stream = fopen('php://temp', 'w+b');
+        fwrite($stream, $text);
+        rewind($stream);
+        $rows = [];
+        $number = 0;
+        while (($cells = fgetcsv($stream, null, $delimiter, '"', '')) !== false) {
+            $number++;
+            if ($cells === [null] || implode('', array_map('trim', array_map('strval', $cells))) === '') {
+                continue;
+            }
+            $rows[$number] = array_map('strval', $cells);
+        }
+        fclose($stream);
+
+        return $rows;
+    }
+
+    /**
+     * A cell as its field takes it: yes or no as true or false, an enum's
+     * value as it is written or as the table words it, a number without
+     * the separators and signs a spreadsheet puts in it.
+     */
+    private static function cellValue(string $cell, string $kind, mixed $extra): mixed
+    {
+        switch ($kind) {
+            case 'boolean':
+                $said = Str::lower($cell);
+
+                return match (true) {
+                    in_array($said, ['1', 'yes', 'y', 'true', 'on', Str::lower(__('Yes'))], true) => true,
+                    in_array($said, ['0', 'no', 'n', 'false', 'off', Str::lower(__('No'))], true) => false,
+                    default => $cell,
+                };
+            case 'enum':
+                $plain = fn (string $text) => Str::lower(preg_replace('/[\s_-]+/', '', $text) ?? '');
+                foreach ((array) $extra as $value) {
+                    if ($plain((string) $value) === $plain($cell)) {
+                        return $value;
+                    }
+                }
+
+                return $cell;
+            case 'integer':
+            case 'decimal':
+            case 'money':
+                $number = preg_replace('/[^\d.,\-]/', '', $cell) ?? '';
+                if (preg_match('/^-?\d{1,3}(,\d{3})+(\.\d+)?$/', $number) === 1) {
+                    $number = str_replace(',', '', $number);
+                } elseif (preg_match('/^-?\d+,\d+$/', $number) === 1) {
+                    $number = str_replace(',', '.', $number);
+                }
+
+                return is_numeric($number) ? $number : $cell;
+            default:
+                return $cell;
+        }
+    }
+
+    /**
+     * The key of the record a cell names: by its key, or by what it is
+     * called, in any case. What was found is kept for the rows after.
+     *
+     * @param  array{0: class-string<Model>, 1: list<string>}  $target  The model, and the columns that name a record of it.
+     * @param  array<string, int|string|null>|null  $found
+     */
+    private static function recordCalled(string $cell, array $target, ?array &$found): int|string|null
+    {
+        $found ??= [];
+        $said = Str::lower($cell);
+        if (array_key_exists($said, $found)) {
+            return $found[$said];
+        }
+        [$model, $names] = $target;
+        $query = $model::query();
+        $key = $query->getModel()->getKeyName();
+        $record = ctype_digit($cell) ? (clone $query)->whereKey((int) $cell)->value($key) : null;
+        foreach ($names as $column) {
+            $record ??= (clone $query)->where($column, $cell)->value($key)
+                ?? (clone $query)->whereRaw('LOWER('.$query->getQuery()->getGrammar()->wrap($column).') = ?', [$said])->value($key);
+        }
+
+        return $found[$said] = $record;
     }
 
     /**

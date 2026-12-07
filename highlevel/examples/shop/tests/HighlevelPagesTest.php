@@ -7,6 +7,7 @@ use App\Domains\Sales\Models\Order;
 use App\Domains\Sales\Models\OrderItem;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Testing\TestResponse;
@@ -388,6 +389,85 @@ class HighlevelPagesTest extends TestCase
         $this->assertStringContainsString('state="frozen"', $sheet->saveXML());
     }
 
+    /**
+     * Orders made from a CSV file, or only checked.
+     *
+     * @param  array<string, int>  $columns
+     */
+    private function import(string $csv, array $columns, bool $check = false): TestResponse
+    {
+        return $this->post(route('highlevel.orders.index.import', ['block' => 'records']), [
+            'file' => UploadedFile::fake()->createWithContent('orders.csv', $csv),
+            'columns' => $columns,
+            'check' => $check ? '1' : '0',
+        ], ['Accept' => 'application/json']);
+    }
+
+    public function test_records_are_made_from_the_rows_of_a_file(): void
+    {
+        $admin = $this->user('admin');
+        $this->orders($admin);
+        $this->actingAs($admin);
+        $csv = implode("\n", [
+            "\u{FEFF}Number,Status,Total,Customer,Owner,Note",
+            "B-1,Paid,\"$1,234.50\",Ada Lovelace,{$admin->email},\"Wrap it, please\"",
+            "B-2,DRAFT,10,alan@example.org,{$admin->name},",
+            ',,,,,',
+            "A-1,paid,5,ada lovelace,{$admin->email},",
+            "B-3,lost,5,Nobody,{$admin->email},",
+        ]);
+        $columns = ['number' => 0, 'status' => 1, 'total' => 2, 'customer_id' => 3, 'owner_id' => 4, 'note' => 5];
+
+        // Checked first: nothing is made, and the rows that would not be are said.
+        $checked = $this->import($csv, $columns, true)->assertOk()
+            ->assertJson(['checked' => true, 'rows' => 4, 'made' => 0, 'ready' => 2, 'failed' => 2]);
+        $this->assertSame([5, 6], array_column($checked->json('failures'), 'row'));
+        $this->assertSame(5, Order::count());
+
+        // Imported: each row as the form makes one; a relation by what it is called, a number as a spreadsheet writes it.
+        $made = $this->import($csv, $columns)->assertOk()
+            ->assertJson(['checked' => false, 'rows' => 4, 'made' => 2, 'failed' => 2])
+            ->assertJsonPath('header', ['Number', 'Status', 'Total', 'Customer', 'Owner', 'Note']);
+        $b1 = Order::where('number', 'B-1')->sole();
+        $this->assertSame(['paid', 1234.5, $this->ada->id, $admin->id, 'Wrap it, please'], [$b1->status instanceof \BackedEnum ? $b1->status->value : $b1->status, (float) $b1->total, $b1->customer_id, $b1->owner_id, $b1->note]);
+        $b2 = Order::where('number', 'B-2')->sole();
+        $this->assertSame([$this->alan->id, null], [$b2->customer_id, $b2->note]);
+
+        // A row that breaks a rule is given back with its cells and what was wrong.
+        [$taken, $lost] = $made->json('failures');
+        $this->assertSame(['row' => 5, 'cells' => ['A-1', 'paid', '5', 'ada lovelace', $admin->email, '']], ['row' => $taken['row'], 'cells' => $taken['cells']]);
+        $this->assertSame(['The number has already been taken.'], $taken['errors']);
+        $this->assertContains('No customer is called “Nobody”.', $lost['errors']);
+        $this->assertContains('The selected status is invalid.', $lost['errors']);
+        $this->assertSame(7, Order::count());
+
+        // A file separated by semicolons, in Windows' encoding; a field left out takes its default.
+        $windows = mb_convert_encoding("Ref;Client;By;Note\r\nC-1;Ada Lovelace;{$admin->email};Café\r\n", 'Windows-1252', 'UTF-8');
+        $this->import($windows, ['number' => 0, 'customer_id' => 1, 'owner_id' => 2, 'note' => 3])->assertOk()->assertJson(['made' => 1, 'failed' => 0]);
+        $c1 = Order::where('number', 'C-1')->sole();
+        $this->assertSame('Café', $c1->note);
+        $this->assertSame('draft', $c1->status instanceof \BackedEnum ? $c1->status->value : $c1->status);
+    }
+
+    public function test_a_file_that_cannot_be_imported_is_refused_whole(): void
+    {
+        $admin = $this->user('admin');
+        $this->actingAs($admin);
+        Customer::create(['name' => 'Ada Lovelace', 'email' => 'ada@example.com']);
+
+        // A field every order needs, in no column.
+        $this->import("Number,Customer\nB-1,Ada Lovelace\n", ['number' => 0, 'customer_id' => 1])
+            ->assertStatus(422)->assertJsonValidationErrors(['columns' => 'Every row needs Owner']);
+        // A field the form does not take, a column the file does not have, a file with no rows.
+        $this->import("Number\nB-1\n", ['number' => 0, 'secret' => 0])->assertStatus(422)->assertJsonValidationErrors('columns');
+        $this->import("Number,Customer,Owner\nB-1,Ada,me\n", ['number' => 0, 'customer_id' => 1, 'owner_id' => 7])->assertStatus(422)->assertJsonValidationErrors('columns.owner_id');
+        $this->import("Number,Customer,Owner\n", ['number' => 0, 'customer_id' => 1, 'owner_id' => 2])->assertStatus(422)->assertJsonValidationErrors(['file' => 'no rows']);
+        // More rows than are imported at once.
+        $many = "Number,Customer,Owner\n".str_repeat("X,Ada Lovelace,{$admin->email}\n", 10001);
+        $this->import($many, ['number' => 0, 'customer_id' => 1, 'owner_id' => 2])->assertStatus(422)->assertJsonValidationErrors(['file' => '10,001 rows']);
+        $this->assertSame(0, Order::count());
+    }
+
     public function test_a_guest_reads_and_acts_on_nothing(): void
     {
         $admin = $this->user('admin');
@@ -396,6 +476,7 @@ class HighlevelPagesTest extends TestCase
         $this->table()->assertUnauthorized();
         $this->act(['action' => 'delete', 'ids' => [$this->orders['A-1']->id]])->assertUnauthorized();
         $this->getJson(route('highlevel.orders.index.export', ['block' => 'records']).'?format=csv')->assertUnauthorized();
+        $this->import("Number\nB-1\n", ['number' => 0])->assertUnauthorized();
         $this->assertSame(5, Order::count());
     }
 }

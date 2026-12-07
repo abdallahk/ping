@@ -19,12 +19,14 @@ import {
     DownloadIcon,
     EllipsisIcon,
     ExternalLinkIcon,
+    FileTextIcon,
     MinusIcon,
     PlusIcon,
     SearchIcon,
     SlidersHorizontalIcon,
     Table2Icon,
     Trash2Icon,
+    UploadIcon,
     XIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -66,14 +68,18 @@ import {
 import type { QueryValue } from './data';
 import {
     download,
+    fileText,
     asked as fromAddress,
     link,
     query,
+    readCsv,
     Refused,
     remember,
+    save,
     send,
     useBlockData,
     usePageState,
+    writeCsv,
 } from './data';
 import type { Column, Row } from './format';
 import { ago, date, get, number, text, tone, words } from './format';
@@ -81,6 +87,7 @@ import type { Field } from './forms';
 import { Busy, Fields, focusFirst, saveKey } from './forms';
 import type {
     Filter,
+    ImportField,
     RelationForm,
     TableAction,
     TableBlockSpec,
@@ -1521,6 +1528,447 @@ function ExportDialog({
     );
 }
 
+// --------------------------------------------------------------- import
+
+type Imported = {
+    checked: boolean;
+    rows: number;
+    made: number;
+    ready: number;
+    failed: number;
+    header: string[];
+    failures: { row: number; cells: string[]; errors: string[] }[];
+};
+
+/** How a column's name is compared with a field's: its letters and digits. */
+const letters = (text: string) =>
+    text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/**
+ * Which column of the file each field is in, guessed from the columns'
+ * names: the field's own, its label, or the relation it names; then, for
+ * the fields still without one, a column whose name starts with one of
+ * those, or that one of those starts with ("Owner email", "Notes").
+ */
+function guess(
+    fields: ImportField[],
+    header: string[],
+): Record<string, number | null> {
+    const out: Record<string, number | null> = {};
+    const taken = new Set<number>();
+    const names = (f: ImportField) =>
+        [f.name, f.name.replace(/_id$/, ''), f.label].map(letters);
+    const near = (a: string, b: string) =>
+        a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a));
+    for (const same of [true, false]) {
+        for (const f of fields) {
+            if (out[f.name] != null) {
+                continue;
+            }
+            const at = header.findIndex(
+                (h, i) =>
+                    !taken.has(i) &&
+                    names(f).some((n) =>
+                        same ? n === letters(h) : near(n, letters(h)),
+                    ),
+            );
+            out[f.name] = at === -1 ? null : at;
+            if (at !== -1) {
+                taken.add(at);
+            }
+        }
+    }
+    return out;
+}
+
+const ROWS_SHOWN = 50;
+
+/**
+ * Records made from the rows of a CSV file. The user chooses the file,
+ * says which of its columns holds each field (guessed from their names),
+ * may check the rows first, and imports them. The server checks each row
+ * as the form for a new one does; the ones that break a rule are listed,
+ * and can be downloaded as a file to fix and import again.
+ */
+function ImportDialog({
+    block,
+    url,
+    one,
+    many,
+    onClose,
+    onMade,
+}: {
+    block: TableBlockSpec;
+    url: string;
+    one: string;
+    many: string;
+    onClose: () => void;
+    onMade: () => void;
+}) {
+    const fields = block.import ? block.import.fields : [];
+    const [file, setFile] = useState<File | null>(null);
+    const [rows, setRows] = useState<string[][]>([]);
+    const [columns, setColumns] = useState<Record<string, number | null>>({});
+    const [busy, setBusy] = useState<'check' | 'import' | null>(null);
+    const [result, setResult] = useState<Imported | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [over, setOver] = useState(false);
+    const [header, ...body] = rows;
+    const missing = fields.filter((f) => f.required && columns[f.name] == null);
+    const count = (n: number, what = 'row') =>
+        `${n.toLocaleString()} ${n === 1 ? what : `${what}s`}`;
+    const stem = (file?.name ?? many).replace(/\.[^.]+$/, '');
+
+    const choose = async (chosen: File | undefined) => {
+        if (!chosen) {
+            return;
+        }
+        setError(null);
+        setResult(null);
+        const read = readCsv(await fileText(chosen));
+        if (read.length < 2) {
+            setError(
+                read.length === 0
+                    ? 'The file is empty.'
+                    : 'The file has no rows under its first, which names the columns.',
+            );
+            return;
+        }
+        setFile(chosen);
+        setRows(read);
+        setColumns(guess(fields, read[0]));
+    };
+
+    const run = async (check: boolean) => {
+        if (!file) {
+            return;
+        }
+        setBusy(check ? 'check' : 'import');
+        setError(null);
+        const form = new FormData();
+        form.append('file', file);
+        form.append('check', check ? '1' : '0');
+        for (const [name, at] of Object.entries(columns)) {
+            if (at !== null) {
+                form.append(`columns[${name}]`, String(at));
+            }
+        }
+        try {
+            const done = await send<Imported>(url, 'POST', form);
+            setResult(done);
+            if (done.made > 0) {
+                onMade();
+            }
+        } catch (e) {
+            setError(
+                e instanceof Refused
+                    ? (Object.values(e.errors)[0]?.[0] ?? e.message)
+                    : 'The file could not be read. Try again.',
+            );
+        }
+        setBusy(null);
+    };
+
+    const template = () =>
+        save(writeCsv([fields.map((f) => f.label)]), `${many}-template.csv`);
+    const failures = () =>
+        result &&
+        save(
+            writeCsv([
+                [...result.header, 'Problem'],
+                ...result.failures.map((f) => [
+                    ...result.header.map((_, i) => f.cells[i] ?? ''),
+                    f.errors.join(' '),
+                ]),
+            ]),
+            `${stem}-not-imported.csv`,
+        );
+
+    const said = !result
+        ? null
+        : result.checked
+          ? result.failed === 0
+              ? `All ${count(result.rows)} can be imported.`
+              : `${count(result.ready)} can be imported; ${count(result.failed)} cannot, as ${result.failed === 1 ? 'it is' : 'they are'}.`
+          : `Made ${count(result.made, one)}.${result.failed > 0 ? ` ${count(result.failed)} ${result.failed === 1 ? 'was' : 'were'} not imported.` : ''}`;
+
+    return (
+        <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+            <DialogContent className="sm:max-w-xl">
+                <DialogHeader>
+                    <DialogTitle className="font-medium">
+                        Import {many}
+                    </DialogTitle>
+                    <DialogDescription>
+                        {result
+                            ? said
+                            : `Make ${many} from the rows of a CSV file. Each row is checked as the form for a new ${one} checks it.`}
+                    </DialogDescription>
+                </DialogHeader>
+
+                {!file ? (
+                    <div className="grid gap-3">
+                        <label
+                            onDragOver={(e) => {
+                                e.preventDefault();
+                                setOver(true);
+                            }}
+                            onDragLeave={() => setOver(false)}
+                            onDrop={(e) => {
+                                e.preventDefault();
+                                setOver(false);
+                                choose(e.dataTransfer.files[0]);
+                            }}
+                            className={cn(
+                                'flex cursor-pointer flex-col items-center gap-2 rounded-lg border border-dashed px-6 py-10 text-center transition-colors hover:bg-accent/40 has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50',
+                                over && 'border-primary bg-accent/40',
+                            )}
+                        >
+                            <UploadIcon className="size-5 text-muted-foreground" />
+                            <span className="text-sm">
+                                Choose a CSV file, or drop it here
+                            </span>
+                            <span className="text-sm text-muted-foreground">
+                                Its first row names the columns. Up to 10,000
+                                rows; save a spreadsheet as CSV first.
+                            </span>
+                            <input
+                                type="file"
+                                accept=".csv,.txt,text/csv,text/plain"
+                                className="sr-only"
+                                onChange={(e) =>
+                                    choose(e.currentTarget.files?.[0])
+                                }
+                            />
+                        </label>
+                        <button
+                            type="button"
+                            onClick={template}
+                            className="justify-self-start text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                        >
+                            Download a file with the columns to fill in
+                        </button>
+                    </div>
+                ) : !result ? (
+                    <div className="grid gap-4">
+                        <div className="flex min-w-0 items-center gap-2 text-sm">
+                            <FileTextIcon className="size-4 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{file.name}</span>
+                            <span className="shrink-0 text-muted-foreground tabular-nums">
+                                {count(body.length)}
+                            </span>
+                            <label className="ml-auto shrink-0 cursor-pointer text-muted-foreground underline-offset-4 hover:text-foreground hover:underline has-focus-visible:underline">
+                                Choose another
+                                <input
+                                    type="file"
+                                    accept=".csv,.txt,text/csv,text/plain"
+                                    className="sr-only"
+                                    onChange={(e) =>
+                                        choose(e.currentTarget.files?.[0])
+                                    }
+                                />
+                            </label>
+                        </div>
+                        <div className="max-h-80 overflow-y-auto rounded-md border">
+                            <table className="w-full text-sm">
+                                <thead className="sticky top-0 bg-background text-left text-muted-foreground">
+                                    <tr className="border-b">
+                                        <th className="px-3 py-2 font-normal">
+                                            Field
+                                        </th>
+                                        <th className="px-3 py-2 font-normal">
+                                            Column in the file
+                                        </th>
+                                        <th className="px-3 py-2 font-normal">
+                                            First row
+                                        </th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {fields.map((f) => {
+                                        const at = columns[f.name];
+                                        const first =
+                                            at == null ? '' : body[0]?.[at];
+                                        return (
+                                            <tr
+                                                key={f.name}
+                                                className="border-b last:border-0"
+                                            >
+                                                <td className="px-3 py-2 align-middle">
+                                                    {f.label}
+                                                    {f.required && (
+                                                        <span className="ml-1.5 text-xs text-muted-foreground">
+                                                            needed
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-3 py-1.5">
+                                                    <select
+                                                        aria-label={`Column for ${f.label.toLowerCase()}`}
+                                                        value={at ?? ''}
+                                                        onChange={(e) => {
+                                                            const v =
+                                                                e.currentTarget
+                                                                    .value;
+                                                            setColumns(
+                                                                (now) => ({
+                                                                    ...now,
+                                                                    [f.name]:
+                                                                        v === ''
+                                                                            ? null
+                                                                            : Number(
+                                                                                  v,
+                                                                              ),
+                                                                }),
+                                                            );
+                                                        }}
+                                                        className={cn(
+                                                            'h-8 w-full max-w-48 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30',
+                                                            at == null &&
+                                                                'text-muted-foreground',
+                                                        )}
+                                                    >
+                                                        <option value="">
+                                                            Not imported
+                                                        </option>
+                                                        {header.map((h, i) => (
+                                                            <option
+                                                                key={i}
+                                                                value={i}
+                                                            >
+                                                                {h ||
+                                                                    `Column ${i + 1}`}
+                                                            </option>
+                                                        ))}
+                                                    </select>
+                                                </td>
+                                                <td className="max-w-40 truncate px-3 py-2 text-muted-foreground">
+                                                    {first || '—'}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                        {missing.length > 0 && (
+                            <p className="border-l-2 pl-3 text-sm text-muted-foreground">
+                                Every {one} needs{' '}
+                                {missing.map((f) => f.label).join(', ')}: choose
+                                the column each is in.
+                            </p>
+                        )}
+                    </div>
+                ) : (
+                    result.failed > 0 && (
+                        <div className="grid gap-3">
+                            <ul className="max-h-72 divide-y overflow-y-auto rounded-md border text-sm">
+                                {result.failures
+                                    .slice(0, ROWS_SHOWN)
+                                    .map((f) => (
+                                        <li
+                                            key={f.row}
+                                            className="flex gap-3 px-3 py-2"
+                                        >
+                                            <span className="w-16 shrink-0 text-muted-foreground tabular-nums">
+                                                Row {f.row}
+                                            </span>
+                                            <span>{f.errors.join(' ')}</span>
+                                        </li>
+                                    ))}
+                            </ul>
+                            <div className="flex flex-wrap items-center gap-3">
+                                {result.failed > ROWS_SHOWN && (
+                                    <span className="text-sm text-muted-foreground tabular-nums">
+                                        {(
+                                            result.failed - ROWS_SHOWN
+                                        ).toLocaleString()}{' '}
+                                        more in the file.
+                                    </span>
+                                )}
+                                {!result.checked && (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        className="ml-auto"
+                                        onClick={failures}
+                                    >
+                                        <DownloadIcon />
+                                        Download the rows not imported
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
+                    )
+                )}
+
+                {error && (
+                    <p
+                        role="alert"
+                        className="border-l-2 border-red-600 pl-3 text-sm text-red-600 dark:border-red-400 dark:text-red-400"
+                    >
+                        {error}
+                    </p>
+                )}
+
+                <DialogFooter>
+                    {result && !result.checked ? (
+                        <Button onClick={onClose}>Done</Button>
+                    ) : (
+                        <>
+                            {result ? (
+                                <Button
+                                    variant="ghost"
+                                    onClick={() => setResult(null)}
+                                >
+                                    Back
+                                </Button>
+                            ) : (
+                                <DialogClose
+                                    render={
+                                        <Button type="button" variant="ghost" />
+                                    }
+                                >
+                                    Cancel
+                                </DialogClose>
+                            )}
+                            {file && !result && (
+                                <Button
+                                    variant="outline"
+                                    disabled={
+                                        busy !== null || missing.length > 0
+                                    }
+                                    onClick={() => run(true)}
+                                >
+                                    {busy === 'check' && <Busy />}
+                                    {busy === 'check'
+                                        ? 'Checking…'
+                                        : 'Check the rows'}
+                                </Button>
+                            )}
+                            {file && (
+                                <Button
+                                    disabled={
+                                        busy !== null || missing.length > 0
+                                    }
+                                    onClick={() => run(false)}
+                                >
+                                    {busy === 'import' && <Busy />}
+                                    {busy === 'import'
+                                        ? 'Importing…'
+                                        : result && result.failed > 0
+                                          ? `Import the ${count(result.ready)} that can be`
+                                          : `Import ${count(body.length, one)}`}
+                                </Button>
+                            )}
+                        </>
+                    )}
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
 function RowMenu({
     row,
     actions,
@@ -1814,6 +2262,11 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
         block.export && block.export.length > 0
             ? link(page.links, `${block.id}.export`)
             : null;
+    // Records made from the rows of a file, when the user may make them.
+    const importTo = block.import
+        ? link(page.links, `${block.id}.import`)
+        : null;
+    const [importing, setImporting] = useState(false);
     const [exporting, setExporting] = useState<{
         ids: string[] | null;
         count: number;
@@ -2206,19 +2659,34 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                             {block.empty}
                         </p>
                     )}
-                    {store ? (
-                        <Button size="sm" onClick={() => setEditing('new')}>
-                            <PlusIcon />
-                            New {one}
-                        </Button>
-                    ) : (
-                        create && (
-                            <Button size="sm" render={<Link href={create} />}>
+                    <div className="flex flex-wrap justify-center gap-2">
+                        {store ? (
+                            <Button size="sm" onClick={() => setEditing('new')}>
                                 <PlusIcon />
                                 New {one}
                             </Button>
-                        )
-                    )}
+                        ) : (
+                            create && (
+                                <Button
+                                    size="sm"
+                                    render={<Link href={create} />}
+                                >
+                                    <PlusIcon />
+                                    New {one}
+                                </Button>
+                            )
+                        )}
+                        {importTo && (
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => setImporting(true)}
+                            >
+                                <UploadIcon />
+                                Import from a file
+                            </Button>
+                        )}
+                    </div>
                 </>
             )}
         </div>
@@ -2246,6 +2714,17 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                         : `${data.from?.toLocaleString()}–${data.to?.toLocaleString()} of ${data.total.toLocaleString()}`}
                     {block.poll ? ' · live' : ''}
                 </span>
+            )}
+            {importTo && (
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8"
+                    onClick={() => setImporting(true)}
+                >
+                    <UploadIcon />
+                    Import
+                </Button>
             )}
             {exportTo && data && data.total > 0 && (
                 <Button
@@ -2414,6 +2893,16 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             }
             flush
         >
+            {importing && importTo && (
+                <ImportDialog
+                    block={block}
+                    url={importTo}
+                    one={one}
+                    many={many}
+                    onClose={() => setImporting(false)}
+                    onMade={() => reload()}
+                />
+            )}
             {exporting && exportTo && (
                 <ExportDialog
                     block={block}

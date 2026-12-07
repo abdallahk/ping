@@ -183,6 +183,8 @@ export type TableBlockSpec = Base & {
     /** Seconds between readings of its rows, when it reads them again. */
     poll: number | null;
     empty?: string;
+    /** The fields a file's columns can be matched to, when records can be made from one. */
+    import: false | { fields: ImportField[] };
     /** What a download of its rows can have, in the table's order; `false` when it cannot be downloaded. */
     export: false | { key: string; label: string; kind: string }[];
     link: string | null;
@@ -194,6 +196,15 @@ export type TableBlockSpec = Base & {
     form?: RelationForm;
     /** One is changed in a dialog, with these fields. */
     edit?: RelationForm;
+};
+/** A field a column of an imported file can be matched to. */
+export type ImportField = {
+    name: string;
+    label: string;
+    kind: string;
+    required?: boolean;
+    values?: string[];
+    options?: string;
 };
 /** The form of a record that belongs to the page's, in a dialog. */
 export type RelationForm = {

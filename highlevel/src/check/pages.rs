@@ -905,6 +905,12 @@ impl<'a> Ck<'a> {
                     }
                 }
             }
+            "table" => {
+                let Some(m) = model else { return };
+                if map.get("import").and_then(Value::as_bool) == Some(true) && !self.page_controller(&m).is_some_and(|c| c.operations.iter().any(|o| o == "create")) {
+                    self.err_help("page", file, format!("{here}.import"), format!("an import makes {m} records, and {m}'s controller does not create them"), format!("add `create` to {m}'s controller, or leave `import` out"));
+                }
+            }
             "kanban" => {
                 let Some(m) = model else { return };
                 if map.get("movable").and_then(Value::as_bool) == Some(true) {

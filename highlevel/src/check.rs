@@ -1482,6 +1482,16 @@ mod tests {
         {"kind": "ui"}"#;
 
     #[test]
+    fn an_import_needs_a_model_that_is_made() {
+        let page = r#"{"kind": "page", "name": "Desk", "path": "desk", "blocks": [{"type": "table", "model": "Ticket", "import": true}]}"#;
+        let good = messages(&format!("[{TICKET}, {page}]"));
+        assert!(good.is_empty(), "{good:?}");
+        let made_elsewhere = TICKET.replace(r#""operations": ["list", "show", "create", "update"]"#, r#""operations": ["list", "show", "update"]"#);
+        let all = messages(&format!("[{made_elsewhere}, {page}]")).join("\n");
+        assert!(all.contains("an import makes Ticket records, and Ticket's controller does not create them"), "{all}");
+    }
+
+    #[test]
     fn a_form_lays_out_what_its_requests_take() {
         let good = messages(&format!(
             r#"[{TICKET}, {{"kind": "form", "model": "Ticket", "columns": 1, "sections": [

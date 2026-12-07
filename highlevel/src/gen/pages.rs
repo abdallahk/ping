@@ -70,7 +70,7 @@ impl Place {
         let name = if self.stem.is_empty() { camel(id) } else { camel(&format!("{}_{id}", self.stem)) };
         // A block named as one of the page's own methods is told apart from it.
         match id {
-            "show" | "data" | "move" | "act" | "export" | "blocks" | "allowed" => format!("{name}Block"),
+            "show" | "data" | "move" | "act" | "export" | "import" | "blocks" | "allowed" => format!("{name}Block"),
             _ => name,
         }
     }
@@ -277,6 +277,11 @@ fn acts(b: &Value) -> bool {
 /// A table whose rows can be downloaded.
 fn exports(b: &Value) -> bool {
     s(b, "type") == "table" && b["export"].as_array().is_some_and(|e| !e.is_empty())
+}
+
+/// A table whose records can be made from the rows of a file.
+fn imports(b: &Value) -> bool {
+    s(b, "type") == "table" && b["import"].is_object()
 }
 
 /// What a downloaded file of a table's rows is called: its title, or its records.
@@ -641,6 +646,42 @@ impl<'a> Gen<'a> {
             spec["exports"] = Value::Object(out);
             spec["file"] = json!(file_name(b, &model));
         }
+        // Records made from a file's rows: the model's own request for a new
+        // one checks each, and a field that names a record finds it by what it
+        // is called.
+        if imports(b) {
+            if let Some(c) = controller_of(app, &model) {
+                let (ns, _) = super::screens::home(&c.domain);
+                let request = c.requests.get("create").cloned().unwrap_or_default();
+                let request = self.w.class(&format!("{ns}\\Http\\Requests\\Api\\{}\\{request}", crate::names::studly(&c.api)));
+                let mut fields = Map::new();
+                for f in b["import"]["fields"].as_array().into_iter().flatten() {
+                    let kind = s(f, "kind");
+                    let extra = match kind {
+                        "enum" => f["values"].clone(),
+                        "belongs_to" => {
+                            let target = s(f, "options");
+                            let target_class = self.model(target);
+                            let mut names: Vec<String> = super::screens::label_column(app, target).into_iter().collect();
+                            if let Some(e) = app.entity(target) {
+                                names.extend(e.fields.iter().filter(|f| f.kind == "email").filter_map(|f| f.column.clone()));
+                            } else if target == "User" {
+                                names.push("email".into());
+                            }
+                            names.dedup();
+                            code(format!("[{target_class}::class, {}]", php_inline(&json!(names))))
+                        }
+                        _ => Value::Null,
+                    };
+                    fields.insert(s(f, "name").to_string(), json!([f["label"], kind, extra]));
+                }
+                let mut import = json!({ "model": code(format!("{class}::class")), "request": code(format!("{request}::class")), "fields": fields });
+                if let Some(column) = b["relation"]["column"].as_str() {
+                    import["given"] = json!({ column: code("$record->getKey()".into()) });
+                }
+                spec["import"] = import;
+            }
+        }
         // A row of a relation is changed in a dialog: where its form is sent, and what it starts with.
         if let Some(fields) = b["edit"]["fields"].as_array() {
             let columns: Vec<Value> = fields.iter().filter_map(|f| f.get("name").cloned()).collect();
@@ -828,6 +869,17 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
         let id = s(b, "id");
         links.push(format!("            {} => route({}{}),\n", q(&format!("{id}.act")), q(&format!("{}.act", place.route)), g.params(&[("block", id)])));
     }
+    let importing: Vec<&Value> = server.iter().copied().filter(|b| imports(b)).collect();
+    for b in &importing {
+        let id = s(b, "id");
+        let class = g.model(s(b, "model"));
+        links.push(format!(
+            "            {} => Gate::allows('create', {class}::class) ? route({}{}) : null,\n",
+            q(&format!("{id}.import")),
+            q(&format!("{}.import", place.route)),
+            g.params(&[("block", id)])
+        ));
+    }
     let exporting: Vec<&Value> = server.iter().copied().filter(|b| exports(b)).collect();
     for b in &exporting {
         let id = s(b, "id");
@@ -927,6 +979,20 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
             name = place.method("act"),
         ));
     }
+    if !importing.is_empty() {
+        let each: String = importing
+            .iter()
+            .map(|b| {
+                let m = place.block(s(b, "id"));
+                let arg = record_arg.trim_start_matches(", ");
+                format!("            {} => Blocks::import($request, $this->{m}Table({arg})),\n", q(s(b, "id")))
+            })
+            .collect();
+        out.methods.push(format!(
+            "    /** Records made from the rows of a CSV file, or only checked, as the form for a new one checks them. */\n    public function {name}(Request $request{record_param}, string $block): JsonResponse\n    {{\n{gate}\n        return response()->json(match ($block) {{\n{each}            default => abort(404),\n        }});\n    }}\n",
+            name = place.method("import"),
+        ));
+    }
     if !exporting.is_empty() {
         g.uses.insert("Symfony\\Component\\HttpFoundation\\StreamedResponse".into());
         let each: String = exporting
@@ -1001,6 +1067,9 @@ pub fn routes(page: &PageInfo, place: &Place) -> Vec<(String, String, String, St
     }
     if page.server_blocks().iter().any(|b| acts(b)) {
         out.push(("post".into(), format!("{}/act/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("act")), format!("{base}.act")));
+    }
+    if page.server_blocks().iter().any(|b| imports(b)) {
+        out.push(("post".into(), format!("{}/import/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("import")), format!("{base}.import")));
     }
     if page.server_blocks().iter().any(|b| exports(b)) {
         out.push(("get".into(), format!("{}/export/{{block}}", place.path), format!("[{class}::class, '{}']", place.method("export")), format!("{base}.export")));

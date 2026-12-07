@@ -291,6 +291,7 @@ pub const CATALOG: &[Component] = &[
             p("page_sizes", "numbers", "The rows on a page the user may choose from: 5 to 100 each.").or("[10, 25, 50, 100]"),
             p("poll", "choice", "Read the rows again every so often, while the page is in view and no rows are chosen.").of(&POLLS),
             p("empty", "text", "What it says when there are no records at all."),
+            p("import", "boolean", "Records can be made from the rows of a CSV file: the user matches its columns to the fields, and each row is checked as the form for a new one checks it, the rows that break a rule given back. On the model's own list when left out; needs a form for a new one.").or("on its model's list"),
             p("export", "boolean", "The rows can be downloaded as a CSV or an Excel file: every one that matches, or the ones chosen, with the columns the user picks. Whoever may list the records may download them.").or("true"),
             LINK,
         ],
@@ -1413,6 +1414,34 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
             put(out, key, Value::Object(form));
         }
     }
+
+    // Records made from the rows of a file: on the model's own list, or where
+    // the table says so, when the model has a form for a new one.
+    let makes = controller_of(app, model).is_some_and(|c| has(c, "create"));
+    let wanted = b.get("import").and_then(Value::as_bool).unwrap_or(ctx.view == "list" && ctx.model == Some(model));
+    let import = if wanted && makes {
+        let skip = relation_of(ctx, b, model).map(|(field, _)| field);
+        let form = form_of(app, model, "create", None, skip.as_deref());
+        let fields: Vec<Value> = form
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut out = Map::new();
+                for key in ["name", "label", "kind", "required", "values", "options"] {
+                    if let Some(v) = f.get(key) {
+                        out.insert(key.into(), v.clone());
+                    }
+                }
+                Value::Object(out)
+            })
+            .collect();
+        json!({ "fields": fields })
+    } else {
+        json!(false)
+    };
+    put(out, "import", import);
 }
 
 /// The relation a table on a record's page lists, when its `where` holds

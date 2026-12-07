@@ -196,7 +196,9 @@ export async function send<T>(
         credentials: 'same-origin',
         signal,
     };
-    if (body !== undefined && method !== 'GET') {
+    if (body instanceof FormData) {
+        init.body = body;
+    } else if (body !== undefined && method !== 'GET') {
         headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(body);
     }
@@ -245,7 +247,13 @@ export async function download(
     const name = encoded
         ? decodeURIComponent(encoded[1])
         : (plain?.[1] ?? 'download');
-    const href = URL.createObjectURL(await res.blob());
+    save(await res.blob(), name);
+    return name;
+}
+
+/** A file made in the browser, saved where downloads are kept. */
+export function save(file: Blob, name: string): void {
+    const href = URL.createObjectURL(file);
     const a = document.createElement('a');
     a.href = href;
     a.download = name;
@@ -253,7 +261,81 @@ export async function download(
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
-    return name;
+}
+
+// ------------------------------------------------------------------ csv
+
+/**
+ * A CSV file's rows, each a list of its cells, read as the server reads
+ * it: separated by commas, semicolons or tabs, as its first line is;
+ * quoted cells may hold the separator, quotes doubled and new lines; rows
+ * with nothing in them are left out.
+ */
+export function readCsv(given: string): string[][] {
+    const text = given.replace(/^\uFEFF/, '');
+    const first = text.slice(0, text.indexOf('\n') + 1 || undefined);
+    const count = (c: string) => first.split(c).length - 1;
+    const by = [',', ';', '\t'].reduce((a, b) => (count(b) > count(a) ? b : a));
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let cell = '';
+    let quoted = false;
+    const end = () => {
+        row.push(cell);
+        cell = '';
+    };
+    const line = () => {
+        end();
+        if (row.some((c) => c.trim() !== '')) {
+            rows.push(row);
+        }
+        row = [];
+    };
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+            if (c === '"' && text[i + 1] === '"') {
+                cell += '"';
+                i++;
+            } else if (c === '"') {
+                quoted = false;
+            } else {
+                cell += c;
+            }
+        } else if (c === '"' && cell === '') {
+            quoted = true;
+        } else if (c === by) {
+            end();
+        } else if (c === '\n') {
+            line();
+        } else if (c !== '\r') {
+            cell += c;
+        }
+    }
+    if (cell !== '' || row.length > 0) {
+        line();
+    }
+    return rows;
+}
+
+/** Rows as a CSV, with the mark that makes Excel read it as UTF-8. */
+export function writeCsv(rows: string[][]): Blob {
+    const cell = (v: string) =>
+        /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+    const text = rows.map((r) => r.map(cell).join(',')).join('\r\n');
+    return new Blob(['\uFEFF', text, '\r\n'], {
+        type: 'text/csv;charset=utf-8',
+    });
+}
+
+/** A file's text: UTF-8, or Windows' Western encoding when it is not UTF-8. */
+export async function fileText(file: File): Promise<string> {
+    const bytes = await file.arrayBuffer();
+    try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return new TextDecoder('windows-1252').decode(bytes);
+    }
 }
 
 /** What the server said no with: its message, and what was wrong with each field. */
