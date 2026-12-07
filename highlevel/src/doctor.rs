@@ -134,7 +134,7 @@ pub fn items(project: &Project, app: &AppManifest, lang: &str, run: bool) -> Vec
     let found = detect(root);
     let mut out = Vec::new();
     let here = found.as_ref().is_some_and(|kit| kit.lang == lang);
-    out.push(app_item(lang, found.as_ref()));
+    out.push(app_item(root, lang, found.as_ref()));
     if run {
         out.extend(toolchain(project, lang));
     }
@@ -190,15 +190,27 @@ pub fn pages_wait(root: &Path, lang: &str) -> Option<String> {
             kit_fix(root, lang)
         )),
         _ => Some(format!(
-            "There is no starter kit here{}, and the pages are drawn into one: `apply` would write pages nothing shows. Make the app with `highlevel new <name>{}`, which starts from the {} kit, and move this highlevel/ folder into it; `highlevel doctor` checks it again.",
+            "There is no starter kit here{}, and the pages are drawn into one: `apply` would write pages nothing shows. {} `highlevel doctor` checks it again.",
             if react { String::new() } else { format!(" ({} is missing)", crate::kit::START) },
-            if lang == "php" { String::new() } else { format!(" --lang {lang}") },
-            kit_name(lang)
+            make_app(root, lang)
         )),
     }
 }
 
-fn app_item(lang: &str, found: Option<&Kit>) -> Item {
+/// How to make the app the code runs in, from the language's kit: around the
+/// entries when the folder holds nothing else, or else in a folder of its own.
+pub fn make_app(root: &Path, lang: &str) -> String {
+    match crate::create::make_around(root, lang) {
+        Some(command) => format!("Run `{command}` in the folder above: it makes the app from the {} kit around these entries.", kit_name(lang)),
+        None => format!(
+            "Make the app with `highlevel new <name>{}` in the folder above, which starts from the {} kit, then move this highlevel/ folder into it.",
+            if lang == "php" { String::new() } else { format!(" --lang {lang}") },
+            kit_name(lang)
+        ),
+    }
+}
+
+fn app_item(root: &Path, lang: &str, found: Option<&Kit>) -> Item {
     let what = match lang {
         "go" => "A Laravel for Go app in this folder",
         "rust" => "A Laravel for Rust app in this folder",
@@ -219,10 +231,7 @@ fn app_item(lang: &str, found: Option<&Kit>) -> Item {
             format!("{lang}.app"),
             what,
             false,
-            format!(
-                "This folder holds no app for the generated code to run in. Make one with `highlevel new <name>{}` in the folder above, then move this highlevel/ folder into it.",
-                if lang == "php" { String::new() } else { format!(" --lang {lang}") }
-            ),
+            format!("This folder holds no app for the generated code to run in. {}", make_app(root, lang)),
         ),
     }
 }

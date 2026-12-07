@@ -251,7 +251,7 @@ enum Cmd {
     Schedule(ScheduleCmd),
     /// Run the app, a queue worker and the scheduler, applying the entries whenever they change
     Dev(DevArgs),
-    /// Compose the app in the browser: a wizard to start, then storyboards of every entity
+    /// Compose the app in the browser: a wizard to start, then storyboards of every model
     Console(ConsoleArgs),
     /// Serve the operations to coding agents over MCP, on standard input and output
     Mcp,
@@ -1285,8 +1285,8 @@ fn run(cli: &Cli) -> u8 {
             Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
             Err(e) => fail(cli, &e),
         }),
-        Cmd::Deploy(_) => planned("deploy", "v0.5", "The generated app deploys like any Laravel app."),
-        Cmd::Upgrade(_) => planned("upgrade", "v0.5", "There is only one version so far."),
+        Cmd::Deploy(_) => planned("deploy", "The generated app deploys like any app of its framework."),
+        Cmd::Upgrade(_) => planned("upgrade", "Meanwhile, `highlevel plan` with the newer binary shows what it would write differently."),
     }
 }
 
@@ -1620,8 +1620,8 @@ fn ui_export(cli: &Cli, l: &Loaded) -> u8 {
     OK
 }
 
-fn planned(command: &str, version: &str, meanwhile: &str) -> u8 {
-    eprintln!("`highlevel {command}` is planned for {version} and is not part of {VERSION}. {meanwhile}");
+fn planned(command: &str, meanwhile: &str) -> u8 {
+    eprintln!("`highlevel {command}` is planned, and is not part of Highlevel {VERSION}. {meanwhile}");
     PLANNED
 }
 
@@ -1827,7 +1827,10 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
         None => {
             let flag = if target == "php" { String::new() } else { format!(" --lang {target}") };
             println!("\nThis folder holds no app yet, so the generated code has nothing to run in.");
-            println!("Make the app with `highlevel new <name>{flag}` in another folder, and move this {DIR}/ folder into it.");
+            match create::make_around(root, target) {
+                Some(command) => println!("`{command}`, run in the folder above, makes the app from the {} kit around these entries.", doctor::kit_name(target)),
+                None => println!("Make the app with `highlevel new <name>{flag}` in another folder, and move this {DIR}/ folder into it."),
+            }
         }
     }
     println!("\nNext: describe something, then generate it.");
@@ -2378,12 +2381,11 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
     if first && !no_app && !doctor::has_app(&l.project.root, &lang) {
         let found = doctor::detect(&l.project.root).map(|k| format!(" It holds {}, a {} app.", k.name, k.lang)).unwrap_or_default();
         let flag = if lang == "php" { String::new() } else { format!(" --lang {lang}") };
-        return fail(
-            cli,
-            &format!(
-                "this folder holds no {lang} app for the generated code to run in.{found} Make one with `highlevel new <name>{flag}` and move the {DIR}/ folder into it, or pass --no-app to write the code here all the same. Nothing was changed."
-            ),
-        );
+        let make = match create::make_around(&l.project.root, &lang) {
+            Some(command) => format!("Run `{command}` in the folder above to make it from the {} kit around these entries,", doctor::kit_name(&lang)),
+            None => format!("Make one with `highlevel new <name>{flag}` and move the {DIR}/ folder into it,"),
+        };
+        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} or pass --no-app to write the code here all the same. Nothing was changed."));
     }
     // Every declared function exists in every language, at least as a stub.
     let new_stubs = match l.project.ensure_stubs(&l.app) {
