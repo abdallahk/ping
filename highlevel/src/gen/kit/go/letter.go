@@ -4,11 +4,12 @@
 package highlevel
 
 import (
+	_ "embed"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -20,11 +21,16 @@ import (
 // writes HTML. The text is the same template as text, as Laravel unescapes
 // it.
 //
-// What a line can hold is read as Laravel reads it: emphasis, code, links,
-// images, headings, rules and lists. Fenced code, link reference
-// definitions, block structure in the app's name or the button's text, and
-// named entities other than &amp;, &lt;, &gt;, &quot;, &apos; and &nbsp; in
-// the button's text are not.
+// The body, the subcopy and the footer are each a document of Markdown
+// (CommonMark and GitHub's tables, as league/commonmark reads them): the
+// lines, the button's HTML and the sign-off as Laravel's template lays them
+// out, so a fence or a list opened in a line, a definition made in one and
+// the app's name or the button's text across lines are read as Laravel
+// reads them. The page that makes is read whole as PHP's DOM (libxml2)
+// reads it, each start tag closing what it ends, each end tag what it may,
+// the layout's own elements included, and each name of a character known
+// as PHP knows it. Not matched: a </body> or </html> in the button's text,
+// which ends the page's body early, and a label's case folded past ß and ς.
 
 // Sender is where a letter comes from: the app's name and address, as
 // app.name and app.url give them, and the year its footer is dated.
@@ -72,49 +78,61 @@ func LetterText(from Sender, said MailLines) string {
 // notification's email.
 func LetterHTML(from Sender, said MailLines) string {
 	name := mailBlade(from.Name)
-	sources := []mailSource{{mailMarkdown, "# Hello!"}}
+	var body strings.Builder
+	body.WriteString("# Hello!\n\n")
 	for _, line := range said.Intro {
-		sources = append(sources, mailSource{mailMarkdown, mailBlade(line)})
+		body.WriteString(mailBlade(line) + "\n\n")
 	}
+	body.WriteString("\n\n")
 	if said.Action != nil {
-		var button strings.Builder
-		button.WriteString(mailButtonOpen)
-		mailAttribute(&button, "href", mailUnslashed(said.Action.URL))
-		button.WriteString(mailButtonLink)
-		button.WriteString(mailEscaped(mailUnslashed(mailTrim(said.Action.Text)), false))
-		button.WriteString(mailButtonClose)
-		sources = append(sources, mailSource{mailHTML, button.String()})
+		body.WriteString(mailButton(said.Action.Text, said.Action.URL) + "\n\n\n")
+	} else {
+		body.WriteString("\n\n")
 	}
 	for _, line := range said.Outro {
-		sources = append(sources, mailSource{mailMarkdown, mailBlade(line)})
+		body.WriteString(mailBlade(line) + "\n\n")
 	}
-	regards := "Regards,<br>\n" + strings.TrimLeft(name, " \t")
-	sources = append(sources, mailSource{mailParagraph, strings.TrimRight(regards, mailSpace)})
+	body.WriteString("\n\nRegards,<br>\n" + name)
+	header := mailTrim(name)
+	if header == "Laravel" {
+		header = mailLogo
+	}
+	var page strings.Builder
+	page.WriteString(mailWrapper + mailBlade(from.URL) + "\" style=\"display: inline-block;\">\n" + header + "\n" + mailInner)
+	page.WriteString(mailMarkdown(mailTrim(body.String())))
+	page.WriteString("\n\n")
+	if said.Action != nil {
+		page.WriteString(mailSubcopyOpen)
+		page.WriteString(mailMarkdown(mailTrim(mailSubcopy(said.Action.Text, said.Action.URL))))
+		page.WriteString("\n</td>\n</tr>\n</table>")
+	}
+	page.WriteString(mailFooter)
+	page.WriteString(mailMarkdown(mailTrim(fmt.Sprintf("© %d %s. All rights reserved.", from.Year, name))))
+	page.WriteString(mailEnd)
 
 	var out strings.Builder
 	out.Grow(12000)
 	out.WriteString(mailHead)
-	out.WriteString(mailEscaped(mailUnslashed(from.Name), false))
+	out.WriteString(mailEscapedText(mailUnslashed(from.Name)))
 	out.WriteString(mailHeadEnd)
-	mailAttribute(&out, "href", mailUnslashed(from.URL))
-	out.WriteString(mailHeaderLink)
-	if mailTrim(name) == "Laravel" {
-		out.WriteString(mailLogo)
-	} else {
-		out.WriteString(mailEscaped(mailUnslashed(mailTrim(from.Name)), false))
+	nodes := mailTree(mailUnslashed(page.String()))
+	mailWriteNodes(nodes, "body", mailLayout, false, &out)
+	if len(nodes) > 1 && nodes[len(nodes)-1].kind != mailTextNode {
+		out.WriteByte('\n')
 	}
-	out.WriteString(mailBodyOpen)
-	out.WriteString(mailBody(sources))
-	out.WriteString("\n\n\n")
-	if said.Action != nil {
-		out.WriteString(mailSubcopyOpen)
-		out.WriteString(mailParagraphHTML(mailSubcopy(said.Action.Text, said.Action.URL), mailInSubcopy))
-		out.WriteString(mailSubcopyClose)
-	}
-	out.WriteString(mailFooterOpen)
-	out.WriteString(mailParagraphHTML(fmt.Sprintf("© %d %s. All rights reserved.", from.Year, name), mailInFooter))
-	out.WriteString(mailFooterClose)
+	out.WriteString("</body>\n</html>")
 	return out.String()
+}
+
+// mailButton is the button, as Laravel's template writes it into the body's
+// Markdown.
+func mailButton(text, url string) string {
+	return "<table class=\"action\" align=\"center\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" " +
+		"role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table width=\"100%\" border=\"0\" cellpadding=\"0\" " +
+		"cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table border=\"0\" cellpadding=\"0\" " +
+		"cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td>\n<a href=\"" + mailBlade(url) + "\" class=\"button button-primary\" " +
+		"target=\"_blank\" rel=\"noopener\">" + mailBlade(mailTrim(text)) +
+		"</a>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>"
 }
 
 // KeptLine is a line as MailMessage::line keeps it: each of its lines
@@ -134,6 +152,32 @@ func mailSubcopy(text, url string) string {
 	return "If you're having trouble clicking the \"" + text + "\" button, copy and paste the URL below\n" +
 		"into your web browser: <span class=\"break-all\">[" + mailBlade(shown) + "](" + mailBlade(url) + ")</span>"
 }
+
+// mailWrapper is Laravel's layout, as its templates write it inside the
+// page's <body>: up to the header's link, its address then to come.
+const mailWrapper = "\n\n<table class=\"wrapper\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" " +
+	"role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table class=\"content\" width=\"100%\" " +
+	"cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td class=\"header\">\n<a href=\""
+
+// mailLogo is the logo in the header, for an app named Laravel.
+const mailLogo = "<img src=\"https://laravel.com/img/notification-logo-v2.1.png\" class=\"logo\" alt=\"Laravel Logo\">"
+
+// mailInner runs from the header's name to the body's Markdown.
+const mailInner = "</a>\n</td>\n</tr>\n\n<!-- Email Body -->\n<tr>\n<td class=\"body\" width=\"100%\" " +
+	"cellpadding=\"0\" cellspacing=\"0\" style=\"border: hidden !important;\">\n<table " +
+	"class=\"inner-body\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" " +
+	"role=\"presentation\">\n<!-- Body content -->\n<tr>\n<td class=\"content-cell\">\n"
+
+// mailSubcopyOpen is the subcopy's table, up to its Markdown.
+const mailSubcopyOpen = "<table class=\"subcopy\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td>\n"
+
+// mailFooter runs from the end of the body to the footer's Markdown.
+const mailFooter = "\n</td>\n</tr>\n</table>\n</td>\n</tr>\n\n<tr>\n<td>\n<table class=\"footer\" align=\"center\" " +
+	"width=\"570\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td " +
+	"class=\"content-cell\" align=\"center\">\n"
+
+// mailEnd runs from the footer's Markdown to the end of the page.
+const mailEnd = "\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</body>\n</html>\n"
 
 // ---------------------------------------------------------------- the page
 
@@ -169,509 +213,1490 @@ const mailHeadEnd = "</title>\n" +
 	"</style>\n" +
 	"\n" +
 	"</head>\n" +
-	"<body style=\"" +
-	mailBase +
-	" -webkit-text-size-adjust: none; background-color: #ffffff; color: #52525b; height: 100%; line-height: 1.4; margin: 0; padding: 0; width: 100% !important;\">\n" +
-	"\n" +
-	"<table class=\"wrapper\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; background-color: #fafafa; margin: 0; padding: 0; width: 100%;\">\n" +
-	"<tr>\n" +
-	"<td align=\"center\" style=\"" +
-	mailBase +
-	"\">\n" +
-	"<table class=\"content\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; margin: 0; padding: 0; width: 100%;\">\n" +
-	"<tr>\n" +
-	"<td class=\"header\" style=\"" +
-	mailBase +
-	" padding: 25px 0; text-align: center;\">\n" +
-	"<a"
+	"<body style=\"" + mailBase + " -webkit-text-size-adjust: none; background-color: #ffffff; color: #52525b; height: 100%; line-height: 1.4; margin: 0; padding: 0; width: 100% !important;\">"
 
-const mailHeaderLink = " style=\"" +
-	mailBase +
-	" color: #18181b; font-size: 19px; font-weight: bold; text-decoration: none; display: inline-block;\">\n"
+// ---------------------------------------------------------------- Markdown
 
-const mailLogo = "<img src=\"https://laravel.com/img/notification-logo-v2.1.png\" class=\"logo\" alt=\"Laravel Logo\" style=\"" +
-	mailBase +
-	" max-width: 100%; border: none; height: 75px; margin-top: 15px; margin-bottom: 10px; max-height: 75px; width: 75px;\">"
-
-const mailBodyOpen = "\n" +
-	"</a>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"\n" +
-	"<!-- Email Body -->\n" +
-	"<tr>\n" +
-	"<td class=\"body\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; background-color: #fafafa; border-bottom: 1px solid #fafafa; border-top: 1px solid #fafafa; margin: 0; padding: 0; width: 100%; border: hidden !important;\">\n" +
-	"<table class=\"inner-body\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 570px; background-color: #ffffff; border-color: #e4e4e7; border-radius: 4px; border-width: 1px; box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1); margin: 0 auto; padding: 0; width: 570px;\">\n" +
-	"<!-- Body content -->\n" +
-	"<tr>\n" +
-	"<td class=\"content-cell\" style=\"" +
-	mailBase +
-	" max-width: 100vw; padding: 32px;\">\n"
-
-const mailButtonOpen = "<table class=\"action\" align=\"center\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; margin: 30px auto; padding: 0; text-align: center; width: 100%; float: unset;\">\n" +
-	"<tr>\n" +
-	"<td align=\"center\" style=\"" +
-	mailBase +
-	"\">\n" +
-	"<table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	"\">\n" +
-	"<tr>\n" +
-	"<td align=\"center\" style=\"" +
-	mailBase +
-	"\">\n" +
-	"<table border=\"0\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	"\">\n" +
-	"<tr>\n" +
-	"<td style=\"" +
-	mailBase +
-	"\">\n" +
-	"<a"
-
-const mailButtonLink = " class=\"button button-primary\" target=\"_blank\" rel=\"noopener\" style=\"" +
-	mailBase +
-	" -webkit-text-size-adjust: none; border-radius: 4px; color: #fff; display: inline-block; overflow: hidden; text-decoration: none; background-color: #18181b; border-bottom: 8px solid #18181b; border-left: 18px solid #18181b; border-right: 18px solid #18181b; border-top: 8px solid #18181b; word-break: break-all;\">"
-
-const mailButtonClose = "</a>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>"
-
-const mailSubcopyOpen = "<table class=\"subcopy\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" border-top: 1px solid #e4e4e7; margin-top: 25px; padding-top: 25px;\">\n" +
-	"<tr>\n" +
-	"<td style=\"" +
-	mailBase +
-	"\">\n" +
-	"<p style=\"" +
-	mailBase +
-	" line-height: 1.5em; margin-top: 0; text-align: left; font-size: 14px;\">"
-
-const mailSubcopyClose = "</p>\n" +
-	"\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>"
-
-const mailFooterOpen = "\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"\n" +
-	"<tr>\n" +
-	"<td style=\"" +
-	mailBase +
-	"\">\n" +
-	"<table class=\"footer\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"" +
-	mailBase +
-	" -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 570px; margin: 0 auto; padding: 0; text-align: center; width: 570px;\">\n" +
-	"<tr>\n" +
-	"<td class=\"content-cell\" align=\"center\" style=\"" +
-	mailBase +
-	" max-width: 100vw; padding: 32px;\">\n" +
-	"<p style=\"" +
-	mailBase +
-	" line-height: 1.5em; margin-top: 0; color: #a1a1aa; font-size: 12px; text-align: center;\">"
-
-const mailFooterClose = "</p>\n" +
-	"\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</td>\n" +
-	"</tr>\n" +
-	"</table>\n" +
-	"</body>\n" +
-	"</html>"
-
-// A part of the email's body, as Laravel's template lays it out: a line of
-// Markdown, the button's HTML, or a paragraph of its own.
-const (
-	mailMarkdown = iota
-	mailHTML
-	mailParagraph
-)
-
-type mailSource struct {
-	kind int
-	text string
-}
-
-// mailBody is the email's body: its parts read as one Markdown document,
-// each block on a line of its own.
-func mailBody(sources []mailSource) string {
-	var blocks []string
-	var pending *mailBlock
-	flush := func() {
-		if pending != nil {
-			var tokens []mailToken
-			mailBlockTokens(pending, false, &tokens)
-			blocks = append(blocks, mailNodesHTML(mailBuild(tokens), "td", mailInBody))
-			pending = nil
+// mailMarkdown is a document of Markdown as league/commonmark converts it
+// with CommonMark's core and GitHub's tables, as Laravel's mail has it: its
+// HTML, before PHP's DOM reads it.
+func mailMarkdown(doc string) string {
+	md := &mdDoc{blocks: []*mdBlock{{part: mdPart{kind: mdDocument}, parent: -1}}, open: []int{0}}
+	var lines []string
+	rest := doc
+	for {
+		at := strings.IndexAny(rest, "\r\n")
+		if at < 0 {
+			break
+		}
+		lines = append(lines, rest[:at])
+		if strings.HasPrefix(rest[at:], "\r\n") {
+			rest = rest[at+2:]
+		} else {
+			rest = rest[at+1:]
 		}
 	}
-	for _, source := range sources {
-		var block *mailBlock
-		switch source.kind {
-		case mailMarkdown:
-			if block = mailBlockOf(source.text, 0); block == nil {
-				continue
-			}
-		case mailHTML:
-			flush()
-			blocks = append(blocks, source.text)
-			continue
-		default:
-			block = &mailBlock{kind: mailBlockParagraph, text: source.text}
-		}
-		// A list item after one of the same list carries the list on, a blank line apart.
-		if pending != nil && pending.kind == mailBlockList && block.kind == mailBlockList &&
-			pending.list.ordered == block.list.ordered && pending.list.marker == block.list.marker {
-			pending.list.items = append(pending.list.items, block.list.items...)
-			pending.list.loose = true
-			continue
-		}
-		flush()
-		pending = block
+	if rest != "" {
+		lines = append(lines, rest)
 	}
-	flush()
-	return strings.Join(blocks, "\n")
-}
-
-// mailParagraphHTML is a paragraph of Markdown on its own, as the subcopy
-// and the footer are: what is inside its <p>.
-func mailParagraphHTML(text string, place int) string {
-	lines := strings.Split(text, "\n")
 	for i, line := range lines {
-		lines[i] = strings.TrimLeft(line, " \t")
+		md.line = i + 1
+		md.parseLine(line)
 	}
-	var tokens []mailToken
-	mailInlineTokens(strings.TrimRight(strings.Join(lines, "\n"), " \t\n"), &tokens)
-	return mailNodesHTML(mailBuild(tokens), "p", place)
+	md.close(len(md.open), md.line)
+	var out strings.Builder
+	md.renderChildren(0, &out)
+	if out.Len() > 0 {
+		out.WriteByte('\n')
+	}
+	return out.String()
 }
 
-// ---------------------------------------------------------------- blocks
+// mdCursor is a line as league/commonmark's cursor reads it: by character,
+// with the column a tab takes it to.
+type mdCursor struct {
+	line     []rune
+	at       int
+	previous int
+	next     int
+	indent   int
+	column   int
+	partial  bool
+	lastTab  int
+}
 
-// A block of Markdown that a line can be.
+func newCursor(line string) mdCursor {
+	runes := []rune(line)
+	lastTab := -1
+	for i, c := range runes {
+		if c == '\t' {
+			lastTab = i
+		}
+	}
+	return mdCursor{line: runes, next: -1, lastTab: lastTab}
+}
+
+func (c *mdCursor) length() int { return len(c.line) }
+
+func (c *mdCursor) tabAhead() bool { return c.lastTab >= 0 && c.at <= c.lastTab }
+
+// nextNonSpace is where the next character other than a space or a tab is.
+func (c *mdCursor) nextNonSpace() int {
+	if c.next >= 0 {
+		return c.next
+	}
+	if c.at >= c.length() {
+		return c.length()
+	}
+	if !c.tabAhead() {
+		c.indent = 0
+		for c.at+c.indent < c.length() && c.line[c.at+c.indent] == ' ' {
+			c.indent++
+		}
+		c.next = c.at + c.indent
+		return c.next
+	}
+	columns := c.column
+	i := c.at
+	for ; i < c.length(); i++ {
+		if c.line[i] == ' ' {
+			columns++
+		} else if c.line[i] == '\t' {
+			columns += 4 - columns%4
+		} else {
+			break
+		}
+	}
+	c.indent = columns - c.column
+	c.next = i
+	return i
+}
+
+func (c *mdCursor) nextNonSpaceChar() rune {
+	at := c.nextNonSpace()
+	if at < c.length() {
+		return c.line[at]
+	}
+	return -1
+}
+
+func (c *mdCursor) getIndent() int {
+	if c.next < 0 {
+		c.nextNonSpace()
+	}
+	return c.indent
+}
+
+func (c *mdCursor) isIndented() bool { return c.getIndent() >= 4 }
+
+func (c *mdCursor) current() rune {
+	if c.at < c.length() {
+		return c.line[c.at]
+	}
+	return -1
+}
+
+func (c *mdCursor) isBlank() bool {
+	return c.next == c.length() || c.nextNonSpace() == c.length()
+}
+
+func (c *mdCursor) atEnd() bool { return c.at >= c.length() }
+
+func (c *mdCursor) advanceBy(characters int, columns bool) {
+	c.previous = c.at
+	c.next = -1
+	if c.at >= c.length() || characters == 0 {
+		return
+	}
+	if !c.tabAhead() {
+		length := min(characters, c.length()-c.at)
+		c.partial = false
+		c.at += length
+		c.column += length
+		return
+	}
+	left := characters
+	for c.at < c.length() {
+		if c.line[c.at] == '\t' {
+			toTab := 4 - c.column%4
+			if columns && toTab > left {
+				c.partial = true
+				c.column += left
+				break
+			}
+			c.column += toTab
+			if columns {
+				left = max(0, left-toTab)
+			} else {
+				left = max(0, left-1)
+			}
+		} else {
+			c.column++
+			left--
+		}
+		c.partial = false
+		c.at++
+		if left == 0 {
+			break
+		}
+	}
+}
+
+func (c *mdCursor) advanceBySpaceOrTab() bool {
+	if cur := c.current(); cur == ' ' || cur == '\t' {
+		c.advanceBy(1, true)
+		return true
+	}
+	return false
+}
+
+func (c *mdCursor) advanceToNextNonSpaceOrTab() int {
+	next := c.nextNonSpace()
+	if next == c.at {
+		return 0
+	}
+	c.advanceBy(next-c.at, false)
+	c.partial = false
+	c.next = c.at
+	c.indent = 0
+	return c.at - c.previous
+}
+
+func (c *mdCursor) advanceToEnd() {
+	c.previous = c.at
+	c.next = -1
+	c.at = c.length()
+}
+
+// remainder is the rest of the line, a tab partly passed over as the spaces
+// left of it.
+func (c *mdCursor) remainder() string {
+	if c.at >= c.length() {
+		return ""
+	}
+	var out strings.Builder
+	at := c.at
+	if c.partial {
+		at++
+		out.WriteString(strings.Repeat(" ", 4-c.column%4))
+	}
+	out.WriteString(string(c.line[at:]))
+	return out.String()
+}
+
+// mdListData is what a list's items are marked with, and how far in their
+// content is.
+type mdListData struct {
+	ordered   bool
+	bullet    rune
+	delimiter rune
+	start     uint64
+	offset    int
+	padding   int
+}
+
+type mdKind int
+
 const (
-	mailBlockParagraph = iota
-	mailBlockHeading
-	mailBlockRule
-	mailBlockCode
-	mailBlockList
+	mdDocument mdKind = iota
+	mdQuote
+	mdList
+	mdItem
+	mdParagraph
+	mdHeading
+	mdRule
+	mdFenced
+	mdIndented
+	mdHTML
+	mdTable
 )
 
-type mailBlock struct {
-	kind  int
+// mdPart is a block of the document, as league/commonmark's block parsers
+// hold it.
+type mdPart struct {
+	kind mdKind
+	// A list's or an item's marker, and whether a list is tight.
+	list  mdListData
+	tight bool
+	// A paragraph's lines and definitions.
+	refs *mdReferences
+	// A heading's level and text; a block of HTML's text.
 	level int
 	text  string
-	list  *mailList
+	// Fenced code's fence and lines; indented code's lines.
+	mark   rune
+	length int
+	offset int
+	lines  []string
+	// A block of HTML's kind, and whether its last line is in.
+	htmlKind int
+	finished bool
+	// A table's columns' alignments, its header and its rows.
+	aligns    []string
+	header    []string
+	rows      []string
+	separator bool
+	lazy      bool
 }
 
-type mailList struct {
-	ordered bool
-	// The bullet, or the delimiter after an ordered list's number.
-	marker byte
-	start  uint64
-	items  []*mailBlock
-	loose  bool
+type mdBlock struct {
+	part           mdPart
+	children       []int
+	parent         int
+	start          int
+	end            int
+	onlyReferences bool
 }
 
-// mailBlockOf is the block a line is, starting at a column (for its tabs);
-// nil for a blank line.
-func mailBlockOf(line string, column int) *mailBlock {
-	indent, rest := mailLeading(line, column, 3)
-	column += indent
-	if strings.Trim(rest, " \t") == "" {
-		return nil
-	}
-	if indent >= 4 {
-		return &mailBlock{kind: mailBlockCode, text: rest}
-	}
-	if mailIsRule(rest) {
-		return &mailBlock{kind: mailBlockRule}
-	}
-	if heading := mailHeading(rest); heading != nil {
-		return heading
-	}
-	if list := mailListItem(rest, column); list != nil {
-		return list
-	}
-	return &mailBlock{kind: mailBlockParagraph, text: strings.Trim(rest, " \t")}
+// mdStart is what a line starts: the cursor past it, the blocks, and
+// whether they take the place of the paragraph before.
+type mdStart struct {
+	cursor  mdCursor
+	parts   []mdPart
+	replace bool
 }
 
-// mailLeading is how many columns of spaces and tabs a line starts with, up
-// to most plus one, and the rest of it.
-func mailLeading(line string, column, most int) (int, string) {
-	width := 0
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case ' ':
-			width++
-		case '\t':
-			width += 4 - (column+width)%4
-		default:
-			return width, line[i:]
-		}
-		if width > most {
-			return width, line[i+1:]
-		}
-	}
-	return width, ""
+type mdDoc struct {
+	blocks []*mdBlock
+	open   []int
+	// The link reference definitions, by their label made plain.
+	references []mdReference
+	line       int
 }
 
-// mailIsRule is three or more of -, * or _, alone, spaces between allowed.
-func mailIsRule(line string) bool {
-	var first rune
-	count := 0
-	for _, c := range line {
-		if c == ' ' || c == '\t' {
-			continue
-		}
-		if count == 0 {
-			if c != '-' && c != '*' && c != '_' {
-				return false
-			}
-			first = c
-		} else if c != first {
-			return false
-		}
-		count++
-	}
-	return count >= 3
+type mdReference struct {
+	label, destination, title string
 }
 
-func mailHeading(line string) *mailBlock {
-	level := 0
-	for level < len(line) && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level > 6 {
-		return nil
-	}
-	rest := line[level:]
-	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
-		return nil
-	}
-	text := strings.Trim(rest, " \t")
-	// A closing run of #, after a space or alone.
-	if hashes := len(text) - len(strings.TrimRight(text, "#")); hashes > 0 {
-		before := text[:len(text)-hashes]
-		if before == "" {
-			text = ""
-		} else if strings.HasSuffix(before, " ") || strings.HasSuffix(before, "\t") {
-			text = strings.TrimRight(before, " \t")
-		}
-	}
-	return &mailBlock{kind: mailBlockHeading, level: level, text: text}
-}
-
-func mailListItem(line string, column int) *mailBlock {
-	if line == "" {
-		return nil
-	}
-	list := &mailList{start: 1}
-	width := 1
-	switch line[0] {
-	case '-', '+', '*':
-		list.marker = line[0]
-	default:
-		digits := 0
-		for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
-			digits++
-		}
-		if digits == 0 || digits > 9 || digits == len(line) || (line[digits] != '.' && line[digits] != ')') {
-			return nil
-		}
-		start, err := strconv.ParseUint(line[:digits], 10, 64)
-		if err != nil {
-			return nil
-		}
-		list.ordered, list.marker, list.start, width = true, line[digits], start, digits+1
-	}
-	rest := line[width:]
-	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
-		return nil
-	}
-	spaces, content := mailLeading(rest, column+width, 4)
-	var item *mailBlock
-	if strings.Trim(content, " \t") != "" {
-		if spaces >= 5 {
-			// Content that far in is code, one space past the marker.
-			item = mailBlockOf(strings.Repeat(" ", spaces-1)+content, column+width+1)
-		} else {
-			item = mailBlockOf(content, column+width+spaces)
-		}
-	}
-	list.items = []*mailBlock{item}
-	return &mailBlock{kind: mailBlockList, list: list}
-}
-
-// mailBlockTokens is a block as league/commonmark writes it, as tokens of
-// HTML.
-func mailBlockTokens(block *mailBlock, tight bool, out *[]mailToken) {
-	switch block.kind {
-	case mailBlockParagraph:
-		if tight {
-			mailInlineTokens(block.text, out)
+func (md *mdDoc) parseLine(text string) {
+	line := strings.ReplaceAll(text, "\x00", "�")
+	cursor := newCursor(line)
+	matches := 1
+	for i := 1; i < len(md.open); i++ {
+		tried := cursor
+		at, ok, finished := md.tryContinue(md.open[i], tried)
+		if finished {
+			md.close(len(md.open)-i, md.line)
 			return
 		}
-		*out = append(*out, mailOpen("p", nil))
-		mailInlineTokens(block.text, out)
-		*out = append(*out, mailClose("p"))
-	case mailBlockHeading:
-		tag := "h" + strconv.Itoa(block.level)
-		*out = append(*out, mailOpen(tag, nil))
-		mailInlineTokens(block.text, out)
-		*out = append(*out, mailClose(tag))
-	case mailBlockRule:
-		*out = append(*out, mailToken{kind: mailVoid, name: "hr"})
-	case mailBlockCode:
-		*out = append(*out, mailOpen("pre", nil), mailOpen("code", nil), mailText(block.text+"\n"), mailClose("code"), mailClose("pre"))
-	case mailBlockList:
-		list := block.list
-		tag := "ul"
-		var attributes []mailAttr
-		if list.ordered {
-			tag = "ol"
-			if list.start != 1 {
-				attributes = append(attributes, mailAttr{"start", strconv.FormatUint(list.start, 10)})
-			}
+		if !ok {
+			break
 		}
-		*out = append(*out, mailOpen(tag, attributes), mailText("\n"))
-		for i, item := range list.items {
-			if i > 0 {
-				*out = append(*out, mailText("\n"))
-			}
-			*out = append(*out, mailOpen("li", nil))
-			if item != nil {
-				apart := list.loose || item.kind != mailBlockParagraph
-				if apart {
-					*out = append(*out, mailText("\n"))
-				}
-				mailBlockTokens(item, !list.loose, out)
-				if apart {
-					*out = append(*out, mailText("\n"))
-				}
-			}
-			*out = append(*out, mailClose("li"))
-		}
-		*out = append(*out, mailText("\n"), mailClose(tag))
+		cursor = at
+		matches++
 	}
+	unmatched := len(md.open) - matches
+	last := md.open[matches-1]
+	started := false
+	tryStarts := md.isContainer(last) || md.blocks[last].part.kind == mdParagraph
+	for tryStarts {
+		if cursor.isBlank() {
+			cursor.advanceToEnd()
+			break
+		}
+		start, ok := md.findStart(cursor, last)
+		if !ok {
+			cursor.advanceToNextNonSpaceOrTab()
+			break
+		}
+		cursor = start.cursor
+		started = true
+		if unmatched > 0 {
+			md.close(unmatched, md.line-1)
+			unmatched = 0
+		}
+		oldStart := -1
+		if start.replace {
+			oldStart = md.replaceActive()
+		}
+		for _, part := range start.parts {
+			last = md.addChild(part, oldStart)
+			tryStarts = md.isContainer(last)
+		}
+	}
+	active := md.active()
+	if !started && !cursor.isBlank() && md.isLazy(active) {
+		md.addLine(active, cursor.remainder())
+	} else {
+		if unmatched > 0 {
+			md.close(unmatched, md.line-1)
+		}
+		if !md.isContainer(last) {
+			md.addLine(md.active(), cursor.remainder())
+		} else if !cursor.isBlank() {
+			paragraph := md.addChild(mdPart{kind: mdParagraph, refs: &mdReferences{}}, -1)
+			md.addLine(paragraph, cursor.remainder())
+		}
+	}
+}
+
+func (md *mdDoc) active() int {
+	if len(md.open) == 0 {
+		return 0
+	}
+	return md.open[len(md.open)-1]
+}
+
+func (md *mdDoc) isContainer(block int) bool {
+	switch md.blocks[block].part.kind {
+	case mdDocument, mdQuote, mdList, mdItem:
+		return true
+	}
+	return false
+}
+
+func (md *mdDoc) isLazy(block int) bool {
+	part := &md.blocks[block].part
+	return part.kind == mdParagraph || part.kind == mdTable && part.lazy
+}
+
+func (md *mdDoc) canContain(block int, child mdKind) bool {
+	switch md.blocks[block].part.kind {
+	case mdDocument, mdQuote:
+		return true
+	case mdList:
+		return child == mdItem
+	case mdItem:
+		return child != mdItem
+	}
+	return false
+}
+
+// tryContinue is whether an open block goes on in a line: the cursor past
+// what it takes, or whether the line finishes it.
+func (md *mdDoc) tryContinue(block int, cursor mdCursor) (mdCursor, bool, bool) {
+	children := len(md.blocks[block].children) > 0
+	part := &md.blocks[block].part
+	switch part.kind {
+	case mdQuote:
+		if cursor.isIndented() || cursor.nextNonSpaceChar() != '>' {
+			return cursor, false, false
+		}
+		cursor.advanceToNextNonSpaceOrTab()
+		cursor.advanceBy(1, false)
+		cursor.advanceBySpaceOrTab()
+	case mdItem:
+		if cursor.isBlank() {
+			if !children {
+				return cursor, false, false
+			}
+			cursor.advanceToNextNonSpaceOrTab()
+		} else {
+			indent := part.list.offset + part.list.padding
+			if cursor.getIndent() < indent {
+				return cursor, false, false
+			}
+			cursor.advanceBy(indent, true)
+		}
+	case mdParagraph:
+		if cursor.isBlank() {
+			return cursor, false, false
+		}
+	case mdHeading, mdRule:
+		return cursor, false, false
+	case mdFenced:
+		if !cursor.isIndented() && cursor.nextNonSpaceChar() == part.mark {
+			at := cursor.nextNonSpace()
+			run := 0
+			for at+run < cursor.length() && cursor.line[at+run] == part.mark {
+				run++
+			}
+			if run >= 3 && run >= part.length && mailOnlySpaces(cursor.line[at+run:]) {
+				return cursor, false, true
+			}
+		}
+		for left := part.offset; left > 0 && cursor.advanceBySpaceOrTab(); left-- {
+		}
+	case mdIndented:
+		if cursor.isIndented() {
+			cursor.advanceBy(4, true)
+		} else if cursor.isBlank() {
+			cursor.advanceToNextNonSpaceOrTab()
+		} else {
+			return cursor, false, false
+		}
+	case mdHTML:
+		if part.finished || cursor.isBlank() && part.htmlKind >= 6 {
+			return cursor, false, false
+		}
+	case mdTable:
+		part.lazy = true
+		return cursor, false, false
+	}
+	return cursor, true, false
+}
+
+// mailOnlySpaces is whether characters are all spaces and tabs.
+func mailOnlySpaces(text []rune) bool {
+	for _, c := range text {
+		if c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+// findStart is the block a line starts, trying each kind as
+// league/commonmark does, in its order.
+func (md *mdDoc) findStart(cursor mdCursor, last int) (mdStart, bool) {
+	start := func(c mdCursor, parts ...mdPart) (mdStart, bool) {
+		return mdStart{cursor: c, parts: parts}, true
+	}
+	active := md.active()
+	inParagraph := md.blocks[last].part.kind == mdParagraph
+	paragraph, hasParagraph := "", false
+	if inParagraph && md.blocks[last].part.refs.paragraph != "" {
+		paragraph, hasParagraph = md.blocks[last].part.refs.paragraph, true
+	}
+	c := cursor
+	indented := c.isIndented()
+	first := c.nextNonSpaceChar()
+	// A block quote.
+	if !indented && first == '>' {
+		c.advanceToNextNonSpaceOrTab()
+		c.advanceBy(1, false)
+		c.advanceBySpaceOrTab()
+		return start(c, mdPart{kind: mdQuote})
+	}
+	// A heading, with # or underlined.
+	if !indented && (first == '#' || first == '-' || first == '=') {
+		c := cursor
+		c.advanceToNextNonSpaceOrTab()
+		rest := c.remainder()
+		hashes := len(rest) - len(strings.TrimLeft(rest, "#"))
+		if hashes >= 1 && hashes <= 6 && (len(rest) == hashes || rest[hashes] == ' ' || rest[hashes] == '\t') {
+			spaces := len(rest[hashes:]) - len(strings.TrimLeft(rest[hashes:], " \t"))
+			c.advanceBy(hashes+spaces, false)
+			return start(c, mdPart{kind: mdHeading, level: hashes, text: mdATXText(c.remainder())})
+		}
+		mark := "#"
+		if rest != "" {
+			mark = rest[:1]
+		}
+		underline := strings.TrimLeft(rest, mark)
+		if mark != "#" && len(underline) < len(rest) && strings.Trim(underline, " \t") == "" && hasParagraph {
+			c.advanceToEnd()
+			level := 2
+			if mark == "=" {
+				level = 1
+			}
+			return mdStart{cursor: c, parts: []mdPart{{kind: mdHeading, level: level, text: paragraph}}, replace: true}, true
+		}
+	}
+	// Fenced code.
+	if !indented && (first == '`' || first == '~') {
+		c := cursor
+		offset := c.getIndent()
+		at := c.nextNonSpace()
+		mark := c.line[at]
+		length := 0
+		for at+length < c.length() && c.line[at+length] == mark {
+			length++
+		}
+		if length >= 3 && (mark == '~' || !strings.ContainsRune(string(c.line[at+length:]), '`')) {
+			c.advanceBy(at-c.at+length, false)
+			return start(c, mdPart{kind: mdFenced, mark: mark, length: length, offset: offset})
+		}
+	}
+	// A block of HTML.
+	if !indented && first == '<' {
+		t := cursor
+		t.advanceToNextNonSpaceOrTab()
+		line := t.remainder()
+		for kind := 1; kind <= 7; kind++ {
+			if mdHTMLOpens(kind, line) && (kind < 7 || !inParagraph && !md.isLazy(active)) {
+				return start(cursor, mdPart{kind: mdHTML, htmlKind: kind})
+			}
+		}
+	}
+	// A rule.
+	if !indented {
+		rest := ""
+		if cursor.at < cursor.length() {
+			rest = string(cursor.line[cursor.at:])
+		}
+		rest = strings.TrimLeft(rest, " \t")
+		if rest != "" && (rest[0] == '*' || rest[0] == '-' || rest[0] == '_') {
+			mark := rest[:1]
+			if strings.Trim(rest, mark+" \t") == "" && strings.Count(rest, mark) >= 3 {
+				c := cursor
+				c.advanceToEnd()
+				return start(c, mdPart{kind: mdRule})
+			}
+		}
+	}
+	// A list's item.
+	if !indented {
+		c := cursor
+		if data, ok := mdListMarker(&c, inParagraph); ok {
+			open := md.blocks[last].part
+			same := open.kind == mdList && open.list.ordered == data.ordered &&
+				open.list.delimiter == data.delimiter && open.list.bullet == data.bullet
+			var parts []mdPart
+			if !same {
+				parts = append(parts, mdPart{kind: mdList, list: data, tight: true})
+			}
+			parts = append(parts, mdPart{kind: mdItem, list: data})
+			return start(c, parts...)
+		}
+	}
+	// A table, under the last line of a paragraph.
+	if hasParagraph {
+		if aligns, ok := mdTableSeparator(cursor.remainder()); ok {
+			before, hasBefore, lastLine := "", false, paragraph
+			if at := strings.LastIndexByte(paragraph, '\n'); at >= 0 {
+				before, hasBefore, lastLine = paragraph[:at], true, paragraph[at+1:]
+			}
+			header := mdTableCells(lastLine)
+			if len(header) == len(aligns) {
+				c := cursor
+				c.advanceToEnd()
+				var parts []mdPart
+				if hasBefore {
+					refs := &mdReferences{}
+					refs.parse(before)
+					parts = append(parts, mdPart{kind: mdParagraph, refs: refs})
+				}
+				parts = append(parts, mdPart{kind: mdTable, aligns: aligns, header: header, separator: true})
+				return mdStart{cursor: c, parts: parts, replace: true}, true
+			}
+		}
+	}
+	// Indented code.
+	c = cursor
+	if indented && md.blocks[active].part.kind != mdParagraph && !c.isBlank() {
+		c.advanceBy(4, true)
+		return start(c, mdPart{kind: mdIndented})
+	}
+	return mdStart{}, false
+}
+
+func (md *mdDoc) addChild(part mdPart, start int) int {
+	if start < 0 {
+		start = md.line
+	}
+	for !md.canContain(md.active(), part.kind) {
+		md.close(1, max(0, start-1))
+	}
+	parent := md.active()
+	block := len(md.blocks)
+	md.blocks = append(md.blocks, &mdBlock{part: part, parent: parent, start: start})
+	md.blocks[parent].children = append(md.blocks[parent].children, block)
+	md.open = append(md.open, block)
+	return block
+}
+
+// replaceActive takes the paragraph out for the block that takes its place,
+// its definitions kept; where it started.
+func (md *mdDoc) replaceActive() int {
+	old := 0
+	if len(md.open) > 0 {
+		old = md.open[len(md.open)-1]
+		md.open = md.open[:len(md.open)-1]
+	}
+	if md.blocks[old].part.kind == mdParagraph {
+		md.define(md.blocks[old].part.refs.references())
+	}
+	parent := md.blocks[old].parent
+	kept := md.blocks[parent].children[:0]
+	for _, child := range md.blocks[parent].children {
+		if child != old {
+			kept = append(kept, child)
+		}
+	}
+	md.blocks[parent].children = kept
+	return md.blocks[old].start
+}
+
+func (md *mdDoc) addLine(block int, line string) {
+	part := &md.blocks[block].part
+	switch part.kind {
+	case mdParagraph:
+		part.refs.parse(line)
+	case mdFenced, mdIndented:
+		part.lines = append(part.lines, line)
+	case mdHTML:
+		if part.text != "" {
+			part.text += "\n"
+		}
+		part.text += line
+		if part.htmlKind <= 5 && mdHTMLCloses(part.htmlKind, line) {
+			part.finished = true
+		}
+	case mdTable:
+		part.lazy = false
+		if part.separator {
+			part.separator = false
+		} else {
+			part.rows = append(part.rows, line)
+		}
+	}
+}
+
+func (md *mdDoc) close(count, end int) {
+	for ; count > 0; count-- {
+		if len(md.open) == 0 {
+			return
+		}
+		block := md.open[len(md.open)-1]
+		md.open = md.open[:len(md.open)-1]
+		b := md.blocks[block]
+		if b.part.kind == mdParagraph {
+			found := b.part.refs.references()
+			only := len(found) > 0 && b.part.refs.paragraph == ""
+			md.define(found)
+			b.onlyReferences = only
+		}
+		b.end = end
+		lastEnd, hasLast := 0, len(b.children) > 0
+		if hasLast {
+			lastEnd = md.blocks[b.children[len(b.children)-1]].end
+		}
+		switch b.part.kind {
+		case mdIndented:
+			for len(b.part.lines) > 0 && strings.Trim(b.part.lines[len(b.part.lines)-1], " \t") == "" {
+				b.part.lines = b.part.lines[:len(b.part.lines)-1]
+			}
+			b.end = max(0, b.start+len(b.part.lines)-1)
+		case mdItem:
+			if hasLast {
+				b.end = lastEnd
+			} else {
+				b.end = b.start
+			}
+		case mdList:
+			b.part.tight = !md.endsLoose(block)
+			if hasLast {
+				b.end = lastEnd
+			}
+		}
+	}
+}
+
+// endsLoose is whether an item of a list, or a block in one, has a blank
+// line after it and something after that.
+func (md *mdDoc) endsLoose(list int) bool {
+	apart := func(blocks []int) bool {
+		for i := 0; i+1 < len(blocks); i++ {
+			if md.blocks[blocks[i]].end+1 != md.blocks[blocks[i+1]].start {
+				return true
+			}
+		}
+		return false
+	}
+	items := md.blocks[list].children
+	for i, item := range items {
+		if i+1 < len(items) && apart(items[i:i+2]) {
+			return true
+		}
+		if apart(md.blocks[item].children) {
+			return true
+		}
+	}
+	return false
+}
+
+// define keeps the definitions not made already: the first of a label
+// stands.
+func (md *mdDoc) define(found []mdReference) {
+	for _, reference := range found {
+		label := mdLabelKey(reference.label)
+		known := false
+		for _, have := range md.references {
+			if have.label == label {
+				known = true
+				break
+			}
+		}
+		if !known {
+			md.references = append(md.references, mdReference{label, reference.destination, reference.title})
+		}
+	}
+}
+
+func (md *mdDoc) renderChildren(block int, out *strings.Builder) {
+	first := true
+	for _, child := range md.blocks[block].children {
+		if md.blocks[child].onlyReferences {
+			continue
+		}
+		if !first {
+			out.WriteByte('\n')
+		}
+		md.render(child, out)
+		first = false
+	}
+}
+
+func (md *mdDoc) render(block int, out *strings.Builder) {
+	b := md.blocks[block]
+	parent := b.parent
+	part := &b.part
+	switch part.kind {
+	case mdDocument:
+		md.renderChildren(block, out)
+	case mdParagraph:
+		tight := false
+		for _, above := range []int{parent, md.parentOf(parent)} {
+			if above >= 0 && md.blocks[above].part.kind == mdList {
+				tight = md.blocks[above].part.tight
+				break
+			}
+		}
+		html := md.inlines(part.refs.paragraph)
+		if tight {
+			out.WriteString(html)
+		} else {
+			out.WriteString("<p>" + html + "</p>")
+		}
+	case mdHeading:
+		level := strconv.Itoa(part.level)
+		out.WriteString("<h" + level + ">" + md.inlines(part.text) + "</h" + level + ">")
+	case mdRule:
+		out.WriteString("<hr />")
+	case mdFenced:
+		info := ""
+		if len(part.lines) > 0 {
+			info = mailUnescaped(mailTrim(part.lines[0]))
+		}
+		word := info
+		if at := strings.IndexAny(info, " \t\n\r\x0B\x0C"); at >= 0 {
+			word = info[:at]
+		}
+		literal := ""
+		if len(part.lines) > 1 {
+			literal = strings.Join(part.lines[1:], "\n") + "\n"
+		}
+		out.WriteString("<pre><code")
+		if word != "" {
+			class := word
+			if !strings.HasPrefix(word, "language-") {
+				class = "language-" + word
+			}
+			out.WriteString(" class=\"" + mdXMLEscaped(class) + "\"")
+		}
+		out.WriteString(">" + mdXMLEscaped(literal) + "</code></pre>")
+	case mdIndented:
+		out.WriteString("<pre><code>" + mdXMLEscaped(strings.Join(part.lines, "\n")) + "\n</code></pre>")
+	case mdHTML:
+		out.WriteString(part.text)
+	case mdQuote:
+		var inner strings.Builder
+		md.renderChildren(block, &inner)
+		if inner.Len() == 0 {
+			out.WriteString("<blockquote>\n</blockquote>")
+		} else {
+			out.WriteString("<blockquote>\n" + inner.String() + "\n</blockquote>")
+		}
+	case mdList:
+		if !part.list.ordered {
+			out.WriteString("<ul>\n")
+		} else if part.list.start == 1 {
+			out.WriteString("<ol>\n")
+		} else {
+			out.WriteString("<ol start=\"" + strconv.FormatUint(part.list.start, 10) + "\">\n")
+		}
+		md.renderChildren(block, out)
+		if part.list.ordered {
+			out.WriteString("\n</ol>")
+		} else {
+			out.WriteString("\n</ul>")
+		}
+	case mdItem:
+		tight := md.blocks[parent].part.kind == mdList && md.blocks[parent].part.tight
+		var kept []int
+		for _, child := range b.children {
+			if !md.blocks[child].onlyReferences {
+				kept = append(kept, child)
+			}
+		}
+		apart := func(child int) bool {
+			return !(tight && md.blocks[child].part.kind == mdParagraph)
+		}
+		out.WriteString("<li>")
+		if len(kept) > 0 && apart(kept[0]) {
+			out.WriteByte('\n')
+		}
+		md.renderChildren(block, out)
+		if len(kept) > 0 && apart(kept[len(kept)-1]) {
+			out.WriteByte('\n')
+		}
+		out.WriteString("</li>")
+	case mdTable:
+		cell := func(tag, text string, column int) string {
+			align := ""
+			if column < len(part.aligns) && part.aligns[column] != "" {
+				align = " align=\"" + part.aligns[column] + "\""
+			}
+			return "<" + tag + align + ">" + md.inlines(text) + "</" + tag + ">"
+		}
+		out.WriteString("<table>\n<thead>\n<tr>\n")
+		cells := make([]string, len(part.header))
+		for i, text := range part.header {
+			cells[i] = cell("th", text, i)
+		}
+		out.WriteString(strings.Join(cells, "\n"))
+		out.WriteString("\n</tr>\n</thead>")
+		if len(part.rows) > 0 {
+			out.WriteString("\n<tbody>\n")
+			rows := make([]string, len(part.rows))
+			for r, row := range part.rows {
+				texts := mdTableCells(row)
+				cells := make([]string, len(part.header))
+				for i := range part.header {
+					text := ""
+					if i < len(texts) {
+						text = texts[i]
+					}
+					cells[i] = cell("td", text, i)
+				}
+				rows[r] = "<tr>\n" + strings.Join(cells, "\n") + "\n</tr>"
+			}
+			out.WriteString(strings.Join(rows, "\n"))
+			out.WriteString("\n</tbody>")
+		}
+		out.WriteString("\n</table>")
+	}
+}
+
+func (md *mdDoc) parentOf(block int) int {
+	if block < 0 || block >= len(md.blocks) {
+		return -1
+	}
+	return md.blocks[block].parent
+}
+
+// inlines is a paragraph's, a heading's or a cell's text, its inlines read.
+func (md *mdDoc) inlines(text string) string {
+	return mailInlineHTML(mailTrim(text), md.references)
+}
+
+// mdATXText is a heading's text after its #s, without the #s that close it.
+func mdATXText(text string) string {
+	trimmed := strings.Trim(text, " \t")
+	if trimmed != "" && strings.Trim(trimmed, "#") == "" {
+		return ""
+	}
+	body := strings.TrimRight(text, " \t")
+	hashes := len(body) - len(strings.TrimRight(body, "#"))
+	if hashes > 0 {
+		before := body[:len(body)-hashes]
+		kept := strings.TrimRight(before, " \t")
+		if len(kept) < len(before) {
+			return kept
+		}
+	}
+	return text
+}
+
+// mdListMarker is a list item's marker at the cursor, as league/commonmark
+// reads one, the cursor moved past it and the spaces after it.
+func mdListMarker(c *mdCursor, inParagraph bool) (mdListData, bool) {
+	offset := c.getIndent()
+	t := *c
+	t.advanceToNextNonSpaceOrTab()
+	rest := []rune(t.remainder())
+	var data mdListData
+	marker := 0
+	if len(rest) > 0 && (rest[0] == '*' || rest[0] == '+' || rest[0] == '-') {
+		data = mdListData{bullet: rest[0], start: 1}
+		marker = 1
+	} else {
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits < 1 || digits > 9 || digits >= len(rest) || rest[digits] != '.' && rest[digits] != ')' {
+			return mdListData{}, false
+		}
+		number, err := strconv.ParseUint(string(rest[:digits]), 10, 64)
+		if err != nil || inParagraph && number != 1 {
+			return mdListData{}, false
+		}
+		data = mdListData{ordered: true, delimiter: rest[digits], start: number}
+		marker = digits + 1
+	}
+	if marker < len(rest) && rest[marker] != '\t' && rest[marker] != ' ' {
+		return mdListData{}, false
+	}
+	if inParagraph && strings.Trim(string(rest[marker:]), " \t\x0C\x0B\r\n") == "" {
+		return mdListData{}, false
+	}
+	c.advanceToNextNonSpaceOrTab()
+	c.advanceBy(marker, true)
+	before := *c
+	from := c.column
+	for c.column-from < 5 {
+		if !c.advanceBySpaceOrTab() {
+			break
+		}
+	}
+	blank := c.atEnd()
+	spaces := c.column - from
+	if spaces < 1 || spaces >= 5 || blank {
+		*c = before
+		c.advanceBySpaceOrTab()
+		data.padding = marker + 1
+	} else {
+		data.padding = marker + spaces
+	}
+	data.offset = offset
+	return data, true
+}
+
+// mdTableSeparator is a table's line of dashes: each column's alignment.
+func mdTableSeparator(line string) ([]string, bool) {
+	var columns []string
+	pipes, valid, i := 0, false, 0
+	for i < len(line) {
+		switch c := line[i]; c {
+		case '|':
+			i++
+			pipes++
+			if pipes > 1 {
+				return nil, false
+			}
+			valid = true
+		case '-', ':':
+			if pipes == 0 && len(columns) > 0 {
+				return nil, false
+			}
+			left := c == ':'
+			if left {
+				i++
+			}
+			dashes := len(line[i:]) - len(strings.TrimLeft(line[i:], "-"))
+			if dashes == 0 {
+				return nil, false
+			}
+			i += dashes
+			right := i < len(line) && line[i] == ':'
+			if right {
+				i++
+			}
+			switch {
+			case left && right:
+				columns = append(columns, "center")
+			case left:
+				columns = append(columns, "left")
+			case right:
+				columns = append(columns, "right")
+			default:
+				columns = append(columns, "")
+			}
+			pipes = 0
+		case ' ', '\t':
+			i += len(line[i:]) - len(strings.TrimLeft(line[i:], " \t"))
+		default:
+			return nil, false
+		}
+	}
+	return columns, valid && len(columns) > 0
+}
+
+// mdTableCells is a table's row, cut into its cells.
+func mdTableCells(line string) []string {
+	b := mailTrim(line)
+	i := 0
+	if strings.HasPrefix(b, "|") {
+		i = 1
+	}
+	var cells []string
+	var cell []byte
+	for ; i < len(b); i++ {
+		switch {
+		case b[i] == '\\' && i+1 < len(b) && b[i+1] == '|':
+			cell = append(cell, '|')
+			i++
+		case b[i] == '|':
+			cells = append(cells, strings.ToValidUTF8(string(cell), "�"))
+			cell = nil
+		default:
+			cell = append(cell, b[i])
+		}
+	}
+	if len(cell) > 0 {
+		cells = append(cells, strings.ToValidUTF8(string(cell), "�"))
+	}
+	return cells
+}
+
+// mdBlockTags are the tags that end a paragraph and start a block of HTML
+// of the sixth kind.
+var mdBlockTags = map[string]bool{
+	"address": true, "article": true, "aside": true, "base": true, "basefont": true, "blockquote": true,
+	"body": true, "caption": true, "center": true, "col": true, "colgroup": true, "dd": true, "details": true,
+	"dialog": true, "dir": true, "div": true, "dl": true, "dt": true, "fieldset": true, "figcaption": true,
+	"figure": true, "footer": true, "form": true, "frame": true, "frameset": true, "h1": true, "h2": true,
+	"h3": true, "h4": true, "h5": true, "h6": true, "head": true, "header": true, "hr": true, "html": true,
+	"iframe": true, "legend": true, "li": true, "link": true, "main": true, "menu": true, "menuitem": true,
+	"nav": true, "noframes": true, "ol": true, "optgroup": true, "option": true, "p": true, "param": true,
+	"section": true, "source": true, "summary": true, "table": true, "tbody": true, "td": true, "tfoot": true,
+	"th": true, "thead": true, "title": true, "tr": true, "track": true, "ul": true,
+}
+
+// mdHTMLOpens is whether a line opens a block of HTML of a kind, as
+// CommonMark counts them: code, a comment, an instruction, a declaration,
+// CDATA, a block's tag, any other tag alone.
+func mdHTMLOpens(kind int, line string) bool {
+	lower := mailASCIILower(line)
+	switch kind {
+	case 1:
+		for _, tag := range []string{"<script", "<pre", "<textarea", "<style"} {
+			if strings.HasPrefix(lower, tag) &&
+				(len(lower) == len(tag) || strings.IndexByte(" \t\n\x0B\x0C\r>", lower[len(tag)]) >= 0) {
+				return true
+			}
+		}
+		return false
+	case 2:
+		return strings.HasPrefix(line, "<!--")
+	case 3:
+		return strings.HasPrefix(line, "<?")
+	case 4:
+		return strings.HasPrefix(line, "<!") && len(line) > 2 && mailIsASCIILetter(line[2])
+	case 5:
+		return strings.HasPrefix(lower, "<![cdata[")
+	case 6:
+		if !strings.HasPrefix(lower, "<") {
+			return false
+		}
+		nameAt := 1
+		if strings.HasPrefix(lower, "</") {
+			nameAt = 2
+		}
+		end := nameAt
+		for end < len(lower) && (mailIsASCIILetter(lower[end]) || lower[end] >= '0' && lower[end] <= '9') {
+			end++
+		}
+		rest := lower[end:]
+		return mdBlockTags[lower[nameAt:end]] &&
+			(rest == "" || strings.IndexByte(" \t\n\x0B\x0C\r>", rest[0]) >= 0 || strings.HasPrefix(rest, "/>"))
+	}
+	if strings.HasPrefix(line, "<!") || strings.HasPrefix(line, "<?") {
+		return false
+	}
+	length, ok := mailTagLength(line)
+	return ok && strings.Trim(line[length:], " \t\n\x0B\x0C\r") == ""
+}
+
+// mdHTMLCloses is whether a line ends a block of HTML of the first five
+// kinds.
+func mdHTMLCloses(kind int, line string) bool {
+	switch kind {
+	case 1:
+		lower := mailASCIILower(line)
+		for _, end := range []string{"</script>", "</pre>", "</textarea>", "</style>"} {
+			if strings.Contains(lower, end) {
+				return true
+			}
+		}
+		return false
+	case 2:
+		return strings.Contains(line, "-->")
+	case 3:
+		return strings.Contains(line, "?>")
+	case 4:
+		return strings.Contains(line, ">")
+	}
+	return strings.Contains(line, "]]>")
+}
+
+// mailASCIILower is text with its ASCII letters lower-cased, the rest as it
+// is.
+func mailASCIILower(text string) string {
+	b := []byte(text)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
+func mailIsASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+// mdReferences is the lines of a paragraph, read for link reference
+// definitions as league/commonmark reads them: what is left of the
+// paragraph, and the definitions.
+type mdReferences struct {
+	paragraph string
+	found     []mdReference
+	// Where it is: 0 before a definition, 1 in its label, 2 at its
+	// destination, 3 before its title, 4 in its title, 5 in the paragraph.
+	state       int
+	label       string
+	destination string
+	title       string
+	delimiter   rune
+	valid       bool
+}
+
+func (r *mdReferences) parse(line string) {
+	if r.paragraph != "" {
+		r.paragraph += "\n"
+	}
+	r.paragraph += line
+	c := newCursor(line)
+	for !c.atEnd() {
+		var ok bool
+		switch r.state {
+		case 0:
+			ok = r.startDefinition(&c)
+		case 1:
+			ok = r.readLabel(&c)
+		case 2:
+			ok = r.readDestination(&c)
+		case 3:
+			ok = r.startTitle(&c)
+		case 4:
+			ok = r.readTitle(&c)
+		default:
+			return
+		}
+		if !ok {
+			r.state = 5
+			return
+		}
+	}
+}
+
+func (r *mdReferences) startDefinition(c *mdCursor) bool {
+	c.advanceToNextNonSpaceOrTab()
+	if c.current() != '[' {
+		return false
+	}
+	r.state = 1
+	r.label = ""
+	c.advanceBy(1, false)
+	if c.atEnd() {
+		r.label += "\n"
+	}
+	return true
+}
+
+func (r *mdReferences) readLabel(c *mdCursor) bool {
+	c.advanceToNextNonSpaceOrTab()
+	i := c.at
+	for i < c.length() {
+		ch := c.line[i]
+		if ch == '\\' {
+			if i+1 < c.length() && c.line[i+1] != '\n' {
+				i += 2
+			} else {
+				i++
+			}
+			continue
+		}
+		if ch == '[' || ch == ']' {
+			break
+		}
+		i++
+	}
+	i = min(i, c.length())
+	r.label += string(c.line[c.at:i])
+	c.advanceBy(i-c.at, false)
+	if c.atEnd() {
+		r.label += "\n"
+		return true
+	}
+	if c.current() != ']' {
+		return false
+	}
+	c.advanceBy(1, false)
+	if c.current() != ':' {
+		return false
+	}
+	c.advanceBy(1, false)
+	if utf8.RuneCountInString(r.label) > 999 || mailTrim(r.label) == "" {
+		return false
+	}
+	c.advanceToNextNonSpaceOrTab()
+	r.state = 2
+	return true
+}
+
+func (r *mdReferences) readDestination(c *mdCursor) bool {
+	c.advanceToNextNonSpaceOrTab()
+	destination, end, ok := mailLinkDestination(c.line, c.at)
+	if !ok {
+		return false
+	}
+	c.advanceBy(end-c.at, false)
+	r.destination = destination
+	advanced := c.advanceToNextNonSpaceOrTab()
+	if c.atEnd() {
+		r.valid = true
+		r.paragraph = ""
+	} else if cur := c.current(); advanced == 0 || cur != '"' && cur != '\'' && cur != '(' {
+		return false
+	}
+	r.state = 3
+	return true
+}
+
+func (r *mdReferences) startTitle(c *mdCursor) bool {
+	c.advanceToNextNonSpaceOrTab()
+	if c.atEnd() {
+		r.state = 0
+		return true
+	}
+	delimiter := rune(-1)
+	switch c.current() {
+	case '"':
+		delimiter = '"'
+	case '\'':
+		delimiter = '\''
+	case '(':
+		delimiter = ')'
+	}
+	if delimiter >= 0 {
+		r.delimiter = delimiter
+		r.state = 4
+		c.advanceBy(1, false)
+		if c.atEnd() {
+			r.title += "\n"
+		}
+	} else {
+		r.finish()
+		r.state = 0
+	}
+	return true
+}
+
+func (r *mdReferences) readTitle(c *mdCursor) bool {
+	end := r.delimiter
+	i := c.at
+	for i < c.length() {
+		ch := c.line[i]
+		if ch == '\\' && i+1 < c.length() && mailIsASCIIPunct(c.line[i+1]) {
+			i += 2
+			continue
+		}
+		if ch == '\\' {
+			i++
+			continue
+		}
+		if ch == 0 || ch == end || end == ')' && ch == '(' {
+			break
+		}
+		i++
+	}
+	if i < c.length() && c.line[i] == end {
+		i++
+	}
+	raw := string(c.line[c.at:i])
+	c.advanceBy(i-c.at, false)
+	part := mailUnescaped(raw)
+	closed := strings.HasSuffix(part, string(end))
+	if closed {
+		part = part[:len(part)-utf8.RuneLen(end)]
+	}
+	r.title += part
+	if !closed && c.atEnd() {
+		r.title += "\n"
+		return true
+	}
+	c.advanceToNextNonSpaceOrTab()
+	if !c.atEnd() {
+		r.title = ""
+		return false
+	}
+	r.valid = true
+	r.finish()
+	r.paragraph = ""
+	r.state = 0
+	return true
+}
+
+func (r *mdReferences) finish() {
+	if !r.valid {
+		return
+	}
+	r.found = append(r.found, mdReference{r.label, r.destination, r.title})
+	r.label, r.destination, r.title = "", "", ""
+	r.valid = false
+}
+
+// references are the definitions, the last one finished.
+func (r *mdReferences) references() []mdReference {
+	if r.valid && r.state == 4 {
+		r.title = ""
+	}
+	r.finish()
+	return append([]mdReference(nil), r.found...)
+}
+
+// mdLabelKey is a link's label as league/commonmark matches one: trimmed,
+// its spaces as one, its case folded.
+func mdLabelKey(label string) string {
+	var out strings.Builder
+	space := false
+	for _, c := range mailTrim(label) {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			space = true
+			continue
+		}
+		if space {
+			out.WriteByte(' ')
+			space = false
+		}
+		out.WriteRune(c)
+	}
+	text := out.String()
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		if text[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		return mailASCIILower(text)
+	}
+	var folded strings.Builder
+	for _, c := range text {
+		switch c {
+		case 'ß', 'ẞ':
+			folded.WriteString("ss")
+		case 'ς':
+			folded.WriteRune('σ')
+		case 'İ':
+			folded.WriteString("i\u0307")
+		default:
+			folded.WriteString(strings.ToLower(string(c)))
+		}
+	}
+	return folded.String()
+}
+
+// mdXMLEscaped is text as league/commonmark escapes it into HTML.
+func mdXMLEscaped(text string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;").Replace(text)
+}
+
+func mailIsASCIIPunct(c rune) bool {
+	return c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
 }
 
 // ---------------------------------------------------------------- inlines
 
-// A token of the HTML the Markdown of a line comes to, before PHP's DOM
-// reads it.
+type inKind int
+
 const (
-	mailOpenTag = iota
-	mailCloseTag
-	mailVoid
-	mailTextToken
-	mailComment
+	inRoot inKind = iota
+	inText
+	inEmphasis
+	inStrong
+	inCode
+	inLink
+	inImage
+	inHTML
+	inSoftBreak
+	inHardBreak
 )
 
-type mailToken struct {
-	kind       int
-	name       string
-	attributes []mailAttr
-	text       string
+// inNode is an inline of a paragraph, in a tree kept as league/commonmark
+// keeps it: text (a delimiter's or a bracket's marked, as it isn't joined
+// to), code or HTML; a link's or an image's address and title.
+type inNode struct {
+	kind     inKind
+	text     string
+	marked   bool
+	url      string
+	hasURL   bool
+	title    string
+	hasTitle bool
+	parent   int
+	prev     int
+	next     int
+	first    int
+	last     int
 }
 
-type mailAttr struct {
-	key, value string
+// inDelimiter is a run of * or _ that may open or close emphasis.
+type inDelimiter struct {
+	node     int
+	mark     rune
+	length   int
+	original int
+	opens    bool
+	closes   bool
+	at       int
+	gone     bool
 }
 
-func mailOpen(name string, attributes []mailAttr) mailToken {
-	return mailToken{kind: mailOpenTag, name: name, attributes: attributes}
+// inBracket is a [ or ![ that may start a link or an image, and whether
+// another came after it.
+type inBracket struct {
+	node    int
+	image   bool
+	active  bool
+	at      int
+	hasNext bool
 }
 
-func mailClose(name string) mailToken { return mailToken{kind: mailCloseTag, name: name} }
-
-func mailText(text string) mailToken { return mailToken{kind: mailTextToken, text: text} }
-
-const mailNone = -1
-
-// An inline of a paragraph, in a tree kept as league/commonmark keeps it.
-const (
-	mailRoot = iota
-	mailTextNode
-	mailEmphasis
-	mailStrong
-	mailCode
-	mailLink
-	mailImage
-	mailHTMLNode
-	mailSoftBreak
-	mailHardBreak
-)
-
-type mailNode struct {
-	kind int
-	// The node's text: its words, its code, its HTML.
-	text string
-	// Whether a text is a run of delimiters or a bracket, which other text
-	// is not joined to.
-	delimiter bool
-	// A link's or an image's address (none for a link not to be followed),
-	// and its title.
-	url, title                      *string
-	parent, prev, next, first, last int
-}
-
-// mailDelimiter is a run of * or _ that may open or close emphasis.
-type mailDelimiter struct {
-	node, length, original, at int
-	mark                       rune
-	opens, closes, gone        bool
-}
-
-// mailBracket is a [ or ![ that may start a link or an image.
-type mailBracket struct {
-	node, at      int
-	image, active bool
-}
-
-type mailInlines struct {
+type inlines struct {
 	text       []rune
 	at         int
-	nodes      []mailNode
-	delimiters []mailDelimiter
-	brackets   []mailBracket
+	nodes      []inNode
+	delimiters []inDelimiter
+	brackets   []inBracket
+	references []mdReference
 }
 
-func mailInlineTokens(text string, out *[]mailToken) {
-	p := &mailInlines{text: []rune(text)}
-	p.nodes = append(p.nodes, mailNode{kind: mailRoot, parent: mailNone, prev: mailNone, next: mailNone, first: mailNone, last: mailNone})
+// mailInlineHTML is a paragraph's inlines as league/commonmark writes them,
+// the document's link reference definitions at hand.
+func mailInlineHTML(text string, references []mdReference) string {
+	p := &inlines{text: []rune(text), references: references}
+	p.newNode(inNode{kind: inRoot})
 	p.parse()
-	p.tokens(0, out)
+	var out strings.Builder
+	p.writeHTML(0, &out)
+	return out.String()
 }
 
-func (p *mailInlines) parse() {
+func (p *inlines) parse() {
 	for p.at < len(p.text) {
 		c := p.text[p.at]
 		parsed := false
@@ -703,24 +1728,25 @@ func (p *mailInlines) parse() {
 	p.emphasis(-1)
 }
 
-// peek is the character a number of places ahead, or -1 past the end.
-func (p *mailInlines) peek(ahead int) rune {
+func (p *inlines) peek(ahead int) rune {
 	if p.at+ahead < len(p.text) {
 		return p.text[p.at+ahead]
 	}
 	return -1
 }
 
-func (p *mailInlines) newNode(node mailNode) int {
-	node.parent, node.prev, node.next, node.first, node.last = mailNone, mailNone, mailNone, mailNone, mailNone
+func (p *inlines) newNode(node inNode) int {
+	node.parent, node.prev, node.next, node.first, node.last = -1, -1, -1, -1, -1
 	p.nodes = append(p.nodes, node)
 	return len(p.nodes) - 1
 }
 
-func (p *mailInlines) add(parent, node int) {
+func (p *inlines) appendTo(parent, node int) {
 	last := p.nodes[parent].last
-	p.nodes[node].parent, p.nodes[node].prev, p.nodes[node].next = parent, last, mailNone
-	if last == mailNone {
+	p.nodes[node].parent = parent
+	p.nodes[node].prev = last
+	p.nodes[node].next = -1
+	if last < 0 {
 		p.nodes[parent].first = node
 	} else {
 		p.nodes[last].next = node
@@ -728,30 +1754,32 @@ func (p *mailInlines) add(parent, node int) {
 	p.nodes[parent].last = node
 }
 
-func (p *mailInlines) detach(node int) {
+func (p *inlines) detach(node int) {
 	parent, prev, next := p.nodes[node].parent, p.nodes[node].prev, p.nodes[node].next
-	if prev == mailNone {
-		if parent != mailNone {
+	if prev < 0 {
+		if parent >= 0 {
 			p.nodes[parent].first = next
 		}
 	} else {
 		p.nodes[prev].next = next
 	}
-	if next == mailNone {
-		if parent != mailNone {
+	if next < 0 {
+		if parent >= 0 {
 			p.nodes[parent].last = prev
 		}
 	} else {
 		p.nodes[next].prev = prev
 	}
-	p.nodes[node].parent, p.nodes[node].prev, p.nodes[node].next = mailNone, mailNone, mailNone
+	p.nodes[node].parent, p.nodes[node].prev, p.nodes[node].next = -1, -1, -1
 }
 
-func (p *mailInlines) insertAfter(node, added int) {
+func (p *inlines) insertAfter(node, added int) {
 	parent, next := p.nodes[node].parent, p.nodes[node].next
-	p.nodes[added].parent, p.nodes[added].prev, p.nodes[added].next = parent, node, next
+	p.nodes[added].parent = parent
+	p.nodes[added].prev = node
+	p.nodes[added].next = next
 	p.nodes[node].next = added
-	if next == mailNone {
+	if next < 0 {
 		p.nodes[parent].last = added
 	} else {
 		p.nodes[next].prev = added
@@ -759,68 +1787,74 @@ func (p *mailInlines) insertAfter(node, added int) {
 }
 
 // plain is text as it comes, joined to the text before it.
-func (p *mailInlines) plain(text string) {
-	if last := p.nodes[0].last; last != mailNone && p.nodes[last].kind == mailTextNode && !p.nodes[last].delimiter {
+func (p *inlines) plain(text string) {
+	if last := p.nodes[0].last; last >= 0 && p.nodes[last].kind == inText && !p.nodes[last].marked {
 		p.nodes[last].text += text
 		return
 	}
-	p.add(0, p.newNode(mailNode{kind: mailTextNode, text: text}))
+	p.appendTo(0, p.newNode(inNode{kind: inText, text: text}))
 }
 
-func (p *mailInlines) newline() bool {
+func (p *inlines) newline() bool {
 	p.at++
 	spaces := 0
-	if last := p.nodes[0].last; last != mailNone && p.nodes[last].kind == mailTextNode {
-		trimmed := strings.TrimRight(p.nodes[last].text, " ")
-		spaces = len(p.nodes[last].text) - len(trimmed)
+	if last := p.nodes[0].last; last >= 0 && p.nodes[last].kind == inText {
+		literal := p.nodes[last].text
+		trimmed := strings.TrimRight(literal, " ")
+		spaces = len(literal) - len(trimmed)
 		p.nodes[last].text = trimmed
 	}
-	kind := mailSoftBreak
+	kind := inSoftBreak
 	if spaces >= 2 {
-		kind = mailHardBreak
+		kind = inHardBreak
 	}
-	p.add(0, p.newNode(mailNode{kind: kind}))
+	p.appendTo(0, p.newNode(inNode{kind: kind}))
 	return true
 }
 
-func (p *mailInlines) backslash() bool {
+func (p *inlines) backslash() bool {
 	p.at++
 	switch c := p.peek(0); {
 	case c == '\n':
 		p.at++
-		p.add(0, p.newNode(mailNode{kind: mailHardBreak}))
-	case mailASCIIPunct(c):
+		p.appendTo(0, p.newNode(inNode{kind: inHardBreak}))
+	case c >= 0 && mailIsASCIIPunct(c):
 		p.at++
-		p.add(0, p.newNode(mailNode{kind: mailTextNode, text: string(c)}))
+		p.appendTo(0, p.newNode(inNode{kind: inText, text: string(c)}))
 	default:
 		p.plain("\\")
 	}
 	return true
 }
 
-func (p *mailInlines) run(from int, mark rune) int {
-	n := 0
-	for from+n < len(p.text) && p.text[from+n] == mark {
-		n++
+func (p *inlines) backticks() bool {
+	run := func(from int) int {
+		n := 0
+		for from+n < len(p.text) && p.text[from+n] == '`' {
+			n++
+		}
+		return n
 	}
-	return n
-}
-
-func (p *mailInlines) backticks() bool {
-	ticks := p.run(p.at, '`')
+	ticks := run(p.at)
 	start := p.at + ticks
 	for i := start; i < len(p.text); {
 		if p.text[i] != '`' {
 			i++
 			continue
 		}
-		length := p.run(i, '`')
+		length := run(i)
 		if length == ticks {
-			code := strings.ReplaceAll(string(p.text[start:i]), "\n", " ")
-			if len(code) > 1 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.Trim(code, " ") != "" {
-				code = code[1 : len(code)-1]
+			code := []rune(string(p.text[start:i]))
+			for j, c := range code {
+				if c == '\n' {
+					code[j] = ' '
+				}
 			}
-			p.add(0, p.newNode(mailNode{kind: mailCode, text: code}))
+			text := string(code)
+			if len(text) > 1 && text[0] == ' ' && text[len(text)-1] == ' ' && strings.Trim(text, " ") != "" {
+				text = text[1 : len(text)-1]
+			}
+			p.appendTo(0, p.newNode(inNode{kind: inCode, text: text}))
 			p.at = i + length
 			return true
 		}
@@ -831,12 +1865,16 @@ func (p *mailInlines) backticks() bool {
 	return true
 }
 
-func (p *mailInlines) delimiterRun(mark rune) bool {
-	length := p.run(p.at, mark)
-	before, after := rune('\n'), rune('\n')
+func (p *inlines) delimiterRun(mark rune) bool {
+	length := 0
+	for p.at+length < len(p.text) && p.text[p.at+length] == mark {
+		length++
+	}
+	before := '\n'
 	if p.at > 0 {
 		before = p.text[p.at-1]
 	}
+	after := '\n'
 	if p.at+length < len(p.text) {
 		after = p.text[p.at+length]
 	}
@@ -854,74 +1892,80 @@ func (p *mailInlines) delimiterRun(mark rune) bool {
 		p.plain(text)
 		return true
 	}
-	node := p.newNode(mailNode{kind: mailTextNode, text: text, delimiter: true})
-	p.add(0, node)
-	p.delimiters = append(p.delimiters, mailDelimiter{node: node, mark: mark, length: length, original: length, opens: opens, closes: closes, at: p.at})
+	node := p.newNode(inNode{kind: inText, text: text, marked: true})
+	p.appendTo(0, node)
+	p.delimiters = append(p.delimiters, inDelimiter{
+		node: node, mark: mark, length: length, original: length, opens: opens, closes: closes, at: p.at,
+	})
 	return true
 }
 
-func (p *mailInlines) previous(i int) int {
+func (p *inlines) previous(i int) int {
 	for j := i - 1; j >= 0; j-- {
 		if !p.delimiters[j].gone {
 			return j
 		}
 	}
-	return mailNone
+	return -1
 }
 
-func (p *mailInlines) following(i int) int {
+func (p *inlines) following(i int) int {
 	for j := i + 1; j < len(p.delimiters); j++ {
 		if !p.delimiters[j].gone {
 			return j
 		}
 	}
-	return mailNone
+	return -1
+}
+
+type inFloorKey struct {
+	mark   rune
+	opens  bool
+	modulo int
+	length int
 }
 
 // emphasis is emphasis as league/commonmark finds it among the delimiters
-// after a point (bottom, a place in the text, -1 for all), and those
+// after a point (bottom, a place in the text; none, -1), and those
 // delimiters let go.
-func (p *mailInlines) emphasis(bottom int) {
-	type floorKey struct {
-		mark           rune
-		opens          bool
-		third, lengths int
-	}
-	floors := map[floorKey]int{}
-	closer := mailNone
+func (p *inlines) emphasis(bottom int) {
+	above := func(d *inDelimiter) bool { return bottom < 0 || d.at > bottom }
+	floors := map[inFloorKey]int{}
+	closer := -1
 	for i := range p.delimiters {
-		if !p.delimiters[i].gone && p.delimiters[i].at > bottom {
+		if !p.delimiters[i].gone && above(&p.delimiters[i]) {
 			closer = i
 			break
 		}
 	}
-	for closer != mailNone {
+	for closer >= 0 {
 		c := closer
 		if !p.delimiters[c].closes {
 			closer = p.following(c)
 			continue
 		}
-		d := p.delimiters[c]
-		key := floorKey{d.mark, d.opens, d.original % 3, min(d.length, 2)}
+		d := &p.delimiters[c]
+		key := inFloorKey{d.mark, d.opens, d.original % 3, min(d.length, 2)}
 		floor := floors[key]
-		found, potential, used := mailNone, false, 0
-		for o := p.previous(c); o != mailNone; o = p.previous(o) {
-			od := p.delimiters[o]
-			if od.at <= bottom || od.at < floor {
+		found, potential, used := -1, false, 0
+		for o := p.previous(c); o >= 0; o = p.previous(o) {
+			od := &p.delimiters[o]
+			if !above(od) || od.at < floor {
 				break
 			}
-			if od.opens && od.mark == d.mark {
+			if od.opens && od.mark == p.delimiters[c].mark {
 				potential = true
-				if used = p.used(o, c); used > 0 {
+				used = p.used(o, c)
+				if used > 0 {
 					found = o
 					break
 				}
 			}
 		}
-		if found == mailNone {
-			floors[key] = d.at
+		if found < 0 {
+			floors[key] = p.delimiters[c].at
 			next := p.following(c)
-			if !potential && !d.opens {
+			if !potential && !p.delimiters[c].opens {
 				p.delimiters[c].gone = true
 			}
 			closer = next
@@ -932,21 +1976,23 @@ func (p *mailInlines) emphasis(bottom int) {
 		p.delimiters[c].length -= used
 		openerNode, closerNode := p.delimiters[o].node, p.delimiters[c].node
 		for _, node := range []int{openerNode, closerNode} {
-			text := p.nodes[node].text
-			p.nodes[node].text = text[:len(text)-used]
+			if p.nodes[node].kind == inText {
+				text := p.nodes[node].text
+				p.nodes[node].text = text[:len(text)-used]
+			}
 		}
 		for between := o + 1; between < c; between++ {
 			p.delimiters[between].gone = true
 		}
-		kind := mailEmphasis
-		if used != 1 {
-			kind = mailStrong
+		kind := inStrong
+		if used == 1 {
+			kind = inEmphasis
 		}
-		wrapper := p.newNode(mailNode{kind: kind})
-		for next := p.nodes[openerNode].next; next != mailNone && next != closerNode; {
+		wrapper := p.newNode(inNode{kind: kind})
+		for next := p.nodes[openerNode].next; next >= 0 && next != closerNode; {
 			after := p.nodes[next].next
 			p.detach(next)
-			p.add(wrapper, next)
+			p.appendTo(wrapper, next)
 			next = after
 		}
 		p.insertAfter(openerNode, wrapper)
@@ -962,7 +2008,7 @@ func (p *mailInlines) emphasis(bottom int) {
 		}
 	}
 	for i := range p.delimiters {
-		if p.delimiters[i].at > bottom {
+		if above(&p.delimiters[i]) {
 			p.delimiters[i].gone = true
 		}
 	}
@@ -970,7 +2016,7 @@ func (p *mailInlines) emphasis(bottom int) {
 
 // used is how many delimiters an opener and a closer use: none where their
 // runs together are a multiple of three, two for strong, one else.
-func (p *mailInlines) used(opener, closer int) int {
+func (p *inlines) used(opener, closer int) int {
 	o, c := p.delimiters[opener], p.delimiters[closer]
 	if (o.closes || c.opens) && c.original%3 != 0 && (o.original+c.original)%3 == 0 {
 		return 0
@@ -981,19 +2027,22 @@ func (p *mailInlines) used(opener, closer int) int {
 	return 1
 }
 
-func (p *mailInlines) openBracket(image bool) bool {
+func (p *inlines) openBracket(image bool) bool {
 	mark := "["
 	if image {
 		mark = "!["
 	}
 	p.at += len(mark)
-	node := p.newNode(mailNode{kind: mailTextNode, text: mark, delimiter: true})
-	p.add(0, node)
-	p.brackets = append(p.brackets, mailBracket{node: node, image: image, active: true, at: p.at})
+	node := p.newNode(inNode{kind: inText, text: mark, marked: true})
+	p.appendTo(0, node)
+	if len(p.brackets) > 0 {
+		p.brackets[len(p.brackets)-1].hasNext = true
+	}
+	p.brackets = append(p.brackets, inBracket{node: node, image: image, active: true, at: p.at})
 	return true
 }
 
-func (p *mailInlines) closeBracket() bool {
+func (p *inlines) closeBracket() bool {
 	if len(p.brackets) == 0 {
 		return false
 	}
@@ -1006,39 +2055,39 @@ func (p *mailInlines) closeBracket() bool {
 	p.at++
 	url, title, ok := p.inlineLink()
 	if !ok {
+		p.at = start + 1
+		url, title, ok = p.reference(opener, start)
+	}
+	if !ok {
 		p.brackets = p.brackets[:len(p.brackets)-1]
 		p.at = start
 		return false
 	}
-	var titled *string
-	if title != "" {
-		titled = &title
-	}
-	node := mailNode{kind: mailLink, title: titled}
+	node := inNode{kind: inLink, title: title, hasTitle: title != ""}
 	if opener.image {
-		if mailUnsafe(url) {
-			url = ""
+		node.kind = inImage
+		if !mailUnsafeURL(url) {
+			node.url = url
 		}
-		node.kind, node.url = mailImage, &url
-	} else if !mailUnsafe(url) {
-		node.url = &url
+	} else if !mailUnsafeURL(url) {
+		node.url, node.hasURL = url, true
 	}
 	link := p.newNode(node)
 	p.insertAfter(opener.node, link)
 	p.detach(opener.node)
-	for next := p.nodes[link].next; next != mailNone; {
+	for next := p.nodes[link].next; next >= 0; {
 		after := p.nodes[next].next
 		p.detach(next)
-		if p.nodes[next].kind == mailLink {
+		if p.nodes[next].kind == inLink {
 			// No link in a link: its words stay, in place of it.
-			for child := p.nodes[next].first; child != mailNone; {
+			for child := p.nodes[next].first; child >= 0; {
 				sibling := p.nodes[child].next
 				p.detach(child)
-				p.add(link, child)
+				p.appendTo(link, child)
 				child = sibling
 			}
 		} else {
-			p.add(link, next)
+			p.appendTo(link, next)
 		}
 		next = after
 	}
@@ -1052,29 +2101,54 @@ func (p *mailInlines) closeBracket() bool {
 	return true
 }
 
-// mailLinkSpace is whitespace as a link's parts are parted by it.
-func mailLinkSpace(c rune) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\x0B' || c == '\x0C' || c == '\r'
+// reference is [label], [] or nothing after a ]: the definition its label,
+// or the link's own text, names.
+func (p *inlines) reference(opener inBracket, start int) (string, string, bool) {
+	before := p.at
+	length := mailLinkLabel(p.text, before)
+	if length > 1001 {
+		length = 0
+	}
+	var label string
+	switch {
+	case length > 2:
+		p.at += length
+		label = string(p.text[before+1 : before+length-1])
+	case !opener.hasNext:
+		if start-opener.at > 999 {
+			return "", "", false
+		}
+		p.at += length
+		label = string(p.text[opener.at:start])
+	default:
+		return "", "", false
+	}
+	key := mdLabelKey(label)
+	for _, reference := range p.references {
+		if reference.label == key {
+			return reference.destination, reference.title, true
+		}
+	}
+	return "", "", false
 }
 
 // inlineLink is (destination title) after a ], as league/commonmark reads it.
-func (p *mailInlines) inlineLink() (string, string, bool) {
+func (p *inlines) inlineLink() (string, string, bool) {
 	if p.peek(0) != '(' {
 		return "", "", false
 	}
 	p.at++
 	p.spaces()
-	destination, ok := p.destination()
+	destination, end, ok := mailLinkDestination(p.text, p.at)
 	if !ok {
 		return "", "", false
 	}
+	p.at = end
 	before := p.at
 	p.spaces()
 	title := ""
-	if p.at > before && mailLinkSpace(p.text[p.at-1]) {
-		if read, ok := p.title(); ok {
-			title = read
-		}
+	if p.at > before && p.at-1 < len(p.text) && strings.ContainsRune(" \t\n\x0B\x0C\r", p.text[p.at-1]) {
+		title, _ = p.title()
 	}
 	p.spaces()
 	if p.peek(0) != ')' {
@@ -1084,8 +2158,8 @@ func (p *mailInlines) inlineLink() (string, string, bool) {
 	return destination, title, true
 }
 
-// spaces skips spaces, and a line break among them.
-func (p *mailInlines) spaces() {
+// spaces passes spaces, and a line break among them.
+func (p *inlines) spaces() {
 	for p.peek(0) == ' ' {
 		p.at++
 	}
@@ -1097,98 +2171,49 @@ func (p *mailInlines) spaces() {
 	}
 }
 
-func (p *mailInlines) destination() (string, bool) {
-	if p.peek(0) == '<' {
-		for i := p.at + 1; i < len(p.text); {
-			switch c := p.text[i]; {
-			case c == '>':
-				inside := string(p.text[p.at+1 : i])
-				p.at = i + 1
-				return mailURLEncoded(mailUnescaped(inside)), true
-			case c == '\\' && i+1 < len(p.text) && p.text[i+1] != '\n':
-				i += 2
-			case c == '<' || c == '\n' || c == '\\' || c == 0:
-				return "", false
-			default:
-				i++
-			}
-		}
-		return "", false
-	}
-	i, open := p.at, 0
-	last := rune(-1)
-	for i < len(p.text) {
-		c := p.text[i]
-		last = c
-		if c == '\\' && i+1 < len(p.text) && mailASCIIPunct(p.text[i+1]) {
-			i += 2
-			continue
-		}
-		if c == '(' {
-			open++
-			if open > 32 {
-				return "", false
-			}
-		} else if c == ')' {
-			if open < 1 {
-				break
-			}
-			open--
-		} else if mailLinkSpace(c) {
-			break
-		}
-		i++
-	}
-	if open != 0 || (i == p.at && last != ')') {
-		return "", false
-	}
-	inside := string(p.text[p.at:i])
-	p.at = i
-	return mailURLEncoded(mailUnescaped(inside)), true
-}
-
-func (p *mailInlines) title() (string, bool) {
-	var closing rune
+func (p *inlines) title() (string, bool) {
+	var close rune
 	switch p.peek(0) {
 	case '"':
-		closing = '"'
+		close = '"'
 	case '\'':
-		closing = '\''
+		close = '\''
 	case '(':
-		closing = ')'
+		close = ')'
 	default:
 		return "", false
 	}
 	for i := p.at + 1; i < len(p.text); i++ {
 		c := p.text[i]
-		if c == '\\' && i+1 < len(p.text) && mailASCIIPunct(p.text[i+1]) {
+		if c == '\\' && i+1 < len(p.text) && mailIsASCIIPunct(p.text[i+1]) {
 			i++
 			continue
 		}
-		if c == closing {
+		if c == close {
 			inside := string(p.text[p.at+1 : i])
 			p.at = i + 1
 			return mailUnescaped(inside), true
 		}
-		if c == 0 || (closing == ')' && c == '(') {
+		if c == 0 || close == ')' && c == '(' {
 			return "", false
 		}
 	}
 	return "", false
 }
 
-func (p *mailInlines) entity() bool {
+func (p *inlines) entity() bool {
 	rest := string(p.text[p.at:min(len(p.text), p.at+40)])
 	length, ok := mailEntityLength(rest)
 	if !ok {
 		return false
 	}
+	decoded := mailEntityDecoded(rest[:length])
 	p.at += utf8.RuneCountInString(rest[:length])
-	p.add(0, p.newNode(mailNode{kind: mailTextNode, text: mailEntityDecoded(rest[:length])}))
+	p.appendTo(0, p.newNode(inNode{kind: inText, text: decoded}))
 	return true
 }
 
-func (p *mailInlines) autolink() bool {
+func (p *inlines) autolink() bool {
 	rest := string(p.text[p.at:])
 	end := strings.IndexByte(rest, '>')
 	if end < 0 {
@@ -1204,81 +2229,79 @@ func (p *mailInlines) autolink() bool {
 	default:
 		return false
 	}
-	node := mailNode{kind: mailLink}
-	if !mailUnsafe(link) {
-		node.url = &link
+	node := inNode{kind: inLink}
+	if !mailUnsafeURL(link) {
+		node.url, node.hasURL = link, true
 	}
-	at := p.newNode(node)
-	p.add(0, at)
-	p.add(at, p.newNode(mailNode{kind: mailTextNode, text: inside}))
+	n := p.newNode(node)
+	p.appendTo(0, n)
+	p.appendTo(n, p.newNode(inNode{kind: inText, text: inside}))
 	p.at += utf8.RuneCountInString(inside) + 2
 	return true
 }
 
-func (p *mailInlines) html() bool {
+func (p *inlines) html() bool {
 	rest := string(p.text[p.at:])
 	length, ok := mailTagLength(rest)
 	if !ok {
 		return false
 	}
-	p.add(0, p.newNode(mailNode{kind: mailHTMLNode, text: rest[:length]}))
+	p.appendTo(0, p.newNode(inNode{kind: inHTML, text: rest[:length]}))
 	p.at += utf8.RuneCountInString(rest[:length])
 	return true
 }
 
-func (p *mailInlines) tokens(parent int, out *[]mailToken) {
-	for node := p.nodes[parent].first; node != mailNone; node = p.nodes[node].next {
-		n := p.nodes[node]
+func (p *inlines) writeHTML(parent int, out *strings.Builder) {
+	for node := p.nodes[parent].first; node >= 0; node = p.nodes[node].next {
+		n := &p.nodes[node]
 		switch n.kind {
-		case mailTextNode:
-			*out = append(*out, mailText(n.text))
-		case mailEmphasis, mailStrong:
+		case inText:
+			out.WriteString(mdXMLEscaped(n.text))
+		case inEmphasis, inStrong:
 			tag := "strong"
-			if n.kind == mailEmphasis {
+			if n.kind == inEmphasis {
 				tag = "em"
 			}
-			*out = append(*out, mailOpen(tag, nil))
-			p.tokens(node, out)
-			*out = append(*out, mailClose(tag))
-		case mailCode:
-			*out = append(*out, mailOpen("code", nil), mailText(n.text), mailClose("code"))
-		case mailLink:
-			var attributes []mailAttr
-			if n.url != nil {
-				attributes = append(attributes, mailAttr{"href", *n.url})
+			out.WriteString("<" + tag + ">")
+			p.writeHTML(node, out)
+			out.WriteString("</" + tag + ">")
+		case inCode:
+			out.WriteString("<code>" + mdXMLEscaped(n.text) + "</code>")
+		case inLink:
+			out.WriteString("<a")
+			if n.hasURL {
+				out.WriteString(" href=\"" + mdXMLEscaped(n.url) + "\"")
 			}
-			if n.title != nil {
-				attributes = append(attributes, mailAttr{"title", *n.title})
+			if n.hasTitle {
+				out.WriteString(" title=\"" + mdXMLEscaped(n.title) + "\"")
 			}
-			*out = append(*out, mailOpen("a", attributes))
-			p.tokens(node, out)
-			*out = append(*out, mailClose("a"))
-		case mailImage:
-			attributes := []mailAttr{{"src", *n.url}, {"alt", p.alt(node)}}
-			if n.title != nil {
-				attributes = append(attributes, mailAttr{"title", *n.title})
+			out.WriteByte('>')
+			p.writeHTML(node, out)
+			out.WriteString("</a>")
+		case inImage:
+			out.WriteString("<img src=\"" + mdXMLEscaped(n.url) + "\" alt=\"" + mdXMLEscaped(p.alt(node)) + "\"")
+			if n.hasTitle {
+				out.WriteString(" title=\"" + mdXMLEscaped(n.title) + "\"")
 			}
-			*out = append(*out, mailToken{kind: mailVoid, name: "img", attributes: attributes})
-		case mailHTMLNode:
-			if token, ok := mailTagToken(n.text); ok {
-				*out = append(*out, token)
-			}
-		case mailSoftBreak:
-			*out = append(*out, mailText("\n"))
-		case mailHardBreak:
-			*out = append(*out, mailToken{kind: mailVoid, name: "br"}, mailText("\n"))
+			out.WriteString(" />")
+		case inHTML:
+			out.WriteString(n.text)
+		case inSoftBreak:
+			out.WriteByte('\n')
+		case inHardBreak:
+			out.WriteString("<br />\n")
 		}
 	}
 }
 
 // alt is an image's words, as its alt.
-func (p *mailInlines) alt(parent int) string {
+func (p *inlines) alt(parent int) string {
 	var alt strings.Builder
-	for node := p.nodes[parent].first; node != mailNone; node = p.nodes[node].next {
-		switch n := p.nodes[node]; n.kind {
-		case mailTextNode, mailCode, mailHTMLNode:
-			alt.WriteString(n.text)
-		case mailSoftBreak, mailHardBreak:
+	for node := p.nodes[parent].first; node >= 0; node = p.nodes[node].next {
+		switch p.nodes[node].kind {
+		case inText, inCode, inHTML:
+			alt.WriteString(p.nodes[node].text)
+		case inSoftBreak, inHardBreak:
 			alt.WriteByte('\n')
 		default:
 			alt.WriteString(p.alt(node))
@@ -1287,16 +2310,16 @@ func (p *mailInlines) alt(parent int) string {
 	return alt.String()
 }
 
-// mailUnsafe is whether a link may not be followed: a script, a file or data
-// other than a picture.
-func mailUnsafe(url string) bool {
+// mailUnsafeURL is whether a link may not be followed: a script, a file or
+// data other than a picture.
+func mailUnsafeURL(url string) bool {
 	url = strings.Map(func(c rune) rune {
 		if c == '\t' || c == '\n' || c == '\r' {
 			return -1
 		}
 		return c
 	}, url)
-	url = strings.ToLower(strings.TrimLeftFunc(url, func(c rune) bool { return c <= ' ' }))
+	url = mailASCIILower(strings.TrimLeftFunc(url, func(c rune) bool { return c <= ' ' }))
 	for _, scheme := range []string{"javascript:", "vbscript:", "file:", "data:"} {
 		if strings.HasPrefix(url, scheme) {
 			for _, safe := range []string{"data:image/png", "data:image/gif", "data:image/jpeg", "data:image/webp"} {
@@ -1310,44 +2333,130 @@ func mailUnsafe(url string) bool {
 	return false
 }
 
-// mailUnescaped is a text with its backslash escapes and entities read, as a
-// link's destination and title are.
+// mailUnescaped is backslash escapes, then entities, as a link's
+// destination and title and a fence's info are read.
 func mailUnescaped(text string) string {
-	var out strings.Builder
-	for rest := text; rest != ""; {
-		if rest[0] == '\\' && len(rest) > 1 && mailASCIIPunct(rune(rest[1])) {
-			out.WriteByte(rest[1])
-			rest = rest[2:]
+	var escaped strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] == '\\' && i+1 < len(text) && mailIsASCIIPunct(rune(text[i+1])) {
+			escaped.WriteByte(text[i+1])
+			i += 2
 			continue
 		}
-		if rest[0] == '&' {
-			if length, ok := mailEntityLength(rest); ok {
-				out.WriteString(mailEntityDecoded(rest[:length]))
-				rest = rest[length:]
+		_, size := utf8.DecodeRuneInString(text[i:])
+		escaped.WriteString(text[i : i+size])
+		i += size
+	}
+	rest := escaped.String()
+	var out strings.Builder
+	for i := 0; i < len(rest); {
+		if rest[i] == '&' {
+			if length, ok := mailEntityLength(rest[i:]); ok {
+				out.WriteString(mailEntityDecoded(rest[i : i+length]))
+				i += length
 				continue
 			}
 		}
-		_, size := utf8.DecodeRuneInString(rest)
-		out.WriteString(rest[:size])
-		rest = rest[size:]
+		_, size := utf8.DecodeRuneInString(rest[i:])
+		out.WriteString(rest[i : i+size])
+		i += size
 	}
 	return out.String()
 }
 
+// mailLinkDestination is a link's destination at a place in a text, as
+// league/commonmark reads one: within < and >, or up to a space, its
+// brackets balanced. What it is, and where it ends.
+func mailLinkDestination(text []rune, at int) (string, int, bool) {
+	if at < len(text) && text[at] == '<' {
+		for i := at + 1; i < len(text); {
+			switch c := text[i]; {
+			case c == '>':
+				return mailURLEncoded(mailUnescaped(string(text[at+1 : i]))), i + 1, true
+			case c == '\\' && i+1 < len(text) && text[i+1] != '\n':
+				i += 2
+			case c == '<' || c == '\n' || c == '\\' || c == 0:
+				return "", 0, false
+			default:
+				i++
+			}
+		}
+		return "", 0, false
+	}
+	i, open := at, 0
+	last := rune(-1)
+	for i < len(text) {
+		c := text[i]
+		last = c
+		if c == '\\' && i+1 < len(text) && mailIsASCIIPunct(text[i+1]) {
+			i += 2
+			continue
+		}
+		if c == '(' {
+			open++
+			if open > 32 {
+				return "", 0, false
+			}
+		} else if c == ')' {
+			if open < 1 {
+				break
+			}
+			open--
+		} else if strings.ContainsRune(" \t\n\x0B\x0C\r", c) {
+			break
+		}
+		i++
+	}
+	if open != 0 || i == at && last != ')' {
+		return "", 0, false
+	}
+	return mailURLEncoded(mailUnescaped(string(text[at:min(i, len(text))]))), i, true
+}
+
+// mailLinkLabel is how long a link's label in brackets at a place in a text
+// is, as league/commonmark reads one; none, 0.
+func mailLinkLabel(text []rune, at int) int {
+	if at >= len(text) || text[at] != '[' {
+		return 0
+	}
+	i, units := at+1, 0
+	for i < len(text) {
+		switch text[i] {
+		case ']':
+			return i + 1 - at
+		case '[':
+			return 0
+		case '\\':
+			if i+1 >= len(text) || text[i+1] == '\n' {
+				return 0
+			}
+			i += 2
+		default:
+			i++
+		}
+		units++
+		if units > 1000 {
+			return 0
+		}
+	}
+	return 0
+}
+
 // mailURLEncoded is a link's destination as league/commonmark writes it:
-// what may not stand in a URL percent-encoded, what already is left as it is.
+// what may not stand in a URL percent-encoded, what already is left as it
+// is.
 func mailURLEncoded(url string) string {
 	const kept = "!#$&'()*+,-./:;=?@_~"
 	chars := []rune(url)
 	var out strings.Builder
 	for i := 0; i < len(chars); i++ {
 		c := chars[i]
-		if c == '%' && i+2 < len(chars) && mailHex(chars[i+1]) && mailHex(chars[i+2]) {
+		if c == '%' && i+2 < len(chars) && mailIsHex(chars[i+1]) && mailIsHex(chars[i+2]) {
 			out.WriteString(string(chars[i : i+3]))
 			i += 2
 			continue
 		}
-		if c < 128 && (mailAlnum(byte(c)) || strings.ContainsRune(kept, c)) {
+		if c < 0x80 && (mailIsASCIIAlnum(byte(c)) || strings.ContainsRune(kept, c)) {
 			out.WriteRune(c)
 			continue
 		}
@@ -1358,14 +2467,20 @@ func mailURLEncoded(url string) string {
 	return out.String()
 }
 
-// mailIsURI is whether a text is scheme:..., as an autolink holds it.
+func mailIsHex(c rune) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func mailIsASCIIAlnum(c byte) bool { return mailIsASCIILetter(c) || c >= '0' && c <= '9' }
+
+// mailIsURI is scheme:..., as an autolink holds it.
 func mailIsURI(text string) bool {
 	scheme, rest, ok := strings.Cut(text, ":")
-	if !ok || len(scheme) < 2 || len(scheme) > 32 || !mailAlpha(scheme[0]) {
+	if !ok || len(scheme) < 2 || len(scheme) > 32 || !mailIsASCIILetter(scheme[0]) {
 		return false
 	}
 	for i := 0; i < len(scheme); i++ {
-		if c := scheme[i]; !mailAlnum(c) && c != '.' && c != '+' && c != '-' {
+		if c := scheme[i]; !mailIsASCIIAlnum(c) && c != '.' && c != '+' && c != '-' {
 			return false
 		}
 	}
@@ -1377,23 +2492,23 @@ func mailIsURI(text string) bool {
 	return true
 }
 
-// mailIsEmail is whether a text is an address, as an autolink holds it.
+// mailIsEmail is an address, as an autolink holds it.
 func mailIsEmail(text string) bool {
 	local, domain, ok := strings.Cut(text, "@")
 	if !ok || local == "" {
 		return false
 	}
 	for _, c := range local {
-		if c >= 128 || !(mailAlnum(byte(c)) || strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", c)) {
+		if c >= 0x80 || !mailIsASCIIAlnum(byte(c)) && !strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", c) {
 			return false
 		}
 	}
-	for _, label := range strings.Split(domain, ".") {
-		if len(label) < 1 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+	for _, part := range strings.Split(domain, ".") {
+		if len(part) < 1 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
 			return false
 		}
-		for _, c := range label {
-			if c >= 128 || !(mailAlnum(byte(c)) || c == '-') {
+		for _, c := range part {
+			if c >= 0x80 || !mailIsASCIIAlnum(byte(c)) && c != '-' {
 				return false
 			}
 		}
@@ -1401,74 +2516,95 @@ func mailIsEmail(text string) bool {
 	return true
 }
 
+// mailASCIISpace is whether a byte is ASCII whitespace as Rust counts it.
+func mailASCIISpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r'
+}
+
 // mailTagLength is how long an HTML tag at the start of a text is: an
-// opening or a closing one, or a comment, as league/commonmark lets one
-// stand in a line.
+// opening or a closing one, a comment, an instruction, a CDATA section or a
+// declaration, as league/commonmark lets one stand in a line.
 func mailTagLength(text string) (int, bool) {
+	find := func(after, end string, opener int) (int, bool) {
+		at := strings.Index(after, end)
+		return opener + at + len(end), at >= 0
+	}
 	if after, ok := strings.CutPrefix(text, "<!--"); ok {
-		if strings.HasPrefix(after, ">") || strings.HasPrefix(after, "->") {
+		if strings.HasPrefix(after, ">") {
+			return 5, true
+		}
+		if strings.HasPrefix(after, "->") {
+			return 6, true
+		}
+		return find(after, "-->", 4)
+	}
+	if after, ok := strings.CutPrefix(text, "<?"); ok {
+		return find(after, "?>", 2)
+	}
+	if after, ok := strings.CutPrefix(text, "<![CDATA["); ok {
+		return find(after, "]]>", 9)
+	}
+	if after, ok := strings.CutPrefix(text, "<!"); ok {
+		if after == "" || !mailIsASCIILetter(after[0]) {
 			return 0, false
 		}
-		end := strings.Index(after, "-->")
-		return end + 7, end >= 0
+		return find(after[1:], ">", 3)
 	}
-	at := func(i int) byte {
-		if i < len(text) {
-			return text[i]
-		}
-		return 0
-	}
-	space := func(i *int) bool {
-		start := *i
-		for mailASCIISpace(at(*i)) {
-			*i++
-		}
-		return *i > start
-	}
+	b := text
 	i := 1
-	closing := at(1) == '/'
+	closing := len(b) > 1 && b[1] == '/'
 	if closing {
 		i++
 	}
-	if !mailAlpha(at(i)) {
+	if i >= len(b) || !mailIsASCIILetter(b[i]) {
 		return 0, false
 	}
-	for mailAlnum(at(i)) || at(i) == '-' {
+	for i < len(b) && (mailIsASCIIAlnum(b[i]) || b[i] == '-') {
 		i++
 	}
+	space := func() bool {
+		start := i
+		for i < len(b) && mailASCIISpace(b[i]) {
+			i++
+		}
+		return i > start
+	}
 	if closing {
-		space(&i)
-		return i + 1, at(i) == '>'
+		space()
+		if i < len(b) && b[i] == '>' {
+			return i + 1, true
+		}
+		return 0, false
 	}
 	for {
 		before := i
-		if !space(&i) || !(mailAlpha(at(i)) || at(i) == '_' || at(i) == ':') {
+		if !space() || i >= len(b) || !(mailIsASCIILetter(b[i]) || b[i] == '_' || b[i] == ':') {
 			i = before
 			break
 		}
-		for mailAlnum(at(i)) || at(i) == '_' || at(i) == '.' || at(i) == ':' || at(i) == '-' {
+		for i < len(b) && (mailIsASCIIAlnum(b[i]) || strings.IndexByte("_.:-", b[i]) >= 0) {
 			i++
 		}
 		afterName := i
-		space(&i)
-		if at(i) != '=' {
+		space()
+		if i >= len(b) || b[i] != '=' {
 			i = afterName
 			continue
 		}
 		i++
-		space(&i)
-		switch quote := at(i); quote {
-		case 0:
+		space()
+		if i >= len(b) {
 			return 0, false
-		case '"', '\'':
-			end := strings.IndexByte(text[i+1:], quote)
+		}
+		if quote := b[i]; quote == '"' || quote == '\'' {
+			end := strings.IndexByte(b[i+1:], quote)
 			if end < 0 {
 				return 0, false
 			}
 			i += end + 2
-		default:
+		} else {
 			start := i
-			for at(i) > ' ' && !strings.ContainsRune("\"'=<>`", rune(at(i))) {
+			for i < len(b) && b[i] > ' ' && strings.IndexByte("\"'=<>`", b[i]) < 0 {
 				i++
 			}
 			if i == start {
@@ -1476,137 +2612,474 @@ func mailTagLength(text string) (int, bool) {
 			}
 		}
 	}
-	space(&i)
-	if at(i) == '/' {
+	space()
+	if i < len(b) && b[i] == '/' {
 		i++
 	}
-	return i + 1, at(i) == '>'
-}
-
-// mailTagToken is a tag of HTML as PHP's DOM reads it: its name and
-// attributes lower-cased, the attributes' entities decoded.
-func mailTagToken(tag string) (mailToken, bool) {
-	if inner, ok := strings.CutPrefix(tag, "<!--"); ok {
-		if comment, ok := strings.CutSuffix(inner, "-->"); ok {
-			return mailToken{kind: mailComment, text: comment}, true
-		}
+	if i < len(b) && b[i] == '>' {
+		return i + 1, true
 	}
-	inner := strings.TrimRight(strings.TrimLeft(tag, "<"), ">")
-	if name, ok := strings.CutPrefix(inner, "/"); ok {
-		return mailClose(strings.ToLower(strings.TrimSpace(name))), true
-	}
-	closed := strings.HasSuffix(inner, "/")
-	inner = strings.TrimRight(inner, "/")
-	nameEnd := strings.IndexFunc(inner, func(c rune) bool { return c < 128 && mailASCIISpace(byte(c)) })
-	if nameEnd < 0 {
-		nameEnd = len(inner)
-	}
-	name := strings.ToLower(inner[:nameEnd])
-	var attributes []mailAttr
-	rest := strings.TrimLeftFunc(inner[nameEnd:], unicode.IsSpace)
-	for rest != "" {
-		end := strings.IndexFunc(rest, func(c rune) bool { return (c < 128 && mailASCIISpace(byte(c))) || c == '=' })
-		if end < 0 {
-			end = len(rest)
-		}
-		key := strings.ToLower(rest[:end])
-		rest = strings.TrimLeftFunc(rest[end:], unicode.IsSpace)
-		value := ""
-		if after, ok := strings.CutPrefix(rest, "="); ok {
-			after = strings.TrimLeftFunc(after, unicode.IsSpace)
-			var raw, left string
-			if after != "" && (after[0] == '"' || after[0] == '\'') {
-				end := len(after)
-				if found := strings.IndexByte(after[1:], after[0]); found >= 0 {
-					end = found + 1
-				}
-				raw = after[1:end]
-				if end+1 <= len(after) {
-					left = after[end+1:]
-				}
-			} else {
-				end := strings.IndexFunc(after, func(c rune) bool { return c < 128 && mailASCIISpace(byte(c)) })
-				if end < 0 {
-					end = len(after)
-				}
-				raw, left = after[:end], after[end:]
-			}
-			value = mailEntitiesDecoded(raw)
-			rest = strings.TrimLeftFunc(left, unicode.IsSpace)
-		}
-		known := false
-		for _, attribute := range attributes {
-			known = known || attribute.key == key
-		}
-		if !known {
-			attributes = append(attributes, mailAttr{key, value})
-		}
-	}
-	if closed || mailIsVoid(name) {
-		return mailToken{kind: mailVoid, name: name, attributes: attributes}, true
-	}
-	return mailOpen(name, attributes), true
+	return 0, false
 }
 
 // ---------------------------------------------------------------- the DOM
 
-// mailDom is an element of the page as PHP's DOM holds it, its text or a
-// comment.
+type mailNodeKind int
+
+const (
+	mailTextNode mailNodeKind = iota
+	mailCommentNode
+	mailInstructionNode
+	mailElementNode
+)
+
+// mailAttr is an attribute of an element; one written without a value has
+// none.
+type mailAttr struct {
+	key      string
+	value    string
+	hasValue bool
+}
+
+// mailDom is an element of the page as PHP's DOM holds it, its text, a
+// comment or an instruction (its target in name, what it says in text).
 type mailDom struct {
-	kind       int
-	name, text string
+	kind       mailNodeKind
+	name       string
+	text       string
+	hasText    bool
 	attributes []mailAttr
 	kids       []mailDom
 }
 
-// mailBuild is the elements tokens make, as PHP's DOM reads them: an end
-// tag closes the element it names and those inside it, and is let go where
-// none is open.
-func mailBuild(tokens []mailToken) []mailDom {
-	stack := []mailDom{{}}
-	closeTop := func() {
+type mailOpen struct {
+	name       string
+	attributes []mailAttr
+	kids       []mailDom
+}
+
+// mailTree is the page's <body> as PHP's DOM reads it, from its HTML to the
+// end of the page: its tags and text, each start tag closing the elements
+// it ends, as libxml2 does, and each end tag closing the element it names
+// where nothing that outranks it is in the way. A <body>, <head> or <html>
+// inside is let go, and so is an end tag of theirs for each.
+func mailTree(source string) []mailDom {
+	stack := []mailOpen{{}}
+	var text strings.Builder
+	push := func(node mailDom) {
+		top := &stack[len(stack)-1]
+		if n := len(top.kids); n > 0 && node.kind == mailTextNode && top.kids[n-1].kind == mailTextNode {
+			top.kids[n-1].text += node.text
+			return
+		}
+		top.kids = append(top.kids, node)
+	}
+	pop := func() {
 		top := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		parent := &stack[len(stack)-1]
-		parent.kids = append(parent.kids, top)
+		push(mailDom{kind: mailElementNode, name: top.name, attributes: top.attributes, kids: top.kids})
 	}
-	for _, token := range tokens {
-		parent := &stack[len(stack)-1]
-		switch token.kind {
-		case mailOpenTag:
-			stack = append(stack, mailDom{kind: mailOpenTag, name: token.name, attributes: token.attributes})
-		case mailCloseTag:
+	flush := func() {
+		if text.Len() > 0 {
+			push(mailDom{kind: mailTextNode, text: text.String()})
+			text.Reset()
+		}
+	}
+	misplaced := 0
+	b := source
+	i := 0
+loop:
+	for i < len(b) {
+		rest := b[i:]
+		var next byte
+		if i+1 < len(b) {
+			next = b[i+1]
+		}
+		if b[i] == '&' {
+			decoded, length := mailXMLReference(rest)
+			text.WriteString(decoded)
+			i += length
+			continue
+		}
+		declaration := next == '!' && !strings.HasPrefix(rest, "<!--") && !mailIsDoctype(rest)
+		if b[i] != '<' || declaration || !(mailIsASCIILetter(next) || next == '/' || next == '!' || next == '?') {
+			_, size := utf8.DecodeRuneInString(rest)
+			text.WriteString(rest[:size])
+			i += size
+			continue
+		}
+		flush()
+		if comment, ok := strings.CutPrefix(rest, "<!--"); ok {
+			if end := strings.Index(comment, "-->"); end >= 0 {
+				push(mailDom{kind: mailCommentNode, text: mailNumeric(comment[:end])})
+				i += end + 7
+			} else {
+				i = len(b)
+			}
+			continue
+		}
+		if next == '!' {
+			// A doctype, let go.
+			if end := strings.IndexByte(rest, '>'); end >= 0 {
+				i += end + 1
+			} else {
+				i = len(b)
+			}
+			continue
+		}
+		if next == '?' {
+			// An instruction, by its target; with none, the <? is let go.
+			i += 2
+			target := mailInstructionTarget(rest[2:])
+			if target == "" {
+				continue
+			}
+			after := rest[2+len(target):]
+			if strings.HasPrefix(after, ">") {
+				i += len(target) + 1
+				push(mailDom{kind: mailInstructionNode, name: target})
+				continue
+			}
+			said := strings.TrimLeft(after, " \t\n\r")
+			if end := strings.IndexByte(said, '>'); end >= 0 {
+				i = len(b) - len(said) + end + 1
+				push(mailDom{kind: mailInstructionNode, name: target, text: mailNumeric(said[:end]), hasText: true})
+			} else {
+				i = len(b)
+			}
+			continue
+		}
+		if next == '/' {
+			end := 2
+			for end < len(rest) && (mailIsASCIIAlnum(rest[end]) || strings.IndexByte(":_.-", rest[end]) >= 0) {
+				end++
+			}
+			name := mailASCIILower(rest[2:end])
+			if gt := strings.IndexByte(rest, '>'); gt >= 0 {
+				i += gt + 1
+			} else {
+				i = len(b)
+			}
+			if name == "html" || name == "body" || name == "head" {
+				if misplaced > 0 {
+					misplaced--
+				} else if name != "head" {
+					break loop
+				}
+				continue
+			}
+			if name == "" {
+				continue
+			}
+			priority := mailEndPriority(name)
 			at := -1
-			for i := len(stack) - 1; i > 0; i-- {
-				if stack[i].name == token.name {
-					at = i
+			for depth := len(stack) - 1; depth >= 1; depth-- {
+				if stack[depth].name == name {
+					at = depth
+					break
+				}
+				if mailEndPriority(stack[depth].name) > priority {
 					break
 				}
 			}
-			for at > 0 && len(stack) > at {
-				closeTop()
+			if at >= 0 {
+				for len(stack) > at {
+					pop()
+				}
 			}
-		case mailVoid:
-			parent.kids = append(parent.kids, mailDom{kind: mailOpenTag, name: token.name, attributes: token.attributes})
-		case mailComment:
-			parent.kids = append(parent.kids, mailDom{kind: mailComment, text: token.text})
-		case mailTextToken:
-			if n := len(parent.kids); n > 0 && parent.kids[n-1].kind == mailTextToken {
-				parent.kids[n-1].text += token.text
-			} else {
-				parent.kids = append(parent.kids, mailDom{kind: mailTextToken, text: token.text})
-			}
+			continue
+		}
+		name, attributes, closed, length := mailStartTag(rest)
+		i += length
+		for len(stack) > 1 && mailCloses(name, stack[len(stack)-1].name) {
+			pop()
+		}
+		switch {
+		case name == "html" || name == "body" || name == "head":
+			misplaced++
+		case closed || mailIsVoid(name):
+			push(mailDom{kind: mailElementNode, name: name, attributes: attributes})
+		default:
+			stack = append(stack, mailOpen{name: name, attributes: attributes})
 		}
 	}
+	flush()
 	for len(stack) > 1 {
-		closeTop()
+		pop()
 	}
 	return stack[0].kids
 }
 
+// mailIsDoctype is whether a <! starts a doctype, which libxml2 lets go;
+// any other but a comment is text.
+func mailIsDoctype(text string) bool {
+	return len(text) >= 9 && strings.EqualFold(text[2:9], "DOCTYPE")
+}
+
+// mailInstructionTarget is an instruction's target at the start of a text,
+// as libxml2 reads a name.
+func mailInstructionTarget(text string) string {
+	end := 0
+	for end < len(text) {
+		c := text[end]
+		if !(mailIsASCIILetter(c) || c == '_' || c == ':' || end > 0 && (c >= '0' && c <= '9' || c == '.' || c == '-')) {
+			break
+		}
+		end++
+	}
+	return text[:end]
+}
+
+// mailNumeric is text that PHP's DOM keeps as it is given, a comment's or
+// an instruction's: each character past ASCII by its number, as
+// CssToInlineStyles hands the page to it.
+func mailNumeric(text string) string {
+	var out strings.Builder
+	for _, c := range text {
+		if c < 0x80 {
+			out.WriteRune(c)
+		} else {
+			out.WriteString("&#" + strconv.Itoa(int(c)) + ";")
+		}
+	}
+	return out.String()
+}
+
+// mailEndPriority is how hard an element is to close by an end tag of
+// another's: one may only close those that rank no higher than it.
+func mailEndPriority(name string) int {
+	switch name {
+	case "div":
+		return 150
+	case "td", "th":
+		return 160
+	case "tr":
+		return 170
+	case "thead", "tbody", "tfoot":
+		return 180
+	case "table":
+		return 190
+	case "head", "body":
+		return 200
+	case "html":
+		return 220
+	}
+	return 100
+}
+
+// mailClosed is, for a start tag, the open elements it closes, as libxml2's
+// HTML parser has it.
+var mailClosed = func() map[string][]string {
+	closed := map[string][]string{
+		"a":        {"a"},
+		"center":   {"b", "font", "i", "p"},
+		"col":      {"caption", "p"},
+		"colgroup": {"caption", "colgroup", "p"},
+		"dt":       {"address", "dd", "dir", "menu", "p", "pre", "listing"},
+		"fieldset": {"a", "h1", "h2", "h3", "h4", "h5", "h6", "legend", "p", "pre", "listing"},
+		"form": {"address", "dir", "dl", "form", "h1", "h2", "h3", "h4", "h5", "h6", "menu", "ol", "p", "pre", "ul",
+			"listing"},
+		"li":    {"address", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "li", "p", "pre", "listing"},
+		"p":     {"b", "big", "h1", "h2", "h3", "h4", "h5", "h6", "i", "p", "s", "small", "strike", "tt", "u"},
+		"table": {"a", "h1", "h2", "h3", "h4", "h5", "h6", "p", "pre", "listing"},
+		"tbody": {"caption", "colgroup", "p", "tbody", "td", "tfoot", "th", "thead", "tr"},
+		"tfoot": {"caption", "colgroup", "p", "tbody", "td", "th", "thead", "tr"},
+		"thead": {"caption", "colgroup"},
+		"tr":    {"caption", "colgroup", "p", "td", "th", "tr"},
+		"ul":    {"address", "dir", "menu", "ol", "p", "pre", "listing"},
+	}
+	for _, name := range []string{"address", "menu", "ol", "pre"} {
+		closed[name] = []string{"p", "ul"}
+	}
+	for _, name := range []string{"body", "head", "blockquote", "caption", "dir", "div", "frameset", "h1", "h2", "h3",
+		"h4", "h5", "h6", "hr", "title", "listing", "xmp"} {
+		closed[name] = []string{"p"}
+	}
+	for _, name := range []string{"dd", "dl"} {
+		closed[name] = []string{"address", "dir", "dt", "menu", "p", "pre", "listing"}
+	}
+	for _, name := range []string{"optgroup", "option"} {
+		closed[name] = []string{"option"}
+	}
+	for _, name := range []string{"td", "th"} {
+		closed[name] = []string{"a", "b", "font", "i", "p", "span", "td", "th", "u"}
+	}
+	return closed
+}()
+
+// mailCloses is whether a start tag closes the element open before it.
+func mailCloses(added, open string) bool {
+	for _, name := range mailClosed[added] {
+		if name == open {
+			return true
+		}
+	}
+	return false
+}
+
+// mailStartTag is a start tag as libxml2 reads one: its name and attributes
+// lower-cased, their values' references decoded, whether it closes itself,
+// and how long it is.
+func mailStartTag(tag string) (string, []mailAttr, bool, int) {
+	isName := func(c byte) bool { return mailIsASCIIAlnum(c) || c == ':' || c == '_' || c == '.' || c == '-' }
+	blank := func(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	i := 1
+	for i < len(tag) && isName(tag[i]) {
+		i++
+	}
+	name := mailASCIILower(tag[1:i])
+	var attributes []mailAttr
+	for {
+		for i < len(tag) && blank(tag[i]) {
+			i++
+		}
+		if i >= len(tag) {
+			return name, attributes, false, i
+		}
+		if tag[i] == '>' {
+			return name, attributes, false, i + 1
+		}
+		if tag[i] == '/' && i+1 < len(tag) && tag[i+1] == '>' {
+			return name, attributes, true, i + 2
+		}
+		from := i
+		if mailIsASCIILetter(tag[i]) || tag[i] == '_' || tag[i] == ':' || tag[i] == '.' {
+			for i < len(tag) && isName(tag[i]) {
+				i++
+			}
+		}
+		if i == from {
+			// Not a name: let it go, up to a space or the end of the tag.
+			for i < len(tag) && !blank(tag[i]) && tag[i] != '>' && !(tag[i] == '/' && i+1 < len(tag) && tag[i+1] == '>') {
+				i++
+			}
+			continue
+		}
+		key := mailASCIILower(tag[from:i])
+		for i < len(tag) && blank(tag[i]) {
+			i++
+		}
+		attribute := mailAttr{key: key}
+		if i < len(tag) && tag[i] == '=' {
+			i++
+			for i < len(tag) && blank(tag[i]) {
+				i++
+			}
+			var raw string
+			if i < len(tag) && (tag[i] == '"' || tag[i] == '\'') {
+				end := len(tag)
+				if at := strings.IndexByte(tag[i+1:], tag[i]); at >= 0 {
+					end = i + 1 + at
+				}
+				raw = tag[i+1 : end]
+				i = min(end+1, len(tag))
+			} else {
+				start := i
+				for i < len(tag) && !blank(tag[i]) && tag[i] != '>' {
+					i++
+				}
+				raw = tag[start:i]
+			}
+			attribute.value, attribute.hasValue = mailXMLDecoded(raw), true
+		}
+		known := false
+		for _, have := range attributes {
+			if have.key == key {
+				known = true
+				break
+			}
+		}
+		if !known {
+			attributes = append(attributes, attribute)
+		}
+	}
+}
+
+// mailXMLDecoded is text with its references decoded as libxml2 decodes
+// them.
+func mailXMLDecoded(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if text[i] == '&' {
+			decoded, length := mailXMLReference(text[i:])
+			out.WriteString(decoded)
+			i += length
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		out.WriteString(text[i : i+size])
+		i += size
+	}
+	return out.String()
+}
+
+// mailXMLReference is a reference at the start of a text, as libxml2 reads
+// one: by number, with or without its ; (none at all for a character it
+// doesn't allow), or by an HTML 4 name with its ;; anything else is the &
+// as it is. What it stands for, and how long it is.
+func mailXMLReference(text string) (string, int) {
+	if len(text) > 1 && text[1] == '#' {
+		hex := len(text) > 2 && (text[2] == 'x' || text[2] == 'X')
+		i := 2
+		if hex {
+			i = 3
+		}
+		value := 0
+	digits:
+		for ; i < len(text); i++ {
+			c := text[i]
+			var digit int
+			switch {
+			case c >= '0' && c <= '9':
+				digit = int(c - '0')
+			case hex && c >= 'a' && c <= 'f':
+				digit = int(c-'a') + 10
+			case hex && c >= 'A' && c <= 'F':
+				digit = int(c-'A') + 10
+			default:
+				break digits
+			}
+			if value < 0x110000 {
+				if hex {
+					value = value*16 + digit
+				} else {
+					value = value*10 + digit
+				}
+			}
+		}
+		if i < len(text) && text[i] == ';' {
+			i++
+		}
+		allowed := value == 0x9 || value == 0xA || value == 0xD || value >= 0x20 && value <= 0xD7FF ||
+			value >= 0xE000 && value <= 0xFFFD || value >= 0x10000 && value <= 0x10FFFF
+		if !allowed {
+			return "", i
+		}
+		return string(rune(value)), i
+	}
+	end := 1
+	for end < len(text) && (mailIsASCIIAlnum(text[end]) || strings.IndexByte(":_.-", text[end]) >= 0) {
+		end++
+	}
+	name := text[1:end]
+	if name != "" && end < len(text) && text[end] == ';' {
+		if decoded, ok := mailHTML4Entity(name); ok {
+			return decoded, end + 1
+		}
+		if name == "apos" {
+			return "'", end + 1
+		}
+	}
+	return "&", 1
+}
+
+type mailPlace int
+
 // Where in the page a piece of Markdown is, for the theme's styles.
 const (
-	mailInBody = iota
+	mailLayout mailPlace = iota
+	mailInHeader
+	mailInBody
 	mailInSubcopy
 	mailInFooter
 )
@@ -1620,92 +3093,106 @@ func mailIsVoid(name string) bool {
 	return false
 }
 
-// mailBlockLevel is whether PHP's DOM writes an element on a line of its
-// own: one HTML 4 knows that is not inline.
-func mailBlockLevel(name string) bool {
+// mailIsBlock is whether PHP's DOM writes an element on a line of its own:
+// one HTML 4 knows as a block.
+func mailIsBlock(name string) bool {
 	switch name {
-	case "address", "area", "base", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "dir",
-		"div", "dl", "dt", "fieldset", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6",
-		"head", "hr", "html", "isindex", "legend", "li", "link", "menu", "meta", "noframes", "noscript",
-		"ol", "optgroup", "option", "p", "param", "pre", "style", "table", "tbody", "td", "tfoot", "th",
-		"thead", "title", "tr", "ul":
+	case "address", "area", "base", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "dir", "div",
+		"dl", "dt", "fieldset", "form", "frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "html",
+		"isindex", "legend", "li", "link", "menu", "meta", "noframes", "noscript", "ol", "optgroup", "option", "p",
+		"param", "pre", "style", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "ul":
 		return true
 	}
 	return false
 }
 
-// mailNodesHTML is nodes as PHP's DOM writes them, inside an element of a
-// name, each with the theme's style for its place.
-func mailNodesHTML(nodes []mailDom, parent string, place int) string {
-	var out strings.Builder
-	mailWriteNodes(nodes, parent, place, false, &out)
-	return out.String()
-}
-
-func mailWriteNodes(nodes []mailDom, parent string, place int, inLink bool, out *strings.Builder) {
-	for i, node := range nodes {
+func mailWriteNodes(nodes []mailDom, parent string, place mailPlace, inLink bool, out *strings.Builder) {
+	for i := range nodes {
+		node := &nodes[i]
 		switch node.kind {
-		case mailTextToken:
-			out.WriteString(mailEscaped(mailUnslashed(node.text), false))
-		case mailComment:
-			out.WriteString("<!--" + mailUnslashed(node.text) + "-->")
+		case mailTextNode:
+			out.WriteString(mailEscapedText(node.text))
+			continue
+		case mailCommentNode:
+			out.WriteString("<!--" + node.text + "-->")
+			continue
+		case mailInstructionNode:
+			out.WriteString("<?" + node.name)
+			if node.hasText {
+				out.WriteString(" " + node.text)
+			}
+			out.WriteByte('>')
+			continue
+		}
+		name := node.name
+		block := mailIsBlock(name)
+		out.WriteString("<" + name)
+		style, styled := mailStyle(name, node.attributes, place, inLink)
+		wrote := false
+		for _, attribute := range node.attributes {
+			if attribute.key == "style" && styled {
+				mailAttribute(out, attribute.key, style, true)
+				wrote = true
+			} else {
+				mailAttribute(out, attribute.key, attribute.value, attribute.hasValue)
+			}
+		}
+		if styled && !wrote {
+			mailAttribute(out, "style", style, true)
+		}
+		switch {
+		case mailIsVoid(name):
+			out.WriteByte('>')
+		case len(node.kids) == 0:
+			out.WriteByte('>')
+			if name != "li" {
+				out.WriteString("</" + name + ">")
+			}
 		default:
-			name := node.name
-			block := mailBlockLevel(name)
-			out.WriteString("<" + name)
-			style, styled := mailStyle(name, node.attributes, place, inLink)
-			wrote := false
-			for _, attribute := range node.attributes {
-				if attribute.key == "style" && styled {
-					mailAttribute(out, "style", style)
-					wrote = true
-				} else {
-					mailAttribute(out, attribute.key, mailUnslashed(attribute.value))
+			out.WriteByte('>')
+			apart := block && len(node.kids) > 1 && !strings.HasPrefix(name, "p")
+			if apart && node.kids[0].kind != mailTextNode {
+				out.WriteByte('\n')
+			}
+			inner := place
+			for _, scope := range []struct {
+				class string
+				place mailPlace
+			}{{"header", mailInHeader}, {"inner-body", mailInBody}, {"subcopy", mailInSubcopy}, {"footer", mailInFooter}} {
+				if mailHasClass(node.attributes, scope.class) {
+					inner = scope.place
+					break
 				}
 			}
-			if styled && !wrote {
-				mailAttribute(out, "style", style)
+			mailWriteNodes(node.kids, name, inner, inLink || name == "a", out)
+			if apart && node.kids[len(node.kids)-1].kind != mailTextNode {
+				out.WriteByte('\n')
 			}
-			out.WriteString(">")
-			if !mailIsVoid(name) {
-				if len(node.kids) == 0 {
-					if name != "li" {
-						out.WriteString("</" + name + ">")
-					}
-				} else {
-					apart := block && len(node.kids) > 1 && !strings.HasPrefix(name, "p")
-					if apart && node.kids[0].kind != mailTextToken {
-						out.WriteString("\n")
-					}
-					mailWriteNodes(node.kids, name, place, inLink || name == "a", out)
-					if apart && node.kids[len(node.kids)-1].kind != mailTextToken {
-						out.WriteString("\n")
-					}
-					out.WriteString("</" + name + ">")
-				}
-			}
-			if block && i+1 < len(nodes) && nodes[i+1].kind != mailTextToken && !strings.HasPrefix(parent, "p") {
-				out.WriteString("\n")
-			}
+			out.WriteString("</" + name + ">")
+		}
+		if block && i+1 < len(nodes) && nodes[i+1].kind != mailTextNode && !strings.HasPrefix(parent, "p") {
+			out.WriteByte('\n')
 		}
 	}
 }
+
+type mailProp struct{ key, value string }
 
 // mailStyle is the style the theme gives an element in its place, as
 // CssToInlineStyles works it out: each rule by its specificity, then its
 // order in the theme, a later one's property in place of an earlier one's,
 // at the end. What the element's own style says is kept, after the theme's.
-func mailStyle(name string, attributes []mailAttr, place int, inLink bool) (string, bool) {
-	var props []mailAttr
+func mailStyle(name string, attributes []mailAttr, place mailPlace, inLink bool) (string, bool) {
+	var props []mailProp
 	apply := func(rule ...string) {
-		for i := 0; i < len(rule); i += 2 {
-			for j := 0; j < len(props); j++ {
-				if props[j].key == rule[i] {
-					props = append(props[:j], props[j+1:]...)
-					j--
+		for i := 0; i+1 < len(rule); i += 2 {
+			kept := props[:0]
+			for _, prop := range props {
+				if prop.key != rule[i] {
+					kept = append(kept, prop)
 				}
 			}
-			props = append(props, mailAttr{rule[i], rule[i+1]})
+			props = append(kept, mailProp{rule[i], rule[i+1]})
 		}
 	}
 	switch name {
@@ -1736,13 +3223,67 @@ func mailStyle(name string, attributes []mailAttr, place int, inLink bool) (stri
 	if name == "img" && inLink {
 		apply("border", "none")
 	}
-	for _, attribute := range attributes {
-		if attribute.key == "class" && mailHasWord(attribute.value, "break-all") {
-			apply("word-break", "break-all")
-			break
+	has := func(class string) bool { return mailHasClass(attributes, class) }
+	if has("wrapper") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "100%",
+			"background-color", "#fafafa", "margin", "0", "padding", "0", "width", "100%")
+	}
+	if has("content") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "100%",
+			"margin", "0", "padding", "0", "width", "100%")
+	}
+	if has("header") {
+		apply("padding", "25px 0", "text-align", "center")
+	}
+	if has("logo") {
+		apply("height", "75px", "margin-top", "15px", "margin-bottom", "10px", "max-height", "75px", "width", "75px")
+	}
+	if has("body") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "100%",
+			"background-color", "#fafafa", "border-bottom", "1px solid #fafafa", "border-top", "1px solid #fafafa",
+			"margin", "0", "padding", "0", "width", "100%")
+	}
+	if has("inner-body") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "570px",
+			"background-color", "#ffffff", "border-color", "#e4e4e7", "border-radius", "4px", "border-width", "1px",
+			"box-shadow", "0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)",
+			"margin", "0 auto", "padding", "0", "width", "570px")
+	}
+	if has("subcopy") {
+		apply("border-top", "1px solid #e4e4e7", "margin-top", "25px", "padding-top", "25px")
+	}
+	if has("footer") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "570px",
+			"margin", "0 auto", "padding", "0", "text-align", "center", "width", "570px")
+	}
+	if has("content-cell") {
+		apply("max-width", "100vw", "padding", "32px")
+	}
+	if has("action") {
+		apply("-premailer-cellpadding", "0", "-premailer-cellspacing", "0", "-premailer-width", "100%",
+			"margin", "30px auto", "padding", "0", "text-align", "center", "width", "100%", "float", "unset")
+	}
+	if has("button") {
+		apply("-webkit-text-size-adjust", "none", "border-radius", "4px", "color", "#fff", "display", "inline-block",
+			"overflow", "hidden", "text-decoration", "none")
+	}
+	for _, color := range []struct{ one, other, value string }{
+		{"button-blue", "button-primary", "#18181b"},
+		{"button-green", "button-success", "#16a34a"},
+		{"button-red", "button-error", "#dc2626"},
+	} {
+		if has(color.one) || has(color.other) {
+			border, side := "8px solid "+color.value, "18px solid "+color.value
+			apply("background-color", color.value, "border-bottom", border, "border-left", side, "border-right", side,
+				"border-top", border)
 		}
 	}
+	if has("break-all") {
+		apply("word-break", "break-all")
+	}
 	switch {
+	case name == "a" && place == mailInHeader:
+		apply("color", "#18181b", "font-size", "19px", "font-weight", "bold", "text-decoration", "none")
 	case name == "a" && (place == mailInBody || place == mailInSubcopy):
 		apply("word-break", "break-all")
 	case name == "p" && place == mailInSubcopy:
@@ -1759,64 +3300,80 @@ func mailStyle(name string, attributes []mailAttr, place int, inLink bool) (stri
 		if attribute.key != "style" {
 			continue
 		}
-		var own []mailAttr
-		for _, prop := range strings.Split(attribute.value, ";") {
-			key, value, ok := strings.Cut(prop, ":")
-			if key = strings.TrimSpace(key); ok && key != "" {
-				own = append(own, mailAttr{key, strings.TrimSpace(value)})
+		if attribute.hasValue {
+			var own []mailProp
+			for _, part := range strings.Split(attribute.value, ";") {
+				key, value, ok := strings.Cut(part, ":")
+				key = strings.TrimSpace(key)
+				if ok && key != "" {
+					own = append(own, mailProp{key, strings.TrimSpace(value)})
+				}
 			}
+			kept := props[:0]
+			for _, prop := range props {
+				mine := false
+				for _, o := range own {
+					if o.key == prop.key {
+						mine = true
+						break
+					}
+				}
+				if !mine {
+					kept = append(kept, prop)
+				}
+			}
+			props = append(kept, own...)
 		}
-		kept := props[:0]
-		for _, prop := range props {
-			mine := false
-			for _, o := range own {
-				mine = mine || o.key == prop.key
-			}
-			if !mine {
-				kept = append(kept, prop)
-			}
-		}
-		props = append(kept, own...)
 		break
 	}
-	written := make([]string, len(props))
+	parts := make([]string, len(props))
 	for i, prop := range props {
-		written[i] = prop.key + ": " + prop.value + ";"
+		parts[i] = prop.key + ": " + prop.value + ";"
 	}
-	return strings.Join(written, " "), true
+	return strings.Join(parts, " "), true
 }
 
-// mailHasWord is whether a class attribute holds a class.
-func mailHasWord(classes, class string) bool {
-	for _, word := range strings.FieldsFunc(classes, func(c rune) bool { return c < 128 && mailASCIISpace(byte(c)) }) {
-		if word == class {
-			return true
+// mailHasClass is whether an element has a class among its classes.
+func mailHasClass(attributes []mailAttr, class string) bool {
+	for _, attribute := range attributes {
+		if attribute.key != "class" || !attribute.hasValue {
+			continue
+		}
+		for _, word := range strings.FieldsFunc(attribute.value, func(c rune) bool { return c < 0x80 && mailASCIISpace(byte(c)) }) {
+			if word == class {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// mailEscaped is a text as PHP's DOM writes it: &, < and > as entities, and
-// the controls but tabs and line breaks as numbers; in an attribute, &{...}
-// and <!--...--> as they are.
+// mailEscapedText is a text as PHP's DOM writes it.
+func mailEscapedText(text string) string { return mailEscaped(text, false) }
+
+// mailEscaped is &, < and > as entities, and the controls but tabs and
+// line breaks as numbers; in an attribute, &{...} and <!--...--> as they
+// are.
 func mailEscaped(text string, attribute bool) string {
 	var out strings.Builder
 	for i := 0; i < len(text); {
-		if attribute && strings.HasPrefix(text[i:], "<!--") {
-			if end := strings.Index(text[i:], "-->"); end >= 0 {
-				out.WriteString(text[i : i+end+3])
+		rest := text[i:]
+		if attribute && strings.HasPrefix(rest, "<!--") {
+			if end := strings.Index(rest, "-->"); end >= 0 {
+				out.WriteString(rest[:end+3])
 				i += end + 3
 				continue
 			}
 		}
-		if attribute && strings.HasPrefix(text[i:], "&{") {
-			if end := strings.IndexByte(text[i:], '}'); end >= 0 {
-				out.WriteString(text[i : i+end+1])
+		if attribute && strings.HasPrefix(rest, "&{") {
+			if end := strings.IndexByte(rest, '}'); end >= 0 {
+				out.WriteString(rest[:end+1])
 				i += end + 1
 				continue
 			}
 		}
-		switch c := text[i]; {
+		c, size := utf8.DecodeRuneInString(rest)
+		switch {
 		case c == '<':
 			out.WriteString("&lt;")
 		case c == '>':
@@ -1824,25 +3381,29 @@ func mailEscaped(text string, attribute bool) string {
 		case c == '&':
 			out.WriteString("&amp;")
 		case c == '\t' || c == '\n' || c == '\r':
-			out.WriteByte(c)
+			out.WriteRune(c)
 		case c < ' ':
-			fmt.Fprintf(&out, "&#%d;", c)
+			out.WriteString("&#" + strconv.Itoa(int(c)) + ";")
 		default:
-			out.WriteByte(c)
+			out.WriteString(rest[:size])
 		}
-		i++
+		i += size
 	}
 	return out.String()
 }
 
-// mailAttribute writes an attribute as PHP's DOM writes it: a link's address
-// with what may not stand in one percent-encoded, in single quotes where it
-// holds a double one and no single one.
-func mailAttribute(out *strings.Builder, key, value string) {
+// mailAttribute writes an attribute as PHP's DOM writes it: a link's
+// address with what may not stand in one percent-encoded, in single quotes
+// where it holds a double one and no single one; one without a value, its
+// name alone.
+func mailAttribute(out *strings.Builder, key, value string, hasValue bool) {
 	out.WriteString(" " + key)
+	if !hasValue {
+		return
+	}
 	switch key {
-	case "checked", "compact", "declare", "defer", "disabled", "ismap", "multiple", "nohref", "noresize",
-		"noshade", "nowrap", "readonly", "selected":
+	case "checked", "compact", "declare", "defer", "disabled", "ismap", "multiple", "nohref", "noresize", "noshade",
+		"nowrap", "readonly", "selected":
 		return
 	}
 	value = mailEscaped(value, true)
@@ -1850,7 +3411,7 @@ func mailAttribute(out *strings.Builder, key, value string) {
 		if link := strings.TrimLeft(value, " \t\n\r"); link != "" {
 			var encoded strings.Builder
 			for i := 0; i < len(link); i++ {
-				if b := link[i]; mailAlnum(b) || strings.IndexByte("-_.!~*'()@/:=?;#%&,+<>", b) >= 0 {
+				if b := link[i]; mailIsASCIIAlnum(b) || strings.IndexByte("-_.!~*'()@/:=?;#%&,+<>", b) >= 0 {
 					encoded.WriteByte(b)
 				} else {
 					fmt.Fprintf(&encoded, "%%%02X", b)
@@ -1859,13 +3420,14 @@ func mailAttribute(out *strings.Builder, key, value string) {
 			value = encoded.String()
 		}
 	}
+	out.WriteByte('=')
 	switch {
-	case !strings.Contains(value, "\""):
-		out.WriteString("=\"" + value + "\"")
-	case strings.Contains(value, "'"):
-		out.WriteString("=\"" + strings.ReplaceAll(value, "\"", "&quot;") + "\"")
+	case strings.Contains(value, "\"") && strings.Contains(value, "'"):
+		out.WriteString("\"" + strings.ReplaceAll(value, "\"", "&quot;") + "\"")
+	case strings.Contains(value, "\""):
+		out.WriteString("'" + value + "'")
 	default:
-		out.WriteString("='" + value + "'")
+		out.WriteString("\"" + value + "\"")
 	}
 }
 
@@ -1997,8 +3559,8 @@ func mailStripTags(text string) string {
 }
 
 // mailEntitiesDecoded is a text with its entities decoded, as PHP's
-// html_entity_decode decodes them: by number, and the ones Blade writes by
-// name.
+// html_entity_decode decodes them: by number, and by the names HTML 4
+// knows.
 func mailEntitiesDecoded(text string) string {
 	var out strings.Builder
 	rest := text
@@ -2015,29 +3577,19 @@ func mailEntitiesDecoded(text string) string {
 			rest = rest[1:]
 			continue
 		}
-		decoded := rune(-1)
-		switch name := rest[1:end]; name {
-		case "amp":
-			decoded = '&'
-		case "lt":
-			decoded = '<'
-		case "gt":
-			decoded = '>'
-		case "quot":
-			decoded = '"'
-		case "nbsp":
-			decoded = ' '
-		default:
-			if c, ok := mailNumbered(name); ok && mailDecodable(c) {
-				decoded = c
+		name := rest[1:end]
+		decoded, ok := mailHTML4Entity(name)
+		if !ok {
+			if c, numbered := mailNumbered(name); numbered && mailDecodable(c) {
+				decoded, ok = string(c), true
 			}
 		}
-		if decoded < 0 {
+		if !ok {
 			out.WriteByte('&')
 			rest = rest[1:]
 			continue
 		}
-		out.WriteRune(decoded)
+		out.WriteString(decoded)
 		rest = rest[end+1:]
 	}
 	out.WriteString(rest)
@@ -2067,7 +3619,7 @@ func mailNumbered(name string) (rune, bool) {
 		return 0, false
 	}
 	for i := 0; i < len(number); i++ {
-		if c := number[i]; !(c >= '0' && c <= '9') && !(base == 16 && mailHex(rune(c))) {
+		if c := number[i]; !(c >= '0' && c <= '9') && !(base == 16 && mailIsHex(rune(c))) {
 			return 0, false
 		}
 	}
@@ -2094,11 +3646,11 @@ func mailEntityLength(text string) (int, bool) {
 	var digit func(byte) bool
 	switch {
 	case at(1) == '#' && (at(2) == 'x' || at(2) == 'X'):
-		start, most, digit = 3, 6, func(c byte) bool { return mailHex(rune(c)) }
+		start, most, digit = 3, 6, func(c byte) bool { return mailIsHex(rune(c)) }
 	case at(1) == '#':
 		start, most, digit = 2, 7, func(c byte) bool { return c >= '0' && c <= '9' }
-	case mailAlpha(at(1)):
-		start, most, digit = 1, 32, mailAlnum
+	case mailIsASCIILetter(at(1)):
+		start, most, digit = 1, 32, mailIsASCIIAlnum
 	default:
 		return 0, false
 	}
@@ -2128,40 +3680,66 @@ func mailEntityDecoded(entity string) string {
 		}
 		return string(rune(code))
 	}
-	switch name {
-	case "amp":
-		return "&"
-	case "lt":
-		return "<"
-	case "gt":
-		return ">"
-	case "quot":
-		return "\""
-	case "apos":
-		return "'"
-	case "nbsp":
-		return " "
+	if decoded, ok := mailHTML5Entity(name); ok {
+		return decoded
 	}
 	return entity
 }
 
-func mailAlpha(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+// mailEntities are the names of characters PHP knows: what each is in
+// HTML 5, and in HTML 4 where HTML 4 has it.
+//
+//go:embed entities.tsv
+var mailEntitiesTable string
 
-func mailAlnum(c byte) bool { return mailAlpha(c) || (c >= '0' && c <= '9') }
-
-func mailHex(c rune) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+type mailEntity struct {
+	html5    string
+	html4    string
+	hasHTML4 bool
 }
 
-// mailASCIISpace is whitespace as an HTML tag is parted by it.
-func mailASCIISpace(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\n' || c == '\x0C' || c == '\r'
+var mailEntities = sync.OnceValue(func() map[string]mailEntity {
+	chars := func(hex string) string {
+		var out strings.Builder
+		for _, h := range strings.Split(hex, " ") {
+			if code, err := strconv.ParseUint(h, 16, 32); err == nil && utf8.ValidRune(rune(code)) {
+				out.WriteRune(rune(code))
+			}
+		}
+		return out.String()
+	}
+	table := map[string]mailEntity{}
+	for _, line := range strings.Split(mailEntitiesTable, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		entity := mailEntity{html5: chars(fields[1])}
+		if len(fields) > 2 {
+			entity.hasHTML4 = true
+			if fields[2] == "=" {
+				entity.html4 = entity.html5
+			} else {
+				entity.html4 = chars(fields[2])
+			}
+		}
+		table[fields[0]] = entity
+	}
+	return table
+})
+
+// mailHTML5Entity is a character's name as HTML 5 reads it, as
+// league/commonmark decodes it.
+func mailHTML5Entity(name string) (string, bool) {
+	entity, ok := mailEntities()[name]
+	return entity.html5, ok
 }
 
-// mailASCIIPunct is whether a character is ASCII punctuation, which a
-// backslash escapes.
-func mailASCIIPunct(c rune) bool {
-	return c >= 0 && c < 128 && strings.ContainsRune("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~", c)
+// mailHTML4Entity is a character's name as HTML 4 reads it, as PHP's
+// html_entity_decode and libxml2 decode it.
+func mailHTML4Entity(name string) (string, bool) {
+	entity, ok := mailEntities()[name]
+	return entity.html4, ok && entity.hasHTML4
 }
 
 // mailIsSpace is whitespace, as league/commonmark's PCRE sees it.
@@ -2178,7 +3756,7 @@ func mailIsSpace(c rune) bool {
 // it (Unicode 14's P and S).
 func mailIsPunct(c rune) bool {
 	if c < 128 {
-		return mailASCIIPunct(c)
+		return c >= 0 && mailIsASCIIPunct(c)
 	}
 	at := sort.Search(len(mailPunctuation), func(i int) bool { return rune(mailPunctuation[i]) > c })
 	return at%2 == 1 || (at > 0 && rune(mailPunctuation[at-1]) == c)

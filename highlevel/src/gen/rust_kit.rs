@@ -6,7 +6,7 @@
 //! are written per app beside them.
 
 /// Each kit file, by the name it has in `src/highlevel/`.
-pub(super) const BRIDGES: [(&str, &str); 31] = [
+pub(super) const BRIDGES: [(&str, &str); 32] = [
     ("ascii.tsv", include_str!("kit/ascii.tsv")),
     ("bell.rs", include_str!("kit/rust/bell.rs")),
     ("blocks.rs", include_str!("kit/rust/blocks.rs")),
@@ -15,6 +15,7 @@ pub(super) const BRIDGES: [(&str, &str); 31] = [
     ("choices.rs", include_str!("kit/rust/choices.rs")),
     ("decimal.rs", include_str!("kit/rust/decimal.rs")),
     ("email.rs", include_str!("kit/rust/email.rs")),
+    ("entities.tsv", include_str!("kit/rust/entities.tsv")),
     ("files.rs", include_str!("kit/rust/files.rs")),
     ("input.rs", include_str!("kit/rust/input.rs")),
     ("letter.rs", include_str!("kit/rust/letter.rs")),
@@ -69,6 +70,8 @@ mod tests {
         }
         // The table of letters `files.rs` reads to write a name as an address writes it.
         assert!(BRIDGES.iter().any(|(name, text)| *name == "ascii.tsv" && text.contains('\t')));
+        // The names of characters `letter.rs` reads, as PHP knows them.
+        assert!(BRIDGES.iter().any(|(name, text)| *name == "entities.tsv" && text.starts_with("AElig\tc6\t=\n")));
     }
 
     #[test]

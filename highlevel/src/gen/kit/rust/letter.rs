@@ -9,11 +9,17 @@
 //! writes HTML. The text is the same template as text, as Laravel unescapes
 //! it.
 //!
-//! What a line can hold is read as Laravel reads it: emphasis, code, links,
-//! images, headings, rules and lists. Fenced code, link reference
-//! definitions, block structure in the app's name or the button's text, and
-//! named entities other than `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;` and
-//! `&nbsp;` in the button's text are not.
+//! The body, the subcopy and the footer are each a document of Markdown
+//! (CommonMark and GitHub's tables, as league/commonmark reads them): the
+//! lines, the button's HTML and the sign-off as Laravel's template lays them
+//! out, so a fence or a list opened in a line, a definition made in one and
+//! the app's name or the button's text across lines are read as Laravel
+//! reads them. The page that makes is read whole as PHP's DOM (libxml2)
+//! reads it, each start tag closing what it ends, each end tag what it may,
+//! the layout's own elements included, and each name of a character known
+//! as PHP knows it. Not matched: a `</body>` or `</html>` in the button's
+//! text, which ends the page's body early, and a label's case folded past
+//! `ß` and `ς`.
 
 /// Where a letter comes from: the app's name and address, as `app.name` and
 /// `app.url` give them, and the year its footer is dated.
@@ -71,46 +77,72 @@ pub fn letter_text(from: &Sender, said: &MailLines) -> String {
 /// The letter as HTML, as Laravel's mailer sends a notification's email.
 pub fn letter_html(from: &Sender, said: &MailLines) -> String {
     let name = blade(from.name);
-    let mut lines: Vec<Source> = vec![Source::Markdown("# Hello!".to_string())];
-    lines.extend(said.intro.iter().map(|line| Source::Markdown(blade(line))));
-    if let Some((text, url)) = said.action {
-        let mut button = String::from(BUTTON_OPEN);
-        push_attribute(&mut button, "href", &unslashed(url));
-        button.push_str(BUTTON_LINK);
-        button.push_str(&escaped_text(&unslashed(php_trim(text))));
-        button.push_str(BUTTON_CLOSE);
-        lines.push(Source::Html(button));
+    let mut body = String::from("# Hello!\n\n");
+    for line in said.intro {
+        body.push_str(&blade(line));
+        body.push_str("\n\n");
     }
-    lines.extend(said.outro.iter().map(|line| Source::Markdown(blade(line))));
-    let regards = format!("Regards,<br>\n{}", name.trim_start_matches([' ', '\t']));
-    lines.push(Source::Paragraph(regards.trim_end_matches(PHP_SPACE).to_string()));
+    body.push_str("\n\n");
+    match said.action {
+        Some((text, url)) => {
+            body.push_str(&button(text, url));
+            body.push_str("\n\n\n");
+        }
+        None => body.push_str("\n\n"),
+    }
+    for line in said.outro {
+        body.push_str(&blade(line));
+        body.push_str("\n\n");
+    }
+    body.push_str("\n\nRegards,<br>\n");
+    body.push_str(&name);
+    let header = if php_trim(&name) == "Laravel" {
+        LOGO
+    } else {
+        php_trim(&name)
+    };
+    let mut page = format!(
+        "{WRAPPER}{}\" style=\"display: inline-block;\">\n{header}\n{INNER}",
+        blade(from.url)
+    );
+    page.push_str(&markdown(php_trim(&body)));
+    page.push_str("\n\n");
+    if let Some((text, url)) = said.action {
+        page.push_str(SUBCOPY);
+        page.push_str(&markdown(php_trim(&subcopy(text, url))));
+        page.push_str("\n</td>\n</tr>\n</table>");
+    }
+    page.push_str(FOOTER);
+    page.push_str(&markdown(php_trim(&format!(
+        "© {} {name}. All rights reserved.",
+        from.year
+    ))));
+    page.push_str(END);
 
     let mut out = String::with_capacity(12_000);
     out.push_str(HEAD);
     out.push_str(&escaped_text(&unslashed(from.name)));
     out.push_str(HEAD_END);
-    push_attribute(&mut out, "href", &unslashed(from.url));
-    out.push_str(HEADER_LINK);
-    if php_trim(&name) == "Laravel" {
-        out.push_str(LOGO);
-    } else {
-        out.push_str(&escaped_text(&unslashed(php_trim(from.name))));
+    let nodes = html_tree(&unslashed(&page));
+    write_nodes(&nodes, "body", Place::Layout, false, &mut out);
+    if nodes.len() > 1 && !matches!(nodes.last(), Some(Dom::Text(_))) {
+        out.push('\n');
     }
-    out.push_str(BODY_OPEN);
-    out.push_str(&body_html(lines));
-    out.push_str("\n\n\n");
-    if let Some((text, url)) = said.action {
-        out.push_str(SUBCOPY_OPEN);
-        out.push_str(&paragraph_html(&subcopy(text, url), Place::Subcopy));
-        out.push_str(SUBCOPY_CLOSE);
-    }
-    out.push_str(FOOTER_OPEN);
-    out.push_str(&paragraph_html(
-        &format!("© {} {name}. All rights reserved.", from.year),
-        Place::Footer,
-    ));
-    out.push_str(FOOTER_CLOSE);
+    out.push_str("</body>\n</html>");
     out
+}
+
+/// The button, as Laravel's template writes it into the body's Markdown.
+fn button(text: &str, url: &str) -> String {
+    format!(
+        "<table class=\"action\" align=\"center\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" \
+         role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table width=\"100%\" border=\"0\" cellpadding=\"0\" \
+         cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table border=\"0\" cellpadding=\"0\" \
+         cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td>\n<a href=\"{}\" class=\"button button-primary\" \
+         target=\"_blank\" rel=\"noopener\">{}</a>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>",
+        blade(url),
+        blade(php_trim(text))
+    )
 }
 
 /// A line as `MailMessage::line` keeps it: each of its lines trimmed, and
@@ -135,6 +167,34 @@ fn subcopy(text: &str, url: &str) -> String {
         blade(url)
     )
 }
+
+/// Laravel's layout, as its templates write it inside the page's `<body>`:
+/// up to the header's link, its address then to come.
+const WRAPPER: &str = "\n\n<table class=\"wrapper\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" \
+                       role=\"presentation\">\n<tr>\n<td align=\"center\">\n<table class=\"content\" width=\"100%\" \
+                       cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td class=\"header\">\n<a href=\"";
+
+/// The logo in the header, for an app named Laravel.
+const LOGO: &str =
+    "<img src=\"https://laravel.com/img/notification-logo-v2.1.png\" class=\"logo\" alt=\"Laravel Logo\">";
+
+/// From the header's name to the body's Markdown.
+const INNER: &str = "</a>\n</td>\n</tr>\n\n<!-- Email Body -->\n<tr>\n<td class=\"body\" width=\"100%\" \
+                     cellpadding=\"0\" cellspacing=\"0\" style=\"border: hidden !important;\">\n<table \
+                     class=\"inner-body\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" \
+                     role=\"presentation\">\n<!-- Body content -->\n<tr>\n<td class=\"content-cell\">\n";
+
+/// The subcopy's table, up to its Markdown.
+const SUBCOPY: &str =
+    "<table class=\"subcopy\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td>\n";
+
+/// From the end of the body to the footer's Markdown.
+const FOOTER: &str = "\n</td>\n</tr>\n</table>\n</td>\n</tr>\n\n<tr>\n<td>\n<table class=\"footer\" align=\"center\" \
+                      width=\"570\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\">\n<tr>\n<td \
+                      class=\"content-cell\" align=\"center\">\n";
+
+/// From the footer's Markdown to the end of the page.
+const END: &str = "\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</body>\n</html>\n";
 
 // ---------------------------------------------------------------- the page
 
@@ -181,399 +241,1395 @@ const HEAD_END: &str = concat!(
     "<body style=\"",
     base!(),
     " -webkit-text-size-adjust: none; background-color: #ffffff; color: #52525b; height: 100%; line-height: 1.4; \
-     margin: 0; padding: 0; width: 100% !important;\">\n",
-    "\n",
-    "<table class=\"wrapper\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; background-color: #fafafa; \
-     margin: 0; padding: 0; width: 100%;\">\n",
-    "<tr>\n",
-    "<td align=\"center\" style=\"",
-    base!(),
-    "\">\n",
-    "<table class=\"content\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; margin: 0; padding: 0; \
-     width: 100%;\">\n",
-    "<tr>\n",
-    "<td class=\"header\" style=\"",
-    base!(),
-    " padding: 25px 0; text-align: center;\">\n",
-    "<a",
+     margin: 0; padding: 0; width: 100% !important;\">",
 );
 
-const HEADER_LINK: &str = concat!(
-    " style=\"",
-    base!(),
-    " color: #18181b; font-size: 19px; font-weight: bold; text-decoration: none; display: inline-block;\">\n",
-);
+// ---------------------------------------------------------------- Markdown
 
-const LOGO: &str = concat!(
-    "<img src=\"https://laravel.com/img/notification-logo-v2.1.png\" class=\"logo\" alt=\"Laravel Logo\" style=\"",
-    base!(),
-    " max-width: 100%; border: none; height: 75px; margin-top: 15px; margin-bottom: 10px; max-height: 75px; \
-     width: 75px;\">",
-);
-
-const BODY_OPEN: &str = concat!(
-    "\n",
-    "</a>\n",
-    "</td>\n",
-    "</tr>\n",
-    "\n",
-    "<!-- Email Body -->\n",
-    "<tr>\n",
-    "<td class=\"body\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; background-color: #fafafa; \
-     border-bottom: 1px solid #fafafa; border-top: 1px solid #fafafa; margin: 0; padding: 0; width: 100%; \
-     border: hidden !important;\">\n",
-    "<table class=\"inner-body\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" \
-     role=\"presentation\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 570px; background-color: #ffffff; \
-     border-color: #e4e4e7; border-radius: 4px; border-width: 1px; box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1), \
-     0 1px 2px -1px rgba(0, 0, 0, 0.1); margin: 0 auto; padding: 0; width: 570px;\">\n",
-    "<!-- Body content -->\n",
-    "<tr>\n",
-    "<td class=\"content-cell\" style=\"",
-    base!(),
-    " max-width: 100vw; padding: 32px;\">\n",
-);
-
-const BUTTON_OPEN: &str = concat!(
-    "<table class=\"action\" align=\"center\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" \
-     role=\"presentation\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 100%; margin: 30px auto; padding: 0; \
-     text-align: center; width: 100%; float: unset;\">\n",
-    "<tr>\n",
-    "<td align=\"center\" style=\"",
-    base!(),
-    "\">\n",
-    "<table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"",
-    base!(),
-    "\">\n",
-    "<tr>\n",
-    "<td align=\"center\" style=\"",
-    base!(),
-    "\">\n",
-    "<table border=\"0\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"",
-    base!(),
-    "\">\n",
-    "<tr>\n",
-    "<td style=\"",
-    base!(),
-    "\">\n",
-    "<a",
-);
-
-const BUTTON_LINK: &str = concat!(
-    " class=\"button button-primary\" target=\"_blank\" rel=\"noopener\" style=\"",
-    base!(),
-    " -webkit-text-size-adjust: none; border-radius: 4px; color: #fff; display: inline-block; overflow: hidden; \
-     text-decoration: none; background-color: #18181b; border-bottom: 8px solid #18181b; border-left: 18px solid \
-     #18181b; border-right: 18px solid #18181b; border-top: 8px solid #18181b; word-break: break-all;\">",
-);
-
-const BUTTON_CLOSE: &str = "</a>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>";
-
-const SUBCOPY_OPEN: &str = concat!(
-    "<table class=\"subcopy\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" role=\"presentation\" style=\"",
-    base!(),
-    " border-top: 1px solid #e4e4e7; margin-top: 25px; padding-top: 25px;\">\n",
-    "<tr>\n",
-    "<td style=\"",
-    base!(),
-    "\">\n",
-    "<p style=\"",
-    base!(),
-    " line-height: 1.5em; margin-top: 0; text-align: left; font-size: 14px;\">",
-);
-
-const SUBCOPY_CLOSE: &str = "</p>\n\n</td>\n</tr>\n</table>";
-
-const FOOTER_OPEN: &str = concat!(
-    "\n",
-    "</td>\n",
-    "</tr>\n",
-    "</table>\n",
-    "</td>\n",
-    "</tr>\n",
-    "\n",
-    "<tr>\n",
-    "<td style=\"",
-    base!(),
-    "\">\n",
-    "<table class=\"footer\" align=\"center\" width=\"570\" cellpadding=\"0\" cellspacing=\"0\" \
-     role=\"presentation\" style=\"",
-    base!(),
-    " -premailer-cellpadding: 0; -premailer-cellspacing: 0; -premailer-width: 570px; margin: 0 auto; padding: 0; \
-     text-align: center; width: 570px;\">\n",
-    "<tr>\n",
-    "<td class=\"content-cell\" align=\"center\" style=\"",
-    base!(),
-    " max-width: 100vw; padding: 32px;\">\n",
-    "<p style=\"",
-    base!(),
-    " line-height: 1.5em; margin-top: 0; color: #a1a1aa; font-size: 12px; text-align: center;\">",
-);
-
-const FOOTER_CLOSE: &str =
-    "</p>\n\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</td>\n</tr>\n</table>\n</body>\n</html>";
-
-/// A part of the email's body, as Laravel's template lays it out: a line of
-/// Markdown, the button's HTML, or a paragraph of its own.
-enum Source {
-    Markdown(String),
-    Html(String),
-    Paragraph(String),
+/// A document of Markdown as league/commonmark converts it with
+/// CommonMark's core and GitHub's tables, as Laravel's mail has it: its
+/// HTML, before PHP's DOM reads it.
+fn markdown(doc: &str) -> String {
+    let mut md = Markdown {
+        blocks: vec![Block::new(Part::Document, 0)],
+        open: vec![0],
+        references: Vec::new(),
+        line: 0,
+    };
+    let mut lines: Vec<&str> = Vec::new();
+    let mut rest = doc;
+    while let Some(at) = rest.find(['\r', '\n']) {
+        lines.push(&rest[..at]);
+        rest = &rest[at + if rest[at..].starts_with("\r\n") { 2 } else { 1 }..];
+    }
+    if !rest.is_empty() {
+        lines.push(rest);
+    }
+    for (i, line) in lines.iter().enumerate() {
+        md.line = i + 1;
+        md.parse_line(line);
+    }
+    md.close(md.open.len(), md.line);
+    let mut out = String::new();
+    md.render_children(0, &mut out);
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
-/// The email's body: its parts read as one Markdown document, each block on
-/// a line of its own.
-fn body_html(lines: Vec<Source>) -> String {
-    let mut blocks: Vec<String> = Vec::new();
-    let mut pending: Option<Block> = None;
-    for line in lines {
-        let block = match line {
-            Source::Markdown(text) => match block_of(&text, 0) {
-                Some(block) => block,
-                None => continue,
-            },
-            Source::Html(html) => {
-                flush(&mut pending, &mut blocks);
-                blocks.push(html);
-                continue;
+/// A line as league/commonmark's cursor reads it: by character, with the
+/// column a tab takes it to.
+#[derive(Clone, Debug)]
+struct Cursor {
+    line: Vec<char>,
+    at: usize,
+    previous: usize,
+    next: Option<usize>,
+    indent: usize,
+    column: usize,
+    partial: bool,
+    last_tab: Option<usize>,
+}
+
+impl Cursor {
+    fn new(line: &str) -> Cursor {
+        let line: Vec<char> = line.chars().collect();
+        let last_tab = line.iter().rposition(|c| *c == '\t');
+        Cursor {
+            line,
+            at: 0,
+            previous: 0,
+            next: None,
+            indent: 0,
+            column: 0,
+            partial: false,
+            last_tab,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.line.len()
+    }
+
+    fn tab_ahead(&self) -> bool {
+        matches!(self.last_tab, Some(tab) if self.at <= tab)
+    }
+
+    /// Where the next character other than a space or a tab is.
+    fn next_non_space(&mut self) -> usize {
+        if let Some(next) = self.next {
+            return next;
+        }
+        if self.at >= self.len() {
+            return self.len();
+        }
+        if !self.tab_ahead() {
+            self.indent = self.line[self.at..].iter().take_while(|c| **c == ' ').count();
+            self.next = Some(self.at + self.indent);
+            return self.at + self.indent;
+        }
+        let mut columns = self.column;
+        let mut i = self.at;
+        while i < self.len() {
+            match self.line[i] {
+                ' ' => columns += 1,
+                '\t' => columns += 4 - columns % 4,
+                _ => break,
             }
-            Source::Paragraph(text) => Block::Paragraph(text),
-        };
-        // A list item after one of the same list carries the list on, a blank line apart.
-        if let (Some(Block::List(list)), Block::List(next)) = (pending.as_mut(), &block) {
-            if list.ordered == next.ordered && list.marker == next.marker {
-                list.items.extend(next.items.iter().cloned());
-                list.loose = true;
-                continue;
+            i += 1;
+        }
+        self.indent = columns - self.column;
+        self.next = Some(i);
+        i
+    }
+
+    fn next_non_space_char(&mut self) -> Option<char> {
+        let at = self.next_non_space();
+        self.line.get(at).copied()
+    }
+
+    fn indent(&mut self) -> usize {
+        if self.next.is_none() {
+            self.next_non_space();
+        }
+        self.indent
+    }
+
+    fn is_indented(&mut self) -> bool {
+        self.indent() >= 4
+    }
+
+    fn current(&self) -> Option<char> {
+        self.line.get(self.at).copied()
+    }
+
+    fn is_blank(&mut self) -> bool {
+        self.next == Some(self.len()) || self.next_non_space() == self.len()
+    }
+
+    fn at_end(&self) -> bool {
+        self.at >= self.len()
+    }
+
+    fn advance_by(&mut self, characters: usize, columns: bool) {
+        self.previous = self.at;
+        self.next = None;
+        if self.at >= self.len() || characters == 0 {
+            return;
+        }
+        if !self.tab_ahead() {
+            let length = characters.min(self.len() - self.at);
+            self.partial = false;
+            self.at += length;
+            self.column += length;
+            return;
+        }
+        let mut left = characters;
+        while self.at < self.len() {
+            if self.line[self.at] == '\t' {
+                let to_tab = 4 - self.column % 4;
+                if columns && to_tab > left {
+                    self.partial = true;
+                    self.column += left;
+                    break;
+                }
+                self.column += to_tab;
+                left = left.saturating_sub(if columns { to_tab } else { 1 });
+            } else {
+                self.column += 1;
+                left -= 1;
+            }
+            self.partial = false;
+            self.at += 1;
+            if left == 0 {
+                break;
             }
         }
-        flush(&mut pending, &mut blocks);
-        pending = Some(block);
     }
-    flush(&mut pending, &mut blocks);
-    blocks.join("\n")
-}
 
-fn flush(pending: &mut Option<Block>, blocks: &mut Vec<String>) {
-    if let Some(block) = pending.take() {
-        let mut tokens = Vec::new();
-        block_tokens(&block, false, &mut tokens);
-        blocks.push(nodes_html(&build(tokens), "td", Place::Body));
+    fn advance_by_space_or_tab(&mut self) -> bool {
+        if matches!(self.current(), Some(' ' | '\t')) {
+            self.advance_by(1, true);
+            return true;
+        }
+        false
+    }
+
+    fn advance_to_next_non_space_or_tab(&mut self) -> usize {
+        let next = self.next_non_space();
+        if next == self.at {
+            return 0;
+        }
+        self.advance_by(next - self.at, false);
+        self.partial = false;
+        self.next = Some(self.at);
+        self.indent = 0;
+        self.at - self.previous
+    }
+
+    fn advance_to_end(&mut self) {
+        self.previous = self.at;
+        self.next = None;
+        self.at = self.len();
+    }
+
+    /// The rest of the line, a tab partly passed over as the spaces left of it.
+    fn remainder(&self) -> String {
+        if self.at >= self.len() {
+            return String::new();
+        }
+        let mut out = String::new();
+        let mut at = self.at;
+        if self.partial {
+            at += 1;
+            out.push_str(&" ".repeat(4 - self.column % 4));
+        }
+        out.extend(&self.line[at..]);
+        out
     }
 }
 
-/// A paragraph of Markdown on its own, as the subcopy and the footer are:
-/// what is inside its `<p>`.
-fn paragraph_html(text: &str, place: Place) -> String {
-    let lines: Vec<&str> = text
-        .split('\n')
-        .map(|line| line.trim_start_matches([' ', '\t']))
-        .collect();
-    let text = lines.join("\n");
-    let mut tokens = Vec::new();
-    inline_tokens(text.trim_end_matches([' ', '\t', '\n']), &mut tokens);
-    nodes_html(&build(tokens), "p", place)
+/// What a list's items are marked with, and how far in their content is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ListData {
+    ordered: bool,
+    bullet: char,
+    delimiter: char,
+    start: u64,
+    offset: usize,
+    padding: usize,
 }
 
-// ---------------------------------------------------------------- blocks
-
-/// A block of Markdown that a line can be.
-#[derive(Clone, Debug)]
-enum Block {
-    Paragraph(String),
+/// A block of the document, as league/commonmark's block parsers hold it.
+#[derive(Debug)]
+enum Part {
+    Document,
+    Quote,
+    /// A list, and whether it is tight.
+    List(ListData, bool),
+    Item(ListData),
+    Paragraph(References),
     Heading(usize, String),
     Rule,
-    Code(String),
-    List(List),
+    Fenced {
+        mark: char,
+        length: usize,
+        offset: usize,
+        lines: Vec<String>,
+    },
+    Indented(Vec<String>),
+    Html {
+        kind: u8,
+        text: String,
+        finished: bool,
+    },
+    Table {
+        aligns: Vec<Option<&'static str>>,
+        header: Vec<String>,
+        rows: Vec<String>,
+        separator: bool,
+        lazy: bool,
+    },
 }
 
-#[derive(Clone, Debug)]
-struct List {
-    ordered: bool,
-    /// The bullet, or the delimiter after an ordered list's number.
-    marker: char,
-    start: u64,
-    items: Vec<Option<Block>>,
-    loose: bool,
+#[derive(Debug)]
+struct Block {
+    part: Part,
+    children: Vec<usize>,
+    parent: usize,
+    start: usize,
+    end: usize,
+    only_references: bool,
 }
 
-/// The block a line is, starting at a column (for its tabs); none for a
-/// blank line.
-fn block_of(line: &str, column: usize) -> Option<Block> {
-    let (indent, line) = leading(line, column, 3);
-    let column = column + indent;
-    if line.trim_matches([' ', '\t']).is_empty() {
-        return None;
-    }
-    if indent >= 4 {
-        return Some(Block::Code(line.to_string()));
-    }
-    if is_rule(line) {
-        return Some(Block::Rule);
-    }
-    if let Some(heading) = heading(line) {
-        return Some(heading);
-    }
-    if let Some(list) = list_item(line, column) {
-        return Some(list);
-    }
-    Some(Block::Paragraph(line.trim_matches([' ', '\t']).to_string()))
-}
-
-/// How many columns of spaces and tabs a line starts with, up to `most`
-/// plus one, and the rest of it.
-fn leading(line: &str, column: usize, most: usize) -> (usize, &str) {
-    let mut width = 0;
-    for (i, c) in line.char_indices() {
-        match c {
-            ' ' => width += 1,
-            '\t' => width += 4 - (column + width) % 4,
-            _ => return (width, &line[i..]),
-        }
-        if width > most {
-            return (width, &line[i + 1..]);
+impl Block {
+    fn new(part: Part, start: usize) -> Block {
+        Block {
+            part,
+            children: Vec::new(),
+            parent: NONE,
+            start,
+            end: 0,
+            only_references: false,
         }
     }
-    (width, "")
 }
 
-/// Three or more of `-`, `*` or `_`, alone, spaces between allowed.
-fn is_rule(line: &str) -> bool {
-    let mut marks = line.chars().filter(|c| *c != ' ' && *c != '\t');
-    let Some(first) = marks.next() else { return false };
-    matches!(first, '-' | '*' | '_') && marks.clone().all(|c| c == first) && marks.count() >= 2
+/// What a line starts: the cursor past it, the blocks, and whether they
+/// take the place of the paragraph before.
+struct Start {
+    cursor: Cursor,
+    parts: Vec<Part>,
+    replace: bool,
 }
 
-fn heading(line: &str) -> Option<Block> {
-    let level = line.chars().take_while(|c| *c == '#').count();
-    if level == 0 || level > 6 {
-        return None;
-    }
-    let rest = &line[level..];
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    let mut text = rest.trim_matches([' ', '\t']);
-    // A closing run of `#`, after a space or alone.
-    let hashes = text.len() - text.trim_end_matches('#').len();
-    if hashes > 0 {
-        let before = &text[..text.len() - hashes];
-        if before.is_empty() {
-            text = "";
-        } else if before.ends_with([' ', '\t']) {
-            text = before.trim_end_matches([' ', '\t']);
-        }
-    }
-    Some(Block::Heading(level, text.to_string()))
+enum Continue {
+    No,
+    At(Cursor),
+    Finished,
 }
 
-fn list_item(line: &str, column: usize) -> Option<Block> {
-    let (ordered, marker, start, width) = match line.chars().next()? {
-        c @ ('-' | '+' | '*') => (false, c, 1, 1),
-        _ => {
-            let digits = line.chars().take_while(char::is_ascii_digit).count();
-            let delimiter = line[digits..].chars().next()?;
-            if digits == 0 || digits > 9 || !matches!(delimiter, '.' | ')') {
-                return None;
+struct Markdown {
+    blocks: Vec<Block>,
+    open: Vec<usize>,
+    /// The link reference definitions, by their label made plain.
+    references: Vec<(String, String, String)>,
+    line: usize,
+}
+
+impl Markdown {
+    fn parse_line(&mut self, line: &str) {
+        let line = line.replace('\0', "\u{FFFD}");
+        let mut cursor = Cursor::new(&line);
+        let mut matches = 1;
+        let mut i = 1;
+        while i < self.open.len() {
+            let mut tried = cursor.clone();
+            match self.try_continue(self.open[i], &mut tried) {
+                Continue::No => break,
+                Continue::Finished => {
+                    self.close(self.open.len() - i, self.line);
+                    return;
+                }
+                Continue::At(at) => cursor = at,
             }
-            (true, delimiter, line[..digits].parse().ok()?, digits + 1)
+            matches += 1;
+            i += 1;
         }
-    };
-    let rest = &line[width..];
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
+        let mut unmatched = self.open.len() - matches;
+        let mut last = self.open[matches - 1];
+        let mut started = false;
+        let mut try_starts = self.is_container(last) || matches!(self.blocks[last].part, Part::Paragraph(_));
+        while try_starts {
+            if cursor.is_blank() {
+                cursor.advance_to_end();
+                break;
+            }
+            let Some(start) = self.find_start(&cursor, last) else {
+                cursor.advance_to_next_non_space_or_tab();
+                break;
+            };
+            cursor = start.cursor;
+            started = true;
+            if unmatched > 0 {
+                self.close(unmatched, self.line - 1);
+                unmatched = 0;
+            }
+            let mut old_start = None;
+            if start.replace {
+                old_start = Some(self.replace_active());
+            }
+            for part in start.parts {
+                last = self.add_child(part, old_start);
+                try_starts = self.is_container(last);
+            }
+        }
+        let active = self.active();
+        if !started && !cursor.is_blank() && self.is_lazy(active) {
+            self.add_line(active, &cursor.remainder());
+        } else {
+            if unmatched > 0 {
+                self.close(unmatched, self.line - 1);
+            }
+            if !self.is_container(last) {
+                let active = self.active();
+                self.add_line(active, &cursor.remainder());
+            } else if !cursor.is_blank() {
+                let paragraph = self.add_child(Part::Paragraph(References::default()), None);
+                self.add_line(paragraph, &cursor.remainder());
+            }
+        }
     }
-    let (spaces, content) = leading(rest, column + width, 4);
-    let item = if content.trim_matches([' ', '\t']).is_empty() {
+
+    fn active(&self) -> usize {
+        self.open.last().copied().unwrap_or(0)
+    }
+
+    fn is_container(&self, block: usize) -> bool {
+        matches!(
+            self.blocks[block].part,
+            Part::Document | Part::Quote | Part::List(..) | Part::Item(_)
+        )
+    }
+
+    fn is_lazy(&self, block: usize) -> bool {
+        match &self.blocks[block].part {
+            Part::Paragraph(_) => true,
+            Part::Table { lazy, .. } => *lazy,
+            _ => false,
+        }
+    }
+
+    fn can_contain(&self, block: usize, child: &Part) -> bool {
+        match self.blocks[block].part {
+            Part::Document | Part::Quote => true,
+            Part::List(..) => matches!(child, Part::Item(_)),
+            Part::Item(_) => !matches!(child, Part::Item(_)),
+            _ => false,
+        }
+    }
+
+    fn try_continue(&mut self, block: usize, cursor: &mut Cursor) -> Continue {
+        let children = !self.blocks[block].children.is_empty();
+        match &mut self.blocks[block].part {
+            Part::Document | Part::List(..) => {}
+            Part::Quote => {
+                if cursor.is_indented() || cursor.next_non_space_char() != Some('>') {
+                    return Continue::No;
+                }
+                cursor.advance_to_next_non_space_or_tab();
+                cursor.advance_by(1, false);
+                cursor.advance_by_space_or_tab();
+            }
+            Part::Item(data) => {
+                if cursor.is_blank() {
+                    if !children {
+                        return Continue::No;
+                    }
+                    cursor.advance_to_next_non_space_or_tab();
+                } else {
+                    let indent = data.offset + data.padding;
+                    if cursor.indent() < indent {
+                        return Continue::No;
+                    }
+                    cursor.advance_by(indent, true);
+                }
+            }
+            Part::Paragraph(_) => {
+                if cursor.is_blank() {
+                    return Continue::No;
+                }
+            }
+            Part::Heading(..) | Part::Rule => return Continue::No,
+            Part::Fenced {
+                mark, length, offset, ..
+            } => {
+                if !cursor.is_indented() && cursor.next_non_space_char() == Some(*mark) {
+                    let at = cursor.next_non_space();
+                    let run = cursor.line[at..].iter().take_while(|c| **c == *mark).count();
+                    if run >= 3 && run >= *length && cursor.line[at + run..].iter().all(|c| matches!(c, ' ' | '\t')) {
+                        return Continue::Finished;
+                    }
+                }
+                let mut left = *offset;
+                while left > 0 && cursor.advance_by_space_or_tab() {
+                    left -= 1;
+                }
+            }
+            Part::Indented(_) => {
+                if cursor.is_indented() {
+                    cursor.advance_by(4, true);
+                } else if cursor.is_blank() {
+                    cursor.advance_to_next_non_space_or_tab();
+                } else {
+                    return Continue::No;
+                }
+            }
+            Part::Html { kind, finished, .. } => {
+                if *finished || (cursor.is_blank() && *kind >= 6) {
+                    return Continue::No;
+                }
+            }
+            Part::Table { lazy, .. } => {
+                *lazy = true;
+                return Continue::No;
+            }
+        }
+        Continue::At(cursor.clone())
+    }
+
+    /// The block a line starts, trying each kind as league/commonmark does,
+    /// in its order.
+    fn find_start(&self, cursor: &Cursor, last: usize) -> Option<Start> {
+        let start = |cursor: Cursor, parts: Vec<Part>| {
+            Some(Start {
+                cursor,
+                parts,
+                replace: false,
+            })
+        };
+        let active = self.active();
+        let in_paragraph = matches!(self.blocks[last].part, Part::Paragraph(_));
+        let paragraph = match &self.blocks[last].part {
+            Part::Paragraph(references) if !references.paragraph.is_empty() => Some(references.paragraph.clone()),
+            _ => None,
+        };
+        let mut c = cursor.clone();
+        let indented = c.is_indented();
+        let first = c.next_non_space_char();
+        // A block quote.
+        if !indented && first == Some('>') {
+            c.advance_to_next_non_space_or_tab();
+            c.advance_by(1, false);
+            c.advance_by_space_or_tab();
+            return start(c, vec![Part::Quote]);
+        }
+        // A heading, with `#` or underlined.
+        if !indented && matches!(first, Some('#' | '-' | '=')) {
+            let mut c = cursor.clone();
+            c.advance_to_next_non_space_or_tab();
+            let rest = c.remainder();
+            let hashes = rest.chars().take_while(|ch| *ch == '#').count();
+            if (1..=6).contains(&hashes) && (rest.len() == hashes || rest[hashes..].starts_with([' ', '\t'])) {
+                let spaces = rest[hashes..].chars().take_while(|ch| matches!(ch, ' ' | '\t')).count();
+                c.advance_by(hashes + spaces, false);
+                let text = atx_text(&c.remainder());
+                return start(c, vec![Part::Heading(hashes, text)]);
+            }
+            let mark = rest.chars().next().unwrap_or('#');
+            let underline = rest.trim_start_matches(mark);
+            if mark != '#' && underline.len() < rest.len() && underline.chars().all(|ch| matches!(ch, ' ' | '\t')) {
+                if let Some(content) = &paragraph {
+                    c.advance_to_end();
+                    let level = if mark == '=' { 1 } else { 2 };
+                    return Some(Start {
+                        cursor: c,
+                        parts: vec![Part::Heading(level, content.clone())],
+                        replace: true,
+                    });
+                }
+            }
+        }
+        // Fenced code.
+        if !indented && matches!(first, Some('`' | '~')) {
+            let mut c = cursor.clone();
+            let offset = c.indent();
+            let at = c.next_non_space();
+            let mark = c.line[at];
+            let length = c.line[at..].iter().take_while(|ch| **ch == mark).count();
+            if length >= 3 && (mark == '~' || !c.line[at + length..].contains(&'`')) {
+                c.advance_by(at - c.at + length, false);
+                return start(
+                    c,
+                    vec![Part::Fenced {
+                        mark,
+                        length,
+                        offset,
+                        lines: Vec::new(),
+                    }],
+                );
+            }
+        }
+        // A block of HTML.
+        if !indented && first == Some('<') {
+            let mut t = cursor.clone();
+            t.advance_to_next_non_space_or_tab();
+            let line = t.remainder();
+            for kind in 1..=7 {
+                if html_opens(kind, &line) && (kind < 7 || (!in_paragraph && !self.is_lazy(active))) {
+                    return start(
+                        cursor.clone(),
+                        vec![Part::Html {
+                            kind,
+                            text: String::new(),
+                            finished: false,
+                        }],
+                    );
+                }
+            }
+        }
+        // A rule.
+        if !indented {
+            let rest: String = cursor.line[cursor.at.min(cursor.len())..].iter().collect();
+            let rest = rest.trim_start_matches([' ', '\t']);
+            if let Some(mark @ ('*' | '-' | '_')) = rest.chars().next() {
+                if rest.chars().all(|ch| ch == mark || ch == ' ' || ch == '\t') && rest.matches(mark).count() >= 3 {
+                    let mut c = cursor.clone();
+                    c.advance_to_end();
+                    return start(c, vec![Part::Rule]);
+                }
+            }
+        }
+        // A list's item.
+        if !indented {
+            let mut c = cursor.clone();
+            if let Some(data) = list_marker(&mut c, in_paragraph) {
+                let same = matches!(&self.blocks[last].part, Part::List(open, _)
+                    if open.ordered == data.ordered && open.delimiter == data.delimiter && open.bullet == data.bullet);
+                let mut parts = Vec::new();
+                if !same {
+                    parts.push(Part::List(data, true));
+                }
+                parts.push(Part::Item(data));
+                return start(c, parts);
+            }
+        }
+        // A table, under the last line of a paragraph.
+        if let Some(content) = &paragraph {
+            if let Some(aligns) = table_separator(&cursor.remainder()) {
+                let (before, last_line) = match content.rfind('\n') {
+                    Some(at) => (Some(&content[..at]), &content[at + 1..]),
+                    None => (None, content.as_str()),
+                };
+                let header = table_cells(last_line);
+                if header.len() == aligns.len() {
+                    let mut c = cursor.clone();
+                    c.advance_to_end();
+                    let mut parts = Vec::new();
+                    if let Some(before) = before {
+                        let mut references = References::default();
+                        references.parse(before);
+                        parts.push(Part::Paragraph(references));
+                    }
+                    parts.push(Part::Table {
+                        aligns,
+                        header,
+                        rows: Vec::new(),
+                        separator: true,
+                        lazy: false,
+                    });
+                    return Some(Start {
+                        cursor: c,
+                        parts,
+                        replace: true,
+                    });
+                }
+            }
+        }
+        // Indented code.
+        let mut c = cursor.clone();
+        if indented && !matches!(self.blocks[active].part, Part::Paragraph(_)) && !c.is_blank() {
+            c.advance_by(4, true);
+            return start(c, vec![Part::Indented(Vec::new())]);
+        }
         None
-    } else if spaces >= 5 {
-        // Content that far in is code, one space past the marker.
-        block_of(&format!("{}{content}", " ".repeat(spaces - 1)), column + width + 1)
-    } else {
-        block_of(content, column + width + spaces)
-    };
-    Some(Block::List(List {
-        ordered,
-        marker,
-        start,
-        items: vec![item],
-        loose: false,
-    }))
-}
+    }
 
-/// A block as league/commonmark writes it, as tokens of HTML.
-fn block_tokens(block: &Block, tight: bool, out: &mut Vec<Token>) {
-    match block {
-        Block::Paragraph(text) if tight => inline_tokens(text, out),
-        Block::Paragraph(text) => {
-            out.push(Token::Open("p".into(), vec![]));
-            inline_tokens(text, out);
-            out.push(Token::Close("p".into()));
+    fn add_child(&mut self, part: Part, start: Option<usize>) -> usize {
+        let start = start.unwrap_or(self.line);
+        while !self.can_contain(self.active(), &part) {
+            self.close(1, start.saturating_sub(1));
         }
-        Block::Heading(level, text) => {
-            out.push(Token::Open(format!("h{level}"), vec![]));
-            inline_tokens(text, out);
-            out.push(Token::Close(format!("h{level}")));
+        let parent = self.active();
+        let block = self.blocks.len();
+        let mut new = Block::new(part, start);
+        new.parent = parent;
+        self.blocks.push(new);
+        self.blocks[parent].children.push(block);
+        self.open.push(block);
+        block
+    }
+
+    /// Takes the paragraph out for the block that takes its place, its
+    /// definitions kept; where it started.
+    fn replace_active(&mut self) -> usize {
+        let old = self.open.pop().unwrap_or(0);
+        if let Part::Paragraph(references) = &mut self.blocks[old].part {
+            let found = references.references();
+            self.define(found);
         }
-        Block::Rule => out.push(Token::Void("hr".into(), vec![])),
-        Block::Code(text) => {
-            out.push(Token::Open("pre".into(), vec![]));
-            out.push(Token::Open("code".into(), vec![]));
-            out.push(Token::Text(format!("{text}\n")));
-            out.push(Token::Close("code".into()));
-            out.push(Token::Close("pre".into()));
-        }
-        Block::List(list) => {
-            let tag = if list.ordered { "ol" } else { "ul" };
-            let mut attributes = vec![];
-            if list.ordered && list.start != 1 {
-                attributes.push(("start".to_string(), list.start.to_string()));
-            }
-            out.push(Token::Open(tag.into(), attributes));
-            out.push(Token::Text("\n".into()));
-            for (i, item) in list.items.iter().enumerate() {
-                if i > 0 {
-                    out.push(Token::Text("\n".into()));
+        let parent = self.blocks[old].parent;
+        self.blocks[parent].children.retain(|child| *child != old);
+        self.blocks[old].start
+    }
+
+    fn add_line(&mut self, block: usize, line: &str) {
+        match &mut self.blocks[block].part {
+            Part::Paragraph(references) => references.parse(line),
+            Part::Fenced { lines, .. } | Part::Indented(lines) => lines.push(line.to_string()),
+            Part::Html { kind, text, finished } => {
+                if !text.is_empty() {
+                    text.push('\n');
                 }
-                out.push(Token::Open("li".into(), vec![]));
-                if let Some(item) = item {
-                    let apart = list.loose || !matches!(item, Block::Paragraph(_));
-                    if apart {
-                        out.push(Token::Text("\n".into()));
-                    }
-                    block_tokens(item, !list.loose, out);
-                    if apart {
-                        out.push(Token::Text("\n".into()));
-                    }
+                text.push_str(line);
+                if *kind <= 5 && html_closes(*kind, line) {
+                    *finished = true;
                 }
-                out.push(Token::Close("li".into()));
             }
-            out.push(Token::Text("\n".into()));
-            out.push(Token::Close(tag.into()));
+            Part::Table {
+                rows, separator, lazy, ..
+            } => {
+                *lazy = false;
+                if *separator {
+                    *separator = false;
+                } else {
+                    rows.push(line.to_string());
+                }
+            }
+            _ => {}
         }
     }
+
+    fn close(&mut self, count: usize, end: usize) {
+        for _ in 0..count {
+            let Some(block) = self.open.pop() else { return };
+            if let Part::Paragraph(references) = &mut self.blocks[block].part {
+                let found = references.references();
+                let only = !found.is_empty() && references.paragraph.is_empty();
+                self.define(found);
+                self.blocks[block].only_references = only;
+            }
+            self.blocks[block].end = end;
+            let last_end = self.blocks[block].children.last().map(|child| self.blocks[*child].end);
+            match &mut self.blocks[block].part {
+                Part::Indented(lines) => {
+                    while lines
+                        .last()
+                        .is_some_and(|line| line.chars().all(|c| matches!(c, ' ' | '\t')))
+                    {
+                        lines.pop();
+                    }
+                    let count = lines.len();
+                    self.blocks[block].end = (self.blocks[block].start + count).saturating_sub(1);
+                }
+                Part::Item(_) => self.blocks[block].end = last_end.unwrap_or(self.blocks[block].start),
+                Part::List(..) => {
+                    let loose = self.ends_loose(block);
+                    if let Part::List(_, tight) = &mut self.blocks[block].part {
+                        *tight = !loose;
+                    }
+                    if let Some(end) = last_end {
+                        self.blocks[block].end = end;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether an item of a list, or a block in one, has a blank line after
+    /// it and something after that.
+    fn ends_loose(&self, list: usize) -> bool {
+        let apart = |blocks: &[usize]| {
+            blocks
+                .windows(2)
+                .any(|pair| self.blocks[pair[0]].end + 1 != self.blocks[pair[1]].start)
+        };
+        let items = &self.blocks[list].children;
+        for (i, item) in items.iter().enumerate() {
+            if i + 1 < items.len() && apart(&items[i..i + 2]) {
+                return true;
+            }
+            if apart(&self.blocks[*item].children) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Keeps the definitions not made already: the first of a label stands.
+    fn define(&mut self, found: Vec<(String, String, String)>) {
+        for (label, destination, title) in found {
+            let label = label_key(&label);
+            if !self.references.iter().any(|(known, _, _)| *known == label) {
+                self.references.push((label, destination, title));
+            }
+        }
+    }
+
+    fn render_children(&self, block: usize, out: &mut String) {
+        let mut first = true;
+        for child in &self.blocks[block].children {
+            if self.blocks[*child].only_references {
+                continue;
+            }
+            if !first {
+                out.push('\n');
+            }
+            self.render(*child, out);
+            first = false;
+        }
+    }
+
+    fn render(&self, block: usize, out: &mut String) {
+        let parent = self.blocks[block].parent;
+        match &self.blocks[block].part {
+            Part::Document => self.render_children(block, out),
+            Part::Paragraph(references) => {
+                let grandparent = self.blocks.get(parent).map_or(NONE, |p| p.parent);
+                let tight = [parent, grandparent]
+                    .iter()
+                    .find_map(|b| match self.blocks.get(*b).map(|b| &b.part) {
+                        Some(Part::List(_, tight)) => Some(*tight),
+                        _ => None,
+                    })
+                    .unwrap_or(false);
+                let html = self.inlines(&references.paragraph);
+                if tight {
+                    out.push_str(&html);
+                } else {
+                    out.push_str(&format!("<p>{html}</p>"));
+                }
+            }
+            Part::Heading(level, text) => {
+                out.push_str(&format!("<h{level}>{}</h{level}>", self.inlines(text)));
+            }
+            Part::Rule => out.push_str("<hr />"),
+            Part::Fenced { lines, .. } => {
+                let info = unescaped(php_trim(lines.first().map_or("", String::as_str)));
+                let word = info.split([' ', '\t', '\n', '\r', '\x0B', '\x0C']).next().unwrap_or("");
+                let literal = if lines.len() <= 1 {
+                    String::new()
+                } else {
+                    format!("{}\n", lines[1..].join("\n"))
+                };
+                out.push_str("<pre><code");
+                if !word.is_empty() {
+                    let class = if word.starts_with("language-") {
+                        word.to_string()
+                    } else {
+                        format!("language-{word}")
+                    };
+                    out.push_str(&format!(" class=\"{}\"", xml_escaped(&class)));
+                }
+                out.push_str(&format!(">{}</code></pre>", xml_escaped(&literal)));
+            }
+            Part::Indented(lines) => {
+                out.push_str(&format!("<pre><code>{}\n</code></pre>", xml_escaped(&lines.join("\n"))));
+            }
+            Part::Html { text, .. } => out.push_str(text),
+            Part::Quote => {
+                let mut inner = String::new();
+                self.render_children(block, &mut inner);
+                if inner.is_empty() {
+                    out.push_str("<blockquote>\n</blockquote>");
+                } else {
+                    out.push_str(&format!("<blockquote>\n{inner}\n</blockquote>"));
+                }
+            }
+            Part::List(data, _) => {
+                if !data.ordered {
+                    out.push_str("<ul>\n");
+                } else if data.start == 1 {
+                    out.push_str("<ol>\n");
+                } else {
+                    out.push_str(&format!("<ol start=\"{}\">\n", data.start));
+                }
+                self.render_children(block, out);
+                out.push_str(if data.ordered { "\n</ol>" } else { "\n</ul>" });
+            }
+            Part::Item(_) => {
+                let tight = matches!(self.blocks[parent].part, Part::List(_, true));
+                let kept: Vec<usize> = self.blocks[block]
+                    .children
+                    .iter()
+                    .copied()
+                    .filter(|child| !self.blocks[*child].only_references)
+                    .collect();
+                let apart = |child: Option<&usize>| {
+                    child.is_some_and(|child| !(tight && matches!(self.blocks[*child].part, Part::Paragraph(_))))
+                };
+                out.push_str("<li>");
+                if apart(kept.first()) {
+                    out.push('\n');
+                }
+                self.render_children(block, out);
+                if apart(kept.last()) {
+                    out.push('\n');
+                }
+                out.push_str("</li>");
+            }
+            Part::Table {
+                aligns, header, rows, ..
+            } => {
+                let cell = |tag: &str, text: &str, column: usize| {
+                    let align = aligns
+                        .get(column)
+                        .copied()
+                        .flatten()
+                        .map_or(String::new(), |align| format!(" align=\"{align}\""));
+                    format!("<{tag}{align}>{}</{tag}>", self.inlines(text))
+                };
+                out.push_str("<table>\n<thead>\n<tr>\n");
+                let cells: Vec<String> = header.iter().enumerate().map(|(i, text)| cell("th", text, i)).collect();
+                out.push_str(&cells.join("\n"));
+                out.push_str("\n</tr>\n</thead>");
+                if !rows.is_empty() {
+                    out.push_str("\n<tbody>\n");
+                    let rows: Vec<String> = rows
+                        .iter()
+                        .map(|row| {
+                            let texts = table_cells(row);
+                            let cells: Vec<String> = (0..header.len())
+                                .map(|i| cell("td", texts.get(i).map_or("", String::as_str), i))
+                                .collect();
+                            format!("<tr>\n{}\n</tr>", cells.join("\n"))
+                        })
+                        .collect();
+                    out.push_str(&rows.join("\n"));
+                    out.push_str("\n</tbody>");
+                }
+                out.push_str("\n</table>");
+            }
+        }
+    }
+
+    /// A paragraph's, a heading's or a cell's text, its inlines read.
+    fn inlines(&self, text: &str) -> String {
+        inline_html(php_trim(text), &self.references)
+    }
+}
+
+/// A heading's text after its `#`s, without the `#`s that close it.
+fn atx_text(text: &str) -> String {
+    let trimmed = text.trim_matches([' ', '\t']);
+    if !trimmed.is_empty() && trimmed.chars().all(|c| c == '#') {
+        return String::new();
+    }
+    let body = text.trim_end_matches([' ', '\t']);
+    let hashes = body.len() - body.trim_end_matches('#').len();
+    if hashes > 0 {
+        let before = &body[..body.len() - hashes];
+        let kept = before.trim_end_matches([' ', '\t']);
+        if kept.len() < before.len() {
+            return kept.to_string();
+        }
+    }
+    text.to_string()
+}
+
+/// A list item's marker at the cursor, as league/commonmark reads one, the
+/// cursor moved past it and the spaces after it.
+fn list_marker(c: &mut Cursor, in_paragraph: bool) -> Option<ListData> {
+    let offset = c.indent();
+    let mut t = c.clone();
+    t.advance_to_next_non_space_or_tab();
+    let rest: Vec<char> = t.remainder().chars().collect();
+    let (ordered, bullet, delimiter, start, marker) = match rest.first() {
+        Some(&mark @ ('*' | '+' | '-')) => (false, mark, '\0', 1, 1),
+        _ => {
+            let digits = rest.iter().take_while(|ch| ch.is_ascii_digit()).count();
+            match rest.get(digits) {
+                Some(&mark @ ('.' | ')')) if (1..=9).contains(&digits) => {
+                    let number: u64 = rest[..digits].iter().collect::<String>().parse().ok()?;
+                    if in_paragraph && number != 1 {
+                        return None;
+                    }
+                    (true, '\0', mark, number, digits + 1)
+                }
+                _ => return None,
+            }
+        }
+    };
+    if !matches!(rest.get(marker), None | Some('\t' | ' ')) {
+        return None;
+    }
+    if in_paragraph
+        && rest[marker..]
+            .iter()
+            .all(|ch| matches!(ch, ' ' | '\t' | '\x0C' | '\x0B' | '\r' | '\n'))
+    {
+        return None;
+    }
+    c.advance_to_next_non_space_or_tab();
+    c.advance_by(marker, true);
+    let before = c.clone();
+    let from = c.column;
+    while c.column - from < 5 {
+        if !c.advance_by_space_or_tab() {
+            break;
+        }
+    }
+    let blank = c.at_end();
+    let spaces = c.column - from;
+    let padding = if !(1..5).contains(&spaces) || blank {
+        *c = before;
+        c.advance_by_space_or_tab();
+        marker + 1
+    } else {
+        marker + spaces
+    };
+    Some(ListData {
+        ordered,
+        bullet,
+        delimiter,
+        start,
+        offset,
+        padding,
+    })
+}
+
+/// A table's line of dashes: each column's alignment.
+fn table_separator(line: &str) -> Option<Vec<Option<&'static str>>> {
+    let b = line.as_bytes();
+    let mut columns = Vec::new();
+    let (mut pipes, mut valid, mut i) = (0, false, 0);
+    while i < b.len() {
+        match b[i] {
+            b'|' => {
+                i += 1;
+                pipes += 1;
+                if pipes > 1 {
+                    return None;
+                }
+                valid = true;
+            }
+            c @ (b'-' | b':') => {
+                if pipes == 0 && !columns.is_empty() {
+                    return None;
+                }
+                let left = c == b':';
+                if left {
+                    i += 1;
+                }
+                let dashes = b[i..].iter().take_while(|c| **c == b'-').count();
+                if dashes == 0 {
+                    return None;
+                }
+                i += dashes;
+                let right = b.get(i) == Some(&b':');
+                if right {
+                    i += 1;
+                }
+                columns.push(match (left, right) {
+                    (true, true) => Some("center"),
+                    (true, false) => Some("left"),
+                    (false, true) => Some("right"),
+                    _ => None,
+                });
+                pipes = 0;
+            }
+            b' ' | b'\t' => i += b[i..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count(),
+            _ => return None,
+        }
+    }
+    (valid && !columns.is_empty()).then_some(columns)
+}
+
+/// A table's row, cut into its cells.
+fn table_cells(line: &str) -> Vec<String> {
+    let b = php_trim(line).as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'|'));
+    let mut cells = Vec::new();
+    let mut cell: Vec<u8> = Vec::new();
+    while i < b.len() {
+        match b[i] {
+            b'\\' if b.get(i + 1) == Some(&b'|') => {
+                cell.push(b'|');
+                i += 1;
+            }
+            b'|' => cells.push(String::from_utf8_lossy(&std::mem::take(&mut cell)).into_owned()),
+            c => cell.push(c),
+        }
+        i += 1;
+    }
+    if !cell.is_empty() {
+        cells.push(String::from_utf8_lossy(&cell).into_owned());
+    }
+    cells
+}
+
+/// The tags that end a paragraph and start a block of HTML of the sixth kind.
+const BLOCK_TAGS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "section",
+    "source",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+];
+
+/// Whether a line opens a block of HTML of a kind, as CommonMark counts
+/// them: code, a comment, an instruction, a declaration, CDATA, a block's
+/// tag, any other tag alone.
+fn html_opens(kind: u8, line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let after = |at: usize| lower[at..].chars().next();
+    match kind {
+        1 => ["<script", "<pre", "<textarea", "<style"].iter().any(|tag| {
+            lower.starts_with(tag)
+                && matches!(
+                    after(tag.len()),
+                    None | Some(' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r' | '>')
+                )
+        }),
+        2 => line.starts_with("<!--"),
+        3 => line.starts_with("<?"),
+        4 => line.starts_with("<!") && line[2..].starts_with(|c: char| c.is_ascii_alphabetic()),
+        5 => lower.starts_with("<![cdata["),
+        6 => {
+            let name_at = if lower.starts_with("</") { 2 } else { 1 };
+            if !lower.starts_with('<') {
+                return false;
+            }
+            let name: String = lower[name_at..]
+                .chars()
+                .take_while(char::is_ascii_alphanumeric)
+                .collect();
+            let rest = &lower[name_at + name.len()..];
+            BLOCK_TAGS.contains(&name.as_str())
+                && (rest.is_empty()
+                    || rest.starts_with([' ', '\t', '\n', '\x0B', '\x0C', '\r', '>'])
+                    || rest.starts_with("/>"))
+        }
+        _ => {
+            let Some(length) = tag_length(line).filter(|_| !line.starts_with("<!") && !line.starts_with("<?")) else {
+                return false;
+            };
+            line[length..]
+                .chars()
+                .all(|c| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r'))
+        }
+    }
+}
+
+/// Whether a line ends a block of HTML of the first five kinds.
+fn html_closes(kind: u8, line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    match kind {
+        1 => ["</script>", "</pre>", "</textarea>", "</style>"]
+            .iter()
+            .any(|end| lower.contains(end)),
+        2 => line.contains("-->"),
+        3 => line.contains("?>"),
+        4 => line.contains('>'),
+        _ => line.contains("]]>"),
+    }
+}
+
+/// The lines of a paragraph, read for link reference definitions as
+/// league/commonmark reads them: what is left of the paragraph, and the
+/// definitions.
+#[derive(Clone, Debug, Default)]
+struct References {
+    paragraph: String,
+    found: Vec<(String, String, String)>,
+    /// Where it is: 0 before a definition, 1 in its label, 2 at its
+    /// destination, 3 before its title, 4 in its title, 5 in the paragraph.
+    state: u8,
+    label: String,
+    destination: String,
+    title: String,
+    delimiter: char,
+    valid: bool,
+}
+
+impl References {
+    fn parse(&mut self, line: &str) {
+        if !self.paragraph.is_empty() {
+            self.paragraph.push('\n');
+        }
+        self.paragraph.push_str(line);
+        let mut c = Cursor::new(line);
+        while !c.at_end() {
+            let ok = match self.state {
+                0 => self.start_definition(&mut c),
+                1 => self.label(&mut c),
+                2 => self.destination(&mut c),
+                3 => self.start_title(&mut c),
+                4 => self.title(&mut c),
+                _ => return,
+            };
+            if !ok {
+                self.state = 5;
+                return;
+            }
+        }
+    }
+
+    fn start_definition(&mut self, c: &mut Cursor) -> bool {
+        c.advance_to_next_non_space_or_tab();
+        if c.current() != Some('[') {
+            return false;
+        }
+        self.state = 1;
+        self.label.clear();
+        c.advance_by(1, false);
+        if c.at_end() {
+            self.label.push('\n');
+        }
+        true
+    }
+
+    fn label(&mut self, c: &mut Cursor) -> bool {
+        c.advance_to_next_non_space_or_tab();
+        let mut i = c.at;
+        while let Some(ch) = c.line.get(i) {
+            match ch {
+                '\\' => {
+                    i += if c.line.get(i + 1).is_some_and(|next| *next != '\n') {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                '[' | ']' => break,
+                _ => i += 1,
+            }
+        }
+        self.label.extend(&c.line[c.at..i]);
+        c.advance_by(i - c.at, false);
+        if c.at_end() {
+            self.label.push('\n');
+            return true;
+        }
+        if c.current() != Some(']') {
+            return false;
+        }
+        c.advance_by(1, false);
+        if c.current() != Some(':') {
+            return false;
+        }
+        c.advance_by(1, false);
+        if self.label.chars().count() > 999 || php_trim(&self.label).is_empty() {
+            return false;
+        }
+        c.advance_to_next_non_space_or_tab();
+        self.state = 2;
+        true
+    }
+
+    fn destination(&mut self, c: &mut Cursor) -> bool {
+        c.advance_to_next_non_space_or_tab();
+        let Some((destination, end)) = link_destination(&c.line, c.at) else {
+            return false;
+        };
+        c.advance_by(end - c.at, false);
+        self.destination = destination;
+        let advanced = c.advance_to_next_non_space_or_tab();
+        if c.at_end() {
+            self.valid = true;
+            self.paragraph.clear();
+        } else if advanced == 0 || !matches!(c.current(), Some('"' | '\'' | '(')) {
+            return false;
+        }
+        self.state = 3;
+        true
+    }
+
+    fn start_title(&mut self, c: &mut Cursor) -> bool {
+        c.advance_to_next_non_space_or_tab();
+        if c.at_end() {
+            self.state = 0;
+            return true;
+        }
+        let delimiter = match c.current() {
+            Some('"') => Some('"'),
+            Some('\'') => Some('\''),
+            Some('(') => Some(')'),
+            _ => None,
+        };
+        if let Some(delimiter) = delimiter {
+            self.delimiter = delimiter;
+            self.state = 4;
+            c.advance_by(1, false);
+            if c.at_end() {
+                self.title.push('\n');
+            }
+        } else {
+            self.finish();
+            self.state = 0;
+        }
+        true
+    }
+
+    fn title(&mut self, c: &mut Cursor) -> bool {
+        let end = self.delimiter;
+        let mut i = c.at;
+        while let Some(ch) = c.line.get(i) {
+            match ch {
+                '\\' if c.line.get(i + 1).is_some_and(char::is_ascii_punctuation) => i += 2,
+                '\\' => i += 1,
+                '\0' => break,
+                ch if *ch == end || (end == ')' && *ch == '(') => break,
+                _ => i += 1,
+            }
+        }
+        if c.line.get(i) == Some(&end) {
+            i += 1;
+        }
+        let raw: String = c.line[c.at..i].iter().collect();
+        c.advance_by(i - c.at, false);
+        let mut part = unescaped(&raw);
+        let closed = part.ends_with(end);
+        if closed {
+            part.pop();
+        }
+        self.title.push_str(&part);
+        if !closed && c.at_end() {
+            self.title.push('\n');
+            return true;
+        }
+        c.advance_to_next_non_space_or_tab();
+        if !c.at_end() {
+            self.title.clear();
+            return false;
+        }
+        self.valid = true;
+        self.finish();
+        self.paragraph.clear();
+        self.state = 0;
+        true
+    }
+
+    fn finish(&mut self) {
+        if !self.valid {
+            return;
+        }
+        self.found.push((
+            std::mem::take(&mut self.label),
+            std::mem::take(&mut self.destination),
+            std::mem::take(&mut self.title),
+        ));
+        self.valid = false;
+    }
+
+    /// The definitions, the last one finished.
+    fn references(&mut self) -> Vec<(String, String, String)> {
+        if self.valid && self.state == 4 {
+            self.title.clear();
+        }
+        self.finish();
+        self.found.clone()
+    }
+}
+
+/// A link's label as league/commonmark matches one: trimmed, its spaces as
+/// one, its case folded.
+fn label_key(label: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for c in php_trim(label).chars() {
+        if matches!(c, ' ' | '\t' | '\r' | '\n') {
+            space = true;
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(c);
+    }
+    if out.is_ascii() {
+        return out.to_ascii_lowercase();
+    }
+    let mut folded = String::with_capacity(out.len());
+    for c in out.chars() {
+        match c {
+            'ß' | 'ẞ' => folded.push_str("ss"),
+            'ς' => folded.push('σ'),
+            c => folded.extend(c.to_lowercase()),
+        }
+    }
+    folded
+}
+
+/// Text as league/commonmark escapes it into HTML.
+fn xml_escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 // ---------------------------------------------------------------- inlines
-
-/// What HTML the Markdown of a line comes to, before PHP's DOM reads it.
-#[derive(Clone, Debug, PartialEq)]
-enum Token {
-    Open(String, Vec<(String, String)>),
-    Close(String),
-    Void(String, Vec<(String, String)>),
-    Text(String),
-    Comment(String),
-}
 
 const NONE: usize = usize::MAX;
 
@@ -615,24 +1671,29 @@ struct Delimiter {
     gone: bool,
 }
 
-/// A `[` or `![` that may start a link or an image.
+/// A `[` or `![` that may start a link or an image, and whether another
+/// came after it.
 #[derive(Clone, Debug)]
 struct Bracket {
     node: usize,
     image: bool,
     active: bool,
     at: usize,
+    has_next: bool,
 }
 
-struct Inlines {
+struct Inlines<'a> {
     text: Vec<char>,
     at: usize,
     nodes: Vec<Node>,
     delimiters: Vec<Delimiter>,
     brackets: Vec<Bracket>,
+    references: &'a [(String, String, String)],
 }
 
-fn inline_tokens(text: &str, out: &mut Vec<Token>) {
+/// A paragraph's inlines as league/commonmark writes them, the document's
+/// link reference definitions at hand.
+fn inline_html(text: &str, references: &[(String, String, String)]) -> String {
     let mut p = Inlines {
         text: text.chars().collect(),
         at: 0,
@@ -646,12 +1707,15 @@ fn inline_tokens(text: &str, out: &mut Vec<Token>) {
         }],
         delimiters: Vec::new(),
         brackets: Vec::new(),
+        references,
     };
     p.parse();
-    p.tokens(0, out);
+    let mut out = String::new();
+    p.write_html(0, &mut out);
+    out
 }
 
-impl Inlines {
+impl Inlines<'_> {
     fn parse(&mut self) {
         while self.at < self.text.len() {
             let c = self.text[self.at];
@@ -958,11 +2022,15 @@ impl Inlines {
         self.at += mark.len();
         let node = self.new_node(Kind::Text(mark.to_string(), true));
         self.append(0, node);
+        if let Some(last) = self.brackets.last_mut() {
+            last.has_next = true;
+        }
         self.brackets.push(Bracket {
             node,
             image,
             active: true,
             at: self.at,
+            has_next: false,
         });
         true
     }
@@ -977,7 +2045,14 @@ impl Inlines {
         }
         let start = self.at;
         self.at += 1;
-        let Some((url, title)) = self.inline_link() else {
+        let link = match self.inline_link() {
+            Some(link) => Some(link),
+            None => {
+                self.at = start + 1;
+                self.reference(&opener, start)
+            }
+        };
+        let Some((url, title)) = link else {
             self.brackets.pop();
             self.at = start;
             return false;
@@ -1023,6 +2098,33 @@ impl Inlines {
         true
     }
 
+    /// `[label]`, `[]` or nothing after a `]`: the definition its label, or
+    /// the link's own text, names.
+    fn reference(&mut self, opener: &Bracket, start: usize) -> Option<(String, String)> {
+        let before = self.at;
+        let mut length = link_label(&self.text, before);
+        if length > 1001 {
+            length = 0;
+        }
+        let label: String = if length > 2 {
+            self.at += length;
+            self.text[before + 1..before + length - 1].iter().collect()
+        } else if !opener.has_next {
+            if start - opener.at > 999 {
+                return None;
+            }
+            self.at += length;
+            self.text[opener.at..start].iter().collect()
+        } else {
+            return None;
+        };
+        let key = label_key(&label);
+        self.references
+            .iter()
+            .find(|(known, _, _)| *known == key)
+            .map(|(_, destination, title)| (destination.clone(), title.clone()))
+    }
+
     /// `(destination title)` after a `]`, as league/commonmark reads it.
     fn inline_link(&mut self) -> Option<(String, String)> {
         if self.peek(0) != Some('(') {
@@ -1064,52 +2166,9 @@ impl Inlines {
     }
 
     fn destination(&mut self) -> Option<String> {
-        if self.peek(0) == Some('<') {
-            let mut i = self.at + 1;
-            while i < self.text.len() {
-                match self.text[i] {
-                    '>' => {
-                        let inside: String = self.text[self.at + 1..i].iter().collect();
-                        self.at = i + 1;
-                        return Some(url_encoded(&unescaped(&inside)));
-                    }
-                    '\\' if self.text.get(i + 1).is_some_and(|c| *c != '\n') => i += 2,
-                    '<' | '\n' | '\\' | '\0' => return None,
-                    _ => i += 1,
-                }
-            }
-            return None;
-        }
-        let (mut i, mut open) = (self.at, 0);
-        let mut last = None;
-        while i < self.text.len() {
-            let c = self.text[i];
-            last = Some(c);
-            if c == '\\' && self.text.get(i + 1).is_some_and(char::is_ascii_punctuation) {
-                i += 2;
-                continue;
-            }
-            if c == '(' {
-                open += 1;
-                if open > 32 {
-                    return None;
-                }
-            } else if c == ')' {
-                if open < 1 {
-                    break;
-                }
-                open -= 1;
-            } else if matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r') {
-                break;
-            }
-            i += 1;
-        }
-        if open != 0 || (i == self.at && last != Some(')')) {
-            return None;
-        }
-        let inside: String = self.text[self.at..i].iter().collect();
-        self.at = i;
-        Some(url_encoded(&unescaped(&inside)))
+        let (destination, end) = link_destination(&self.text, self.at)?;
+        self.at = end;
+        Some(destination)
     }
 
     fn title(&mut self) -> Option<String> {
@@ -1179,52 +2238,49 @@ impl Inlines {
         true
     }
 
-    fn tokens(&self, parent: usize, out: &mut Vec<Token>) {
+    fn write_html(&self, parent: usize, out: &mut String) {
         let mut node = self.nodes[parent].first;
         while node != NONE {
             match &self.nodes[node].kind {
                 Kind::Root => {}
-                Kind::Text(text, _) => out.push(Token::Text(text.clone())),
+                Kind::Text(text, _) => out.push_str(&xml_escaped(text)),
                 Kind::Emphasis | Kind::Strong => {
                     let tag = if matches!(self.nodes[node].kind, Kind::Emphasis) {
                         "em"
                     } else {
                         "strong"
                     };
-                    out.push(Token::Open(tag.into(), vec![]));
-                    self.tokens(node, out);
-                    out.push(Token::Close(tag.into()));
+                    out.push_str(&format!("<{tag}>"));
+                    self.write_html(node, out);
+                    out.push_str(&format!("</{tag}>"));
                 }
-                Kind::Code(code) => {
-                    out.push(Token::Open("code".into(), vec![]));
-                    out.push(Token::Text(code.clone()));
-                    out.push(Token::Close("code".into()));
-                }
+                Kind::Code(code) => out.push_str(&format!("<code>{}</code>", xml_escaped(code))),
                 Kind::Link(url, title) => {
-                    let mut attributes = vec![];
+                    out.push_str("<a");
                     if let Some(url) = url {
-                        attributes.push(("href".to_string(), url.clone()));
+                        out.push_str(&format!(" href=\"{}\"", xml_escaped(url)));
                     }
                     if let Some(title) = title {
-                        attributes.push(("title".to_string(), title.clone()));
+                        out.push_str(&format!(" title=\"{}\"", xml_escaped(title)));
                     }
-                    out.push(Token::Open("a".into(), attributes));
-                    self.tokens(node, out);
-                    out.push(Token::Close("a".into()));
+                    out.push('>');
+                    self.write_html(node, out);
+                    out.push_str("</a>");
                 }
                 Kind::Image(url, title) => {
-                    let mut attributes = vec![("src".to_string(), url.clone()), ("alt".to_string(), self.alt(node))];
+                    out.push_str(&format!(
+                        "<img src=\"{}\" alt=\"{}\"",
+                        xml_escaped(url),
+                        xml_escaped(&self.alt(node))
+                    ));
                     if let Some(title) = title {
-                        attributes.push(("title".to_string(), title.clone()));
+                        out.push_str(&format!(" title=\"{}\"", xml_escaped(title)));
                     }
-                    out.push(Token::Void("img".into(), attributes));
+                    out.push_str(" />");
                 }
-                Kind::Html(html) => out.extend(tag_token(html)),
-                Kind::SoftBreak => out.push(Token::Text("\n".into())),
-                Kind::HardBreak => {
-                    out.push(Token::Void("br".into(), vec![]));
-                    out.push(Token::Text("\n".into()));
-                }
+                Kind::Html(html) => out.push_str(html),
+                Kind::SoftBreak => out.push('\n'),
+                Kind::HardBreak => out.push_str("<br />\n"),
             }
             node = self.nodes[node].next;
         }
@@ -1259,16 +2315,24 @@ fn unsafe_url(url: &str) -> bool {
             .any(|safe| url.starts_with(safe))
 }
 
-/// Backslash escapes and entities, as a link's destination and title are
-/// read.
+/// Backslash escapes, then entities, as a link's destination and title and
+/// a fence's info are read.
 fn unescaped(text: &str) -> String {
-    let mut out = String::new();
+    let mut escaped = String::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         if c == '\\' && rest[1..].starts_with(|c: char| c.is_ascii_punctuation()) {
-            out.push_str(&rest[1..2]);
+            escaped.push_str(&rest[1..2]);
             rest = &rest[2..];
-        } else if let Some(length) = (c == '&').then(|| entity_length(rest)).flatten() {
+        } else {
+            escaped.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    let mut out = String::new();
+    let mut rest = escaped.as_str();
+    while let Some(c) = rest.chars().next() {
+        if let Some(length) = (c == '&').then(|| entity_length(rest)).flatten() {
             out.push_str(&entity_decoded(&rest[..length]));
             rest = &rest[length..];
         } else {
@@ -1277,6 +2341,83 @@ fn unescaped(text: &str) -> String {
         }
     }
     out
+}
+
+/// A link's destination at a place in a text, as league/commonmark reads
+/// one: within `<` and `>`, or up to a space, its brackets balanced. What
+/// it is, and where it ends.
+fn link_destination(text: &[char], at: usize) -> Option<(String, usize)> {
+    if text.get(at) == Some(&'<') {
+        let mut i = at + 1;
+        while i < text.len() {
+            match text[i] {
+                '>' => {
+                    let inside: String = text[at + 1..i].iter().collect();
+                    return Some((url_encoded(&unescaped(&inside)), i + 1));
+                }
+                '\\' if text.get(i + 1).is_some_and(|c| *c != '\n') => i += 2,
+                '<' | '\n' | '\\' | '\0' => return None,
+                _ => i += 1,
+            }
+        }
+        return None;
+    }
+    let (mut i, mut open) = (at, 0);
+    let mut last = None;
+    while i < text.len() {
+        let c = text[i];
+        last = Some(c);
+        if c == '\\' && text.get(i + 1).is_some_and(char::is_ascii_punctuation) {
+            i += 2;
+            continue;
+        }
+        if c == '(' {
+            open += 1;
+            if open > 32 {
+                return None;
+            }
+        } else if c == ')' {
+            if open < 1 {
+                break;
+            }
+            open -= 1;
+        } else if matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r') {
+            break;
+        }
+        i += 1;
+    }
+    if open != 0 || (i == at && last != Some(')')) {
+        return None;
+    }
+    let inside: String = text[at..i].iter().collect();
+    Some((url_encoded(&unescaped(&inside)), i))
+}
+
+/// How long a link's label in brackets at a place in a text is, as
+/// league/commonmark reads one; none, 0.
+fn link_label(text: &[char], at: usize) -> usize {
+    if text.get(at) != Some(&'[') {
+        return 0;
+    }
+    let (mut i, mut units) = (at + 1, 0);
+    while let Some(c) = text.get(i) {
+        match c {
+            ']' => return i + 1 - at,
+            '[' => return 0,
+            '\\' => {
+                if !matches!(text.get(i + 1), Some(next) if *next != '\n') {
+                    return 0;
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+        units += 1;
+        if units > 1000 {
+            return 0;
+        }
+    }
+    0
 }
 
 /// A link's destination as league/commonmark writes it: what may not stand
@@ -1338,13 +2479,29 @@ fn is_email(text: &str) -> bool {
 }
 
 /// How long an HTML tag at the start of a text is: an opening or a closing
-/// one, or a comment, as league/commonmark lets one stand in a line.
+/// one, a comment, an instruction, a CDATA section or a declaration, as
+/// league/commonmark lets one stand in a line.
 fn tag_length(text: &str) -> Option<usize> {
     if let Some(after) = text.strip_prefix("<!--") {
-        if after.starts_with('>') || after.starts_with("->") {
-            return None;
+        if after.starts_with('>') {
+            return Some(5);
+        }
+        if after.starts_with("->") {
+            return Some(6);
         }
         return after.find("-->").map(|end| end + 7);
+    }
+    if let Some(after) = text.strip_prefix("<?") {
+        return after.find("?>").map(|end| end + 4);
+    }
+    if let Some(after) = text.strip_prefix("<![CDATA[") {
+        return after.find("]]>").map(|end| end + 12);
+    }
+    if let Some(after) = text.strip_prefix("<!") {
+        return after
+            .starts_with(|c: char| c.is_ascii_alphabetic())
+            .then(|| after[1..].find('>').map(|end| end + 4))
+            .flatten();
     }
     let b = text.as_bytes();
     let mut i = 1;
@@ -1416,118 +2573,389 @@ fn tag_length(text: &str) -> Option<usize> {
     (b.get(i) == Some(&b'>')).then_some(i + 1)
 }
 
-/// A tag of HTML as PHP's DOM reads it: its name and attributes lower-cased,
-/// the attributes' entities decoded.
-fn tag_token(tag: &str) -> Option<Token> {
-    if let Some(comment) = tag.strip_prefix("<!--").and_then(|tag| tag.strip_suffix("-->")) {
-        return Some(Token::Comment(comment.to_string()));
+// ---------------------------------------------------------------- the DOM
+
+/// An element of the page as PHP's DOM holds it, its text, a comment or an
+/// instruction (its target, and what it says); an attribute written without
+/// a value has none.
+#[derive(Clone, Debug, PartialEq)]
+enum Dom {
+    Text(String),
+    Comment(String),
+    Instruction(String, Option<String>),
+    Element(String, Vec<(String, Option<String>)>, Vec<Dom>),
+}
+
+/// The page's `<body>` as PHP's DOM reads it, from its HTML to the end of
+/// the page: its tags and text, each start tag closing the elements it ends,
+/// as libxml2 does, and each end tag closing the element it names where
+/// nothing that outranks it is in the way. A `<body>`, `<head>` or `<html>`
+/// inside is let go, and so is an end tag of theirs for each.
+fn html_tree(source: &str) -> Vec<Dom> {
+    let mut stack: Vec<Open> = vec![(String::new(), vec![], vec![])];
+    let mut text = String::new();
+    let mut misplaced = 0;
+    let b = source.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &source[i..];
+        let next = b.get(i + 1).copied().unwrap_or(0);
+        if b[i] == b'&' {
+            let (decoded, length) = xml_reference(rest);
+            text.push_str(&decoded);
+            i += length;
+            continue;
+        }
+        let declaration = next == b'!' && !rest.starts_with("<!--") && !is_doctype(rest);
+        if b[i] != b'<' || declaration || !(next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?')) {
+            let c = rest.chars().next().unwrap_or('\0');
+            text.push(c);
+            i += c.len_utf8();
+            continue;
+        }
+        if !text.is_empty() {
+            push_dom(&mut stack, Dom::Text(std::mem::take(&mut text)));
+        }
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            match comment.find("-->") {
+                Some(end) => {
+                    push_dom(&mut stack, Dom::Comment(numeric(&comment[..end])));
+                    i += end + 7;
+                }
+                None => i = b.len(),
+            }
+            continue;
+        }
+        if next == b'!' {
+            // A doctype, let go.
+            i += rest.find('>').map_or(rest.len(), |end| end + 1);
+            continue;
+        }
+        if next == b'?' {
+            // An instruction, by its target; with none, the `<?` is let go.
+            i += 2;
+            let target = instruction_target(&rest[2..]);
+            if target.is_empty() {
+                continue;
+            }
+            let after = &rest[2 + target.len()..];
+            if after.starts_with('>') {
+                i += target.len() + 1;
+                push_dom(&mut stack, Dom::Instruction(target, None));
+                continue;
+            }
+            let said = after.trim_start_matches([' ', '\t', '\n', '\r']);
+            match said.find('>') {
+                Some(end) => {
+                    i = b.len() - said.len() + end + 1;
+                    push_dom(&mut stack, Dom::Instruction(target, Some(numeric(&said[..end]))));
+                }
+                None => i = b.len(),
+            }
+            continue;
+        }
+        if next == b'/' {
+            let name: String = rest[2..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            i += rest.find('>').map_or(rest.len(), |end| end + 1);
+            if matches!(name.as_str(), "html" | "body" | "head") {
+                if misplaced > 0 {
+                    misplaced -= 1;
+                } else if name != "head" {
+                    break;
+                }
+                continue;
+            }
+            if name.is_empty() {
+                continue;
+            }
+            let priority = end_priority(&name);
+            let mut at = None;
+            for (depth, (open, _, _)) in stack.iter().enumerate().skip(1).rev() {
+                if *open == name {
+                    at = Some(depth);
+                    break;
+                }
+                if end_priority(open) > priority {
+                    break;
+                }
+            }
+            if let Some(at) = at {
+                while stack.len() > at {
+                    pop_dom(&mut stack);
+                }
+            }
+            continue;
+        }
+        let (name, attributes, closed, length) = start_tag(rest);
+        i += length;
+        while stack.len() > 1 && stack.last().is_some_and(|(open, _, _)| closes(&name, open)) {
+            pop_dom(&mut stack);
+        }
+        if matches!(name.as_str(), "html" | "body" | "head") {
+            misplaced += 1;
+        } else if closed || is_void(&name) {
+            push_dom(&mut stack, Dom::Element(name, attributes, vec![]));
+        } else {
+            stack.push((name, attributes, vec![]));
+        }
     }
-    let inner = tag.trim_start_matches('<').trim_end_matches('>');
-    if let Some(name) = inner.strip_prefix('/') {
-        return Some(Token::Close(name.trim().to_ascii_lowercase()));
+    if !text.is_empty() {
+        push_dom(&mut stack, Dom::Text(text));
     }
-    let closed = inner.ends_with('/');
-    let inner = inner.trim_end_matches('/');
-    let name_end = inner.find(|c: char| c.is_ascii_whitespace()).unwrap_or(inner.len());
-    let name = inner[..name_end].to_ascii_lowercase();
-    let mut attributes: Vec<(String, String)> = Vec::new();
-    let mut rest = inner[name_end..].trim_start();
-    while !rest.is_empty() {
-        let end = rest
-            .find(|c: char| c.is_ascii_whitespace() || c == '=')
-            .unwrap_or(rest.len());
-        let key = rest[..end].to_ascii_lowercase();
-        rest = rest[end..].trim_start();
-        let mut value = String::new();
-        if let Some(after) = rest.strip_prefix('=') {
-            let after = after.trim_start();
-            let (raw, left) = match after.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let end = after[1..].find(quote).map_or(after.len(), |end| end + 1);
-                    (&after[1..end], after.get(end + 1..).unwrap_or(""))
+    while stack.len() > 1 {
+        pop_dom(&mut stack);
+    }
+    stack.pop().map(|(_, _, kids)| kids).unwrap_or_default()
+}
+
+/// Whether a `<!` starts a doctype, which libxml2 lets go; any other but a
+/// comment is text.
+fn is_doctype(text: &str) -> bool {
+    text.get(2..9).is_some_and(|word| word.eq_ignore_ascii_case("DOCTYPE"))
+}
+
+/// An instruction's target at the start of a text, as libxml2 reads a name.
+fn instruction_target(text: &str) -> String {
+    let mut target = String::new();
+    for c in text.chars() {
+        let first = c.is_ascii_alphabetic() || matches!(c, '_' | ':');
+        if !(first || !target.is_empty() && (c.is_ascii_digit() || matches!(c, '.' | '-'))) {
+            break;
+        }
+        target.push(c);
+    }
+    target
+}
+
+/// Text that PHP's DOM keeps as it is given, a comment's or an
+/// instruction's: each character past ASCII by its number, as
+/// CssToInlineStyles hands the page to it.
+fn numeric(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            out.push_str(&format!("&#{};", u32::from(c)));
+        }
+    }
+    out
+}
+
+type Open = (String, Vec<(String, Option<String>)>, Vec<Dom>);
+
+fn push_dom(stack: &mut [Open], node: Dom) {
+    if let Some((_, _, kids)) = stack.last_mut() {
+        match (kids.last_mut(), node) {
+            (Some(Dom::Text(before)), Dom::Text(text)) => before.push_str(&text),
+            (_, node) => kids.push(node),
+        }
+    }
+}
+
+fn pop_dom(stack: &mut Vec<Open>) {
+    if let Some((name, attributes, kids)) = stack.pop() {
+        push_dom(stack, Dom::Element(name, attributes, kids));
+    }
+}
+
+/// How hard an element is to close by an end tag of another's: one may
+/// only close those that rank no higher than it.
+fn end_priority(name: &str) -> u8 {
+    match name {
+        "div" => 150,
+        "td" | "th" => 160,
+        "tr" => 170,
+        "thead" | "tbody" | "tfoot" => 180,
+        "table" => 190,
+        "head" | "body" => 200,
+        "html" => 220,
+        _ => 100,
+    }
+}
+
+/// Whether a start tag closes the element open before it, as libxml2's
+/// HTML parser has it.
+fn closes(new: &str, open: &str) -> bool {
+    let closed: &[&str] = match new {
+        "a" => &["a"],
+        "address" | "menu" | "ol" | "pre" => &["p", "ul"],
+        "body" | "head" => &["p"],
+        "blockquote" | "caption" | "dir" | "div" | "frameset" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr"
+        | "title" | "listing" | "xmp" => &["p"],
+        "center" => &["b", "font", "i", "p"],
+        "col" => &["caption", "p"],
+        "colgroup" => &["caption", "colgroup", "p"],
+        "dd" | "dl" => &["address", "dir", "dt", "menu", "p", "pre", "listing"],
+        "dt" => &["address", "dd", "dir", "menu", "p", "pre", "listing"],
+        "fieldset" => &["a", "h1", "h2", "h3", "h4", "h5", "h6", "legend", "p", "pre", "listing"],
+        "form" => &[
+            "address", "dir", "dl", "form", "h1", "h2", "h3", "h4", "h5", "h6", "menu", "ol", "p", "pre", "ul",
+            "listing",
+        ],
+        "li" => &[
+            "address", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "li", "p", "pre", "listing",
+        ],
+        "optgroup" | "option" => &["option"],
+        "p" => &[
+            "b", "big", "h1", "h2", "h3", "h4", "h5", "h6", "i", "p", "s", "small", "strike", "tt", "u",
+        ],
+        "table" => &["a", "h1", "h2", "h3", "h4", "h5", "h6", "p", "pre", "listing"],
+        "tbody" => &["caption", "colgroup", "p", "tbody", "td", "tfoot", "th", "thead", "tr"],
+        "td" | "th" => &["a", "b", "font", "i", "p", "span", "td", "th", "u"],
+        "tfoot" => &["caption", "colgroup", "p", "tbody", "td", "th", "thead", "tr"],
+        "thead" => &["caption", "colgroup"],
+        "tr" => &["caption", "colgroup", "p", "td", "th", "tr"],
+        "ul" => &["address", "dir", "menu", "ol", "p", "pre", "listing"],
+        _ => &[],
+    };
+    closed.contains(&open)
+}
+
+/// A start tag as libxml2 reads one: its name and attributes lower-cased,
+/// their values' references decoded, whether it closes itself, and how long
+/// it is.
+fn start_tag(tag: &str) -> (String, Vec<(String, Option<String>)>, bool, usize) {
+    let b = tag.as_bytes();
+    let is_name = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.' | b'-');
+    let mut i = 1;
+    while b.get(i).copied().is_some_and(is_name) {
+        i += 1;
+    }
+    let name = tag[1..i].to_ascii_lowercase();
+    let mut attributes: Vec<(String, Option<String>)> = Vec::new();
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    loop {
+        while b.get(i).copied().is_some_and(blank) {
+            i += 1;
+        }
+        match b.get(i) {
+            None => return (name, attributes, false, i),
+            Some(b'>') => return (name, attributes, false, i + 1),
+            Some(b'/') if b.get(i + 1) == Some(&b'>') => return (name, attributes, true, i + 2),
+            _ => {}
+        }
+        let from = i;
+        if b[i].is_ascii_alphabetic() || matches!(b[i], b'_' | b':' | b'.') {
+            while b.get(i).copied().is_some_and(is_name) {
+                i += 1;
+            }
+        }
+        if i == from {
+            // Not a name: let it go, up to a space or the end of the tag.
+            while b
+                .get(i)
+                .is_some_and(|c| !blank(*c) && *c != b'>' && !(*c == b'/' && b.get(i + 1) == Some(&b'>')))
+            {
+                i += 1;
+            }
+            continue;
+        }
+        let key = tag[from..i].to_ascii_lowercase();
+        while b.get(i).copied().is_some_and(blank) {
+            i += 1;
+        }
+        let mut value = None;
+        if b.get(i) == Some(&b'=') {
+            i += 1;
+            while b.get(i).copied().is_some_and(blank) {
+                i += 1;
+            }
+            let raw = match b.get(i) {
+                Some(quote @ (b'"' | b'\'')) => {
+                    let end = tag[i + 1..].find(*quote as char).map_or(tag.len(), |end| i + 1 + end);
+                    let raw = &tag[i + 1..end];
+                    i = (end + 1).min(tag.len());
+                    raw
                 }
                 _ => {
-                    let end = after.find(|c: char| c.is_ascii_whitespace()).unwrap_or(after.len());
-                    (&after[..end], &after[end..])
+                    let start = i;
+                    while b.get(i).is_some_and(|c| !blank(*c) && *c != b'>') {
+                        i += 1;
+                    }
+                    &tag[start..i]
                 }
             };
-            value = entities_decoded(raw);
-            rest = left.trim_start();
+            value = Some(xml_decoded(raw));
         }
         if !attributes.iter().any(|(k, _)| *k == key) {
             attributes.push((key, value));
         }
     }
-    Some(if closed || is_void(&name) {
-        Token::Void(name, attributes)
-    } else {
-        Token::Open(name, attributes)
-    })
 }
 
-// ---------------------------------------------------------------- the DOM
-
-/// An element of the page as PHP's DOM holds it, or its text.
-#[derive(Clone, Debug, PartialEq)]
-enum Dom {
-    Text(String),
-    Comment(String),
-    Element(String, Vec<(String, String)>, Vec<Dom>),
+/// Text with its references decoded as libxml2 decodes them.
+fn xml_decoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with('&') {
+            let (decoded, length) = xml_reference(rest);
+            out.push_str(&decoded);
+            i += length;
+        } else {
+            let c = rest.chars().next().unwrap_or('\0');
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
 }
 
-/// The elements tokens make, as PHP's DOM reads them: an end tag closes the
-/// element it names and those inside it, and is let go where none is open.
-fn build(tokens: Vec<Token>) -> Vec<Dom> {
-    let mut stack: Vec<(String, Vec<(String, String)>, Vec<Dom>)> = vec![(String::new(), vec![], vec![])];
-    for token in tokens {
-        match token {
-            Token::Open(name, attributes) => stack.push((name, attributes, vec![])),
-            Token::Close(name) => {
-                if let Some(at) = stack
-                    .iter()
-                    .rposition(|(open, _, _)| *open == name)
-                    .filter(|at| *at > 0)
-                {
-                    while stack.len() > at {
-                        let (name, attributes, kids) = stack.pop().unwrap_or_default();
-                        if let Some(parent) = stack.last_mut() {
-                            parent.2.push(Dom::Element(name, attributes, kids));
-                        }
-                    }
-                }
+/// A reference at the start of a text, as libxml2 reads one: by number,
+/// with or without its `;` (none at all for a character it doesn't allow),
+/// or by an HTML 4 name with its `;`; anything else is the `&` as it is.
+/// What it stands for, and how long it is.
+fn xml_reference(text: &str) -> (String, usize) {
+    let b = text.as_bytes();
+    if b.get(1) == Some(&b'#') {
+        let hex = matches!(b.get(2), Some(b'x' | b'X'));
+        let mut i = if hex { 3 } else { 2 };
+        let mut value: u32 = 0;
+        while let Some(c) = b.get(i) {
+            let digit = match c {
+                b'0'..=b'9' => u32::from(c - b'0'),
+                b'a'..=b'f' if hex => u32::from(c - b'a' + 10),
+                b'A'..=b'F' if hex => u32::from(c - b'A' + 10),
+                _ => break,
+            };
+            if value < 0x11_0000 {
+                value = value * if hex { 16 } else { 10 } + digit;
             }
-            Token::Void(name, attributes) => {
-                if let Some(parent) = stack.last_mut() {
-                    parent.2.push(Dom::Element(name, attributes, vec![]));
-                }
-            }
-            Token::Comment(text) => {
-                if let Some(parent) = stack.last_mut() {
-                    parent.2.push(Dom::Comment(text));
-                }
-            }
-            Token::Text(text) => {
-                if let Some(parent) = stack.last_mut() {
-                    match parent.2.last_mut() {
-                        Some(Dom::Text(before)) => before.push_str(&text),
-                        _ => parent.2.push(Dom::Text(text)),
-                    }
-                }
-            }
+            i += 1;
+        }
+        if b.get(i) == Some(&b';') {
+            i += 1;
+        }
+        let allowed = matches!(value, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x1_0000..=0x10_FFFF);
+        let decoded = char::from_u32(value)
+            .filter(|_| allowed)
+            .map(String::from)
+            .unwrap_or_default();
+        return (decoded, i);
+    }
+    let name: String = text[1..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
+        .collect();
+    if !name.is_empty() && text[1 + name.len()..].starts_with(';') {
+        if let Some(decoded) = html4_entity(&name).or_else(|| (name == "apos").then(|| "'".to_string())) {
+            return (decoded, name.len() + 2);
         }
     }
-    while stack.len() > 1 {
-        let (name, attributes, kids) = stack.pop().unwrap_or_default();
-        if let Some(parent) = stack.last_mut() {
-            parent.2.push(Dom::Element(name, attributes, kids));
-        }
-    }
-    stack.pop().map(|(_, _, kids)| kids).unwrap_or_default()
+    ("&".to_string(), 1)
 }
 
 /// Where in the page a piece of Markdown is, for the theme's styles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
+    Layout,
+    Header,
     Body,
     Subcopy,
     Footer,
@@ -1570,19 +2998,20 @@ fn is_inline(name: &str) -> Option<bool> {
     }
 }
 
-/// Nodes as PHP's DOM writes them, inside an element of a name, each with
-/// the theme's style for its place.
-fn nodes_html(nodes: &[Dom], parent: &str, place: Place) -> String {
-    let mut out = String::new();
-    write_nodes(nodes, parent, place, false, &mut out);
-    out
-}
-
 fn write_nodes(nodes: &[Dom], parent: &str, place: Place, in_link: bool, out: &mut String) {
     for (i, node) in nodes.iter().enumerate() {
         match node {
-            Dom::Text(text) => out.push_str(&escaped_text(&unslashed(text))),
-            Dom::Comment(text) => out.push_str(&format!("<!--{}-->", unslashed(text))),
+            Dom::Text(text) => out.push_str(&escaped_text(text)),
+            Dom::Comment(text) => out.push_str(&format!("<!--{text}-->")),
+            Dom::Instruction(target, said) => {
+                out.push_str("<?");
+                out.push_str(target);
+                if let Some(said) = said {
+                    out.push(' ');
+                    out.push_str(said);
+                }
+                out.push('>');
+            }
             Dom::Element(name, attributes, kids) => {
                 let block = is_inline(name) == Some(false);
                 out.push('<');
@@ -1591,14 +3020,14 @@ fn write_nodes(nodes: &[Dom], parent: &str, place: Place, in_link: bool, out: &m
                 let mut styled = false;
                 for (key, value) in attributes {
                     if key == "style" && style.is_some() {
-                        push_attribute(out, key, style.as_deref().unwrap_or_default());
+                        push_attribute(out, key, style.as_deref());
                         styled = true;
                     } else {
-                        push_attribute(out, key, &unslashed(value));
+                        push_attribute(out, key, value.as_deref());
                     }
                 }
                 if let (Some(style), false) = (&style, styled) {
-                    push_attribute(out, "style", style);
+                    push_attribute(out, "style", Some(style));
                 }
                 if is_void(name) {
                     out.push('>');
@@ -1613,6 +3042,15 @@ fn write_nodes(nodes: &[Dom], parent: &str, place: Place, in_link: bool, out: &m
                     if apart && !matches!(kids.first(), Some(Dom::Text(_))) {
                         out.push('\n');
                     }
+                    let place = [
+                        ("header", Place::Header),
+                        ("inner-body", Place::Body),
+                        ("subcopy", Place::Subcopy),
+                        ("footer", Place::Footer),
+                    ]
+                    .into_iter()
+                    .find(|(class, _)| has_class(attributes, class))
+                    .map_or(place, |(_, inner)| inner);
                     write_nodes(kids, name, place, in_link || name == "a", out);
                     if apart && !matches!(kids.last(), Some(Dom::Text(_))) {
                         out.push('\n');
@@ -1620,7 +3058,10 @@ fn write_nodes(nodes: &[Dom], parent: &str, place: Place, in_link: bool, out: &m
                     out.push_str(&format!("</{name}>"));
                 }
                 if block
-                    && matches!(nodes.get(i + 1), Some(Dom::Element(..) | Dom::Comment(_)))
+                    && matches!(
+                        nodes.get(i + 1),
+                        Some(Dom::Element(..) | Dom::Comment(_) | Dom::Instruction(..))
+                    )
                     && !parent.starts_with('p')
                 {
                     out.push('\n');
@@ -1634,7 +3075,7 @@ fn write_nodes(nodes: &[Dom], parent: &str, place: Place, in_link: bool, out: &m
 /// works it out: each rule by its specificity, then its order in the theme,
 /// a later one's property in place of an earlier one's, at the end. What the
 /// element's own `style` says is kept, after the theme's.
-fn style_of(name: &str, attributes: &[(String, String)], place: Place, in_link: bool) -> Option<String> {
+fn style_of(name: &str, attributes: &[(String, Option<String>)], place: Place, in_link: bool) -> Option<String> {
     let mut props: Vec<(String, String)> = Vec::new();
     let mut apply = |rule: &[(&str, &str)]| {
         for (key, value) in rule {
@@ -1689,15 +3130,154 @@ fn style_of(name: &str, attributes: &[(String, String)], place: Place, in_link: 
     if name == "img" && in_link {
         apply(&[("border", "none")]);
     }
-    let classes: Vec<&str> = attributes
-        .iter()
-        .filter(|(k, _)| k == "class")
-        .flat_map(|(_, v)| v.split_ascii_whitespace())
-        .collect();
-    if classes.contains(&"break-all") {
+    let has = |class: &str| has_class(attributes, class);
+    if has("wrapper") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "100%"),
+            ("background-color", "#fafafa"),
+            ("margin", "0"),
+            ("padding", "0"),
+            ("width", "100%"),
+        ]);
+    }
+    if has("content") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "100%"),
+            ("margin", "0"),
+            ("padding", "0"),
+            ("width", "100%"),
+        ]);
+    }
+    if has("header") {
+        apply(&[("padding", "25px 0"), ("text-align", "center")]);
+    }
+    if has("logo") {
+        apply(&[
+            ("height", "75px"),
+            ("margin-top", "15px"),
+            ("margin-bottom", "10px"),
+            ("max-height", "75px"),
+            ("width", "75px"),
+        ]);
+    }
+    if has("body") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "100%"),
+            ("background-color", "#fafafa"),
+            ("border-bottom", "1px solid #fafafa"),
+            ("border-top", "1px solid #fafafa"),
+            ("margin", "0"),
+            ("padding", "0"),
+            ("width", "100%"),
+        ]);
+    }
+    if has("inner-body") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "570px"),
+            ("background-color", "#ffffff"),
+            ("border-color", "#e4e4e7"),
+            ("border-radius", "4px"),
+            ("border-width", "1px"),
+            (
+                "box-shadow",
+                "0 1px 3px 0 rgba(0, 0, 0, 0.1), 0 1px 2px -1px rgba(0, 0, 0, 0.1)",
+            ),
+            ("margin", "0 auto"),
+            ("padding", "0"),
+            ("width", "570px"),
+        ]);
+    }
+    if has("subcopy") {
+        apply(&[
+            ("border-top", "1px solid #e4e4e7"),
+            ("margin-top", "25px"),
+            ("padding-top", "25px"),
+        ]);
+    }
+    if has("footer") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "570px"),
+            ("margin", "0 auto"),
+            ("padding", "0"),
+            ("text-align", "center"),
+            ("width", "570px"),
+        ]);
+    }
+    if has("content-cell") {
+        apply(&[("max-width", "100vw"), ("padding", "32px")]);
+    }
+    if has("action") {
+        apply(&[
+            ("-premailer-cellpadding", "0"),
+            ("-premailer-cellspacing", "0"),
+            ("-premailer-width", "100%"),
+            ("margin", "30px auto"),
+            ("padding", "0"),
+            ("text-align", "center"),
+            ("width", "100%"),
+            ("float", "unset"),
+        ]);
+    }
+    if has("button") {
+        apply(&[
+            ("-webkit-text-size-adjust", "none"),
+            ("border-radius", "4px"),
+            ("color", "#fff"),
+            ("display", "inline-block"),
+            ("overflow", "hidden"),
+            ("text-decoration", "none"),
+        ]);
+    }
+    for (kinds, background, border, side) in [
+        (
+            ["button-blue", "button-primary"],
+            "#18181b",
+            "8px solid #18181b",
+            "18px solid #18181b",
+        ),
+        (
+            ["button-green", "button-success"],
+            "#16a34a",
+            "8px solid #16a34a",
+            "18px solid #16a34a",
+        ),
+        (
+            ["button-red", "button-error"],
+            "#dc2626",
+            "8px solid #dc2626",
+            "18px solid #dc2626",
+        ),
+    ] {
+        if kinds.iter().any(|kind| has(kind)) {
+            apply(&[
+                ("background-color", background),
+                ("border-bottom", border),
+                ("border-left", side),
+                ("border-right", side),
+                ("border-top", border),
+            ]);
+        }
+    }
+    if has("break-all") {
         apply(&[("word-break", "break-all")]);
     }
     match (name, place) {
+        ("a", Place::Header) => apply(&[
+            ("color", "#18181b"),
+            ("font-size", "19px"),
+            ("font-weight", "bold"),
+            ("text-decoration", "none"),
+        ]),
         ("a", Place::Body | Place::Subcopy) => apply(&[("word-break", "break-all")]),
         ("p", Place::Subcopy) => apply(&[("font-size", "14px")]),
         ("p", Place::Footer) => apply(&[("color", "#a1a1aa"), ("font-size", "12px"), ("text-align", "center")]),
@@ -1707,7 +3287,7 @@ fn style_of(name: &str, attributes: &[(String, String)], place: Place, in_link: 
     if props.is_empty() {
         return None;
     }
-    if let Some((_, own)) = attributes.iter().find(|(k, _)| k == "style") {
+    if let Some((_, Some(own))) = attributes.iter().find(|(k, _)| k == "style") {
         let own: Vec<(String, String)> = own
             .split(';')
             .filter_map(|prop| prop.split_once(':'))
@@ -1724,6 +3304,15 @@ fn style_of(name: &str, attributes: &[(String, String)], place: Place, in_link: 
             .collect::<Vec<_>>()
             .join(" "),
     )
+}
+
+/// Whether an element has a class among its classes.
+fn has_class(attributes: &[(String, Option<String>)], class: &str) -> bool {
+    attributes
+        .iter()
+        .filter(|(k, _)| k == "class")
+        .filter_map(|(_, v)| v.as_deref())
+        .any(|v| v.split_ascii_whitespace().any(|c| c == class))
 }
 
 /// A text as PHP's DOM writes it.
@@ -1766,10 +3355,11 @@ fn escaped(text: &str, attribute: bool) -> String {
 
 /// An attribute as PHP's DOM writes it: a link's address with what may not
 /// stand in one percent-encoded, in single quotes where it holds a double
-/// one and no single one.
-fn push_attribute(out: &mut String, key: &str, value: &str) {
+/// one and no single one; one without a value, its name alone.
+fn push_attribute(out: &mut String, key: &str, value: Option<&str>) {
     out.push(' ');
     out.push_str(key);
+    let Some(value) = value else { return };
     if matches!(
         key,
         "checked"
@@ -1933,7 +3523,7 @@ fn strip_tags(text: &str) -> String {
 }
 
 /// A text with its entities decoded, as PHP's `html_entity_decode` decodes
-/// them: by number, and the ones Blade writes by name.
+/// them: by number, and by the names HTML 4 knows.
 fn entities_decoded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -1946,23 +3536,23 @@ fn entities_decoded(text: &str) -> String {
             continue;
         };
         let name = &rest[1..end];
-        let decoded = match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "nbsp" => Some('\u{A0}'),
-            _ => numbered(name).filter(|c| {
-                let c = *c as u32;
-                (0x20..=0x7E).contains(&c)
-                    || matches!(c, 0x09 | 0x0A | 0x0D)
-                    || (0xA0..=0xD7FF).contains(&c)
-                    || ((0xE000..=0x10FFFF).contains(&c) && (c & 0xFFFF) < 0xFFFE && !(0xFDD0..=0xFDEF).contains(&c))
-            }),
+        let decoded = match html4_entity(name) {
+            Some(named) => Some(named),
+            None => numbered(name)
+                .filter(|c| {
+                    let c = *c as u32;
+                    (0x20..=0x7E).contains(&c)
+                        || matches!(c, 0x09 | 0x0A | 0x0D)
+                        || (0xA0..=0xD7FF).contains(&c)
+                        || ((0xE000..=0x10FFFF).contains(&c)
+                            && (c & 0xFFFF) < 0xFFFE
+                            && !(0xFDD0..=0xFDEF).contains(&c))
+                })
+                .map(String::from),
         };
         match decoded {
             Some(c) => {
-                out.push(c);
+                out.push_str(&c);
                 rest = &rest[end + 1..];
             }
             None => {
@@ -2020,16 +3610,49 @@ fn entity_decoded(entity: &str) -> String {
             .unwrap_or('\u{FFFD}')
             .to_string();
     }
-    match name {
-        "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "quot" => "\"",
-        "apos" => "'",
-        "nbsp" => "\u{A0}",
-        _ => entity,
-    }
-    .to_string()
+    html5_entity(name).unwrap_or_else(|| entity.to_string())
+}
+
+/// The names of characters PHP knows: what each is in HTML 5, and in HTML 4
+/// where HTML 4 has it.
+type Entities = std::collections::HashMap<&'static str, (String, Option<String>)>;
+
+fn entities() -> &'static Entities {
+    static TABLE: std::sync::OnceLock<Entities> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let chars = |hex: &str| -> String {
+            hex.split(' ')
+                .filter_map(|h| u32::from_str_radix(h, 16).ok())
+                .filter_map(char::from_u32)
+                .collect()
+        };
+        let mut table = Entities::new();
+        for line in include_str!("entities.tsv").lines() {
+            let mut fields = line.split('\t');
+            let (Some(name), Some(html5)) = (fields.next(), fields.next()) else {
+                continue;
+            };
+            let html5 = chars(html5);
+            let html4 = match fields.next() {
+                Some("=") => Some(html5.clone()),
+                Some(hex) => Some(chars(hex)),
+                None => None,
+            };
+            table.insert(name, (html5, html4));
+        }
+        table
+    })
+}
+
+/// A character's name as HTML 5 reads it, as league/commonmark decodes it.
+fn html5_entity(name: &str) -> Option<String> {
+    entities().get(name).map(|(html5, _)| html5.clone())
+}
+
+/// A character's name as HTML 4 reads it, as PHP's `html_entity_decode` and
+/// libxml2 decode it.
+fn html4_entity(name: &str) -> Option<String> {
+    entities().get(name).and_then(|(_, html4)| html4.clone())
 }
 
 /// Whitespace, as league/commonmark's PCRE sees it.

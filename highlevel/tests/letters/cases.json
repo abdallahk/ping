@@ -85,5 +85,58 @@
     "url": "https://shop.test/",
     "lines": ["Order A-1 is on its way."],
     "action": ["See the order", "https://shop.test/orders/1"]
+  },
+  {
+    "name": "12-fenced-code",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["Your receipt:", "```", "Total  12.50", "Paid   yes", "```", "~~~ text", "<b>not bold</b> & *not em*", "~~~"],
+    "action": ["See the order", "https://shop.test/orders/1"],
+    "outro": ["Thank you."]
+  },
+  {
+    "name": "13-fence-left-open",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["Order A-1 is on its way.", "``` js", "an open fence"],
+    "action": ["See the order", "https://shop.test/orders/1"],
+    "outro": ["Thank you."]
+  },
+  {
+    "name": "14-link-reference-definitions",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["[order]: https://shop.test/orders/1", "See [your order][order], [Order] or [order][].", "[Shop  Front]: https://shop.test/front", "[shop front] is [here][SHOP FRONT]; [nowhere] is not.", "[order]: https://shop.test/not-this-one"],
+    "action": ["See [the order]\n\n[The Order]: https://shop.test/orders/1 'From the button'\n", "https://shop.test/orders/1"]
+  },
+  {
+    "name": "15-named-entities-in-the-button",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["Order A-1 is on its way."],
+    "action": ["&copy; &hellip; &euro; &NotEqualTilde; &lang; &AMP; &amp &frac12; &bogus; &#65; &#x1F600;", "https://shop.test/orders/1"]
+  },
+  {
+    "name": "16-block-structure-in-the-app-name",
+    "app": "Shop\n# Big\n- a\n- b\n\n    code",
+    "url": "https://shop.test",
+    "lines": ["Order A-1 is on its way."],
+    "action": ["See the order", "https://shop.test/orders/1"]
+  },
+  {
+    "name": "17-block-structure-in-the-button-text",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["Order A-1 is on its way."],
+    "action": ["See\n\n- the order\n- the bill\n\n> soon", "https://shop.test/orders/1"],
+    "outro": ["Thank you."]
+  },
+  {
+    "name": "18-button-text-that-leaves-the-layout-open",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["Order A-1 is on its way."],
+    "action": ["Go\n\n```\nopen <?php x ?> <!-- é -->", "https://shop.test/orders/1"],
+    "outro": ["Thank you."]
   }
 ]

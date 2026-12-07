@@ -1,0 +1,28 @@
+Shop: https://shop.test
+
+# Hello!
+
+[order]: https://shop.test/orders/1
+
+See [your order][order], [Order] or [order][].
+
+[Shop  Front]: https://shop.test/front
+
+[shop front] is [here][SHOP FRONT]; [nowhere] is not.
+
+[order]: https://shop.test/not-this-one
+
+See [the order]
+
+[The Order]: https://shop.test/orders/1 'From the button': https://shop.test/orders/1
+
+Regards,
+Shop
+
+If you're having trouble clicking the "See [the order]
+
+[The Order]: https://shop.test/orders/1 'From the button'
+" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)
+
+© 2026 Shop. All rights reserved.
