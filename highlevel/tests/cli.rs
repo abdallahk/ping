@@ -1753,7 +1753,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
 
     // One module holds the bridges, the app's boot and named routes, and the shell of its pages.
     let module = read("src/highlevel/mod.rs");
-    for line in ["pub mod boot;\n", "pub mod named;\n", "pub mod sheet;\npub mod shell;\n", "pub mod list;\n", "pub mod records;\n"] {
+    for line in ["pub mod boot;\n", "pub mod named;\n", "pub mod sheet;\npub mod shell;\n", "pub mod list;\n", "pub mod records;\n", "pub mod table;\npub mod table_act;\n"] {
         assert_eq!(module.matches(line).count(), 1, "{line}: {module}");
     }
     assert!(!dir.join("src/highlevel.rs").exists());
@@ -1874,7 +1874,8 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
         assert!(boot.contains(line), "{line}: {boot}");
     }
     // The pages: by the paths PHP serves them at, behind the user signed in with a verified email; a form with files
-    // read as it was sent. A table's rows acted on, downloaded or made from a file are not served yet.
+    // read as it was sent, a file to import included. A table's rows acted on, downloaded and made from a file, and a
+    // board's card moved, each by the block it is asked for.
     let pages = read("src/routes/highlevel_web.rs");
     for line in [
         "        .middleware(Authenticate)\n        .middleware(RequireVerifiedEmail)\n        .middleware(KeepForm)\n",
@@ -1887,7 +1888,16 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     ] {
         assert!(pages.contains(line), "{line}: {pages}");
     }
-    assert!(!pages.contains("/act/") && !pages.contains("/export/") && !pages.contains("/import/"), "{pages}");
+    for line in [
+        "            route.post(\"/orders/act/{block}\", orders::index_act);\n",
+        "            route.post(\"/orders/import/{block}\", orders::index_import);\n",
+        "            route.get(\"/orders/export/{block}\", orders::index_export);\n",
+        "            route.post(\"/orders/{record}/act/{block}\", orders::show_act);\n",
+        "            route.patch(\"/overview/move/{block}\", pages::overview::r#move);\n",
+    ] {
+        assert!(pages.contains(line), "{line}: {pages}");
+    }
+    assert!(!pages.contains("/orders/{record}/import/"), "{pages}");
     // A model's endpoints, each run by its action, where PHP serves them.
     assert!(pages.contains("            route.post(\"/orders/{record}/pay\", orders::pay);\n"), "{pages}");
     let web = read("src/http/handlers/web/orders.rs");
@@ -1902,7 +1912,22 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     }
     assert!(read("src/policies/pages.rs").contains("pub fn open_overview(user: Option<&User>) -> bool {\n    user.is_some()\n}"));
     assert!(named.contains("        name: \"highlevel.orders.index.data\",\n        path: \"/orders/data/{block}\",\n"), "{named}");
-    assert!(!named.contains("highlevel.orders.index.act"), "{named}");
+    assert!(named.contains("        name: \"highlevel.orders.index.act\",\n        path: \"/orders/act/{block}\",\n"), "{named}");
+    assert!(named.contains("        name: \"highlevel.pages.overview.move\",\n        path: \"/overview/move/{block}\",\n"), "{named}");
+    // What the tables do, on the kit's own: rows acted on, downloaded and made from a file, a card moved.
+    for line in [
+        "        .edits(&INDEX_RECORDS_EDITS, may(user, policies::update_order), change_order);\n",
+        "    act_on_rows(request, query, &INDEX_RECORDS, &index_records_views, &acts).await\n",
+        "static INDEX_RECORDS_EXPORT: Export<Order> = Export {\n",
+        "    import_rows(request, &INDEX_RECORDS_IMPORT, allowed, &[]).await\n",
+    ] {
+        assert!(web.contains(line), "{line}: {web}");
+    }
+    assert!(read("src/http/handlers/web/pages/overview.rs").contains("    move_card(\n        request,\n        Order::query(),\n"));
+    let acts = read("src/highlevel/table_act.rs");
+    for line in ["pub async fn act_on_rows<M: Row + 'static>(", "pub async fn export_rows<M: Row + 'static>(", "pub async fn import_rows(", "pub async fn move_card<M: Row + 'static>("] {
+        assert!(acts.contains(line), "{line}");
+    }
 
     // The tables of Laravel's packages, and the schema, in migrations of their own.
     assert!(dir.join("database/migrations/0001_01_01_000003_create_personal_access_tokens_table.rs").exists());

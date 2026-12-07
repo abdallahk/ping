@@ -11,10 +11,11 @@
 //! functions written here, so that every language reads the same records
 //! the same way.
 //!
-//! Not served yet, and left out of the routes: a table's rows acted on,
-//! downloaded or made from a file, a board's card moved, and the bell's
-//! notifications. A model's endpoints run their actions (`endpoints`). The links to them are nothing, as a
-//! link to a route the app does not have is.
+//! A model's endpoints run their actions (`endpoints`); a table's rows are
+//! acted on, downloaded and made from a file, and a board's card moved, by
+//! the page's handlers of each (`acts`). Not served yet, and left out of
+//! the routes: the bell's notifications. A link to it is nothing, as a link
+//! to a route the app does not have is.
 
 use super::go::{field_rule, relations, table_of, GoRule, HEADER, USER};
 use super::pages::{keys, measure, record_columns, s, table_paths, Place};
@@ -31,6 +32,7 @@ use crate::pages::{column_of, component, controller_of, PageInfo};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+mod acts;
 mod endpoints;
 
 /// Names a block's function cannot take: Rust's own words, the handlers of
@@ -45,15 +47,16 @@ const TAKEN: &[&str] = &[
 
 /// What a file of pages may use of the bridges, as functions.
 const KIT_FNS: &[&str] = &[
-    "asked", "board", "by_field", "by_id", "check", "children", "done", "file_link", "first_paint", "forbidden", "form", "go_to", "keep_files",
-    "link", "loading", "may", "message", "missing", "no_block", "no_views", "on", "one", "over_time", "page_answer", "path_key", "path_param",
-    "pick", "progress", "range", "read_table", "route_link", "rows_of", "send_back", "sent", "shown_day", "shown_moment", "stat", "target",
+    "act_on_rows", "asked", "board", "by_field", "by_id", "check", "children", "doing", "done", "export_rows", "file_link", "first_paint",
+    "forbidden", "form", "go_to", "import_rows", "keep_files", "link", "loading", "may", "message", "missing", "move_card", "no_block", "no_views",
+    "on", "one", "over_time", "page_answer", "path_key", "path_param", "pick", "progress", "range", "read_table", "route_link", "rows_of",
+    "send_back", "sent", "shown_day", "shown_moment", "stat", "target",
 ];
 
 /// What a file of pages may use of the bridges, as types.
 const KIT_TYPES: &[&str] = &[
-    "Database", "Filter", "Grouping", "KeepForm", "Kind", "Labels", "Loading", "Ordered", "Row", "Rule", "Searched", "Shown", "Summary", "Table",
-    "TableBlock", "Unique",
+    "Acts", "Database", "Doing", "Edit", "Export", "ExportColumn", "Filter", "Grouping", "Import", "ImportField", "KeepForm", "Kind", "Labels",
+    "Loading", "Ordered", "Row", "Rule", "Searched", "Sent", "Shown", "Summary", "Table", "TableBlock", "Unique",
 ];
 
 /// Whether code says a word as a name of its own: not inside another name,
@@ -473,6 +476,18 @@ impl<'a> Gen<'a> {
     /// block shows of them, reaching into the records they point to, keyed
     /// as Laravel's `data_set` nests a dotted path.
     fn rows_fn(&mut self, name: &str, model: &str, paths: &[String], with_id: bool) -> String {
+        self.records_fn(name, model, paths, with_id, false)
+    }
+
+    /// The function that gives the values of records a file holds, as the
+    /// records hold them, by the same paths.
+    fn cells_fn(&mut self, name: &str, model: &str, paths: &[String]) -> String {
+        self.records_fn(name, model, paths, false, true)
+    }
+
+    /// Records as rows, by their fields' paths: as a page shows them, or,
+    /// `raw`, as they hold them.
+    fn records_fn(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool) -> String {
         if self.written.contains(name) {
             return name.to_string();
         }
@@ -521,6 +536,7 @@ impl<'a> Gen<'a> {
                         l.target
                     ),
                     Some(l) => format!("{}.get(&{}).map({}::record)", relation_var(l), key_of("record", &l.column, l.optional), l.target),
+                    None if raw => kept(app, model, head, "record"),
                     None => shown(app, model, head, "record"),
                 };
                 match tree.iter_mut().find(|(k, _)| k == head) {
@@ -533,9 +549,10 @@ impl<'a> Gen<'a> {
                 Some(l) if !l.many && !rest.contains('.') => {
                     let var = relation_var(l);
                     let key = key_of("record", &l.column, l.optional);
-                    match file_column(app, &l.target, rest) {
+                    match file_column(app, &l.target, rest).filter(|_| !raw) {
                         // A file's link is made outside the closure, which can't wait for it.
                         Some(column) => format!("file_link({var}.get(&{key}).and_then(|related| related.{}.as_deref())).await?", field_name(column)),
+                        None if raw => format!("{var}.get(&{key}).map(|related| json!({}))", kept(app, &l.target, rest, "related")),
                         None => format!("{var}.get(&{key}).map(|related| json!({}))", shown(app, &l.target, rest, "related")),
                     }
                 }
@@ -559,7 +576,11 @@ impl<'a> Gen<'a> {
         }
         let what = words(&table_name(model)).to_lowercase();
         let said: Vec<String> = paths.iter().map(|p| p.replace('.', "'s ").replace('_', " ")).collect();
-        let about = if said.is_empty() { format!("Shows {what} by their key.") } else { format!("Shows {what} as rows: {}.", said.join(", ")) };
+        let about = match (said.is_empty(), raw) {
+            (_, true) => format!("Gives {what} as a file holds them: {}.", said.join(", ")),
+            (true, _) => format!("Shows {what} by their key."),
+            _ => format!("Shows {what} as rows: {}.", said.join(", ")),
+        };
         let text = format!(
             "\n{}fn {name}(records: &[{model}]) -> Loading<'_> {{\n    loading(async move {{\n{loads}        let mut rows = Vec::with_capacity(records.len());\n        for record in records {{\n            rows.push(json!({{\n{row}            }}));\n        }}\n        Ok(rows)\n    }})\n}}\n",
             comment(&about, "", "/// ")
@@ -886,6 +907,12 @@ impl<'a> Gen<'a> {
         let hidden = allows(self.app, &model, "list", "user");
         let about = format!("{}: a page of {many}, as the user searches, filters, sorts and groups it.", upper_start(&what));
         let narrowed = self.narrowing(&model, b.get("where"), None, record);
+        // What else can be done to its rows: acted on, downloaded, made from a file.
+        let start = narrowed.as_ref().filter(|_| readable).map(|calls| {
+            let start = query_of(app, &model, &mut BTreeSet::new());
+            format!("    let query = {};\n", chain(&start, calls, 4, "let query = ", ";"))
+        });
+        self.table_acts(page, b, &name, &spec_name, start.as_deref(), &views_arg);
         let text = match narrowed {
             Some(calls) if hidden != "false" && readable => {
                 let start = query_of(app, &model, &mut BTreeSet::new());
@@ -1148,6 +1175,10 @@ impl<'a> Gen<'a> {
         for b in &server {
             self.block(page, place, b);
         }
+        for b in server.iter().filter(|b| s(b, "type") == "kanban" && b["movable"] == json!(true)) {
+            self.board_move(page, place, b);
+        }
+        self.handlers(page, place, &server, &opening);
     }
 
     // --------------------------------------------------------- forms sent
@@ -1294,6 +1325,24 @@ fn shown(app: &AppManifest, entity: &str, field: &str, recv: &str) -> String {
     }
 }
 
+/// A value of a record as it holds it, read from `recv`, for a file to write.
+fn kept(app: &AppManifest, entity: &str, field: &str, recv: &str) -> String {
+    if entity == USER {
+        return match field {
+            "id" | "name" | "email" | "created_at" | "updated_at" | "email_verified_at" => format!("{recv}.{field}"),
+            "role" if app.uses_roles() => format!("{recv}.role"),
+            _ => "null".to_string(),
+        };
+    }
+    if matches!(field, "id" | "created_at" | "updated_at") {
+        return format!("{recv}.{field}");
+    }
+    match app.entity(entity).and_then(|e| field_by(e, field)).and_then(|f| f.column.as_deref()) {
+        Some(column) => format!("{recv}.{}", field_name(column)),
+        None => "null".to_string(),
+    }
+}
+
 // ------------------------------------------------------------- the files
 
 /// The models whose pages the app serves, as `screens` serves them.
@@ -1319,7 +1368,12 @@ fn handler_of(app: &AppManifest, r: &WebRoute) -> Option<(String, String)> {
     }
     let method = r.method.as_deref()?;
     if let Some(page) = app.pages.iter().filter(|p| p.is_custom()).find(|p| r.name == format!("pages.{}", snake(&p.name)) || r.name.starts_with(&format!("pages.{}.", snake(&p.name)))) {
-        return matches!(method, "show" | "data").then(|| (format!("pages::{}", page_module(page)), method.to_string()));
+        let func = match method {
+            "show" | "data" => method.to_string(),
+            "move" | "act" | "import" | "export" => acts::handler_name("", method),
+            _ => return None,
+        };
+        return Some((format!("pages::{}", page_module(page)), func));
     }
     let (key, _) = r.name.split_once('.')?;
     let c = served(app).into_iter().find(|c| table_name(&c.entity) == key)?;
@@ -1334,7 +1388,8 @@ fn handler_of(app: &AppManifest, r: &WebRoute) -> Option<(String, String)> {
         "show" => has_page("record"),
         "store" | "update" | "destroy" => true,
         "indexData" | "createData" | "showData" => true,
-        _ => false,
+        // What a page's blocks can have done to them: `indexAct`, `showExport`.
+        m => ["Move", "Act", "Import", "Export"].iter().any(|kind| m.ends_with(kind)),
     };
     served.then(|| (key.to_string(), snake(method)))
 }
@@ -1524,8 +1579,9 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         let handler = if module == "web" { format!("web::{func}") } else { format!("{module}::{func}") };
         lines.push_str(&format!("            route.{}({}, {handler});\n", r.verb, lit(&format!("/{}", r.path))));
     }
-    // A form with files is read in the order it was sent, as PHP reads it.
-    let files = app.entities.iter().any(|e| e.fields.iter().any(FieldInfo::is_file));
+    // A form with files is read in the order it was sent, as PHP reads it, a file to import included.
+    let files = app.entities.iter().any(|e| e.fields.iter().any(FieldInfo::is_file))
+        || app.pages.iter().any(|p| p.server_blocks().iter().any(|b| super::pages::imports(b)));
     let mut group = String::from("    route\n");
     if let Some(prefix) = ui.prefix.as_deref() {
         group.push_str(&format!("        .prefix({})\n", lit(&format!("/{prefix}"))));
@@ -1542,7 +1598,7 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
     let content = format!(
         "{HEADER}//! The routes of the app's pages, as its entries describe them.\n\n{imports}\n{}pub fn routes(route: &mut Router) {{\n{}{group}        .group(|route| {{\n{lines}        }});\n}}\n",
         comment(
-            "The app's own pages, for signed-in users with a verified email, beside the starter kit's, each named under `highlevel.` as PHP names it in `crate::highlevel::named`. A table's rows acted on, downloaded or made from a file, a board's card moved and the bell's notifications are not served yet.",
+            "The app's own pages, for signed-in users with a verified email, beside the starter kit's, each named under `highlevel.` as PHP names it in `crate::highlevel::named`. The bell's notifications are not served yet.",
             "",
             "/// "
         ),
@@ -1618,9 +1674,13 @@ mod tests {
         assert!(has("highlevel.orders.show.data", "/orders/{record}/data/{block}"), "{named:?}");
         assert!(has("highlevel.options", "/_options/{model}"), "{named:?}");
         assert!(named.iter().any(|(_, p)| p == "/overview/data/{block}"), "{named:?}");
-        for (name, _) in &named {
-            assert!(!name.ends_with(".act") && !name.ends_with(".export") && !name.ends_with(".import"), "{name}");
-        }
+        // A table's rows acted on, downloaded and made from a file, and a board's card moved, as PHP names them.
+        assert!(has("highlevel.orders.index.act", "/orders/act/{block}"), "{named:?}");
+        assert!(has("highlevel.orders.index.import", "/orders/import/{block}"), "{named:?}");
+        assert!(has("highlevel.orders.show.export", "/orders/{record}/export/{block}"), "{named:?}");
+        assert!(has("highlevel.pages.overview.move", "/overview/move/{block}"), "{named:?}");
+        // A page whose tables import nothing has no route to import to.
+        assert!(!named.iter().any(|(n, _)| n == "highlevel.orders.show.import"), "{named:?}");
         // The endpoints, each by its action, as PHP names and places them.
         assert!(has("highlevel.orders.pay", "/orders/{record}/pay"), "{named:?}");
         assert!(has("highlevel.orders.ship_paid", "/orders/ship-paid"), "{named:?}");
@@ -1650,12 +1710,45 @@ mod tests {
             "    done(None, &format!(\"Ship paid: {}\", said(&result)), Redirect::back())\n",
             "    let id = result.id.to_string();\n    done(None, \"Pay: done.\", go_to(\"highlevel.orders.show\", &[(\"record\", &id)]))\n",
             "        Err(error) => return refused(error),\n    };\n    done(None, &format!(\"Revenue: {}\", said(&result)), Redirect::back())\n",
+            // A table's rows acted on: by an action, as its endpoint runs it, deleted, or a cell set.
+            "fn add_item_on_order(mut record: Order, passed: Sent) -> Doing {\n",
+            "        logic::add_item(&mut record, description, quantity, unit_price).await?;\n",
+            "        ..Rule::new(\"input.quantity\", Kind::Integer)\n",
+            "static INDEX_RECORDS_EDITS: [Edit; 1] = [Edit::one_of(\"status\", \"status\", &[\"draft\", \"paid\", \"shipped\"])];\n",
+            "        .action(\"delete\", may(user, policies::delete_order), &[], delete_order)\n        .edits(&INDEX_RECORDS_EDITS, may(user, policies::update_order), change_order);\n",
+            "    act_on_rows(request, query, &INDEX_RECORDS, &index_records_views, &acts).await\n",
+            // Downloaded: each column as the record holds it, a related record's through its key.
+            "        ExportColumn::new(\"customer.email\", \"Customer email\", \"email\"),\n",
+            "                    \"email\": customer_by_id.get(&record.customer_id).map(|related| json!(related.email)),\n",
+            "    let lists = policies::list_orders(user);\n",
+            // Made from a file: a related record by its name, each row checked as the form checks it.
+            "        ImportField::naming(\"customer_id\", \"Customer\", Table::named(\"customers\"), &[\"name\", \"email\"]),\n",
+            "        label: \"customer\",\n",
+            "    import_rows(request, &INDEX_RECORDS_IMPORT, allowed, &[]).await\n",
+            // The page's handler of each, by the block it is asked for.
+            "pub async fn index_act(mut request: Request) -> laravel::Result<Response> {\n",
+            "        \"records\" => index_records_export(&request, user.as_ref()).await,\n        _ => Ok(message(404, \"\")),\n",
         ] {
             assert!(orders.contains(line), "{line}: {orders}");
         }
         assert!(routes.contains("            route.post(\"/orders/ship-paid\", orders::ship_paid);\n"), "{routes}");
+        for line in [
+            "            route.post(\"/orders/act/{block}\", orders::index_act);\n",
+            "            route.get(\"/orders/{record}/export/{block}\", orders::show_export);\n",
+            "            route.patch(\"/overview/move/{block}\", pages::overview::r#move);\n",
+        ] {
+            assert!(routes.contains(line), "{line}: {routes}");
+        }
         let overview = file("src/http/handlers/web/pages/overview.rs");
         assert!(overview.contains("    if !policies::open_overview(user.as_ref()) {\n"), "{overview}");
+        // A board's card moved to another lane: its field set, when the user may update the record.
+        for line in [
+            "pub async fn r#move(mut request: Request) -> laravel::Result<Response> {\n",
+            "        \"board\" => board_block_move(&mut request, user.as_ref()).await,\n",
+            "        &[\"draft\", \"paid\", \"shipped\"],\n        may(user, policies::update_order),\n        change_order,\n",
+        ] {
+            assert!(overview.contains(line), "{line}: {overview}");
+        }
         assert!(file("src/http/handlers/web/mod.rs").contains("pub async fn options(request: Request)"));
         assert!(file("src/policies/pages.rs").contains("pub fn open_overview(user: Option<&User>) -> bool {\n"));
     }

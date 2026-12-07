@@ -826,6 +826,11 @@ fn resources_module(app: &AppManifest, version: &str) -> Option<GenFile> {
 /// A rule as the bridge holds it: `Rule::new("note", Kind::Text)`, or a
 /// struct of what differs from that, at an indent.
 fn rule_lit(rule: &GoRule, except: &str, indent: usize) -> String {
+    labeled_rule(rule, except, indent, "")
+}
+
+/// A rule whose field is called something of its own in its messages.
+fn labeled_rule(rule: &GoRule, except: &str, indent: usize, label: &str) -> String {
     let kind = match rule.kind.as_str() {
         "HTML" => "Html".to_string(),
         other => other.to_string(),
@@ -873,6 +878,9 @@ fn rule_lit(rule: &GoRule, except: &str, indent: usize) -> String {
     if !rule.accept.is_empty() {
         fields.push(list("accept", &rule.accept));
     }
+    if !label.is_empty() {
+        fields.push(format!("label: {}", lit(label)));
+    }
     if fields.is_empty() {
         return base;
     }
@@ -885,7 +893,8 @@ fn rule_lit(rule: &GoRule, except: &str, indent: usize) -> String {
 }
 
 /// What a check uses of the bridges, for its rules.
-fn rule_names(rules: &[GoRule], used: &mut BTreeSet<String>) {
+fn rule_names<'r>(rules: impl IntoIterator<Item = &'r GoRule>, used: &mut BTreeSet<String>) {
+    let rules: Vec<&GoRule> = rules.into_iter().collect();
     if rules.is_empty() {
         used.insert("Rule".into());
         return;
@@ -906,6 +915,16 @@ pub(super) fn rules_static(name: &str, about: &str, rules: &[GoRule], used: &mut
     let head = format!("static {name}: [Rule; {}] = ", rules.len());
     let single = rules.len() == 1;
     let items: Vec<String> = rules.iter().map(|r| rule_lit(r, "0", if single { 0 } else { 4 })).collect();
+    format!("\n{}{head}{};\n", comment(about, "", "/// "), array(&items, 0, head.len(), ";"))
+}
+
+/// Rules as a table of their own, each field called in its messages what
+/// it is given beside it, or its own name where that is empty.
+pub(super) fn labeled_rules_static(name: &str, about: &str, rules: &[(GoRule, String)], used: &mut BTreeSet<String>) -> String {
+    rule_names(rules.iter().map(|(rule, _)| rule), used);
+    let head = format!("static {name}: [Rule; {}] = ", rules.len());
+    let single = rules.len() == 1;
+    let items: Vec<String> = rules.iter().map(|(r, label)| labeled_rule(r, "0", if single { 0 } else { 4 }, label)).collect();
     format!("\n{}{head}{};\n", comment(about, "", "/// "), array(&items, 0, head.len(), ";"))
 }
 

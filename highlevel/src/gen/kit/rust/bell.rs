@@ -301,7 +301,7 @@ fn port_read(port: &str) -> bool {
 /// `Str::headline` splits it: before each capital, so `OrderShipped` is
 /// `Order shipped` and `SendPDF` is `Send p d f`; or at its spaces, where
 /// it has them; and at `-` and `_`.
-fn headline(name: &str) -> String {
+pub(super) fn headline(name: &str) -> String {
     let spaced: Vec<&str> = name.split_whitespace().collect();
     let mut parts: Vec<String> = Vec::new();
     if spaced.len() > 1 {
