@@ -192,8 +192,9 @@ fn check_plan_apply_cycle() {
     assert!(model.contains("'shipped_at'"));
     // The developer's class is not written again.
     assert_eq!(fs::read_to_string(dir.join("app/Domains/Sales/Models/Order.php")).unwrap(), yours);
-    // A model in another domain is named in full.
-    assert!(model.contains("belongsTo(\\App\\Models\\User::class, 'owner_id')"));
+    // A model in another domain is imported, as Pint would have it.
+    assert!(model.contains("use App\\Models\\User;\n"), "{model}");
+    assert!(model.contains("belongsTo(User::class, 'owner_id')"), "{model}");
 }
 
 #[test]
@@ -1404,7 +1405,8 @@ fn models_get_factories_and_endpoints_get_tests() {
     // A factory makes values that pass the field's own rules.
     let factory = fs::read_to_string(dir.join("database/factories/Domains/Sales/OrderItemFactory.php")).unwrap();
     assert!(factory.contains("'quantity' => fake()->numberBetween(1, 1001),"), "{factory}");
-    assert!(factory.contains("'order_id' => \\App\\Domains\\Sales\\Models\\Order::factory(),"), "{factory}");
+    assert!(factory.contains("use App\\Domains\\Sales\\Models\\Order;\n"), "{factory}");
+    assert!(factory.contains("'order_id' => Order::factory(),"), "{factory}");
     let model = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Sales/Models/OrderItem.php")).unwrap();
     assert!(model.contains("return OrderItemFactory::new();"), "{model}");
 

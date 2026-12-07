@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Domains\Analytics\Models\PageView;
 use App\Domains\Sales\Actions\AddItem;
 use App\Domains\Sales\Actions\Revenue;
 use App\Domains\Sales\Jobs\PruneDrafts;
@@ -11,7 +12,6 @@ use App\Domains\Sales\Models\Order;
 use App\Domains\Sales\Models\OrderItem;
 use App\Domains\Sales\Notifications\OrderPaid;
 use App\Domains\Sales\Notifications\OrderShipped;
-use App\Domains\Analytics\Models\PageView;
 use App\Models\User;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;

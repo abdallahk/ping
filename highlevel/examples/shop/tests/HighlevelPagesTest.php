@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Inertia\Inertia;
 use Tests\TestCase;
 
 /**
@@ -253,7 +254,7 @@ class HighlevelPagesTest extends TestCase
 
     public function test_what_belongs_to_a_record_is_made_and_changed_on_its_page(): void
     {
-        if (! class_exists(\Inertia\Inertia::class)) {
+        if (! class_exists(Inertia::class)) {
             // A bare Laravel has no Inertia: the toast a page flashes is not what this test reads.
             eval('namespace Inertia; class Inertia { public static function flash(...$given): void {} public static function share(...$given): void {} }');
         }

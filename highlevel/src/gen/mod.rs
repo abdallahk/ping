@@ -7,6 +7,7 @@ pub mod pages;
 pub mod php;
 mod php_steps;
 mod php_tests;
+pub mod php_tidy;
 pub mod screens;
 
 #[derive(Debug, Clone)]
@@ -85,7 +86,7 @@ pub fn stub(lang: &str, app: &AppManifest, n: &ServiceInfo) -> String {
     match lang {
         "go" => go_stub(n),
         "rust" => rust_stub(n),
-        _ => php::stub(app, n),
+        _ => php_tidy::tidy(&php::stub(app, n)),
     }
 }
 

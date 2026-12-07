@@ -484,6 +484,12 @@ impl Project {
         for batch in &batches {
             generated.extend(gen::php::migrations(&batch.changes, batch.batch));
         }
+        // Every PHP file comes out the way Pint's Laravel preset leaves it.
+        for file in &mut generated {
+            if file.path.ends_with(".php") && !file.path.ends_with(".blade.php") {
+                file.content = gen::php_tidy::tidy(&file.content);
+            }
+        }
         // The state itself: the whole app and its schema, as data.
         let api_changes = app::api_changes(&self.app().map_err(|e| vec![e])?.routes, &app.routes);
         generated.push(GenFile::new(format!("{STATE}/app.json"), app.to_json().map_err(|e| vec![e])?));

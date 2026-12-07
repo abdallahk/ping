@@ -5,9 +5,9 @@
 #   tests/e2e/run.sh                  every driver: sqlite pgsql mysql mariadb
 #   tests/e2e/run.sh pgsql mysql      only these
 #
-# For each driver: migrations, the feature test of the API (search included,
-# on Scout's database and collection engines), the tests Highlevel generates
-# for the app, search on Meilisearch, every
+# For each driver: Pint on every PHP file, migrations, the feature test of
+# the API (search included, on Scout's database and collection engines), the
+# tests Highlevel generates for the app, search on Meilisearch, every
 # endpoint held against the generated OpenAPI document, renames and column
 # changes that must keep the data, a full rollback, a job run by hand, and a
 # `highlevel dev` session that applies a change while the app is served.
@@ -119,6 +119,16 @@ fresh() {
     php artisan migrate:fresh --force --no-interaction --quiet
 }
 
+# Every PHP file in the app is as Laravel's formatter, Pint, leaves it.
+pint_clean() {
+    if ! vendor/bin/pint --test -q; then
+        vendor/bin/pint --test -v || true
+        echo "$1 is not as Pint leaves it" >&2
+        exit 1
+    fi
+    echo "  ok  $1 is as Pint leaves it"
+}
+
 # Change one JSON file with a line of PHP that edits $j.
 edit_json() {
     php -r '$j = json_decode(file_get_contents($argv[1]), true); eval($argv[2]); file_put_contents($argv[1], json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");' "$1" "$2"
@@ -227,6 +237,7 @@ run_driver() {
     sed -i '/name="DB_CONNECTION"\|name="DB_DATABASE"\|name="DB_URL"/d' phpunit.xml
     "$HL" check
     "$HL" apply | tail -n 3
+    pint_clean "the generated code"
 
     say "$driver: migrate, then the feature test of the generated app"
     php artisan migrate --force --no-interaction | tail -n 4
@@ -294,6 +305,7 @@ run_driver() {
     "$HL" apply --allow-breaking --allow-destructive | grep -E '^  (rename|change|add|drop|create) ' || true
     php artisan migrate --force --no-interaction | tail -n 3
     php "$HERE/php/verify.php" changed
+    pint_clean "the code after the renames and changes"
 
     say "$driver: every migration rolls back, and runs again"
     php artisan migrate:rollback --force --no-interaction --quiet

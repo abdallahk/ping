@@ -2,7 +2,7 @@
 
 This file is copied into every project as `highlevel/skills/spec.md`. It is the reference for people and for coding agents.
 
-A Highlevel project is a Laravel app with a `highlevel/` folder. The JSON files in that folder describe the app as a set of **entries**: a model, a policy, a job, a controller. `highlevel apply` turns them into ordinary Laravel code. The entries are the source of truth: change the entries, never the generated files.
+A Highlevel project is a Laravel app with a `highlevel/` folder. The JSON files in that folder describe the app as a set of **entries**: a model, a policy, a job, a controller. `highlevel apply` turns them into ordinary Laravel code, formatted as Laravel's Pint leaves it. The entries are the source of truth: change the entries, never the generated files.
 
 There is no language to learn. Structure is JSON. Logic is a list of **steps**, each of which does one thing: call a function, read or write records, branch, go through a list, start a job, send a notification. A large set of standard functions can be called directly, and anything the steps cannot say is a native function, declared as an entry and written by hand.
 

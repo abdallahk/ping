@@ -1816,6 +1816,13 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
     const CLASS: &str = "App\\Providers\\HighlevelServiceProvider::class";
     let Some(text) = project.read(FILE) else { return Ok(false) };
     if text.contains("HighlevelServiceProvider") {
+        // Earlier versions wrote the whole name; it is imported now.
+        if text.contains(&format!("    {CLASS},")) {
+            let tidied = gen::php_tidy::tidy(&text);
+            if tidied != text {
+                project.write(FILE, &tidied)?;
+            }
+        }
         return Ok(false);
     }
     let Some(end) = text.rfind("];") else {
@@ -1826,7 +1833,8 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
         out.push(',');
     }
     out.push_str(&format!("\n    {CLASS},\n{}", &text[end..]));
-    project.write(FILE, &out)?;
+    // The class is imported and the imports sorted, as Pint would have them.
+    project.write(FILE, &gen::php_tidy::tidy(&out))?;
     Ok(true)
 }
 
