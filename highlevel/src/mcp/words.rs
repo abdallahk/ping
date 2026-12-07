@@ -198,6 +198,7 @@ mod tests {
         assert_eq!(as_call("add field Order customer:Customer").unwrap(), r#"add_field {"model": "Order", "field": "customer:Customer"}"#);
         assert_eq!(as_call("add resource Order --api v2").unwrap(), r#"add_resource {"model": "Order", "api": "v2"}"#);
         assert_eq!(as_call("add resource Order --only list,show").unwrap(), r#"add_resource {"model": "Order", "only": ["list", "show"]}"#);
+        assert_eq!(as_call("add resource Order --fields +gift,+customer.id").unwrap(), r#"add_resource {"model": "Order", "fields": ["+gift", "+customer.id"]}"#);
         assert_eq!(as_call("add search Order name email").unwrap(), r#"add_search {"model": "Order", "fields": ["name", "email"]}"#);
         assert_eq!(as_call("remove schedule PruneDrafts \"daily at 02:00\"").unwrap(), r#"remove {"what": "schedule", "names": ["PruneDrafts", "daily at 02:00"]}"#);
         assert_eq!(as_call("try job <Name>").unwrap(), r#"try {"entry": "job <Name>"}"#);

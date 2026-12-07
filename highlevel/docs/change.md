@@ -95,7 +95,7 @@ Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `
 | `add field <Model> <field>` | a field on the model, in its responses and in its create and update requests, in every API that serves it. A file field turns on `storage` when the app has none | `--no-show` keeps it out of the responses (and so the table), `--no-ask` out of the requests (and so the forms) |
 | `add policy <Model> <operations>=<who>…` | the model's policy, or more rules on it | who is `public`, `authenticated`, `role:<name>` or `owner:<field>`; several are separated by commas |
 | `add api <version>` | an API version, or a change to one | `--auth token\|none`, `--register`, `--no-register` |
-| `add resource <Model>` | the requests, the resource and the controller. For a model the API already serves, a change to them: each list given takes the place of the one it has | `--api v1`; `--fields` (what responses show); `--ask` (what the requests take); `--only` (default `list,show,create,update,delete`; each needs a rule in the model's policy, so leave `delete` out or add one first: `add policy Order delete=role:admin`); `--filter`; `--sort` |
+| `add resource <Model>` | the requests, the resource and the controller. For a model the API already serves, a change to them: each list given takes the place of the one it has | `--api v1`; `--fields` (what responses show); `--ask` (what the requests take); in both, `+name` and `-name` change the list there is; `--only` (default `list,show,create,update,delete`; each needs a rule in the model's policy, so leave `delete` out or add one first: `add policy Order delete=role:admin`); `--filter`; `--sort` |
 | `add search <Model> <fields…>` | the fields a search looks in, and the `search` primitive when the app has none | `--engine database\|collection\|meilisearch` |
 | `add native <name>` | a service (a native function, written by hand), and its stubs | `--param name:type` (repeat), `--returns type`, `--uses a,b` |
 | `add job <Name>` | a job, and a command when it takes no parameters | `--domain Name`, `--param name:type` (repeat), `--sync`, `--timeout n`, `--queue q`, `--retries n`, `--do "fn(args)"` (repeat) |
@@ -132,7 +132,18 @@ The table is the model's list page. A table that names its own columns gets the 
 - `--ask number,total,gift` sets what both requests take;
 - `--only` sets its operations, adding or removing the create and update requests with them.
 
-It says what changed: `Changed Order in api v1: OrderResource shows id, number, total, gift`.
+In `--fields` and `--ask`, `+name` adds to the list there is and `-name` takes out of it, so the rest is kept: `--fields +gift,-note`. On a model no API serves yet, they change the default list.
+
+It says what changed, and what a list given whole leaves out, with the command that puts it back:
+
+```console
+$ highlevel add resource Order --fields id,number,total,gift
+Changed Order in api v1: OrderResource shows id, number, total, gift, and no longer status and customer.id
+  highlevel/resources/v1/OrderResource.json
+Note: OrderResource no longer shows status and customer.id; `highlevel add resource Order --fields +status,+customer.id` puts them back.
+```
+
+With `--json`, `dropped` maps each resource or request to the fields it lost.
 
 **A refusal names the way on.** A policy rule for an operation the model does not have, and an endpoint with no rule, each say what to type:
 

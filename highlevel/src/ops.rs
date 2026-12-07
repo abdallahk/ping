@@ -37,6 +37,9 @@ pub struct Edit {
     /// What the edit did, when it is not what the command says: `add
     /// resource` on a model the API serves already changes it.
     pub verb: Option<&'static str>,
+    /// Fields an entry had and no longer has, by entry: what `add resource`
+    /// takes out of a resource or a request.
+    pub dropped: Vec<(String, Vec<String>)>,
 }
 
 pub enum Failure {
@@ -1099,8 +1102,8 @@ pub fn add_resource(ctx: &Ctx, args: &ResourceArgs) -> Result<Edit, Failure> {
             capitalised(&ways.join(", or "))
         ));
     }
-    let exposed: Vec<String> = if args.fields.is_empty() { shown_by_default(m) } else { args.fields.to_vec() };
-    let writable = asked_of(m, args.ask);
+    let exposed = as_given(&shown_by_default(m), args.fields, "--fields")?;
+    let writable = as_given(&asked_of(m, &[]), args.ask, "--ask")?;
     let mut requests = Map::new();
     for (op, prefix) in [("create", "Store"), ("update", "Update")] {
         if operations.iter().any(|o| o == op) {
@@ -1156,6 +1159,43 @@ fn asked_of(m: &source::ModelDecl, ask: &[String]) -> Vec<String> {
     m.fields.iter().filter(|f| f.kind != "has_many").map(|f| f.name.clone()).collect()
 }
 
+/// A list as `--fields` or `--ask` gives it: the whole list, or changes to
+/// the one there is, `+name` to add a field and `-name` to take one out.
+/// Nothing given is the list there is.
+fn as_given(current: &[String], given: &[String], flag: &str) -> Result<Vec<String>, Failure> {
+    let relative = |s: &String| s.starts_with('+') || s.starts_with('-');
+    if !given.iter().any(relative) {
+        return Ok(if given.is_empty() { current.to_vec() } else { given.to_vec() });
+    }
+    if let Some(whole) = given.iter().find(|s| !relative(s)) {
+        return usage(format!(
+            "{flag} is either the whole list or changes to the one there is, `+name` and `-name`, not both: `{whole}` has neither."
+        ));
+    }
+    let mut out = current.to_vec();
+    for item in given {
+        let name = item[1..].trim();
+        if name.is_empty() {
+            return usage(format!("{flag}: `{item}` names no field; write `+gift` or `-note`."));
+        }
+        if item.starts_with('+') {
+            if !out.iter().any(|f| f == name) {
+                out.push(name.to_string());
+            }
+        } else if let Some(at) = out.iter().position(|f| f == name) {
+            out.remove(at);
+        } else {
+            return usage(format!("{flag}: there is no `{name}` to take out; the list is {}.", current.join(", ")));
+        }
+    }
+    Ok(out)
+}
+
+/// What a list had that the new one leaves out.
+fn left_out(before: &[String], after: &[String]) -> Vec<String> {
+    before.iter().filter(|f| !after.contains(f)).cloned().collect()
+}
+
 /// `add resource` for a model the API serves already: each list given takes
 /// the place of the one it names. A request comes with the operation it
 /// checks, and goes with it.
@@ -1166,7 +1206,7 @@ fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInf
         let mut names = vec![c.name.clone(), c.resource.clone()];
         names.extend(c.requests.values().cloned());
         return usage(format!(
-            "`{model}` is in API {api} already, with {}. To change it, say what: --fields for what its responses (and so its table) show, --ask for what its requests (and so its forms) take, --only for its operations, --filter and --sort. Each list takes the place of the one it has. To add a field to all of them, `highlevel add field {model} name:type`.",
+            "`{model}` is in API {api} already, with {}. To change it, say what: --fields for what its responses (and so its table) show, --ask for what its requests (and so its forms) take, --only for its operations, --filter and --sort. Each list takes the place of the one it has; in --fields and --ask, `+name` and `-name` change it instead. To add a field to all of them, `highlevel add field {model} name:type`.",
             and_list(&names)
         ));
     }
@@ -1175,16 +1215,27 @@ fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInf
     let list = |items: &[String]| Value::from(items.iter().map(|s| Value::from(s.as_str())).collect::<Vec<_>>());
     let mut said: Vec<String> = Vec::new();
     let mut docs = Docs::load(ctx)?;
+    // What each entry loses. A list given whole that leaves out what is
+    // there says so, with the way back.
+    let mut dropped: Vec<(String, Vec<String>)> = Vec::new();
     if !args.fields.is_empty() {
+        let before = docs.fields_of("resource", &c.resource, api).unwrap_or_default();
+        let after = as_given(&before, args.fields, "--fields")?;
         let mut changed = false;
         docs.each(|e| {
-            if is(e, "resource") && text(e, "name") == c.resource && text(e, "api") == api && e.get("fields") != Some(&list(args.fields)) {
-                e.insert("fields".into(), list(args.fields));
+            if is(e, "resource") && text(e, "name") == c.resource && text(e, "api") == api && e.get("fields") != Some(&list(&after)) {
+                e.insert("fields".into(), list(&after));
                 changed = true;
             }
         });
         if changed {
-            said.push(format!("{} shows {}", c.resource, args.fields.join(", ")));
+            let gone = left_out(&before, &after);
+            let mut line = format!("{} shows {}", c.resource, after.join(", "));
+            if !gone.is_empty() {
+                line.push_str(&format!(", and no longer {}", and_list(&gone)));
+                dropped.push((c.resource.clone(), gone));
+            }
+            said.push(line);
         }
     }
     let operations: Vec<String> = if args.only.is_empty() { c.operations.clone() } else { args.only.to_vec() };
@@ -1197,15 +1248,23 @@ fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInf
                 if args.ask.is_empty() {
                     continue;
                 }
+                let before = docs.fields_of("request", name, api).unwrap_or_default();
+                let after = as_given(&before, args.ask, "--ask")?;
                 let mut changed = false;
                 docs.each(|e| {
-                    if is(e, "request") && text(e, "name") == name && text(e, "api") == api && e.get("fields") != Some(&list(args.ask)) {
-                        e.insert("fields".into(), list(args.ask));
+                    if is(e, "request") && text(e, "name") == name && text(e, "api") == api && e.get("fields") != Some(&list(&after)) {
+                        e.insert("fields".into(), list(&after));
                         changed = true;
                     }
                 });
                 if changed {
-                    said.push(format!("{name} takes {}", args.ask.join(", ")));
+                    let gone = left_out(&before, &after);
+                    let mut line = format!("{name} takes {}", after.join(", "));
+                    if !gone.is_empty() {
+                        line.push_str(&format!(", and no longer {}", and_list(&gone)));
+                        dropped.push((name.clone(), gone));
+                    }
+                    said.push(line);
                 }
             }
             (Some(name), false) => {
@@ -1218,8 +1277,9 @@ fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInf
                 if ctx.files.contains_key(&path) {
                     return usage(format!("{path} already exists."));
                 }
+                let fields = as_given(&asked_of(m, &[]), args.ask, "--ask")?;
                 let entry = with_domain(
-                    json!({ "kind": "request", "name": name, "api": api, "model": model, "operation": op, "fields": asked_of(m, args.ask) }),
+                    json!({ "kind": "request", "name": name, "api": api, "model": model, "operation": op, "fields": fields }),
                     domain.as_deref(),
                 );
                 docs.files.insert(path, entry);
@@ -1264,6 +1324,36 @@ fn change_resource(ctx: &Ctx, args: &ResourceArgs, c: &crate::app::ControllerInf
     }
     let mut edit = docs.finish(ctx, format!("{model} in api {api}: {}", said.join("; ")));
     edit.verb = Some("Changed");
+    // Given whole, a list that leaves something out is said apart, with
+    // the way back; `-name` said so already. Requests that lose the same
+    // fields are said once.
+    let whole = |given: &[String]| !given.is_empty() && !given.iter().any(|s| s.starts_with('+') || s.starts_with('-'));
+    let mut told: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    for (entry, gone) in &dropped {
+        let shown = *entry == c.resource;
+        if !whole(if shown { args.fields } else { args.ask }) {
+            continue;
+        }
+        match told.iter_mut().find(|(names, g)| g == gone && (names[0] == c.resource) == shown) {
+            Some((names, _)) => names.push(entry.clone()),
+            None => told.push((vec![entry.clone()], gone.clone())),
+        }
+    }
+    for (names, gone) in told {
+        let shown = names[0] == c.resource;
+        let api = if api == "v1" { String::new() } else { format!(" --api {api}") };
+        let back: Vec<String> = gone.iter().map(|f| format!("+{f}")).collect();
+        edit.notes.push(format!(
+            "{} no longer {} {}; `highlevel add resource {model}{api} {} {}` puts {} back.",
+            and_list(&names),
+            match (shown, names.len()) { (true, _) => "shows", (false, 1) => "takes", _ => "take" },
+            and_list(&gone),
+            if shown { "--fields" } else { "--ask" },
+            back.join(","),
+            if gone.len() == 1 { "it" } else { "them" },
+        ));
+    }
+    edit.dropped = dropped;
     Ok(edit)
 }
 
@@ -1345,6 +1435,17 @@ impl Docs {
                 _ => {}
             }
         }
+    }
+
+    /// The `fields` of an entry in an API, as they are now.
+    fn fields_of(&mut self, kind: &str, name: &str, api: &str) -> Option<Vec<String>> {
+        let mut found = None;
+        self.each(|e| {
+            if is(e, kind) && text(e, "name") == name && text(e, "api") == api {
+                found = e.get("fields").and_then(Value::as_array).map(|items| items.iter().filter_map(|v| v.as_str().map(String::from)).collect());
+            }
+        });
+        found
     }
 
     /// Add a name to the `fields` of an entry in a controller's API, unless

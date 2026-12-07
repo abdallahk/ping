@@ -349,14 +349,34 @@ fn a_new_field_reaches_the_api_and_the_forms_as_in_the_console() {
     let bare = highlevel(&dir, &["add", "resource", "Order"]);
     assert_eq!(bare.code, 1);
     assert!(bare.err.contains("is in API v1 already") && bare.err.contains("--fields") && bare.err.contains("--ask"), "{}", bare.err);
-    let shown = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
+    let shown = highlevel(&dir, &["--json", "add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
     assert_eq!(shown.code, 0, "{}", shown.err);
-    assert!(shown.out.starts_with("Changed Order in api v1: OrderResource shows id, number, status, total, wrap\n"), "{}", shown.out);
+    // A whole list that leaves fields out says which, and how to put them back.
+    let said = json(&shown);
+    assert!(said["changed"].as_str().unwrap().starts_with("Order in api v1: OrderResource shows id, number, status, total, wrap, and no longer note, "), "{said}");
+    assert_eq!(said["dropped"]["OrderResource"], serde_json::json!(["note", "customer.name", "created_at", "gift", "label", "packer.id"]));
+    assert!(said["notes"][0].as_str().unwrap().contains("`highlevel add resource Order --fields +note,+customer.name,"), "{said}");
     assert_eq!(entry("resources/v1/OrderResource.json")["fields"], serde_json::json!(["id", "number", "status", "total", "wrap"]));
+    // `+name` and `-name` change the list there is, and drop only what is named.
+    let changed = highlevel(&dir, &["add", "resource", "Order", "--fields", "+note,-wrap"]);
+    assert_eq!(changed.code, 0, "{}", changed.err);
+    assert!(changed.out.starts_with("Changed Order in api v1: OrderResource shows id, number, status, total, note, and no longer wrap\n"), "{}", changed.out);
+    assert!(!changed.out.contains("Note:"), "{}", changed.out);
+    let changed = highlevel(&dir, &["add", "resource", "Order", "--fields", "-note", "--fields", "+wrap"]);
+    assert_eq!(changed.code, 0, "{}", changed.err);
+    assert_eq!(entry("resources/v1/OrderResource.json")["fields"], serde_json::json!(["id", "number", "status", "total", "wrap"]));
+    let missing = highlevel(&dir, &["add", "resource", "Order", "--fields", "-gift"]);
+    assert!(missing.code == 1 && missing.err.contains("there is no `gift` to take out"), "{}", missing.err);
+    let mixed = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,+gift"]);
+    assert!(mixed.code == 1 && mixed.err.contains("not both"), "{}", mixed.err);
     let asked = highlevel(&dir, &["add", "resource", "Order", "--ask", "number,status,total,note,customer,owner,wrap"]);
     assert_eq!(asked.code, 0, "{}", asked.err);
     assert!(has("requests/v1/StoreOrderRequest.json", "fields", "wrap") && has("requests/v1/UpdateOrderRequest.json", "fields", "wrap"));
     assert!(!has("requests/v1/UpdateOrderRequest.json", "fields", "gift"));
+    assert!(asked.out.contains("Note: StoreOrderRequest and UpdateOrderRequest no longer take "), "{}", asked.out);
+    let asked = highlevel(&dir, &["add", "resource", "Order", "--ask", "+gift"]);
+    assert_eq!(asked.code, 0, "{}", asked.err);
+    assert!(has("requests/v1/StoreOrderRequest.json", "fields", "gift") && has("requests/v1/UpdateOrderRequest.json", "fields", "wrap"));
     // Nothing to change is said so.
     let same = highlevel(&dir, &["add", "resource", "Order", "--fields", "id,number,status,total,wrap"]);
     assert_eq!(same.code, 1);

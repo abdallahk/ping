@@ -98,7 +98,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "reference",
-        about: "The entry reference, a part at a time: a kind of entry (`model`, `policy`, `page`), a step (`find`, `when`), a standard function (`str.slug`, or `str.` for a family) or a section. Without a topic, the topics. Also served as resources under highlevel://reference.",
+        about: "The entry reference, a part at a time: a kind of entry (`model`, `policy`, `page`), a step (`find`, `when`), a standard function (`str.slug`, or `str.` for a family) or a section. Without a topic, the topics.",
         command: &[],
         args: &[Arg::Pos("topic", "What to look up.")],
         required: &[],
@@ -130,7 +130,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "eject",
-        about: "Stop Highlevel writing generated files, for code the entries cannot say; `plan` notes when they would change. Prefer the developer's own class beside each generated one, or the `custom` page block: neither needs ejecting.",
+        about: "Stop Highlevel writing generated files, for code the entries cannot say. Prefer the developer's own class beside each generated one, or the `custom` page block: neither needs ejecting.",
         command: &["eject"],
         args: &[
             Arg::Pos("target", "A generated file (`routes/highlevel/api_v1.php`), or an entry (`models/Order`) for every file written from it."),
@@ -144,7 +144,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "routes", about: "Every API endpoint: method, path, model, operation and who is allowed; with `verbose`, its fields, filters and sorts.", command: &["routes"], args: &[], required: &[], reads: true },
     Tool {
         name: "try",
-        about: "Dry-run one way into the app against sample records in memory (three of each model; a user per role and one with none): no database, queue, mail or PHP. Gives each check and step (`trace`), the answer (`outcome`), what would be written, sent, queued and logged (`effects`) and what was mocked (`pretended`).",
+        about: "Dry-run one way into the app against sample records in memory (three of each model; a user per role and one with none). Gives each check and step (`trace`), the answer (`outcome`), what would be written, sent, queued and logged (`effects`) and what was mocked (`pretended`).",
         command: &["try"],
         args: &[
             Arg::Pos("entry", "`POST /api/v1/orders/1/pay` (with any query), `job <Name>`, `action <Name>`, `event <Name> <id>`, `command <name>` (`--queue` to queue it) or `schedule` (what is due at `now`)."),
@@ -169,7 +169,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "functions", about: "Everything a step can call: the standard functions, the app's native ones and its actions, with parameters, what each returns and what it is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only names that start with this, such as `str`.")], required: &[], reads: true },
     Tool {
         name: "fn_test",
-        about: "Play the tests of the app's actions and say which pass: dry runs from given arguments and records, held to what they expect (the result or refusal, the records left, notifications sent, jobs started). `functions` lists each action's tests; `untested` names actions with none. Run it after changing an action's steps.",
+        about: "Play the tests of the app's actions and say which pass: dry runs held to what each expects (result or refusal, records left, notifications sent, jobs started). `untested` names actions with none. Run it after changing an action's steps.",
         command: &["fn", "test"],
         args: &[Arg::Pos("name", "Only this action's tests.")],
         required: &[],
@@ -177,7 +177,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fn_call",
-        about: "Call one function with arguments and see what it gives back: a standard one (`str.slug`), a native one or an action, in a dry run as `try` is. Use it to learn what a function does before a step calls it.",
+        about: "Call one function with arguments and see what it gives back: a standard one (`str.slug`), a native one or an action, in a dry run as `try` is.",
         command: &["fn", "call"],
         args: &[
             Arg::Pos("name", "`num.round`, `prune_drafts`, `PayOrder`."),
@@ -250,8 +250,8 @@ const TOOLS: &[Tool] = &[
         args: &[
             Arg::Pos("model", ""),
             Arg::Opt("api", "--api", "The API version (default v1)."),
-            Arg::Joined("fields", "--fields", "Fields a response shows, so the table (default: id and every stored one). `customer.name` reaches into a relation."),
-            Arg::Joined("ask", "--ask", "Fields the requests take, so the forms (default: every writable one)."),
+            Arg::Joined("fields", "--fields", "Fields a response shows, so the table (default: id and every stored one). `customer.name` reaches into a relation. [\"+gift\", \"-note\"] changes the list there is."),
+            Arg::Joined("ask", "--ask", "Fields the requests take, so the forms (default: every writable one). +name and -name as in `fields`."),
             Arg::Joined("only", "--only", "Operations to expose (default: list, show, create, update, delete)."),
             Arg::Joined("filter", "--filter", "Fields clients may filter by."),
             Arg::Joined("sort", "--sort", "Fields clients may sort by."),
@@ -383,7 +383,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "ui_show", about: "The app's pages (model, path, pages, endpoints, icon) and its design: the tokens it sets, navigation, appearance, brand and shape.", command: &["ui", "show"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_token",
-        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, foreground, primary, primary-foreground, secondary, muted, accent, destructive, border, input, ring, chart-1…5, sidebar, sidebar-primary, radius, font-sans, … A light or dark token changes that mode only; a theme token holds in both.",
+        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, primary, primary-foreground, muted, accent, destructive, border, ring, chart-1…5, sidebar, radius, font-sans, … A light or dark token changes that mode only; a theme token holds in both.",
         command: &["ui", "token"],
         args: &[
             Arg::Pos("name", "Such as primary or radius."),
@@ -413,7 +413,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_nav",
-        about: "How the app is navigated: a sidebar (vertical) or a header (horizontal); the kit has both. `variant` and `collapsible` are shadcn's sidebar's own. Leave out what stays; with nothing given it says how the app is navigated.",
+        about: "How the app is navigated: a sidebar (vertical) or a header (horizontal); the kit has both. Leave out what stays; with nothing given it says how the app is navigated.",
         command: &["ui", "nav"],
         args: &[
             Arg::Choice("layout", "", &["sidebar", "header"]),
@@ -426,7 +426,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_appearance",
-        about: "Light and dark: whether the app has a dark mode, a switch between modes in the navigation, and what a first visit gets. Without a dark mode the app is always light and Settings has no Appearance page. Leave out what stays; with nothing given it says how the app is set.",
+        about: "Light and dark: whether the app has a dark mode, a switch between modes, and what a first visit gets. Leave out what stays; with nothing given it says how the app is set.",
         command: &["ui", "appearance"],
         args: &[
             Arg::Opt("default", "--default", "What a visitor sees before choosing: system, light or dark."),
@@ -438,7 +438,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_shape",
-        about: "The pages' shape: how round the corners are, how close things sit and how shadows fall, as the design tokens `radius`, Tailwind's `spacing` and its shadows. Leave out what stays; with nothing given it says what the shape is.",
+        about: "The pages' shape: how round the corners are, how close things sit and how shadows fall. Leave out what stays; with nothing given it says what the shape is.",
         command: &["ui", "shape"],
         args: &[
             Arg::Opt("radius", "--radius", "A length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
@@ -458,7 +458,7 @@ const TOOLS: &[Tool] = &[
             Arg::Flag("app_name", "--app-name", "true: the app's own name (APP_NAME) beside the mark again."),
             Arg::Opt("letters", "--letters", "One or two letters: `S`, `Hl`."),
             Arg::Opt("icon", "--icon", "A lucide-react name: `ShoppingBag`."),
-            Arg::Piped("image", "A data: URL: `data:image/png;base64,…`, `data:image/svg+xml,…`."),
+            Arg::Piped("image", "A data: URL: `data:image/png;base64,…`."),
             Arg::Piped("image_dark", "An image for dark mode, as a data: URL."),
             Arg::Flag("no_image_dark", "--no-image-dark", "true: the same image in both modes."),
             Arg::Flag("kit_mark", "--kit-mark", "true: the kit's own mark again."),
@@ -545,7 +545,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "page_data",
-        about: "What each block of a page would read, as its controller reads it, from about a hundred sample records of each model over the past year (or the records given): `blocks.<id>.data`, or why a block is hidden.",
+        about: "What each block of a page would read from sample records (about a hundred of each model over the past year, or the records given): `blocks.<id>.data`, or why a block is hidden.",
         command: &["page", "data"],
         args: &[
             Arg::Pos("name", PAGE),
@@ -643,7 +643,7 @@ fn schema(tool: &Tool) -> Value {
         properties.insert(name.to_string(), schema);
     }
     if brief::BRIEF.contains(&tool.name) {
-        properties.insert(VERBOSE.into(), json!({ "type": "boolean", "description": "true: the whole answer, not a summary." }));
+        properties.insert(VERBOSE.into(), json!({ "type": "boolean", "description": "The whole answer, not a summary." }));
     }
     let mut out = json!({ "type": "object" });
     if !properties.is_empty() {
@@ -1193,6 +1193,8 @@ mod tests {
         assert_eq!(args, ["add", "resource", "--fields", "id,total", "--filter", "status", "Order"]);
         let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "ask": ["total"] }))).unwrap();
         assert_eq!(args, ["add", "resource", "--ask", "total", "Order"]);
+        let args = argv(tool("add_resource"), &input(json!({ "model": "Order", "fields": ["-note", "+gift"] }))).unwrap();
+        assert_eq!(args, ["add", "resource", "--fields", "-note,+gift", "Order"]);
         // A field goes where the console's form puts it unless told otherwise.
         assert_eq!(argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean" }))).unwrap(), ["add", "field", "Order", "gift:boolean"]);
         let args = argv(tool("add_field"), &input(json!({ "model": "Order", "field": "gift:boolean", "show": false, "ask": true }))).unwrap();

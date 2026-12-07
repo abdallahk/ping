@@ -752,11 +752,11 @@ enum Add {
         /// API version to add it to
         #[arg(long, default_value = "v1")]
         api: String,
-        /// Fields its responses show, and so its table (default: id and every stored field)
-        #[arg(long, value_delimiter = ',', alias = "show")]
+        /// Fields its responses show, and so its table (default: id and every stored field). `+gift,-note` changes the list there is
+        #[arg(long, value_delimiter = ',', alias = "show", allow_hyphen_values = true)]
         fields: Vec<String>,
-        /// Fields its requests take, and so its forms (default: every field that can be written)
-        #[arg(long, value_delimiter = ',')]
+        /// Fields its requests take, and so its forms (default: every field that can be written). `+gift,-note` changes the list there is
+        #[arg(long, value_delimiter = ',', allow_hyphen_values = true)]
         ask: Vec<String>,
         /// Operations to expose (default: list, show, create, update, delete). Each needs a rule in the model's policy: `add policy Order delete=role:admin`
         #[arg(long, value_delimiter = ',')]
@@ -2971,10 +2971,11 @@ fn edit_with(cli: &Cli, l: &Loaded, done: &str, build: impl FnOnce(&ops::Ctx) ->
             let done = edit.verb.unwrap_or(done);
             let files: Vec<&str> = edit.files.iter().chain(&edit.other).map(|(path, _)| path.as_str()).collect();
             if cli.json {
-                println!(
-                    "{}",
-                    json!({ "ok": true, "files": files, "deleted": edit.delete, done.to_lowercase(): edit.summary, "notes": edit.notes })
-                );
+                let mut out = json!({ "ok": true, "files": files, "deleted": edit.delete, done.to_lowercase(): edit.summary, "notes": edit.notes });
+                if !edit.dropped.is_empty() {
+                    out["dropped"] = edit.dropped.iter().map(|(entry, fields)| (entry.clone(), json!(fields))).collect();
+                }
+                println!("{out}");
             } else {
                 println!("{done} {}", edit.summary);
                 for file in files {
