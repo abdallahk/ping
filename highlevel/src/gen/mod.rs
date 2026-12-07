@@ -13,6 +13,8 @@ mod php_fn_tests;
 mod php_page_tests;
 mod php_tests;
 pub mod php_tidy;
+#[allow(dead_code)]
+mod rust_kit;
 pub mod screens;
 
 #[derive(Debug, Clone)]
