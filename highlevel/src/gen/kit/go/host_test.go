@@ -40,6 +40,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/schema"
+	"go.laravel.com/vite"
 
 	"app/bootstrap"
 	"app/internal/highlevel"
@@ -283,7 +284,10 @@ func (h *host) start(now *string, fresh bool, tables []place) (any, error) {
 		}
 		tokens[strconv.FormatInt(id, 10)] = token
 	}
-	return map[string]any{"tokens": tokens, "version": ""}, nil
+	// The version a page is asked for at, as Inertia asks once the app is
+	// loaded: the hash of the built assets, or none before a build.
+	version, _ := vite.From(ctx).ManifestHash()
+	return map[string]any{"tokens": tokens, "version": version}, nil
 }
 
 // empty empties every table of a connection but the migrations', and starts
