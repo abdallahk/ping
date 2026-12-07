@@ -640,3 +640,89 @@ func TestAWindowIsTheOneCarbonGives(t *testing.T) {
 		}
 	}
 }
+
+func TestACSVIsWrittenAsFputcsvWritesIt(t *testing.T) {
+	// As PHP's fputcsv($out, $cells, ',', '"', '') writes these cells.
+	line := csvLine([]string{"plain", "a,b", `say "hi"`, "two words", "tab\there", "line\nbreak", "", `back\slash`, "cr\rx"})
+	if want := "plain,\"a,b\",\"say \"\"hi\"\"\",\"two words\",\"tab\there\",\"line\nbreak\",,back\\slash,\"cr\rx\"\n"; line != want {
+		t.Errorf("written as %q, want %q", line, want)
+	}
+}
+
+func TestACSVIsReadAsFgetcsvReadsIt(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    []csvRow
+	}{
+		{
+			"a byte order mark, semicolons, a blank row, quotes, and a break in a cell",
+			"\uFEFFName;Note\n\nCafé;\"a;b\"\n  \"x\"\"y\" ;z\r\n\"two\nlines\";w\n",
+			[]csvRow{{1, []string{"Name", "Note"}}, {3, []string{"Café", "a;b"}}, {4, []string{"x\"y ", "z"}}, {5, []string{"two\nlines", "w"}}},
+		},
+		{
+			"Windows' Western encoding, its undefined bytes kept as they are",
+			"Name\nCaf\xE9 \x80 \x81\n",
+			[]csvRow{{1, []string{"Name"}}, {2, []string{"Café € \u0081"}}},
+		},
+		{
+			"tabs, and a comma within a cell",
+			"Name\tPrice\nTea\t1,50",
+			[]csvRow{{1, []string{"Name", "Price"}}, {2, []string{"Tea", "1,50"}}},
+		},
+		{
+			"commas, when the first line has as many semicolons",
+			"\n\na;b,c\n",
+			[]csvRow{{3, []string{"a;b", "c"}}},
+		},
+	}
+	for _, c := range cases {
+		if got := readCSV([]byte(c.content)); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: read as %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestACellIsTakenAsItsFieldTakesIt(t *testing.T) {
+	statuses := []string{"to_ship", "paid"}
+	cases := []struct {
+		cell, kind string
+		want       any
+	}{
+		{"To ship", "enum", "to_ship"},
+		{"PAID", "enum", "paid"},
+		{"lost", "enum", "lost"},
+		{"Yes", "boolean", true},
+		{"off", "boolean", false},
+		{"maybe", "boolean", "maybe"},
+		{"1,234.50", "money", "1234.50"},
+		{"12,5", "decimal", "12.5"},
+		{"€ 7", "money", "7"},
+		{"-3", "integer", "-3"},
+		{"abc", "integer", "abc"},
+		{"new; sale, new", "tags", []any{"new", "sale"}},
+		{" ; ", "tags", []any{}},
+		{"Ada", "text", "Ada"},
+	}
+	for _, c := range cases {
+		if got := cellValue(c.cell, c.kind, statuses); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q as %s: %#v, want %#v", c.cell, c.kind, got, c.want)
+		}
+	}
+}
+
+func TestAWholeNumberIsWrittenAsNumberFormatWritesIt(t *testing.T) {
+	for n, want := range map[int]string{0: "0", 999: "999", 1000: "1,000", 1234567: "1,234,567", -123: "-123", -1234: "-1,234"} {
+		if got := thousands(n); got != want {
+			t.Errorf("%d written as %s, want %s", n, got, want)
+		}
+	}
+}
+
+func TestASheetsColumnsAreLettered(t *testing.T) {
+	for index, want := range map[int]string{0: "A", 25: "Z", 26: "AA", 51: "AZ", 52: "BA", 701: "ZZ", 702: "AAA"} {
+		if got := sheetColumn(index); got != want {
+			t.Errorf("column %d lettered %s, want %s", index, got, want)
+		}
+	}
+}

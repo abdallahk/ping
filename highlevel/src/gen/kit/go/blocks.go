@@ -6,6 +6,7 @@ package highlevel
 import (
 	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"math"
 	"reflect"
 	"slices"
@@ -532,6 +533,14 @@ func rawOf(value any) any {
 	switch v := value.(type) {
 	case []byte:
 		return string(v)
+	case json.Number:
+		// A number sent as JSON is what PHP's json_decode makes of it: a
+		// whole number when it is written as one and fits, else a float.
+		if n, err := v.Int64(); err == nil {
+			return n
+		}
+		f, _ := v.Float64()
+		return f
 	case int:
 		return int64(v)
 	case int32:
