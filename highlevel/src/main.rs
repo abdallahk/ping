@@ -1861,11 +1861,27 @@ fn wire_provider(project: &Project) -> Result<bool, String> {
 /// What `apply` says once the Go code is written: how it was wired into the
 /// kit, and what is left to do.
 fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
-    let wired = match gen::go::wire(&l.project, &l.app) {
+    let mut wired = match gen::go::wire(&l.project, &l.app) {
         Ok(wired) => wired,
         Err(e) => return fail(cli, &e),
     };
-    let mut next: Vec<String> = Vec::new();
+    // The shell Highlevel writes from php-react's follows the pages, as the
+    // kit's own does in PHP: wired in while there are pages.
+    let wiring = match &l.app.ui {
+        Some(ui) => kit::wire_go(&l.project, ui),
+        None => kit::unwire(&l.project),
+    };
+    let mut next: Vec<String> = match wiring {
+        Ok(w) => {
+            wired.extend(w.done);
+            w.notes
+        }
+        Err(e) => return fail(cli, &e),
+    };
+    let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
+    if pages_changed && l.project.root.join("package.json").exists() {
+        next.push("Run `npm install` and `npm run build`, or keep `npm run dev` running, to build the pages.".into());
+    }
     if !l.project.root.join("go.mod").exists() {
         next.push("This folder is not a Go app; the generated code needs the go.laravel.com starter kit around it.".into());
     }

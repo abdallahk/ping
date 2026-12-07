@@ -1719,8 +1719,12 @@ fn bootstrap(app: &AppManifest) -> GenFile {
     }
     own_imports.push_str("\t\"app/routes\"\n");
     // The app's own pages, beside the starter kit's.
+    // The app's own pages, beside the starter kit's, in the shell the PHP kit
+    // has: its cookies read as the browser writes them, and its props shared.
     let web_routes = if app.ui.is_some() {
-        "\tpages := options.Routes.Web\n\toptions.Routes.Web = func(route *routing.Router, cfg *config.Config) {\n\t\troutes.HighlevelWeb(route)\n\t\tif pages != nil {\n\t\t\tpages(route, cfg)\n\t\t}\n\t}\n"
+        own_imports.push_str("\t\"app/handlers/web/shell\"\n");
+        framework_imports.push_str("\t\"go.laravel.com/middleware\"\n");
+        "\tpages := options.Routes.Web\n\toptions.Routes.Web = func(route *routing.Router, cfg *config.Config) {\n\t\troutes.HighlevelWeb(route)\n\t\tif pages != nil {\n\t\t\tpages(route, cfg)\n\t\t}\n\t}\n\tkitMiddleware := options.Middleware\n\toptions.Middleware = func(m *laravel.Middleware, cfg *config.Config) {\n\t\tif kitMiddleware != nil {\n\t\t\tkitMiddleware(m, cfg)\n\t\t}\n\t\t// Light and dark, and whether the sidebar is open, are cookies the\n\t\t// browser writes, so they are read as they are, as PHP reads them.\n\t\tm.Replace(middleware.EncryptCookies{Except: []string{\"appearance\", \"sidebar_state\"}})\n\t\tm.Web.Append(shell.Share{})\n\t}\n"
     } else {
         ""
     };
@@ -1729,7 +1733,25 @@ fn bootstrap(app: &AppManifest) -> GenFile {
     let content = format!(
         "{HEADER}package bootstrap\n\nimport (\n{std_imports}\t\"time\"\n\n\tlaravel \"go.laravel.com\"\n\t\"go.laravel.com/config\"\n\t\"go.laravel.com/db\"\n{driver_imports}\t\"go.laravel.com/routing\"\n{framework_imports}\t\"go.laravel.com/web\"\n\n{own_imports})\n\n// withHighlevel adds what the app's entries need to the kit's options: the\n// drivers of its connections, its named connections, its routes and\n// migrations, and how the API answers what no handler does. Every\n// connection keeps moments to the second, as the app does in every language.\nfunc withHighlevel(options laravel.Options) laravel.Options {{\n\tfor _, driver := range []db.Driver{{{driver_list}}} {{\n\t\tif !hasDriver(options.Drivers, driver) {{\n\t\t\toptions.Drivers = append(options.Drivers, driver)\n\t\t}}\n\t}}\n\tconfigure := options.Configure\n\toptions.Configure = func(cfg *config.Config, env *config.Env) {{\n\t\tif configure != nil {{\n\t\t\tconfigure(cfg, env)\n\t\t}}\n\t\tcfg.Database.TimePrecision = time.Second\n{connections}\t}}\n\tapi := options.Routes.API\n\toptions.Routes.API = func(route *routing.Router, cfg *config.Config) {{\n\t\troutes.HighlevelAPI(route)\n\t\tif api != nil {{\n\t\t\tapi(route, cfg)\n\t\t}}\n\t}}\n{web_routes}\toptions.Migrations = append(options.Migrations, migrations.Highlevel...)\n{register}\trender := options.Errors.Render\n\toptions.Errors.Render = func(r *web.Request, err error) *web.Response {{\n\t\tif answer := highlevel.RenderError(r, err); answer != nil {{\n\t\t\treturn answer\n\t\t}}\n\t\tif render != nil {{\n\t\t\treturn render(r, err)\n\t\t}}\n\t\treturn nil\n\t}}\n\treturn options\n}}\n\nfunc hasDriver(drivers []db.Driver, driver db.Driver) bool {{\n\tfor _, have := range drivers {{\n\t\tif have.Schemes()[0] == driver.Schemes()[0] {{\n\t\t\treturn true\n\t\t}}\n\t}}\n\treturn false\n}}\n"
     );
-    GenFile::new("bootstrap/highlevel_gen.go", content)
+    GenFile::new("bootstrap/highlevel_gen.go", sorted_imports(&content))
+}
+
+/// A file with each group of its import block in the order gofmt keeps it:
+/// by path, whatever the name it is imported as.
+pub(super) fn sorted_imports(content: &str) -> String {
+    let Some(start) = content.find("import (\n").map(|i| i + "import (\n".len()) else { return content.to_string() };
+    let Some(end) = content[start..].find("\n)\n").map(|i| start + i + 1) else { return content.to_string() };
+    let path = |line: &str| line.split('"').nth(1).unwrap_or_default().to_string();
+    let groups: Vec<String> = content[start..end]
+        .split("\n\n")
+        .map(|group| {
+            let mut lines: Vec<&str> = group.lines().collect();
+            lines.sort_by_key(|l| path(l));
+            lines.dedup();
+            lines.iter().map(|l| format!("{l}\n")).collect()
+        })
+        .collect();
+    format!("{}{}{}", &content[..start], groups.join("\n"), &content[end..])
 }
 
 // ---------------------------------------------------------------- the app
@@ -1766,6 +1788,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         out.push(signing(app, api));
     }
     out.extend(super::go_pages::generate(app));
+    out.extend(super::go_front::generate(app));
     let has_logic = !(app.actions.is_empty() && app.jobs.is_empty() && app.notifications.is_empty() && app.listeners.is_empty() && app.observers.is_empty() && app.commands.is_empty() && app.schedules.is_empty());
     if has_logic {
         out.push(logic_package(app));
