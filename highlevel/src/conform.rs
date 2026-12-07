@@ -845,6 +845,22 @@ fn download_name(disposition: &str) -> Option<String> {
     disposition.split(';').map(str::trim).find_map(|part| part.strip_prefix("filename=")).map(|name| name.trim_matches('"').to_string())
 }
 
+/// The test binary cargo built for an integration test, from what
+/// `cargo test --no-run --message-format=json` says it built.
+pub fn built_test(messages: &str, name: &str) -> Option<std::path::PathBuf> {
+    messages.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|message| {
+        let target = &message["target"];
+        let tested = message["reason"] == "compiler-artifact" && target["name"] == name && target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"));
+        message["executable"].as_str().filter(|_| tested).map(std::path::PathBuf::from)
+    })
+}
+
+/// The last lines of a text, such as a host's log.
+pub fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().collect();
+    all[all.len().saturating_sub(lines)..].join("\n")
+}
+
 /// Play every case against the host, and hold each to its dry run. `only`
 /// keeps the cases whose name has it; `aside` says why a case is not played,
 /// where the app does not serve it yet; `told` hears of each case as it ends.
@@ -1383,5 +1399,28 @@ mod tests {
     #[test]
     fn a_query_is_written_as_the_frameworks_read_it() {
         assert_eq!(query(&json!({"status": ["paid", "draft"], "sort": "-total", "search": "ada lovelace"})), "status[]=paid&status[]=draft&sort=-total&search=ada%20lovelace");
+    }
+
+    #[test]
+    fn the_rust_host_is_the_test_binary_cargo_built() {
+        // What `cargo test --no-run --test highlevel --message-format=json-render-diagnostics` prints, cut short.
+        let messages = [
+            r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["lib"],"crate_types":["lib"],"name":"app","src_path":"/app/src/lib.rs","test":true},"filenames":["/build/debug/deps/libapp-1.rlib"],"executable":null,"fresh":true}"#,
+            r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["bin"],"crate_types":["bin"],"name":"highlevel","src_path":"/app/src/main.rs","test":true},"filenames":["/build/debug/highlevel"],"executable":"/build/debug/highlevel","fresh":true}"#,
+            "not json: Compiling app v0.1.0",
+            r#"{"reason":"compiler-artifact","package_id":"path+file:///app#0.1.0","target":{"kind":["test"],"crate_types":["bin"],"name":"highlevel","src_path":"/app/tests/highlevel/main.rs","test":true},"filenames":["/build/debug/deps/highlevel-8f05"],"executable":"/build/debug/deps/highlevel-8f05","fresh":false}"#,
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(built_test(&messages, "highlevel"), Some(std::path::PathBuf::from("/build/debug/deps/highlevel-8f05")));
+        assert_eq!(built_test(&messages, "welcome"), None);
+        assert_eq!(built_test("", "highlevel"), None);
+    }
+
+    #[test]
+    fn a_log_is_told_by_its_last_lines() {
+        assert_eq!(tail("one\ntwo\nthree\n", 2), "two\nthree");
+        assert_eq!(tail("one", 5), "one");
+        assert_eq!(tail("", 3), "");
     }
 }
