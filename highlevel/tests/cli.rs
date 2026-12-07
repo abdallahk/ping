@@ -1800,6 +1800,19 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(!routes.contains("pay"), "{routes}");
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");
+    // The bell in the header: its routes served for a verified user, named as PHP names them, which its count links to.
+    for (name, path) in [("index", "/_notifications"), ("read", "/_notifications"), ("update", "/_notifications/{notification}"), ("destroy", "/_notifications/{notification}")] {
+        assert!(named.contains(&format!("    Named {{\n        name: \"highlevel.notifications.{name}\",\n        path: \"{path}\",\n    }},\n")), "{name}: {named}");
+    }
+    let shell = read("src/highlevel/shell.rs");
+    for line in [
+        "    route\n        .middleware(Authenticate)\n        .middleware(RequireVerifiedEmail)\n        .group(|route| {\n            route.get(\"/_notifications\", notifications);\n",
+        "            route.patch(\"/_notifications/{notification}\", mark_notification);\n",
+        "pub async fn mark_notification(mut request: Request) -> laravel::Result<Response> {\n",
+        "    bell_forget(&to, &notification(&request)).await\n",
+    ] {
+        assert!(shell.contains(line), "{line}: {shell}");
+    }
     let boot = read("src/highlevel/boot.rs");
     for line in ["            connect(config, env, \"analytics\", \"sqlite\");\n", "        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n", "            routing.api(crate::routes::highlevel::api);\n", "            middleware.append(MethodNotAllowed);\n"] {
         assert!(boot.contains(line), "{line}: {boot}");

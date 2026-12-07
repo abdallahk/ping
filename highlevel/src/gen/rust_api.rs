@@ -1339,6 +1339,8 @@ fn named(app: &AppManifest) -> GenFile {
             rows.push((name, route.path.replace("{id}", "{record}")));
         }
     }
+    // The bell's, where the app has one: its count links to them.
+    rows.extend(super::rust_front::bell_named(app));
     // One route is hugged by the brackets, as rustfmt writes a lone struct.
     let indent = if rows.len() == 1 { "" } else { "    " };
     let items: Vec<String> = rows
