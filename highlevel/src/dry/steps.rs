@@ -1382,9 +1382,10 @@ impl<'a> Run<'a> {
         out
     }
 
-    /// Hand a job to the queue.
-    pub fn enqueue(&mut self, job: &str, args: Vec<V>, pre: &str) {
-        let _ = self.hand_over(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None });
+    /// Hand a job to the queue. On the `sync` queue it runs there and then,
+    /// and what it fails with comes back to whoever handed it over.
+    pub fn enqueue(&mut self, job: &str, args: Vec<V>, pre: &str) -> Res<()> {
+        self.hand_over(Queued { job: job.to_string(), args, pre: pre.to_string(), delay: None })
     }
 
     /// Give a job to the queue. A queue that runs what it is given at once

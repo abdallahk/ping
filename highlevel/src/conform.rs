@@ -22,7 +22,8 @@ const USERS: &str = "User";
 /// with `{"exit", "output"}`.
 pub const COMMAND: &str = "/__highlevel/command";
 /// Where a host runs the scheduler at a minute: `{"at"}`, answered with the
-/// tasks that started, `{"due": [name, …]}`.
+/// tasks that started and those of them that failed, `{"due": [name, …],
+/// "failed": [name, …]}`.
 pub const DUE: &str = "/__highlevel/due";
 
 /// One request, and what the dry run answers it with.
@@ -865,8 +866,9 @@ pub fn command_cases(app: &AppManifest) -> Vec<Case> {
 /// day; and where a task's zone changes its clocks, the same around the last
 /// minute it is due before the change and the first after it. The host runs
 /// the scheduler at that minute, as `schedule:run` does, from the sample as
-/// it is then: the tasks that start must fit, and so must the records
-/// afterwards and what their jobs set off.
+/// it is then: the tasks that start must fit, and those of them that fail
+/// (none, in the shop: only a native fails its jobs), and so must the
+/// records afterwards and what their jobs set off.
 pub fn schedule_cases(app: &AppManifest) -> Vec<Case> {
     let Some(from) = crate::dry::schedule::parse_date(TEST_MOMENT) else { return Vec::new() };
     let mut out = Vec::new();
@@ -874,7 +876,7 @@ pub fn schedule_cases(app: &AppManifest) -> Vec<Case> {
         let now = crate::dry::schedule::date_text(at);
         let played = play(app, &Scenario { entry: vec!["schedule".into()], now: Some(now.clone()), sync_queue: true, ..Scenario::default() });
         let Ok(played) = played else { continue };
-        let body = json!({"due": played["outcome"]["due"]});
+        let body = json!({"due": played["outcome"]["due"], "failed": played["outcome"]["failed"]});
         let day = played["scenario"]["today"].as_str().and_then(crate::dry::schedule::parse_date).map(|day| WEEKDAYS[(day / 86_400 + 4).rem_euclid(7) as usize]).unwrap_or_default();
         out.push(control(format!("the scheduler at {day} {} UTC", &now[..16]), DUE, json!({"at": now}), body, &played, From::At(at)));
     }
@@ -1183,9 +1185,11 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
                 let mut got = answer.json();
                 // Tasks due at once start at once in Go and in Rust: they are held in any order.
                 if case.path == DUE {
-                    if let (Want::Body(want), Some(due)) = (&case.body, got["due"].as_array_mut()) {
-                        let order = |name: &Value| want["due"].as_array().and_then(|want| want.iter().position(|w| w == name)).unwrap_or(usize::MAX);
-                        due.sort_by_key(order);
+                    for key in ["due", "failed"] {
+                        if let (Want::Body(want), Some(names)) = (&case.body, got[key].as_array_mut()) {
+                            let order = |name: &Value| want[key].as_array().and_then(|want| want.iter().position(|w| w == name)).unwrap_or(usize::MAX);
+                            names.sort_by_key(order);
+                        }
                     }
                 }
                 if answer.status != case.status {
@@ -1896,12 +1900,12 @@ mod tests {
         // Monday at 09:00 in London: 09:00 UTC in the winter, 08:00 in the summer, the week the clocks change.
         let summer = at("Monday 2026-03-30 08:00");
         assert_eq!((summer.path.as_str(), &summer.data), (DUE, &json!({"at": "2026-03-30 08:00:00"})));
-        assert_eq!(summer.body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"]})));
+        assert_eq!(summer.body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"], "failed": []})));
         assert_eq!(summer.set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": true}]));
         assert!(matches!(summer.from, From::At(_)));
-        assert_eq!(at("Monday 2026-03-23 09:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"]})));
+        assert_eq!(at("Monday 2026-03-23 09:00").body, Want::Body(json!({"due": ["highlevel:PruneDrafts:2"], "failed": []})));
         for idle in ["Monday 2026-03-23 08:00", "Monday 2026-03-30 09:00", "Tuesday 2026-03-31 08:00", "Friday 2026-01-16 01:00"] {
-            assert_eq!(at(idle).body, Want::Body(json!({"due": []})), "{idle}");
+            assert_eq!(at(idle).body, Want::Body(json!({"due": [], "failed": []})), "{idle}");
         }
         assert_eq!(at("Friday 2026-01-16 02:00").set_off.as_ref().unwrap()["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
         // Each starts from the sample as it is then.

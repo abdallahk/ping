@@ -20,7 +20,8 @@
 //!                             what it printed on standard output
 //! POST /__highlevel/due       run the scheduler at the given minute, as
 //!                             `schedule:run` does then: the tasks of the
-//!                             app's own that started, by name
+//!                             app's own that started, by name, and those
+//!                             of them that failed
 //! X-Highlevel-As: <id>        act as that user on the web pages
 //!
 //! PORT=8765 cargo test --test highlevel -- --ignored --exact serve --nocapture
@@ -64,7 +65,7 @@ use laravel::http::{HeaderValue, Middleware, Next, Request, Response};
 use laravel::inertia::Middleware as _;
 use laravel::mail::{Email, SentMessage, Transport, TransportOption};
 use laravel::model::Model;
-use laravel::schedule::events::ScheduledTaskStarting;
+use laravel::schedule::events::{ScheduledTaskFailed, ScheduledTaskStarting};
 use laravel::testing::MakesConsoleRequests;
 use serde_json::{Map, Value, json};
 
@@ -83,6 +84,9 @@ static MAIL: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
 /// The scheduled tasks of the app's that started since the run last asked.
 static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// The scheduled tasks of the app's that failed since the run last asked.
+static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The app as it serves, its clock held from here, and the named
 /// connections, each on a database file of the run's own.
@@ -178,6 +182,7 @@ fn serve() {
         })
         .with_events(|events, _| {
             events.listen(task_started);
+            events.listen(task_failed);
         })
         .with_middleware(|middleware, _| {
             middleware.prepend(OneAtATime);
@@ -340,19 +345,21 @@ async fn ran(asked: &Value) -> laravel::Result<Value> {
 
 /// The scheduler run at a minute, the clock held there, as `schedule:run`
 /// runs it then: each task that is due and lets itself run starts, and each
-/// of the app's own is named.
+/// of the app's own is named, and so is each of them that failed, which the
+/// scheduler reports before going on.
 async fn scheduled(asked: &Value) -> laravel::Result<Value> {
     let run = run()?;
     if let Some(at) = asked["at"].as_str() {
         let moment = read_moment(at).ok_or_else(|| fail(format!("{at:?} is not a moment")))?;
         run.app.travel_to(moment);
     }
-    take_started();
+    take(&STARTED);
+    take(&FAILED);
     let ran = run.app.command("schedule:run").await;
     if ran.exit_code() != 0 {
         eprintln!("{DUE}: schedule:run: {}{}", ran.output(), ran.error_output());
     }
-    Ok(json!({ "due": take_started() }))
+    Ok(json!({ "due": take(&STARTED), "failed": take(&FAILED) }))
 }
 
 /// Each scheduled task of the app's, heard as it starts: the kit's own, such
@@ -364,9 +371,17 @@ async fn task_started(event: Event<ScheduledTaskStarting>) {
     }
 }
 
-/// The tasks of the app's that started since they were last taken; then forgotten.
-fn take_started() -> Vec<String> {
-    std::mem::take(&mut *STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+/// Each scheduled task of the app's that fails, heard as it does.
+async fn task_failed(event: Event<ScheduledTaskFailed>) {
+    if event.result.task.name.starts_with("highlevel:") {
+        let mut failed = FAILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        failed.push(event.result.task.name.clone());
+    }
+}
+
+/// The tasks of the app's kept in a list since they were last taken; then forgotten.
+fn take(tasks: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+    std::mem::take(&mut *tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
 }
 
 /// What the app set off since it started again or was last asked, kind by

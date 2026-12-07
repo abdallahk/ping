@@ -21,7 +21,8 @@
 //	                            what it printed on standard output
 //	POST /__highlevel/due       run the scheduler at the given minute, as
 //	                            `schedule:run` does then: the tasks of the
-//	                            app's own that started, by name
+//	                            app's own that started, by name, and those
+//	                            of them that failed
 //	X-Highlevel-As: <id>        act as that user on the web pages
 //
 //	PORT=8765 go test -tags conformance -run TestServe -timeout 0 ./tests/highlevel
@@ -118,12 +119,17 @@ func TestServe(t *testing.T) {
 	// The app's events are heard before its own listeners hear them, and its
 	// mail is kept rather than sent.
 	options.Listeners = append(heard(said), options.Listeners...)
-	// Each scheduled task of the app's is heard as it starts: the kit's own,
-	// such as `inspire`, are not the app's.
-	started := &tasks{}
+	// Each scheduled task of the app's is heard as it starts, and as it
+	// fails: the kit's own, such as `inspire`, are not the app's.
+	started, failed := &tasks{}, &tasks{}
 	options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e schedule.TaskStarting) error {
 		if strings.HasPrefix(e.Task.Name, "highlevel:") {
 			started.keep(e.Task.Name)
+		}
+		return nil
+	}), laravel.Listen(func(_ context.Context, e schedule.TaskFailed) error {
+		if strings.HasPrefix(e.Result.Task.Name, "highlevel:") {
+			failed.keep(e.Result.Task.Name)
 		}
 		return nil
 	}))
@@ -132,7 +138,7 @@ func TestServe(t *testing.T) {
 		options.Mailers = map[string]mail.Transport{}
 	}
 	options.Mailers["highlevel"] = said
-	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said, started: started}
+	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said, started: started, failed: failed}
 	// Each job of the app's is heard as it starts, and then runs as it would.
 	queue.From(host.client.Context()).Fake(said)
 
@@ -151,8 +157,8 @@ type host struct {
 	log *os.File
 	// What the app sets off.
 	told *told
-	// The scheduled tasks that start.
-	started *tasks
+	// The scheduled tasks that start, and those that fail.
+	started, failed *tasks
 	// One request at a time, as PHP's own server answers them.
 	mu sync.Mutex
 }
@@ -356,7 +362,8 @@ func (h *host) command(name string, args []string) any {
 
 // due runs the scheduler at a minute, the clock held there, as
 // `schedule:run` runs it then: each task that is due and lets itself run
-// starts, and each of the app's own is named.
+// starts, and each of the app's own is named, and so is each of them that
+// failed, which the scheduler reports before going on.
 func (h *host) due(at *string) (any, error) {
 	if at != nil {
 		moment, ok := highlevel.ReadMoment(*at)
@@ -366,13 +373,14 @@ func (h *host) due(at *string) (any, error) {
 		h.client.TravelTo(moment)
 	}
 	h.started.take()
+	h.failed.take()
 	if ran := h.client.Command("schedule:run"); ran.Err != nil {
 		fmt.Fprintf(h.log, "schedule:run: %v\n%s", ran.Err, ran.Stderr)
 	}
-	return map[string]any{"due": h.started.take()}, nil
+	return map[string]any{"due": h.started.take(), "failed": h.failed.take()}, nil
 }
 
-// tasks are the scheduled tasks that started, by name, in the order they did.
+// tasks are scheduled tasks, by name, in the order they were heard.
 type tasks struct {
 	mu    sync.Mutex
 	names []string
@@ -384,7 +392,7 @@ func (t *tasks) keep(name string) {
 	t.names = append(t.names, name)
 }
 
-// take gives the tasks that started since it was last taken, and forgets them.
+// take gives the tasks heard since it was last taken, and forgets them.
 func (t *tasks) take() []string {
 	t.mu.Lock()
 	defer t.mu.Unlock()

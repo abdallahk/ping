@@ -1314,7 +1314,10 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
                     }
                 } else {
                     run.say(&listener.job, "queued", json!({ "kind": "job", "result": "handed to the queue" }));
-                    run.enqueue(&listener.job, vec![record.clone()], "");
+                    if let Err(failure) = run.enqueue(&listener.job, vec![record.clone()], "") {
+                        failed = Some(failure);
+                        break;
+                    }
                 }
             }
             outcome = match failed {
@@ -1323,7 +1326,10 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
             };
         }
         // As the command the app's entry writes does: its job run here, or
-        // handed to the queue, and a line to say which.
+        // handed to the queue, and a line to say which. A job the `sync`
+        // queue runs as it is handed over fails the command as one run here
+        // does; on a queue of workers it fails by itself, once the command
+        // has said it was handed over.
         Entry::Command(command, queue) => {
             run.caller = caller_of(&run.world, who, None, None, false)?;
             let line = if queue { format!("{} --queue", command.signature) } else { command.signature.clone() };
@@ -1336,8 +1342,7 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
                 Some(job) if !job.params.is_empty() => Err(Failure::broken(format!("the job {} is given values a command does not give", job.name))),
                 _ if queue => {
                     run.say(&command.job, "queued", json!({ "kind": "job", "result": "handed to the queue" }));
-                    run.enqueue(&command.job, Vec::new(), "");
-                    Ok(format!("{} was handed to the queue.\n", command.job))
+                    run.enqueue(&command.job, Vec::new(), "").map(|()| format!("{} was handed to the queue.\n", command.job))
                 }
                 _ => run.job(&command.job, Vec::new(), "", "in place").map(|_| format!("{} ran.\n", command.job)),
             };
@@ -1348,8 +1353,10 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
         }
         // As `schedule:run` does at the minute played: each task due then,
         // on its own zone's clock, runs its job here or hands it to the
-        // queue, in the order the app keeps them. One that fails does not
-        // stop the others.
+        // queue, in the order the app keeps them. A task whose job fails
+        // there (run here, or by the `sync` queue as it is handed over)
+        // fails, as Laravel reports it (`ScheduledTaskFailed`), and the
+        // scheduler goes on to the next.
         Entry::Schedule => {
             let due = schedule::due(app, now);
             described = json!({
@@ -1357,18 +1364,22 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
                 "at": date_text(now),
                 "tasks": app.schedules.iter().map(|s| json!({ "when": s.when, "cron": s.cron, "timezone": s.timezone, "job": s.job, "run": s.run })).collect::<Vec<_>>(),
             });
-            let mut names = Vec::new();
+            let (mut names, mut failed) = (Vec::new(), Vec::new());
             for (name, task) in due {
                 run.say("trigger", "done", json!({ "kind": "trigger", "step": format!("{name} is due: {}{}", task.when, if task.timezone == app.timezone { String::new() } else { format!(", in {}", task.timezone) }) }));
-                if task.run == "sync" {
-                    let _ = run.job(&task.job, Vec::new(), "", "in place");
+                let ran = if task.run == "sync" {
+                    run.job(&task.job, Vec::new(), "", "in place").map(drop)
                 } else {
                     run.say(&task.job, "queued", json!({ "kind": "job", "result": "handed to the queue" }));
-                    run.enqueue(&task.job, Vec::new(), "");
+                    run.enqueue(&task.job, Vec::new(), "")
+                };
+                if let Err(failure) = ran {
+                    run.say("trigger", "failed", json!({ "kind": "trigger", "step": format!("{name} fails, and the scheduler goes on"), "result": failure.message }));
+                    failed.push(name.clone());
                 }
                 names.push(name);
             }
-            outcome = json!({ "kind": "schedule", "due": names });
+            outcome = json!({ "kind": "schedule", "due": names, "failed": failed });
         }
     }
     run.drain();
@@ -1482,6 +1493,10 @@ pub fn render(result: &Value) -> String {
         Some("schedule") => {
             let due: Vec<&str> = outcome["due"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             out.push_str(&if due.is_empty() { "Nothing is due\n".to_string() } else { format!("Due: {}\n", due.join(", ")) });
+            let failed: Vec<&str> = outcome["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !failed.is_empty() {
+                out.push_str(&format!("Failed: {}\n", failed.join(", ")));
+            }
         }
         _ => out.push_str("Done\n"),
     }

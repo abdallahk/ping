@@ -22,6 +22,7 @@
 use App\Http\Middleware\HandleInertiaRequests;
 use Carbon\Carbon;
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Database\Eloquent\Model;
@@ -314,7 +315,8 @@ function command(array $asked): array
 /**
  * The scheduler run at a minute, as `schedule:run` runs it then: each task
  * that is due and lets itself run starts, and each of the app's own (named
- * `highlevel:<Job>:<n>`, not the starter kit's) is named, in order.
+ * `highlevel:<Job>:<n>`, not the starter kit's) is named, in order; and so
+ * is each of them that failed, as Laravel reports it before going on.
  *
  * @param  array<string, mixed>  $asked
  * @return array<string, list<string>>
@@ -323,14 +325,20 @@ function due(array $asked): array
 {
     hold(is_string($asked['at'] ?? null) ? $asked['at'] : null);
     $due = [];
+    $failed = [];
     Event::listen(ScheduledTaskStarting::class, function (ScheduledTaskStarting $event) use (&$due): void {
         if (str_starts_with((string) $event->task->description, 'highlevel:')) {
             $due[] = $event->task->description;
         }
     });
+    Event::listen(ScheduledTaskFailed::class, function (ScheduledTaskFailed $event) use (&$failed): void {
+        if (str_starts_with((string) $event->task->description, 'highlevel:')) {
+            $failed[] = $event->task->description;
+        }
+    });
     Artisan::call('schedule:run');
 
-    return ['due' => $due];
+    return ['due' => $due, 'failed' => $failed];
 }
 
 /**

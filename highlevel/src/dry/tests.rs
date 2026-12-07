@@ -453,7 +453,7 @@ fn the_scheduler_runs_what_is_due_on_the_clock_of_each_task() {
         play(&app, &scenario).unwrap()
     };
     let daily = at("2026-01-16 02:00");
-    assert_eq!(daily["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:1"]}));
+    assert_eq!(daily["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:1"], "failed": []}));
     assert_eq!(daily["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}]));
     // Monday at 09:00 in London is 09:00 UTC in the winter and 08:00 in the summer, and is handed to the queue.
     for now in ["2026-03-23 09:00", "2026-03-30 08:00"] {
@@ -467,6 +467,57 @@ fn the_scheduler_runs_what_is_due_on_the_clock_of_each_task() {
         assert_eq!(idle["set_off"]["jobs"], json!([]), "{now}");
     }
     assert!(crate::dry::render(&at("2026-03-31 08:00")).contains("Nothing is due"));
+}
+
+#[test]
+fn a_job_the_sync_queue_fails_fails_the_command_that_handed_it_over_and_its_task() {
+    // Laravel's sync queue runs a job as it is handed over, and throws what
+    // the job throws to whoever handed it: `job:prune-drafts --queue` fails
+    // as it does run here, exiting with 1 before its line, and a scheduled
+    // task fails as one that runs its job here does, which Laravel reports
+    // (`ScheduledTaskFailed`) before `schedule:run` goes on to the next task.
+    let mut app = shop();
+    let mut tidy = serde_json::to_value(app.job("PruneDrafts").unwrap()).unwrap();
+    tidy["name"] = json!("Tidy");
+    app.jobs.push(serde_json::from_value(tidy).unwrap());
+    let prune = app.jobs.iter_mut().find(|job| job.name == "PruneDrafts").unwrap();
+    prune.steps = vec![serde_json::from_value(json!({"at": "1", "step": "fail", "message": {"value": "Drafts could not be pruned."}, "status": 503})).unwrap()];
+    let mut daily = serde_json::to_value(&app.schedules[0]).unwrap();
+    daily["job"] = json!("Tidy");
+    app.schedules.push(serde_json::from_value(daily).unwrap());
+    let on_sync = |entry: &str, now: &str| {
+        let mut scenario = scene(entry);
+        scenario.now = Some(now.to_string());
+        scenario.sync_queue = true;
+        play(&app, &scenario).unwrap()
+    };
+
+    for entry in ["command job:prune-drafts", "command job:prune-drafts --queue"] {
+        let ran = on_sync(entry, NOW);
+        assert_eq!(ran["outcome"], json!({"kind": "command", "exit": 1, "message": "Drafts could not be pruned."}), "{entry}");
+        assert_eq!(ran["effects"]["jobs"][0]["state"], "failed", "{entry}");
+    }
+    // On a queue of workers the command has handed it over, and the job fails by itself.
+    let handed = tried(&app, "command job:prune-drafts --queue", None, None);
+    assert_eq!(handed["outcome"], json!({"kind": "command", "exit": 0, "output": "PruneDrafts was handed to the queue.\n"}));
+    assert_eq!(handed["effects"]["jobs"][0]["state"], "failed");
+
+    // Run here: the task fails, and the one after it still runs.
+    let daily = on_sync("schedule", "2026-01-16 02:00");
+    assert_eq!(daily["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:1", "highlevel:Tidy:3"], "failed": ["highlevel:PruneDrafts:1"]}));
+    assert_eq!(daily["set_off"]["jobs"], json!([{"job": "PruneDrafts", "args": [], "queued": false}, {"job": "Tidy", "args": [], "queued": false}]));
+    let said = crate::dry::render(&daily);
+    assert!(said.contains("✗ highlevel:PruneDrafts:1 fails, and the scheduler goes on\n      Drafts could not be pruned.\n"), "{said}");
+    assert!(said.contains("Due: highlevel:PruneDrafts:1, highlevel:Tidy:3\nFailed: highlevel:PruneDrafts:1\n"), "{said}");
+    // Handed to the sync queue: the task fails as well.
+    let weekly = on_sync("schedule", "2026-03-23 09:00");
+    assert_eq!(weekly["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:2"], "failed": ["highlevel:PruneDrafts:2"]}));
+    // Handed to a queue of workers, the task has done its part: the job fails by itself.
+    let mut scenario = scene("schedule");
+    scenario.now = Some("2026-03-23 09:00".into());
+    let queued = play(&app, &scenario).unwrap();
+    assert_eq!(queued["outcome"], json!({"kind": "schedule", "due": ["highlevel:PruneDrafts:2"], "failed": []}));
+    assert_eq!(queued["effects"]["jobs"][0]["state"], "failed");
 }
 
 /// Each letter of `tests/letters`, as Laravel 13 rendered it (`render.php`):
