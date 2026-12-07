@@ -171,8 +171,8 @@ fn kit_fix(root: &Path, lang: &str) -> String {
         format!("Run `{}` to add them: it puts the UI SDK and its components in the app.", shadcn_add(lang))
     } else {
         format!(
-            "The pages need an app made from Laravel's React starter kit, which this one is not. Make one with `highlevel new <name>{}` and move the highlevel/ folder into it, or take the pages out with `highlevel remove ui`.",
-            if lang == "php" { String::new() } else { format!(" --lang {lang}") }
+            "The pages need an app made from Laravel's React starter kit, which this one is not. {} Or take the pages out with `highlevel remove ui`.",
+            crate::create::make_from_copy(root, lang)
         )
     }
 }
@@ -202,11 +202,7 @@ pub fn pages_wait(root: &Path, lang: &str) -> Option<String> {
 pub fn make_app(root: &Path, lang: &str) -> String {
     match crate::create::make_around(root, lang) {
         Some(command) => format!("Run `{command}` in the folder above: it makes the app from the {} kit around these entries.", kit_name(lang)),
-        None => format!(
-            "Make the app with `highlevel new <name>{}` in the folder above, which starts from the {} kit, then move this highlevel/ folder into it.",
-            if lang == "php" { String::new() } else { format!(" --lang {lang}") },
-            kit_name(lang)
-        ),
+        None => crate::create::make_from_copy(root, lang),
     }
 }
 
@@ -223,8 +219,10 @@ fn app_item(root: &Path, lang: &str, found: Option<&Kit>) -> Item {
             what,
             false,
             format!(
-                "This folder holds {} ({}), not the {lang} app the {lang} code is generated into. Make that with `highlevel new <name> --lang {lang}` in another folder.",
-                kit.name, kit.lang
+                "This folder holds {} ({}), not the {lang} app the {lang} code is generated into, which goes in a folder of its own. {}",
+                kit.name,
+                kit.lang,
+                crate::create::make_from_copy(root, lang)
             ),
         ),
         None => Item::new(

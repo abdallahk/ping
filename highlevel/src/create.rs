@@ -108,6 +108,19 @@ pub fn make_around(root: &Path, lang: &str) -> Option<String> {
     Some(format!("highlevel new {name}"))
 }
 
+/// How to make the app when the entries share their folder with other files:
+/// a copy of them on their own, which `new` makes the app around.
+pub fn make_from_copy(root: &Path, lang: &str) -> String {
+    let order = match entries_lang(root) {
+        Some(first) if first != lang => format!(", and put `{lang}` first in the copy's targets"),
+        _ => String::new(),
+    };
+    format!(
+        "Copy highlevel/ into an empty folder, leaving out its state/ folder{order}, then run `highlevel new <folder>` in the folder above it: that makes the app from the {} kit around the entries.",
+        crate::doctor::kit_name(lang)
+    )
+}
+
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|w| w.to_string()).collect()
 }
