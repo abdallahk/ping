@@ -98,11 +98,17 @@ fn line_kinds(src: &str) -> Vec<Kind> {
         bounds.push((offset, offset + text.len(), kind));
         offset += text.len();
     }
+    // Lines start further on each time, so the run each is in is found
+    // by moving on from the last one's.
     let mut out = Vec::new();
     let mut at = 0;
+    let mut k = 0;
     for line in src.split('\n') {
         let pos = at + (line.len() - line.trim_start().len());
-        out.push(bounds.iter().find(|(s, e, _)| pos >= *s && pos < *e).map(|b| b.2).unwrap_or(Kind::Code));
+        while k < bounds.len() && bounds[k].1 <= pos {
+            k += 1;
+        }
+        out.push(bounds.get(k).filter(|(s, e, _)| pos >= *s && pos < *e).map(|b| b.2).unwrap_or(Kind::Code));
         at += line.len() + 1;
     }
     out

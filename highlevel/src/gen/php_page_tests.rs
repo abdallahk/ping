@@ -28,6 +28,8 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     let mut files = vec![base(app)];
     let mut taken = BTreeSet::new();
+    // The records every page's tests start from, made once.
+    let records = crate::dry::page::test_records(app);
     for page in &app.pages {
         // `Order.list` is `OrderListTest`.
         let stem: String = page.name.split('.').map(|part| {
@@ -40,7 +42,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
             class = format!("{stem}{n}Test");
             n += 1;
         }
-        files.push(page_file(app, page, &class).of("pages", &page.name));
+        files.push(page_file(app, page, &class, &records).of("pages", &page.name));
     }
     files
 }
@@ -174,18 +176,18 @@ abstract class PageTestCase extends DryRunTestCase
 }
 
 /// The dry run of a page, from the sample records at the moment tests are played.
-fn read(app: &AppManifest, page: &PageInfo, who: Option<String>) -> Result<Value, String> {
+fn read(app: &AppManifest, page: &PageInfo, who: Option<String>, records: &Value) -> Result<Value, String> {
     let scenario = PageScenario {
         page: page.name.clone(),
         who,
-        records: Some(crate::dry::page::test_records(app)),
+        records: Some(records.clone()),
         now: Some(crate::dry::TEST_MOMENT.to_string()),
         ..PageScenario::default()
     };
     page_data(app, &scenario)
 }
 
-fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
+fn page_file(app: &AppManifest, page: &PageInfo, class: &str, records: &Value) -> GenFile {
     let mut uses: BTreeSet<String> = BTreeSet::new();
     uses.insert("Tests\\Feature\\Highlevel\\PageTestCase".into());
     let component = place(app, page).map(|p| p.page).unwrap_or_default();
@@ -193,7 +195,7 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
     let mut taken = BTreeSet::new();
     let mut methods: Vec<String> = Vec::new();
 
-    let first = read(app, page, None);
+    let first = read(app, page, None, records);
     let url = first.as_ref().ok().and_then(|f| f["url"].as_str()).unwrap_or_default().to_string();
     match &first {
         Err(message) => methods.push(format!(
@@ -213,7 +215,7 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
             let mut opened: Vec<(u64, String, Value)> = Vec::new();
             let mut opens = Map::new();
             for (id, name) in &users {
-                match read(app, page, Some(id.to_string())) {
+                match read(app, page, Some(id.to_string()), records) {
                     Ok(seen) => {
                         let open = seen["opens"] == true;
                         opens.insert(id.to_string(), json!(open));
@@ -280,7 +282,6 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
             }
 
             // Each table, read each way it can be, by the first user it is shown to.
-            let records = crate::dry::page::test_records(app);
             for b in page.server_blocks().into_iter().filter(|b| b["type"] == "table") {
                 let block = b["id"].as_str().unwrap_or_default();
                 let Some((id, name, _)) = opened.iter().find(|(_, _, seen)| seen["blocks"][block].get("hidden").is_none() && seen["blocks"].get(block).is_some()) else { continue };

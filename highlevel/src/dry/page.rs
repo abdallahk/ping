@@ -79,8 +79,10 @@ pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, St
         }
     }
 
-    let mut world = sample(app, now);
-    world::give(app, &mut world, &object(&scenario.records, "--records")?, now)?;
+    // The models the scenario gives replace their samples whole, so those are not made.
+    let given = object(&scenario.records, "--records")?;
+    let mut world = sized(app, now, SAMPLES, &given);
+    world::give(app, &mut world, &given, now)?;
 
     // The record of a record's page.
     let record = match page.record() {
@@ -1060,8 +1062,9 @@ fn count_of(app: &AppManifest, model: &str, per: usize) -> usize {
 /// The pretend database of a page: the users, and a hundred or so records
 /// of every model, made over the past year, more of them lately, with ids
 /// in the order they were made.
+#[cfg(test)]
 pub fn sample(app: &AppManifest, now: i64) -> World {
-    sized(app, now, SAMPLES)
+    sized(app, now, SAMPLES, &Map::new())
 }
 
 /// How many records of each model the generated tests of pages start from,
@@ -1072,7 +1075,7 @@ const TEST_SAMPLES: usize = 8;
 /// The records the generated tests of pages start from, at the moment tests
 /// are played: the page's sample, smaller.
 pub fn test_records(app: &AppManifest) -> Value {
-    sized(app, parse_date(super::TEST_MOMENT).unwrap_or(0), TEST_SAMPLES).to_json()
+    sized(app, parse_date(super::TEST_MOMENT).unwrap_or(0), TEST_SAMPLES, &Map::new()).to_json()
 }
 
 /// What a table is asked, to read each way it can be read: each column it
@@ -1154,11 +1157,12 @@ pub fn table_asks(app: &AppManifest, b: &Value, records: &Value) -> Vec<(String,
     out
 }
 
-/// The sample of a page, with this many records of every model.
-fn sized(app: &AppManifest, now: i64, per: usize) -> World {
+/// The sample of a page, with this many records of every model but those
+/// given, whose records take the place of their sample.
+fn sized(app: &AppManifest, now: i64, per: usize, given: &Map<String, Value>) -> World {
     let mut world = world::sample(app, now);
     let users = world.rows(USER).len();
-    for entity in &app.entities {
+    for entity in app.entities.iter().filter(|e| !given.contains_key(&e.name)) {
         let mut ages: Vec<f64> = (0..count_of(app, &entity.name, per)).map(|n| noise(&entity.name, n, "created_at").powf(1.8)).collect();
         ages.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
         let rows: Vec<Row> = ages
