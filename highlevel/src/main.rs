@@ -164,6 +164,9 @@ enum Cmd {
         /// Only the cases whose name has this: `orders`, `as a guest`
         #[arg(long, value_name = "TEXT")]
         only: Option<String>,
+        /// The language whose app is played (default: the one last applied)
+        #[arg(long, value_name = "php|go")]
+        lang: Option<String>,
     },
     /// Print the OpenAPI document of an API version, as the entries now define it
     Openapi {
@@ -1052,7 +1055,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
-        Cmd::Conform { host, only } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref())),
+        Cmd::Conform { host, only, lang } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref(), lang.as_deref())),
         Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Openapi { api } => with(cli, |l| openapi(cli, l, api.as_deref())),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
@@ -1894,6 +1897,9 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
     if !plan.changes.is_empty() {
         next.push("Run `go run . migrate` to apply the schema changes.".into());
     }
+    if !l.app.routes.is_empty() {
+        next.push("Run `highlevel conform --lang go` to hold the Go app to the dry runs, as the PHP app is held.".into());
+    }
     if cli.json {
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
@@ -2357,7 +2363,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
     for lang in check::LANGUAGES {
         let unwritten = p.unwritten(&l.app, lang);
         let state = if !gen::has_emitter(lang) {
-            "emitter planned for v0.5".to_string()
+            "not generated yet: planned after Go".to_string()
         } else if unwritten.is_empty() {
             "can be generated".to_string()
         } else {
@@ -2687,14 +2693,20 @@ fn try_cmd(cli: &Cli, l: &Loaded, entry: &[String], who: Option<&str>, json_args
 }
 
 /// `highlevel conform`: the dry runs, played against the running app.
-fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>) -> u8 {
+fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
-    let mut server = None;
+    // The language last applied, unless another of the app's targets is asked for.
+    let applied = l.project.manifest().ok().map(|m| m.lang).filter(|lang| l.app.targets.contains(lang));
+    let lang = match lang.map(str::to_string).or(applied).map_or_else(|| lang_for(l, &Target { lang: None }), |lang| lang_for(l, &Target { lang: Some(lang) })) {
+        Ok(lang) => lang,
+        Err(e) => return fail(cli, &e),
+    };
+    let mut server: Option<std::process::Child> = None;
     let address = match host {
         Some(address) => address.to_string(),
-        None => match serve_php(l) {
+        None => match if lang == "go" { serve_go(l) } else { serve_php(l) } {
             Ok((address, child)) => {
                 server = Some(child);
                 address
@@ -2702,15 +2714,56 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>) -> u8 
             Err(e) => return fail(cli, &e),
         },
     };
-    let wait = std::time::Duration::from_secs(if server.is_some() { 20 } else { 2 });
+    // Go builds the app before it serves it.
+    let wait = std::time::Duration::from_secs(match (&server, lang.as_str()) {
+        (None, _) => 2,
+        (Some(_), "go") => 300,
+        (Some(_), _) => 20,
+    });
+    let aside = |case: &conform::Case| -> Option<String> {
+        if lang != "go" {
+            return None;
+        }
+        if case.by != conform::By::Token {
+            Some("pages are not written in Go yet.".into())
+        } else if case.action {
+            Some("endpoints served by actions are not written in Go yet.".into())
+        } else {
+            None
+        }
+    };
+    // A host that stops before it answers, as Go's does when the app does not build, says why.
+    if let Some(child) = server.as_mut() {
+        let until = std::time::Instant::now() + wait;
+        while std::net::TcpStream::connect(&address).is_err() && std::time::Instant::now() < until {
+            if let Ok(Some(_)) = child.try_wait() {
+                let log = l.project.root.join("storage/framework/testing/highlevel").join(if lang == "go" { "go-test.log" } else { "server.log" });
+                let said = std::fs::read_to_string(&log).unwrap_or_default();
+                let tail: Vec<&str> = said.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect();
+                return fail(cli, &format!("the {lang} host stopped before it answered:\n{}", tail.join("\n")));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
     let report = conform::Host::reach(&address, wait).and_then(|mut h| {
-        conform::run(&l.app, &mut h, only, |case| {
+        conform::run(&l.app, &mut h, only, aside, |case| {
             if !cli.json {
                 eprint!("{}", if case["ok"] == true { "." } else { "F" });
             }
         })
     });
     if let Some(mut child) = server {
+        // Go's host is the test binary `go test` starts: the whole group is
+        // asked to stop, so that `go test` sees its test end, then made to.
+        #[cfg(unix)]
+        {
+            dev::signal(&child, false);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            dev::signal(&child, true);
+        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -2768,6 +2821,40 @@ fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
         .spawn()
         .map_err(|e| format!("php could not be started: {e}"))?;
     Ok((address, child))
+}
+
+/// Go's conformance host: a `go test` that serves the app on a free port of
+/// this machine, its errors kept beside its databases.
+fn serve_go(l: &Loaded) -> Result<(String, std::process::Child), String> {
+    let root = &l.project.root;
+    if !root.join("tests/highlevel/host_test.go").is_file() {
+        return Err("tests/highlevel/host_test.go is missing: run `highlevel apply --lang go` first".into());
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let dir = root.join("storage/framework/testing/highlevel");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let log = std::fs::File::create(dir.join("go-test.log")).map_err(|e| e.to_string())?;
+    let named: Vec<&str> = l.app.named_connections().into_iter().map(|(name, _)| name).collect();
+    let mut command = Command::new("go");
+    // A group of its own, so that stopping it stops the test binary it starts too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command
+        .args(["test", "-tags", "conformance", "-run", "^TestServe$", "-timeout", "0", "-count", "1", "./tests/highlevel"])
+        .current_dir(root)
+        .env("PORT", port.to_string())
+        .env("HIGHLEVEL_DIR", &dir)
+        .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("go could not be started: {e}"))?;
+    Ok((format!("127.0.0.1:{port}"), child))
 }
 
 /// `highlevel fn test`: play the tests of the actions.

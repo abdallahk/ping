@@ -175,6 +175,16 @@ fn default_value(f: &FieldInfo) -> Option<String> {
     })
 }
 
+/// What a new record holds in a field it is not sent: its default, and for
+/// tags and pairs with none, none of them, as every language starts them.
+fn starting_value(f: &FieldInfo) -> Option<String> {
+    default_value(f).or_else(|| match f.kind.as_str() {
+        "tags" => Some("highlevel.Tags{}".into()),
+        "keyvalue" => Some("highlevel.Pairs{}".into()),
+        _ => None,
+    })
+}
+
 // ---------------------------------------------------------------- models
 
 fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
@@ -753,7 +763,7 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
             .fields
             .iter()
             .filter(|f| f.column.is_some())
-            .filter_map(|f| default_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
+            .filter_map(|f| starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
             .collect();
         let mut rest = format!("\trecord := models.{name}{{{}}}\n\trecord.Fill(passed)\n\tif err := model.Create({ctx_var}, &record); err != nil {{\n\t\treturn highlevel.Broken(r, err)\n\t}}\n", defaults.join(", "));
         rest.push_str(&shaped(shape, &format!("[]models.{name}{{record}}"), "http.StatusCreated"));
@@ -956,6 +966,8 @@ fn bootstrap(app: &AppManifest) -> GenFile {
 
 pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     let mut out: Vec<GenFile> = BRIDGES.iter().map(|(name, text)| GenFile::new(format!("internal/highlevel/{name}"), *text)).collect();
+    // The host `highlevel conform` plays the app on, built only with `-tags conformance`.
+    out.push(GenFile::new("tests/highlevel/host_test.go", include_str!("kit/go/host_test.go")));
     for e in &app.entities {
         out.push(model(app, e).of("models", &e.name));
         out.push(model_own(e).of("models", &e.name));

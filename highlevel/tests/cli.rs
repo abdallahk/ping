@@ -1594,6 +1594,30 @@ fn the_conformance_host_is_generated_beside_the_tests() {
 }
 
 #[test]
+fn go_is_written_with_its_conformance_host() {
+    let dir = project("go");
+    let entries = dir.join("highlevel/app.json");
+    let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, r#""targets": ["php", "go"]"#);
+    fs::write(&entries, app).unwrap();
+    // Before the app is written there is no host to start.
+    let before = highlevel(&dir, &["conform", "--lang", "go"]);
+    assert_ne!(before.code, 0);
+    assert!(before.err.contains("run `highlevel apply --lang go` first"), "{}", before.err);
+    let other = highlevel(&dir, &["conform", "--lang", "rust"]);
+    assert!(other.err.contains("`rust` is not one of this app's targets"), "{}", other.err);
+
+    let applied = highlevel(&dir, &["apply", "--lang", "go", "--allow-stubs"]);
+    assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    let host = fs::read_to_string(dir.join("tests/highlevel/host_test.go")).unwrap();
+    for line in ["//go:build conformance", "case \"/__highlevel/start\":", "h.client.TravelTo(at)", "if err := db.Table(table.Name).Truncate(ctx); err != nil {"] {
+        assert!(host.contains(line), "{line}: {host}");
+    }
+    // A new record starts with no tags and no pairs, rather than nothing, as in every language.
+    let products = fs::read_to_string(dir.join("handlers/api/v1/products/products_gen.go")).unwrap();
+    assert!(products.contains("record := models.Product{Labels: highlevel.Tags{}, Specs: highlevel.Pairs{}}"), "{products}");
+}
+
+#[test]
 fn pages_are_drawn_on_the_kit_with_their_tokens() {
     let dir = project("pages");
     write_bodies(&dir);

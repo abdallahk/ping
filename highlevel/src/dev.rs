@@ -139,7 +139,7 @@ fn finish(command: Command, label: &'static str, paint: &Paint) -> std::io::Resu
 }
 
 #[cfg(unix)]
-fn signal(child: &Child, hard: bool) {
+pub fn signal(child: &Child, hard: bool) {
     let Ok(group) = i32::try_from(child.id()) else { return };
     // SAFETY: `kill` takes plain integers and has no memory effects here. The
     // target is the process group this program created for the child.

@@ -34,6 +34,8 @@ pub struct Case {
     pub pretended: Vec<String>,
     /// The records it starts from: the sample, or the pages' larger one.
     pub from: From,
+    /// Whether an action serves the endpoint, rather than a resource.
+    pub action: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +79,7 @@ impl Case {
 pub fn cases(app: &AppManifest) -> Vec<Case> {
     let mut out = Vec::new();
     for route in &app.routes {
+        let start = out.len();
         let path = route.path.replace("{id}", "1");
         let entry = vec![route.method.clone(), path.clone()];
         let Ok(first) = play(app, &scenario(&entry, Some("guest".into()), None)) else { continue };
@@ -122,6 +125,9 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
             if let Some(case) = play(app, &scenario(&entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
                 out.push(case);
             }
+        }
+        for case in &mut out[start..] {
+            case.action = route.action.is_some();
         }
     }
     out
@@ -236,6 +242,7 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
         records: played["records"].clone(),
         pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
         from: From::Sample,
+        action: false,
     })
 }
 
@@ -260,6 +267,7 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         records: Value::Null,
         pretended: Vec::new(),
         from: From::Pages,
+        action: false,
     };
     let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
     let mut out = Vec::new();
@@ -498,11 +506,27 @@ impl Host {
 }
 
 /// Play every case against the host, and hold each to its dry run. `only`
-/// keeps the cases whose name has it; `told` hears of each case as it ends.
-pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, mut told: impl FnMut(&Value)) -> Result<Value, String> {
+/// keeps the cases whose name has it; `aside` says why a case is not played,
+/// where the app does not serve it yet; `told` hears of each case as it ends.
+pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl Fn(&Case) -> Option<String>, mut told: impl FnMut(&Value)) -> Result<Value, String> {
     let mut all = cases(app);
     all.extend(page_cases(app));
     let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
+    // Why cases were set aside, each reason with how many it kept from being played.
+    let mut set_aside: Vec<(String, usize)> = Vec::new();
+    let all: Vec<Case> = all
+        .into_iter()
+        .filter(|case| match aside(case) {
+            Some(reason) => {
+                match set_aside.iter_mut().find(|(r, _)| *r == reason) {
+                    Some((_, count)) => *count += 1,
+                    None => set_aside.push((reason, 1)),
+                }
+                false
+            }
+            None => true,
+        })
+        .collect();
     let mut started: Option<From> = None;
     let mut changed = false;
     let mut results = Vec::new();
@@ -557,7 +581,8 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, mut told: imp
         results.push(result);
     }
     let failed = results.iter().filter(|r| r["ok"] != true).count();
-    Ok(json!({"ok": failed == 0, "address": host.address, "played": results.len(), "failed": failed, "cases": results}))
+    let set_aside: Vec<Value> = set_aside.into_iter().map(|(reason, cases)| json!({"reason": reason, "cases": cases})).collect();
+    Ok(json!({"ok": failed == 0, "address": host.address, "played": results.len(), "failed": failed, "set_aside": set_aside, "cases": results}))
 }
 
 /// The report, as a person reads it: the cases that failed, and a count.
@@ -575,6 +600,10 @@ pub fn render(report: &Value) -> String {
     }
     let played = report["played"].as_u64().unwrap_or(0);
     let failed = report["failed"].as_u64().unwrap_or(0);
+    for aside in report["set_aside"].as_array().into_iter().flatten() {
+        let cases = aside["cases"].as_u64().unwrap_or(0);
+        out.push_str(&format!("{cases} {} set aside: {}\n", if cases == 1 { "case" } else { "cases" }, aside["reason"].as_str().unwrap_or("")));
+    }
     out.push_str(&if failed == 0 { format!("{played} cases played against {}: each fits its dry run.\n", report["address"].as_str().unwrap_or("")) } else { format!("{failed} of {played} cases did not fit their dry run.\n") });
     out
 }
