@@ -66,8 +66,28 @@ const WIDTH: usize = 80;
 /// What became of the kit's files: what was changed, and what to do by hand.
 #[derive(Debug, Default)]
 pub struct Wired {
-    pub done: Vec<String>,
+    pub done: Vec<Done>,
     pub notes: Vec<String>,
+}
+
+/// One change to one of the app's own files: which file, and what it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Done {
+    pub path: String,
+    pub said: String,
+}
+
+impl Done {
+    pub fn new(path: &str, said: &str) -> Done {
+        Done { path: path.to_string(), said: said.to_string() }
+    }
+}
+
+/// As `apply` says it: `Imported the design tokens (resources/css/app.css).`
+impl std::fmt::Display for Done {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({}).", self.said, self.path)
+    }
 }
 
 /// Reads and writes the app's files.
@@ -95,7 +115,7 @@ fn change(files: &dyn Files, out: &mut Wired, path: &str, done: &str, f: impl Fn
         Ok(Some(new)) if new != text => {
             files.write(path, &new)?;
             // Two changes to one file are said once.
-            let said = format!("{done} ({path}).");
+            let said = Done::new(path, done);
             if !out.done.contains(&said) {
                 out.done.push(said);
             }
@@ -1049,7 +1069,7 @@ mod tests {
             assert!(wired.contains("use App\\Highlevel\\Email;\nuse App\\Models\\User;\n"), "{wired}");
             assert!(wired.contains("            'string',\n            new Email,\n            'max:255',\n"), "{wired}");
             assert_eq!(wired.matches("'email'").count(), text.matches("'email'").count() - 1, "only the rule: {wired}");
-            assert!(wire(&files, &ui("sidebar")).unwrap().done.iter().all(|d| !d.contains(PROFILE_RULES)), "once");
+            assert!(wire(&files, &ui("sidebar")).unwrap().done.iter().all(|d| d.path != PROFILE_RULES), "once");
         }
         // A file the app has made its own is left as it is, and said so.
         let files = Memory(RefCell::new(BTreeMap::from([(PROFILE_RULES.to_string(), "<?php\n\ntrait ProfileValidationRules {}\n".to_string())])));
@@ -1154,6 +1174,6 @@ mod tests {
         assert_eq!(files.0.borrow()[RUST_SHARE], share);
         assert!(out.notes.iter().any(|n| n.contains(RUST_SHARED) && n.contains(RUST_SHARE)), "{:?}", out.notes);
         assert!(out.notes.iter().any(|n| n.contains(RUST_ROUTES) && n.contains(RUST_WEB)), "{:?}", out.notes);
-        assert!(out.done.iter().any(|d| d.contains(RUST_APP)), "the rest is wired: {:?}", out.done);
+        assert!(out.done.iter().any(|d| d.path == RUST_APP), "the rest is wired: {:?}", out.done);
     }
 }

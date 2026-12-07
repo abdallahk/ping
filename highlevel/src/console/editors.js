@@ -616,6 +616,8 @@ DRAWERS.review = (d) => {
   const plan = (st.status && st.status.pending) || {};
   const files = plan.files || [];
   const changed = files.filter((f) => f.action !== 'unchanged');
+  // The app's own files that apply edits in place, beside what it generates.
+  const own = plan.own_files || [];
   const destructive = (plan.schema || []).some((s) => s.destructive);
   const breaking = (plan.api || []).some((s) => s.breaking);
   const stubs = ((st.status && st.status.native_functions) || []).filter((n) => n.php !== 'written').map((n) => n.name);
@@ -644,6 +646,10 @@ DRAWERS.review = (d) => {
         para([by('create').length && by('create').length + ' new', by('update').length && by('update').length + ' changed', by('delete').length && by('delete').length + ' removed', by('conflict').length && by('conflict').length + ' edited by hand'].filter(Boolean).join(', ') + (changed.length === 1 ? ' file.' : ' files.')),
         h('details', { class: 'more' }, h('summary', {}, 'Show the files'),
           h('ul', { class: 'list files' }, changed.map((f) => h('li', {}, tag(f.action, f.action), code(f.path)))))) : '',
+      own.length ? sec('Files of yours',
+        para('Apply also edits ' + (own.length === 1 ? 'this file' : 'these ' + own.length + ' files') + ' of yours in place, a few lines each.'),
+        h('details', { class: 'more' }, h('summary', {}, 'Show what it changes'),
+          h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
       (destructive || breaking || stubs.length) && !bad.length && changed.length ? sec('Your consent',
         destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),

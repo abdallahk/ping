@@ -23,6 +23,7 @@ mod schema;
 mod source;
 mod stdlib;
 mod ui;
+mod wiring;
 
 use app::AppManifest;
 use clap::{Args, Parser, Subcommand};
@@ -1759,10 +1760,15 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
         .iter()
         .map(|c| json!({ "text": c.describe(), "destructive": c.destructive() }))
         .collect();
-    json!({
+    let mut out = json!({
         "ok": true,
         "lang": plan.lang,
         "files": plan.files.iter().filter(|f| f.action != Action::Unchanged).collect::<Vec<_>>(),
+        // As still to come, as the plan says them: `apply` says them once done.
+        "own_files": plan.own.as_deref().unwrap_or_default().iter().map(|e| json!({
+            "path": e.path,
+            "why": e.why.iter().map(|w| wiring::to_come(w)).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
         "schema": schema,
         "api": plan.api_changes,
         "summary": {
@@ -1771,18 +1777,80 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
             "delete": plan.count(Action::Delete),
             "unchanged": plan.count(Action::Unchanged),
             "conflict": plan.count(Action::Conflict),
+            "own": plan.own.as_ref().map_or(0, Vec::len),
         },
-    })
+    });
+    if let Err(e) = &plan.own {
+        out["own_files_error"] = json!(e);
+    }
+    out
 }
 
-fn print_plan(l: &Loaded, plan: &Plan) {
+/// The app's own files that `apply` edits in place, marked `≈`, each with
+/// what it changes there on one line.
+fn print_own(edits: &[wiring::OwnEdit], to_come: bool) {
+    for e in edits {
+        let why: Vec<String> = e
+            .why
+            .iter()
+            .map(|w| if to_come { wiring::to_come(w) } else { lowered(w) })
+            .collect();
+        println!("  ≈ {}   ({})", e.path, why.join("; "));
+    }
+}
+
+/// What `apply` changed in the app's own files, by file. A file the plan
+/// created is not the app's own yet: what was wired into it is part of it.
+fn own_edited(plan: &Plan, done: &[kit::Done]) -> Vec<wiring::OwnEdit> {
+    let created = |path: &str| plan.files.iter().any(|f| f.path == path && f.action == Action::Create);
+    wiring::edits(done).into_iter().filter(|e| !created(&e.path)).collect()
+}
+
+/// `apply`'s JSON answer, with what it changed in the app's own files in
+/// place of what the plan foresaw: each change as a line (`kit_wired`; the
+/// provider is `provider_registered`), and by file (`own_files`).
+fn wired_json(out: &mut serde_json::Value, plan: &Plan, done: &[kit::Done]) {
+    let lines: Vec<String> = done.iter().filter(|d| d.path != wiring::PROVIDERS).map(ToString::to_string).collect();
+    let edited = own_edited(plan, done);
+    out["kit_wired"] = json!(lines);
+    out["summary"]["own"] = json!(edited.len());
+    out["own_files"] = json!(edited);
+}
+
+/// What `apply` changed in the app's own files, after the rest.
+fn print_wired(plan: &Plan, done: &[kit::Done]) {
+    let edited = own_edited(plan, done);
+    if !edited.is_empty() {
+        println!("Edited in place, in files of yours (≈):");
+        print_own(&edited, false);
+    }
+}
+
+/// A sentence as part of another: its first letter in lower case.
+fn lowered(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().chain(chars).collect()).unwrap_or_default()
+}
+
+/// The plan, file by file. The app's own files that `apply` goes on to edit
+/// are listed from the plan's preview of them when `own` is true; `apply`
+/// lists them itself, once they are edited.
+fn print_plan(l: &Loaded, plan: &Plan, own: bool) {
     println!("Plan for {} ({})\n", app_name(l), plan.lang);
     // Files left as they are, with something to say: ejected ones, mostly.
     let noted: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Unchanged && f.note.is_some()).collect();
+    let edits: &[wiring::OwnEdit] = if own { plan.own.as_deref().unwrap_or_default() } else { &[] };
     if plan.is_empty() {
         println!("Nothing to do. The generated code matches the app's entries.");
         for f in &noted {
             println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+        }
+        if !edits.is_empty() {
+            println!("\nFiles of yours that apply edits in place (≈):");
+            print_own(edits, true);
+        }
+        if let (true, Err(e)) = (own, &plan.own) {
+            println!("\nNote: apply would stop at the app's own files: {e}");
         }
         return;
     }
@@ -1794,6 +1862,13 @@ fn print_plan(l: &Loaded, plan: &Plan) {
     }
     for f in &noted {
         println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
+    }
+    if !edits.is_empty() {
+        println!("\nFiles of yours that apply edits in place (≈):");
+        print_own(edits, true);
+    }
+    if let (true, Err(e)) = (own, &plan.own) {
+        println!("\nNote: apply would write the files above, then stop at the app's own files: {e}");
     }
     if !plan.changes.is_empty() {
         println!("\nSchema, batch {} (Laravel's migrator runs it):", plan.state.batch);
@@ -1809,15 +1884,15 @@ fn print_plan(l: &Loaded, plan: &Plan) {
             println!("  {}{mark}", c.text);
         }
     }
+    let yours = if edits.is_empty() { String::new() } else { format!("; {} of yours to edit in place", count(edits.len(), "file", "files")) };
     println!(
-        "\n{} to create, {} to update, {} to delete, {} unchanged.",
+        "\n{} to create, {} to update, {} to delete, {} unchanged{yours}.",
         plan.count(Action::Create),
         plan.count(Action::Update),
         plan.count(Action::Delete),
         plan.count(Action::Unchanged)
     );
 }
-
 fn make_plan(cli: &Cli, l: &Loaded, target: &Target, force: bool) -> Result<Plan, u8> {
     valid(cli, l)?;
     let lang = lang_for(l, target).map_err(|e| fail(cli, &e))?;
@@ -1841,7 +1916,7 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
     if cli.json {
         println!("{}", plan_json(&plan));
     } else {
-        print_plan(l, &plan);
+        print_plan(l, &plan, true);
         let unwritten = l.project.unwritten(&l.app, &plan.lang);
         if !unwritten.is_empty() {
             println!(
@@ -1855,55 +1930,13 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
     OK
 }
 
-/// Register the generated provider in the app's provider list, once.
-///
-/// This is the only hand-owned file Highlevel touches: one line, so that
-/// everything else stays in files of its own.
-fn wire_provider(project: &Project) -> Result<bool, String> {
-    const FILE: &str = "bootstrap/providers.php";
-    const CLASS: &str = "App\\Providers\\HighlevelServiceProvider::class";
-    let Some(text) = project.read(FILE) else { return Ok(false) };
-    if text.contains("HighlevelServiceProvider") {
-        // Earlier versions wrote the whole name; it is imported now.
-        if text.contains(&format!("    {CLASS},")) {
-            let tidied = gen::php_tidy::tidy(&text);
-            if tidied != text {
-                project.write(FILE, &tidied)?;
-            }
-        }
-        return Ok(false);
-    }
-    let Some(end) = text.rfind("];") else {
-        return Err(format!("could not find the provider list in {FILE}; add {CLASS} to it by hand."));
-    };
-    let mut out = text[..end].trim_end().to_string();
-    if !out.ends_with(',') && !out.ends_with('[') {
-        out.push(',');
-    }
-    out.push_str(&format!("\n    {CLASS},\n{}", &text[end..]));
-    // The class is imported and the imports sorted, as Pint would have them.
-    project.write(FILE, &gen::php_tidy::tidy(&out))?;
-    Ok(true)
-}
-
 /// What `apply` says once the Go code is written: how it was wired into the
 /// kit, and what is left to do.
 fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
-    let mut wired = match gen::go::wire(&l.project, &l.app) {
-        Ok(wired) => wired,
-        Err(e) => return fail(cli, &e),
-    };
     // The shell Highlevel writes from php-react's follows the pages, as the
     // kit's own does in PHP: wired in while there are pages.
-    let wiring = match &l.app.ui {
-        Some(ui) => kit::wire_go(&l.project, ui),
-        None => kit::unwire(&l.project),
-    };
-    let mut next: Vec<String> = match wiring {
-        Ok(w) => {
-            wired.extend(w.done);
-            w.notes
-        }
+    let (wired, mut next) = match wiring::wire(&l.project, &l.app, "go") {
+        Ok(w) => (w.done, w.notes),
         Err(e) => return fail(cli, &e),
     };
     let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
@@ -1941,21 +1974,19 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
         out["stubs_created"] = json!(new_stubs);
-        out["kit_wired"] = json!(wired);
+        wired_json(&mut out, plan, &wired);
         out["next"] = json!(next);
         println!("{out}");
         return OK;
     }
-    print_plan(l, plan);
+    print_plan(l, plan, false);
     if !plan.is_empty() {
         println!("Applied.");
     }
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
-    for line in &wired {
-        println!("{line}");
-    }
+    print_wired(plan, &wired);
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
     }
@@ -1969,19 +2000,8 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
 /// kit's shell follows the pages, and what is left to do is said.
 fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String]) -> u8 {
     // The app's own modules first: the shell's wiring finds them declared.
-    let mut wired = match gen::rust::wire(&l.project, &l.app) {
-        Ok(wired) => wired,
-        Err(e) => return fail(cli, &e),
-    };
-    let wiring = match &l.app.ui {
-        Some(ui) => kit::wire_rust(&l.project, ui),
-        None => kit::unwire(&l.project),
-    };
-    let mut next: Vec<String> = match wiring {
-        Ok(w) => {
-            wired.extend(w.done);
-            w.notes
-        }
+    let (wired, mut next) = match wiring::wire(&l.project, &l.app, "rust") {
+        Ok(w) => (w.done, w.notes),
         Err(e) => return fail(cli, &e),
     };
     let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
@@ -2023,21 +2043,19 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
         let mut out = plan_json(plan);
         out["applied"] = json!(true);
         out["stubs_created"] = json!(new_stubs);
-        out["kit_wired"] = json!(wired);
+        wired_json(&mut out, plan, &wired);
         out["next"] = json!(next);
         println!("{out}");
         return OK;
     }
-    print_plan(l, plan);
+    print_plan(l, plan, false);
     if !plan.is_empty() {
         println!("Applied.");
     }
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
-    for line in &wired {
-        println!("{line}");
-    }
+    print_wired(plan, &wired);
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
     }
@@ -2126,7 +2144,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
             });
             println!("{out}");
         } else {
-            print_plan(l, &plan);
+            print_plan(l, &plan, true);
             if conflicts > 0 {
                 eprintln!(
                     "\nerror: {} (marked `!`) and would be overwritten. Move your changes out of generated files, or pass --force to overwrite them.",
@@ -2155,17 +2173,8 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
     if lang == "rust" {
         return applied_rust(cli, l, &plan, &new_stubs, &unwritten);
     }
-    let wired = match wire_provider(&l.project) {
-        Ok(wired) => wired,
-        Err(e) => return fail(cli, &e),
-    };
-    // The kit's own files follow the pages: wired in while there are pages,
-    // and given back once they are gone.
-    let wiring = match &l.app.ui {
-        Some(ui) => kit::wire(&l.project, ui),
-        None => kit::unwire(&l.project),
-    };
-    let (kit_wired, kit_notes) = match wiring {
+    // The provider registered, and the kit's own files following the pages.
+    let (kit_wired, kit_notes) = match wiring::wire(&l.project, &l.app, &lang) {
         Ok(w) => (w.done, w.notes),
         Err(e) => return fail(cli, &e),
     };
@@ -2242,25 +2251,20 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent) -> u8 {
             out["routes_unchecked"] = json!(why);
         }
         out["stubs_created"] = json!(new_stubs);
-        out["provider_registered"] = json!(wired);
-        out["kit_wired"] = json!(kit_wired);
+        out["provider_registered"] = json!(kit_wired.iter().any(|d| d.path == wiring::PROVIDERS));
+        wired_json(&mut out, &plan, &kit_wired);
         out["next"] = json!(next);
         println!("{out}");
         return OK;
     }
-    print_plan(l, &plan);
+    print_plan(l, &plan, false);
     if !plan.is_empty() {
         println!("Applied.");
     }
     for path in &new_stubs {
         println!("Wrote stub {path}");
     }
-    if wired {
-        println!("Registered App\\Providers\\HighlevelServiceProvider in bootstrap/providers.php.");
-    }
-    for line in &kit_wired {
-        println!("{line}");
-    }
+    print_wired(&plan, &kit_wired);
     if !unwritten.is_empty() {
         println!("Warning: generated with stubs for: {}.", unwritten.join(", "));
     }

@@ -2171,7 +2171,7 @@ pub fn migration_list(app: &AppManifest, batches: &[schema::Batch]) -> Vec<GenFi
 /// Wire the generated code into the kit's own files, once: the options go
 /// through `withHighlevel(…)`, and the user has a role where a policy asks for
 /// one. Says what it changed.
-pub fn wire(project: &crate::project::Project, app: &AppManifest) -> Result<Vec<String>, String> {
+pub fn wire(project: &dyn crate::kit::Files, app: &AppManifest) -> Result<Vec<crate::kit::Done>, String> {
     let mut done = Vec::new();
     const BOOT: &str = "bootstrap/app.go";
     if let Some(text) = project.read(BOOT) {
@@ -2190,7 +2190,7 @@ pub fn wire(project: &crate::project::Project, app: &AppManifest) -> Result<Vec<
                 &text[end + "\n\t}\n}\n".len()..]
             );
             project.write(BOOT, &out)?;
-            done.push(format!("Wired the generated code into {BOOT}: its options go through withHighlevel(…)."));
+            done.push(crate::kit::Done::new(BOOT, "Passed the kit's options through withHighlevel(…)"));
         }
     }
     const USER_FILE: &str = "models/user.go";
@@ -2204,7 +2204,7 @@ pub fn wire(project: &crate::project::Project, app: &AppManifest) -> Result<Vec<
                 let role = line.replacen("Email", "Role ", 1).replacen("string ", "*string", 1).replace("json:\"email\"", "json:\"role\"");
                 let out = text.replacen(&format!("{line}\n"), &format!("{line}\n{role}\n"), 1);
                 project.write(USER_FILE, &out)?;
-                done.push(format!("Added the role to User in {USER_FILE}."));
+                done.push(crate::kit::Done::new(USER_FILE, "Added the role to User"));
             }
         }
     }

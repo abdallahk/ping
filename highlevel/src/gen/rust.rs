@@ -24,7 +24,6 @@
 use super::rust_kit::{BRIDGES, HOST};
 use super::GenFile;
 use crate::app::AppManifest;
-use crate::project::Project;
 use crate::schema::{self, Change, Column, Table};
 
 /// A string as a Rust literal.
@@ -157,14 +156,14 @@ fn cargo(text: &str) -> Result<Option<String>, String> {
 /// of its own, and nothing when it is declared already: the modules, the
 /// application passed through `with_highlevel`, the user's role, and the
 /// drivers and dependencies in `Cargo.toml`. Says what it changed.
-pub fn wire(project: &Project, app: &AppManifest) -> Result<Vec<String>, String> {
-    let mut done: Vec<String> = Vec::new();
+pub fn wire(project: &dyn crate::kit::Files, app: &AppManifest) -> Result<Vec<crate::kit::Done>, String> {
+    let mut done: Vec<crate::kit::Done> = Vec::new();
     let mut edit = |path: &str, said: &str, f: &dyn Fn(&str) -> Result<Option<String>, String>| -> Result<(), String> {
         let Some(text) = project.read(path) else { return Ok(()) };
         if let Some(new) = f(&text)? {
             if new != text {
                 project.write(path, &new)?;
-                done.push(format!("{said} ({path})."));
+                done.push(crate::kit::Done::new(path, said));
             }
         }
         Ok(())

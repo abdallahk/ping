@@ -102,6 +102,10 @@ pub struct Plan {
     pub changes: Vec<Change>,
     pub api_changes: Vec<ApiChange>,
     pub state: State,
+    /// The app's own files that apply edits in place once the files are
+    /// written, or why it could not: the kit's files and the few lines that
+    /// wire the generated code in.
+    pub own: Result<Vec<crate::wiring::OwnEdit>, String>,
 }
 
 impl Plan {
@@ -639,7 +643,9 @@ impl Project {
             files.push(FilePlan { path: path.clone(), action, note, content: None, frozen: false, owned: managed.owned, stub_hash: None, from: None, ejected: false });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next })
+        // What apply goes on to change in the app's own files, worked out on a copy.
+        let own = crate::wiring::preview(self, app, lang, &files);
+        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own })
     }
 
     /// Classes of yours that a renamed entity takes with it. A class you

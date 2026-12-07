@@ -1782,6 +1782,11 @@ fn rust_is_played_by_its_conformance_host() {
     assert!(other.err.contains("`go` is not one of this app's targets"), "{}", other.err);
 }
 
+/// A file of the app's, as it is now.
+fn read_kit(dir: &Path, path: &str) -> String {
+    fs::read_to_string(dir.join(path)).unwrap_or_default()
+}
+
 /// The files of the rust-react starter kit that applying Rust edits, as the kit has them.
 fn rust_kit(dir: &Path) {
     let files = [
@@ -1813,8 +1818,23 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     fs::write(native.join("prune_drafts.rs"), legacy).unwrap();
     let written = "use crate::models::Order;\n\npub async fn send_receipt(order: &Order) -> laravel::Result<()> {\n    let _ = order;\n    Ok(())\n}\n";
     fs::write(native.join("send_receipt.rs"), written).unwrap();
+    // The plan names each of the kit's files apply edits, and why, before it does.
+    let planned = highlevel(&dir, &["plan", "--lang", "rust"]);
+    assert_eq!(planned.code, 0, "{}{}", planned.out, planned.err);
+    for line in [
+        "  ≈ src/lib.rs   (declare the modules Highlevel writes the app's Rust in)\n",
+        "  ≈ src/models/user.rs   (add the role to User)\n",
+        "  ≈ Cargo.toml   (build laravel-rust with the app's database drivers, and the bridges with what they need)\n",
+    ] {
+        assert!(planned.out.contains(line), "{line}{}", planned.out);
+    }
+    assert!(planned.out.contains("  ≈ src/app.rs   (pass the kit's application through what the app's entries add to it"), "{}", planned.out);
+    assert!(!read_kit(&dir, "src/lib.rs").contains("pub mod highlevel;"));
     let applied = highlevel(&dir, &["apply", "--lang", "rust", "--allow-stubs"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    assert!(applied.out.contains("\nEdited in place, in files of yours (≈):\n  ≈ src/lib.rs   (declared the modules Highlevel writes the app's Rust in)\n"), "{}", applied.out);
+    let edited = json(&highlevel(&dir, &["--json", "plan", "--lang", "rust"]));
+    assert_eq!(edited["summary"]["own"], 0, "{edited}");
     let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     assert_eq!(read("highlevel/native/send_receipt.rs"), written);
 
@@ -2313,13 +2333,26 @@ fn the_brand_takes_the_place_of_the_kits_logo_and_icons() {
     let set = highlevel(&dir, &["ui", "brand", "--letters", "Sh", "--name", "Shop & Co"]);
     assert_eq!(set.code, 0, "{}", set.err);
     assert!(set.out.contains("the letters “Sh” on a tile, beside “Shop & Co”; the browser's icon drawn from it"), "{}", set.out);
+    // The plan names the kit's files apply goes on to edit, each with why,
+    // and leaves them as they are.
+    let planned = highlevel(&dir, &["plan"]);
+    assert!(planned.out.contains("\nFiles of yours that apply edits in place (≈):\n"), "{}", planned.out);
+    for path in ["resources/js/components/app-sidebar.tsx", "resources/js/components/app-header.tsx", "resources/js/layouts/auth/auth-simple-layout.tsx"] {
+        assert!(planned.out.contains(&format!("  ≈ {path}   (draw the app's mark where the kit draws its logo)\n")), "{}", planned.out);
+    }
+    assert!(planned.out.contains("  ≈ resources/views/app.blade.php   (link the app's icon in the page head)\n"), "{}", planned.out);
+    assert!(planned.out.contains("; 4 files of yours to edit in place."), "{}", planned.out);
+    assert_eq!(read("resources/js/components/app-header.tsx"), header);
+    let v = json(&highlevel(&dir, &["--json", "plan"]));
+    assert_eq!(v["summary"]["own"], 4, "{v}");
+    assert_eq!(v["own_files"][3]["path"], "resources/views/app.blade.php", "{v}");
     let applied = highlevel(&dir, &["apply"]);
     assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
     assert!(read("resources/js/components/app-sidebar.tsx").contains("import AppLogo from '@/components/highlevel/brand';"));
     let header_now = read("resources/js/components/app-header.tsx");
     assert!(header_now.contains("import AppLogoIcon from '@/components/highlevel/brand-mark';"), "{header_now}");
     assert!(read("resources/js/layouts/auth/auth-simple-layout.tsx").contains("@/components/highlevel/brand-mark"));
-    assert_eq!(applied.out.matches("logo (resources/js/components/app-header.tsx)").count(), 1, "{}", applied.out);
+    assert_eq!(applied.out.matches("≈ resources/js/components/app-header.tsx   (drew the app's mark where the kit draws its logo)\n").count(), 1, "{}", applied.out);
     let logo = read("resources/js/components/highlevel/brand.tsx");
     assert!(logo.contains("{'Shop & Co'}") && !logo.contains("usePage"), "{logo}");
     let mark = read("resources/js/components/highlevel/brand-mark.tsx");

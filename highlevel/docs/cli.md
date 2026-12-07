@@ -94,6 +94,19 @@ Shows what is built and what can run:
 
 Shows what `apply` would do and changes nothing. `+` create, `~` update, `-` delete, `!` escaped or in the way. Schema changes are listed separately; a change that loses data is marked. API changes are listed too, compared with the app as last applied; a change that breaks existing clients is marked.
 
+Files of yours that `apply` edits in place are listed apart, marked `≈`, each with what it changes, worked out from the files as they are (every edit `apply` can make is listed under `apply`):
+
+```
+Files of yours that apply edits in place (≈):
+  ≈ bootstrap/providers.php   (register App\Providers\HighlevelServiceProvider)
+  ≈ resources/css/app.css   (import the design tokens)
+  ≈ resources/js/components/app-sidebar.tsx   (add the app's pages to the sidebar; take out the kit's links to its own repository and documentation)
+
+79 to create, 0 to update, 0 to delete, 0 unchanged; 3 files of yours to edit in place.
+```
+
+With `--json` they are `own_files`, each a `path` and its reasons (`why`), and their number is `summary.own`. `apply` lists the same files once it has edited them, under "Edited in place, in files of yours (≈)", and its `--json` answer gives `own_files` as done. The console's Review lists them under "Files of yours".
+
 `plan` stops if the stored state does not add up. See `highlevel state`.
 
 ### `highlevel state [--repair]` — v0.1
@@ -316,12 +329,8 @@ Generates code. In order:
 3. Stops if a native function has no real body in the target language, and lists them.
 4. Builds the app manifest and makes the plan from it. Stops if the state cannot be trusted, a generated file has escaped, a change would lose data, or an API change would break clients.
 5. Writes the files and the state: `app.json`, `schema.json`, `files.json` and the batch record.
-6. Registers `HighlevelServiceProvider` in `bootstrap/providers.php` if it is not there.
-7. When the app has pages (v0.4), wires them into the starter kit once: `@import './highlevel.css';` in `resources/css/app.css`, and `<HighlevelNav />` under `<NavMain … />` in `resources/js/components/app-sidebar.tsx`. Where a file is not as the kit made it, it says what to add instead.
-
-These three lines are the only hand-owned code Highlevel touches.
-
-8. When the folder is a Laravel app with its packages installed, routes not cached and PHP on the path, boots the app once and warns of every route of yours that shares a method and an address with a generated one, with the file it is in and which of the two Laravel keeps. An app that does not start is reported, not fatal.
+6. Edits files of yours in place, a few lines each, where the generated code has to be reached from code that is yours: the provider list, the starter kit's files the pages reach into, and in Go and Rust the files that pass the app through the generated code. Every one is listed below. Each is made once: a second `apply` changes nothing, and taking a feature out takes its lines back out. Where a file is not as the kit made it, the line is left out and a `Next:` line says what to add by hand.
+7. When the folder is a Laravel app with its packages installed, routes not cached and PHP on the path, boots the app once and warns of every route of yours that shares a method and an address with a generated one, with the file it is in and which of the two Laravel keeps. An app that does not start is reported, not fatal.
 
 A file that is yours once written (your class over each generated model, policy, request and resource, and each `custom` component) is written when it is missing and otherwise left alone. The plan marks it `yours from now on` the first time.
 
@@ -332,6 +341,53 @@ A file that is yours once written (your class over each generated model, policy,
 | `--allow-destructive` | Allow changes that drop a table or a column. |
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files. |
+
+#### Files of yours that `apply` edits
+
+These are every edit `apply` makes outside the files it generates. Each is a few lines, made only where the file is as the kit wrote it, and `plan` lists the ones still to come (`≈`).
+
+In a Laravel app (php-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `bootstrap/providers.php` | `HighlevelServiceProvider` registered, its class imported. | Always. |
+| `app/Concerns/ProfileValidationRules.php` | Sign-up and the profile check an email address with `new Email` in place of Laravel's `email`, as the API does. | Always. |
+| `resources/css/app.css` | `@import './highlevel.css';`, the design tokens. | With pages. |
+| `resources/js/components/app-sidebar.tsx` | `<HighlevelNav />`, the `<Sidebar>`'s `variant` and `collapsible`, the kit's links to its repository and documentation taken out, the app's logo. | With pages; the logo with a brand. |
+| `resources/js/components/app-header.tsx` | The menus, the light and dark switch, the notification bell, the kit's links taken out, the app's logo and mark. | With pages; the logo with a brand. |
+| `resources/js/components/app-sidebar-header.tsx` | The notification bell. | With pages. |
+| `resources/js/layouts/app-layout.tsx` | The layout the app is drawn in. | With pages. |
+| `resources/js/app.tsx` | Visitors kept in the modes the app has. | With pages. |
+| `resources/js/components/appearance-tabs.tsx` | Only the app's modes offered. | With pages. |
+| `resources/js/layouts/settings/layout.tsx` | Appearance listed only when there is a mode to choose. | With pages. |
+| `resources/js/layouts/auth/auth-card-layout.tsx`, `auth-simple-layout.tsx`, `auth-split-layout.tsx` | The app's mark in place of the kit's. | With a brand that has a mark. |
+| `resources/views/app.blade.php` | The app's icons in the page head. | With a brand that draws an icon. |
+
+In a Go app (go-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `bootstrap/app.go` | The kit's options passed through `withHighlevel(…)`. | Always. |
+| `models/user.go` | A `Role` field on User. | When an access rule names a role. |
+| `resources/js/app.tsx` | The pages drawn in the kit's shell, as php-react draws them; the app's modes. | With pages. |
+| `resources/views/app.html` | Each page opened in the mode the app keeps; the app's icon. | With pages. |
+| `resources/css/app.css` | The design tokens. | With pages. |
+
+In a Rust app (rust-react):
+
+| File | What changes | When |
+| --- | --- | --- |
+| `src/lib.rs` | `pub mod highlevel;`, the module the app's Rust is written in. | Always. |
+| `src/models/mod.rs` | The app's models declared beside the kit's. | Always. |
+| `src/routes/mod.rs`, `src/http/handlers/mod.rs` | The modules of the app's routes and handlers declared, for its APIs and its pages. | The routes always; the APIs' handlers with an API; the pages' with pages. |
+| `src/app.rs` | The application passed through `with_highlevel(…)`; the appearance and sidebar cookies read as php-react reads them. | Always; the cookies with pages. |
+| `src/models/user.rs` | A `role` field on User. | When an access rule names a role. |
+| `Cargo.toml` | laravel-rust's features for the app's database drivers, and what the bridges need. | Always. |
+| `resources/js/app.tsx`, `resources/views/app.html`, `resources/css/app.css` | As in Go. | With pages. |
+| `src/http/middleware/handle_inertia_requests.rs` | The user signed in and the sidebar's state shared with every page. | With pages. |
+| `src/routes/web.rs` | The kit's shell and the app's pages served. | With pages. |
+
+In Go and Rust the kit has no sidebar, header or settings pages of its own: the first `apply` with pages writes php-react's, as yours from now on (`+` in the plan), wired as in a Laravel app.
 
 ### `highlevel eject <file|entry>…` — v0.4
 
@@ -643,7 +699,7 @@ A token is any CSS value; one that could reach out of its declaration (`;`, `{`,
 | `ui shape [--radius 0.5rem\|8px] [--density compact\|default\|comfortable\|0.75–1.25] [--shadows flat\|kit\|raised]` | the shape of the pages, as tokens: how round the corners are (`radius`), how close things sit (Tailwind's `spacing`, the step `p-4`, `gap-4` and `h-9` are counted in, as a share of the kit's 0.25rem), and how shadows fall (`shadow-2xs` to `shadow-2xl`, in light and dark). `flat` lays buttons, fields and cards flat and keeps the shadows of menus and dialogs; `raised` makes them softer and wider, and darker in dark mode. Alone, it says what the shape is |
 | `ui brand [--letters S \| --icon ShoppingBag \| --image <file> \| --kit-mark] [--image-dark <file> \| --no-image-dark] [--name <text> \| --no-name \| --app-name] [--tile\|--no-tile] [--favicon\|--no-favicon] [--reset]` | the app's mark where the kit draws its logo, the name beside it, and the browser's icon drawn from it. A new mark takes the place of the one there was. An image (SVG, PNG, JPEG, WebP or GIF, at most 1 MB) is brought into `highlevel/brand/` as SVG; `--image-data` and `--image-dark-data` take it as a `data:` URL instead of a file. An SVG that could run or load anything is refused, and so is an icon lucide-react does not have, once it is installed. Alone, it says what the brand is |
 
-What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the header's menus and the switches beside the sidebar's groups, in `resources/js/components/highlevel/`, and wires them into the kit's files with one-line changes: the layout `resources/js/layouts/app-layout.tsx` imports, the `<Sidebar>`'s `variant` and `collapsible`, the menus, the switch and the notification bell in `app-header.tsx`, the bell at the end of the bar above each page in `app-sidebar-header.tsx` (it draws nothing until the app keeps notifications for its users), the modes kept in `app.tsx`, the Appearance tab and its Settings link left out when there is one mode, and the kit's two links to its own repository and documentation taken out of the sidebar and the header (they are the kit's, left for an app to replace; a list the app has changed is kept). With pages or without, the kit's sign-up and profile check an email address with `new Email` in place of Laravel's `email` (`app/Concerns/ProfileValidationRules.php`), so the app takes the same addresses on its web pages as in its API and in every language. A second `apply` changes nothing, and removing the pages takes the lines back out. A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
+What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the header's menus and the switches beside the sidebar's groups, in `resources/js/components/highlevel/`, and wires them into the kit's files with one-line changes: the layout `resources/js/layouts/app-layout.tsx` imports, the `<Sidebar>`'s `variant` and `collapsible`, the menus, the switch and the notification bell in `app-header.tsx`, the bell at the end of the bar above each page in `app-sidebar-header.tsx` (it draws nothing until the app keeps notifications for its users), the modes kept in `app.tsx`, the Appearance tab and its Settings link left out when there is one mode, and the kit's two links to its own repository and documentation taken out of the sidebar and the header (they are the kit's, left for an app to replace; a list the app has changed is kept). With pages or without, the kit's sign-up and profile check an email address with `new Email` in place of Laravel's `email` (`app/Concerns/ProfileValidationRules.php`), so the app takes the same addresses on its web pages as in its API and in every language. A second `apply` changes nothing, and removing the pages takes the lines back out. `plan` lists each change still to come, marked `≈`, and every one is in the table under `apply`. A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
 
 The brand is written to `resources/js/components/highlevel/brand.tsx` (the logo with its name) and `brand-mark.tsx` (the mark alone), which take the places of the kit's `app-logo` and `app-logo-icon` with one import changed in `app-sidebar.tsx`, `app-header.tsx` and the three sign-in layouts. Its images are served from `public/highlevel/brand/`, and the browser's icon is `public/highlevel/favicon.svg`, linked by `resources/views/highlevel/icons.blade.php`, which one `@include` puts in place of the kit's three icon links in `app.blade.php`. Each file's address carries a hash of it, so a browser never keeps an old one. Giving the brand back to the kit restores its imports and links.
 
