@@ -160,7 +160,7 @@ Building the app's conformance host (cargo test --no-run --test highlevel); a fi
 76 cases played against 127.0.0.1:42349: each fits its dry run.
 ```
 
-`conform` plays the same cases against the Go or Rust app as against the PHP one, and asserts that each answer fits the dry run: every endpoint, page, table, command and scheduled task, with the records, mail, jobs and events each write sets off (its side effects). Against the example shop that is 540 cases, and PHP, Go and Rust fit every one. See [conformance](conformance.md), and [the hosts](conformance-hosts.md) for how each language's app is served for it.
+`conform` plays the same cases against the Go or Rust app as against the PHP one, and asserts that each answer fits the dry run: every endpoint, page, table, command and scheduled task, with the records, mail, jobs and events each write sets off (its side effects). Against the example shop that is 544 cases, and PHP, Go and Rust fit every one. See [conformance](conformance.md), and [the hosts](conformance-hosts.md) for how each language's app is served for it.
 
 `apply` says to run it after an apply in Go or Rust. A PHP app also gets PHPUnit tests of each endpoint, action and page; a Go or Rust app gets no such tests, so `conform` is how it is held to the dry runs.
 
