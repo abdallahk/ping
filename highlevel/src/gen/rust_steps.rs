@@ -649,7 +649,6 @@ impl<'a> Writer<'a> {
                 let plain = w.step("stored");
                 let closure = R::Closure("|m|".into(), Box::new(R::call(plain, vec![R::atom(format!("&m.{field}"))])));
                 let read = base.r.clone().method("as_ref", vec![]).method("map", vec![closure]).method("unwrap_or_default", vec![]);
-                w.uses("serde_json", "Value");
                 Expr::made(read, Ty::Any)
             } else {
                 Expr::new(base.r.clone().field(field), ty, Hold::Place)
@@ -2016,30 +2015,189 @@ fn job_file(app: &AppManifest, j: &crate::app::JobInfo) -> GenFile {
     GenFile::new(format!("src/logic/{}.rs", snake(&name)), content)
 }
 
-/// A notification's struct, which an action fills in and sends. Rust does
-/// not send notifications yet: one sent is noted once the work is kept.
+/// Whether a text reads a name: `{recipient.name}`.
+fn text_reads(parts: &[Part], name: &str) -> bool {
+    parts.iter().any(|p| matches!(p, Part::Ref(path) if path.split('.').next() == Some(name)))
+}
+
+/// Whether a value reads a name.
+fn arg_reads(arg: &Arg, name: &str) -> bool {
+    match arg {
+        Arg::Ref(path) => path.split('.').next() == Some(name),
+        Arg::Value(_) => false,
+        Arg::Call(call) => call.args.iter().any(|a| arg_reads(a, name)),
+        Arg::Text(parts) => text_reads(parts, name),
+    }
+}
+
+/// A text given to what takes one as its own: written out as it is, or a
+/// value of its own.
+fn text_given(e: &Expr) -> R {
+    if e.word().is_some() {
+        e.r.clone()
+    } else {
+        e.owned()
+    }
+}
+
+/// A value of a notification's data as `json!` reads it: a record as
+/// Laravel answers with one, the others as they are.
+fn json_value(e: &Expr) -> R {
+    match &e.ty {
+        Ty::Record(_) => e.r.clone().method("record", vec![]),
+        Ty::MaybeRecord(model) => e.r.clone().method("as_ref", vec![]).method("map", vec![R::atom(format!("{model}::record"))]),
+        Ty::Records(model) => e
+            .r
+            .clone()
+            .method("iter", vec![])
+            .method("map", vec![R::atom(format!("{model}::record"))])
+            .method("collect::<Vec<_>>", vec![]),
+        _ => e.r.clone(),
+    }
+}
+
+/// An entry of `json!({...})` at an indent: on its line where it fits,
+/// bound to a name of its own first where it does not.
+fn json_entry(w: &mut Writer, key: &str, value: R, indent: usize, lets: &mut String) -> String {
+    let pad = " ".repeat(indent);
+    let flat = value.flat();
+    if !flat.contains('\n') && indent + key.len() + 5 + flat.len() <= 120 {
+        return format!("{pad}{}: {flat},\n", lit(key));
+    }
+    let name = w.fresh(key);
+    lets.push_str(&assigned(&format!("let {name} ="), &value, ";", w.indent()));
+    format!("{pad}{}: {name},\n", lit(key))
+}
+
+/// A notification: the struct an action fills in and sends, which reads
+/// what it says once the work it is sent from is kept, as PHP does, and
+/// the messages it sends on laravel-rust's notifications: an email as
+/// Laravel's MailMessage lays one out (the kit's `Letter`), and a notice
+/// kept for the bell in Laravel's `notifications` table (`Notices`).
 fn notification_file(app: &AppManifest, n: &crate::app::NotificationInfo) -> GenFile {
-    let mut w = Writer::new(app, &n.name, None, &[], 0);
+    let mut w = Writer::new(app, &n.name, None, &[], 2);
     let name = notification_type(&n.name);
+    let messages_type = format!("{}Messages", n.name.strip_suffix("Notification").unwrap_or(&n.name));
     let mut fields = String::new();
     for p in &n.params {
         let ty = Ty::of(&p.ty());
         w.types(&ty);
-        fields.push_str(&format!("    pub {}: {},\n", local(&p.name), ty.rust()));
+        let field = local(&p.name);
+        fields.push_str(&format!("    pub {field}: {},\n", ty.rust()));
+        w.bind(&p.name, R::atom(format!("self.{field}")), ty, Hold::Place);
     }
-    w.uses("laravel", "db");
-    w.uses("crate::highlevel::steps", "log");
-    w.uses("crate::highlevel::steps", "Plain");
-    w.uses("crate::highlevel::steps", "text_of");
+    let model = n.to.clone();
+    w.model(&model);
+    w.bind("recipient", R::atom("recipient"), Ty::Record(model.clone()), Hold::Lent);
+    let whom = snake(&model).replace('_', " ");
+    let mail = n.via.iter().any(|v| v == "mail") && super::rust_api::emailed(app, &model);
+    let database = n.via.iter().any(|v| v == "database");
+
+    // What it says, read once it is sent.
+    let mut body = String::new();
+    let mut kept: Vec<(&str, &str, &str)> = Vec::new();
+    if mail {
+        let subject = w.text(&n.subject);
+        let mut letter = R::call(w.kit("Letter") + "::new", vec![text_given(&subject)]);
+        for line in &n.lines {
+            let line = w.text(line);
+            letter = letter.method("line", vec![text_given(&line)]);
+        }
+        if let Some(link) = &n.action {
+            let (text, url) = (w.text(&link.text), w.text(&link.url));
+            letter = letter.method("action", vec![text_given(&text), text_given(&url)]);
+        }
+        body.push_str(&std::mem::take(&mut w.before));
+        body.push_str(&assigned("let letter =", &letter, ";", w.indent()));
+        kept.push(("letter", "Letter", "an email"));
+    }
+    if database {
+        let mut lets = String::new();
+        let mut entries = String::new();
+        for set in &n.data {
+            let value = w.expr(&set.value);
+            entries.push_str(&json_entry(&mut w, &set.field, json_value(&value), 16, &mut lets));
+        }
+        if let Some(notice) = &n.notice {
+            let mut keys = String::new();
+            let title = w.text(&notice.title);
+            keys.push_str(&json_entry(&mut w, "title", title.r, 20, &mut lets));
+            if !notice.body.is_empty() {
+                let text = w.text(&notice.body);
+                keys.push_str(&json_entry(&mut w, "body", text.r, 20, &mut lets));
+            }
+            let url = if !notice.url.is_empty() {
+                Some(notice.url.clone())
+            } else {
+                // The page of the record it is about, as a path: the bell is on the same site.
+                n.params
+                    .iter()
+                    .filter(|p| !p.optional && !p.list)
+                    .find_map(|p| super::screens::record_path(app, &p.kind).map(|path| vec![Part::Lit(path), Part::Ref(format!("{}.id", p.name))]))
+            };
+            if let Some(url) = url {
+                let url = w.text(&url);
+                keys.push_str(&json_entry(&mut w, "url", url.r, 20, &mut lets));
+            }
+            if let Some(tone) = &notice.tone {
+                keys.push_str(&format!("{}\"tone\": {},\n", " ".repeat(20), lit(tone)));
+            }
+            entries.push_str(&format!("                // What the bell in the app's header shows.\n                \"notice\": {{\n{keys}                }},\n"));
+        }
+        w.uses("serde_json", "json");
+        body.push_str(&std::mem::take(&mut w.before));
+        body.push_str(&lets);
+        let class = super::php::notification_class_name(n);
+        let notice = w.kit("Notice");
+        body.push_str(&format!("        let notice = {notice}::new(\n            {},\n            json!({{\n{entries}            }}),\n        );\n", lit(&class)));
+        kept.push(("notice", "Notice", "a notice kept for the bell"));
+    }
+    let said: Vec<&str> = kept.iter().map(|(_, _, said)| *said).collect();
+    let said = said.join(" and ");
+
     let method = if n.queued { "queue" } else { "send" };
-    let doc = comment(&about(app, &n.name, format!("The notification `{}`.", n.name)), "", "/// ");
+    let mut doc = comment(&about(app, &n.name, format!("The notification `{}`, sent to {} {whom}.", n.name, super::rust_api::article(&whom))), "", "/// ");
+    doc.push_str("///\n/// What it says is read when it is sent, once the work it is sent from is kept.\n");
     let struct_text = if fields.is_empty() { format!("pub struct {name};\n") } else { format!("pub struct {name} {{\n{fields}}}\n") };
-    let said = format!("{} for {{}} is not sent: Rust does not send notifications yet.", n.name);
-    let said = R::Macro("format".into(), vec![R::atom(lit(&said)), R::call("text_of", vec![R::atom("to")])]);
-    let said = assigned("let said =", &said, ";", 8);
-    let rest = format!(
-        "\n{doc}{struct_text}\nimpl {name} {{\n    /// Tells whom it is for once the work it is sent from is kept. Rust does not send notifications yet: that\n    /// it was sent is noted in the log.\n    pub async fn {method}(self, to: &(impl Plain + ?Sized)) -> laravel::Result<()> {{\n{said}        db::after_commit(move || async move {{\n            log(\"warning\", &said);\n            Ok(())\n        }})\n        .await\n    }}\n}}\n",
-    );
+    let sending = if n.queued { "Queues it for" } else { "Sends it to" };
+    let rest = if kept.is_empty() {
+        // Nothing it says reaches the recipient: there is no channel to send it on.
+        format!(
+            "\n{doc}{struct_text}\nimpl {name} {{\n{}    pub async fn {method}(self, to: &{model}) -> laravel::Result<()> {{\n        let _ = (self, to);\n        Ok(())\n    }}\n}}\n",
+            comment(&format!("{sending} {} {whom}: {} {whom} is not emailed, and it is not kept, so nothing is sent.", super::rust_api::article(&whom), super::rust_api::article(&whom)), "    ", "/// "),
+        )
+    } else {
+        w.uses("laravel", "db");
+        w.uses("laravel", "notification");
+        let reads = text_reads(&n.subject, "recipient")
+            || n.lines.iter().any(|l| text_reads(l, "recipient"))
+            || n.action.as_ref().is_some_and(|a| text_reads(&a.text, "recipient") || text_reads(&a.url, "recipient"))
+            || n.data.iter().any(|s| arg_reads(&s.value, "recipient"))
+            || n.notice.as_ref().is_some_and(|x| text_reads(&x.title, "recipient") || text_reads(&x.body, "recipient") || text_reads(&x.url, "recipient"));
+        let recipient = if reads { "recipient" } else { "_recipient" };
+        let made: Vec<&str> = kept.iter().map(|(field, ..)| *field).collect();
+        let made = if made.len() == 1 { made[0].to_string() } else { made.join(", ") };
+        let struct_fields: String = kept.iter().map(|(field, ty, _)| format!("    {field}: {ty},\n")).collect();
+        let mut channels = String::new();
+        for (field, ty, _) in &kept {
+            if !channels.is_empty() {
+                channels.push('\n');
+            }
+            match *field {
+                "letter" => channels.push_str(&format!("    fn mail(&self, _: &{model}) -> {ty} {{\n        self.letter.clone()\n    }}\n")),
+                _ => {
+                    w.kit("Notices");
+                    channels.push_str(&format!("    #[via(Notices)]\n    fn database(&self, _: &{model}) -> {ty} {{\n        self.notice.clone()\n    }}\n"));
+                }
+            }
+        }
+        let a = super::rust_api::article(&whom);
+        format!(
+            "\n{doc}{struct_text}\nimpl {name} {{\n{}    pub async fn {method}(self, to: &{model}) -> laravel::Result<()> {{\n        let to = to.clone();\n        db::after_commit(move || async move {{\n            let messages = self.messages(&to).await?;\n            notification::to(&to).{method}(messages).await\n        }})\n        .await\n    }}\n\n    /// What {a} {whom} is sent, as it reads now.\n    async fn messages(&self, {recipient}: &{model}) -> laravel::Result<{messages_type}> {{\n{body}        Ok({messages_type} {{ {made} }})\n    }}\n}}\n\n/// `{}` as {a} {whom} is sent it: {said}.\npub struct {messages_type} {{\n{struct_fields}}}\n\n#[notification]\nimpl {messages_type} {{\n{channels}}}\n",
+            comment(&format!("{sending} {a} {whom} once the work it is sent from is kept: {said}."), "    ", "/// "),
+            n.name,
+        )
+    };
     let content = file(&w, &format!("The notification `{}`.", n.name), &rest);
     GenFile::new(format!("src/logic/{}.rs", snake(&name)), content)
 }

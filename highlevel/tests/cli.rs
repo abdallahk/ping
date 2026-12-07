@@ -1852,7 +1852,30 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(stub.contains("pub async fn prune_drafts(older_than_days: i64) -> laravel::Result<i64> {\n    let _ = older_than_days;\n    Err(not_written(\"prune_drafts\"))\n}\n"), "{stub}");
     assert!(stub.contains("use crate::highlevel::steps::not_written;\n"), "{stub}");
     assert!(applied.out.contains("Warning: generated with stubs for: prune_drafts."), "{}", applied.out);
-    assert!(applied.out.contains("Next: Not done in Rust yet: a notification is noted in the log, not sent"), "{}", applied.out);
+    // A notification reads what it says once the work it is sent from is kept, and sends it on laravel-rust's
+    // notifications: an email, and a notice kept for the bell under the class PHP gives it.
+    let paid = read("src/logic/order_paid_notification.rs");
+    for line in [
+        "    pub async fn send(self, to: &Customer) -> laravel::Result<()> {\n        let to = to.clone();\n        db::after_commit(move || async move {\n            let messages = self.messages(&to).await?;\n            notification::to(&to).send(messages).await\n        })\n        .await\n    }\n",
+        "        let letter = Letter::new(format!(\"Order {} is paid\", self.order.number))\n            .line(format!(\"Hello {},\", recipient.name))\n",
+        "#[notification]\nimpl OrderPaidMessages {\n    fn mail(&self, _: &Customer) -> Letter {\n        self.letter.clone()\n    }\n}\n",
+    ] {
+        assert!(paid.contains(line), "{line}: {paid}");
+    }
+    let shipped = read("src/logic/order_shipped_notification.rs");
+    for line in [
+        "            notification::to(&to).queue(messages).await\n",
+        "        let notice = Notice::new(\n            \"App\\\\Domains\\\\Sales\\\\Notifications\\\\OrderShipped\",\n            json!({\n                \"order_id\": self.order.id,\n",
+        "                    \"url\": format!(\"/orders/{}\", self.order.id),\n                    \"tone\": \"success\",\n",
+        "    #[via(Notices)]\n    fn database(&self, _: &User) -> Notice {\n",
+    ] {
+        assert!(shipped.contains(line), "{line}: {shipped}");
+    }
+    // Who is sent one is emailed at its email, and keeps what is kept for it.
+    let customer = read("src/models/customer_gen.rs");
+    assert!(customer.contains("impl ReceivesMail for Customer {\n") && customer.contains("Recipient::new(\"App\\\\Domains\\\\Sales\\\\Models\\\\Customer\", self.id)"), "{customer}");
+    assert!(user.contains("impl Receives<Notices> for User {\n") && user.contains("impl ReceivesMail for User {\n"), "{user}");
+    assert!(applied.out.contains("Next: Not done in Rust yet: events, listeners, commands and schedules are not written"), "{}", applied.out);
     assert!(!applied.out.contains("Not served in Rust yet"), "{}", applied.out);
     let named = read("src/highlevel/named.rs");
     assert!(named.contains("    Named {\n        name: \"highlevel.api.v1.orders.update\",\n        path: \"/api/v1/orders/{record}\",\n    },\n"), "{named}");

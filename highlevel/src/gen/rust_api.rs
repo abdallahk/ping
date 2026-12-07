@@ -376,7 +376,7 @@ fn starting_value(f: &FieldInfo, used: &mut BTreeSet<String>) -> Option<String> 
     }
 }
 
-fn model(e: &EntityInfo) -> GenFile {
+fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     let name = e.name.as_str();
     let columns: Vec<&FieldInfo> = e.fields.iter().filter(|f| f.column.is_some()).collect();
     let mut used: BTreeSet<String> = set(["Moment", "Ordered"]);
@@ -457,12 +457,21 @@ fn model(e: &EntityInfo) -> GenFile {
             comment(&format!("The files {} {one} holds, by the columns that hold them: each is forgotten once it is replaced, or the {one} is deleted.", article(&one)), "", "/// "),
         )
     };
-    let imports = uses(
-        &[("laravel::model", &set(["model"])), ("serde_json", &set(["Value", "json"]))],
-        &[("crate::highlevel", &used)],
-    );
+    // Sent notifications: kept for it, and emailed at its email.
+    let optional_email = e.fields.iter().any(|f| f.name == "email" && f.optional);
+    let (receives, kit, notified) = notifiable(app, name, optional_email);
+    used.extend(kit);
+    let address = set(["Address"]);
+    let mut crates = vec![("laravel::model", set(["model"]))];
+    if receives.contains("ReceivesMail") {
+        crates.push(("laravel::mail", address));
+    }
+    crates.push(("laravel::notification", receives));
+    crates.push(("serde_json", set(["Value", "json"])));
+    let crates: Vec<(&str, &BTreeSet<String>)> = crates.iter().map(|(path, names)| (*path, names)).collect();
+    let imports = uses(&crates, &[("crate::highlevel", &used)]);
     let content = format!(
-        "{HEADER}{imports}\n{about}#[model(table = {table})]\npub struct {name} {{\n{fields}}}\n\nimpl {name} {{\n{methods}\n    /// The {one} with every column, as Laravel answers with a model.\n    pub fn record(&self) -> Value {{\n        json!({{\n{record}        }})\n    }}\n}}\n{holds}",
+        "{HEADER}{imports}\n{about}#[model(table = {table})]\npub struct {name} {{\n{fields}}}\n\nimpl {name} {{\n{methods}\n    /// The {one} with every column, as Laravel answers with a model.\n    pub fn record(&self) -> Value {{\n        json!({{\n{record}        }})\n    }}\n}}\n{holds}{notified}",
         about = comment(&format!("A row of `{}`. Methods of your own go in {}.rs.", e.table, model_module(name)), "", "/// "),
         table = lit(&e.table),
     );
@@ -487,21 +496,64 @@ fn model_own(e: &EntityInfo) -> GenFile {
     GenFile::new(format!("src/models/{}.rs", model_module(&e.name)), content).owned()
 }
 
+/// Whether a model is emailed as a recipient: it has an address.
+pub(super) fn emailed(app: &AppManifest, model: &str) -> bool {
+    model == USER || app.entity(model).is_some_and(|e| e.fields.iter().any(|f| f.name == "email" && f.column.is_some()))
+}
+
+/// How a model is sent the app's notifications: kept for it under the class
+/// Laravel names it by, and emailed at its email, as `Notifiable` routes
+/// them in PHP. What it uses from outside and from the kit, and the impls;
+/// nothing for a model no notification is sent to.
+fn notifiable(app: &AppManifest, model: &str, optional_email: bool) -> (BTreeSet<String>, BTreeSet<String>, String) {
+    let sent: Vec<&app::NotificationInfo> = app.notifications.iter().filter(|n| n.to == model).collect();
+    let (mut outside, mut kit, mut text) = (BTreeSet::new(), BTreeSet::new(), String::new());
+    if sent.is_empty() {
+        return (outside, kit, text);
+    }
+    let one = lower(model);
+    let a = article(&one);
+    kit.extend(set(["Notifiable", "Recipient"]));
+    text.push_str(&format!(
+        "\nimpl Notifiable for {model} {{\n    /// What the {one}'s notifications are kept under, as Laravel names {a} {one}.\n    fn notified(&self) -> Recipient {{\n        Recipient::new({}, self.id)\n    }}\n}}\n",
+        lit(&super::php::model_class(app, model)),
+    ));
+    if sent.iter().any(|n| n.via.iter().any(|v| v == "database")) {
+        outside.insert("Receives".to_string());
+        kit.insert("Notices".to_string());
+        text.push_str(&format!(
+            "\nimpl Receives<Notices> for {model} {{\n    /// Where the notifications kept for the {one} are kept: under the {one}.\n    fn route(&self) -> Option<Recipient> {{\n        Some(self.notified())\n    }}\n}}\n",
+        ));
+    }
+    if sent.iter().any(|n| n.via.iter().any(|v| v == "mail")) && emailed(app, model) {
+        outside.insert("ReceivesMail".to_string());
+        // An email that is empty has nowhere to go: nothing is sent, as PHP sends nothing.
+        let email = if optional_email { "self.email.as_deref()?" } else { "self.email.as_str()" };
+        text.push_str(&format!(
+            "\nimpl ReceivesMail for {model} {{\n    /// Where the {one}'s emails go: the {one}'s email, where there is one.\n    fn mail_address(&self) -> Option<Address> {{\n        let email = {email};\n        (!email.is_empty()).then(|| Address::new(email))\n    }}\n}}\n",
+        ));
+    }
+    (outside, kit, text)
+}
+
 /// The kit's own model of a user, as every answer reads it.
 fn user_model(app: &AppManifest) -> GenFile {
     let role = if app.uses_roles() { "            \"role\": self.role,\n" } else { "" };
     // A user is sent notifications, kept under the class Laravel names a user by.
-    let notified = app.notifications.iter().any(|n| n.to == USER);
-    let (kit, notifiable) = if notified {
-        (
-            "{Notifiable, Recipient, stamp}",
-            "\nimpl Notifiable for User {\n    /// What the user's notifications are kept under, as Laravel names a user.\n    fn notified(&self) -> Recipient {\n        Recipient::new(\"App\\\\Models\\\\User\", self.id)\n    }\n}\n",
-        )
-    } else {
-        ("stamp", "")
-    };
+    let (outside, mut kit, notifiable) = notifiable(app, USER, false);
+    kit.insert("stamp".to_string());
+    let mut crates: Vec<(&str, &BTreeSet<String>)> = Vec::new();
+    let address = set(["Address"]);
+    if outside.contains("ReceivesMail") {
+        crates.push(("laravel::mail", &address));
+    }
+    crates.push(("laravel::notification", &outside));
+    let json = set(["Value", "json"]);
+    crates.push(("serde_json", &json));
+    let user = set(["User"]);
+    let imports = uses(&crates, &[("crate::highlevel", &kit), ("crate::models", &user)]);
     let content = format!(
-        "{HEADER}use serde_json::{{Value, json}};\n\nuse crate::highlevel::{kit};\nuse crate::models::User;\n\nimpl User {{\n    /// The user as Laravel answers with one, without what is kept secret.\n    pub fn record(&self) -> Value {{\n        json!({{\n            \"id\": self.id,\n            \"name\": self.name,\n            \"email\": self.email,\n            \"email_verified_at\": stamp(self.email_verified_at),\n{role}            \"created_at\": stamp(Some(self.created_at)),\n            \"updated_at\": stamp(Some(self.updated_at)),\n        }})\n    }}\n}}\n{notifiable}"
+        "{HEADER}{imports}\nimpl User {{\n    /// The user as Laravel answers with one, without what is kept secret.\n    pub fn record(&self) -> Value {{\n        json!({{\n            \"id\": self.id,\n            \"name\": self.name,\n            \"email\": self.email,\n            \"email_verified_at\": stamp(self.email_verified_at),\n{role}            \"created_at\": stamp(Some(self.created_at)),\n            \"updated_at\": stamp(Some(self.updated_at)),\n        }})\n    }}\n}}\n{notifiable}"
     );
     GenFile::new("src/models/user_gen.rs", content)
 }
@@ -1598,7 +1650,7 @@ fn boot(app: &AppManifest) -> GenFile {
 pub(super) fn generate(app: &AppManifest) -> Vec<GenFile> {
     let mut out = Vec::new();
     for e in &app.entities {
-        out.push(model(e).of("models", &e.name));
+        out.push(model(app, e).of("models", &e.name));
         out.push(model_own(e).of("models", &e.name));
     }
     out.push(user_model(app));

@@ -10,6 +10,7 @@ use laravel::db::{self, Values};
 use laravel::mail::{Mailable, Message};
 use laravel::notification;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::input::Ordered;
 use super::moment::Moment;
@@ -49,8 +50,14 @@ pub struct Notice {
 }
 
 impl Notice {
-    /// A notification of a class, as Laravel names it, holding `data`.
-    pub fn new(class: impl Into<String>, data: Ordered) -> Self {
+    /// A notification of a class, as Laravel names it, holding `data`: an
+    /// object, `json!({"order_id": order.id})`, its keys in the order given.
+    /// What is not an object holds nothing.
+    pub fn new(class: impl Into<String>, data: impl Into<Value>) -> Self {
+        let data = match data.into() {
+            Value::Object(data) => data,
+            _ => Ordered::new(),
+        };
         Self {
             r#type: class.into(),
             data,
@@ -112,20 +119,29 @@ pub struct Letter {
 }
 
 impl Letter {
-    /// A letter of a subject and its lines, with a link to follow where `url`
-    /// is not empty.
-    pub fn new(
-        subject: impl Into<String>,
-        lines: Vec<String>,
-        action: impl Into<String>,
-        url: impl Into<String>,
-    ) -> Self {
+    /// A letter of a subject, its lines and link given as Laravel's
+    /// MailMessage is given them:
+    /// `Letter::new("Paid").line("Thank you.").action("See the order", url)`.
+    pub fn new(subject: impl Into<String>) -> Self {
         Self {
             subject: subject.into(),
-            lines,
-            action: action.into(),
-            url: url.into(),
+            ..Self::default()
         }
+    }
+
+    /// A line of the letter, a paragraph of its own, after those before it.
+    #[must_use]
+    pub fn line(mut self, line: impl Into<String>) -> Self {
+        self.lines.push(line.into());
+        self
+    }
+
+    /// The link to follow, below the lines; shown where `url` is not empty.
+    #[must_use]
+    pub fn action(mut self, text: impl Into<String>, url: impl Into<String>) -> Self {
+        self.action = text.into();
+        self.url = url.into();
+        self
     }
 
     /// The letter as text.
@@ -203,13 +219,16 @@ mod tests {
 
     #[test]
     fn a_letter_is_laid_out_as_a_mail_message() {
-        let lines = vec!["Order A-1 is on its way.".to_string(), "Thank you.".to_string()];
-        let letter = Letter::new("Order A-1 has shipped", lines.clone(), "", "");
+        let letter = Letter::new("Order A-1 has shipped")
+            .line("Order A-1 is on its way.")
+            .line("Thank you.");
         assert_eq!(
             letter.text(),
             "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nRegards"
         );
-        let linked = Letter::new("Paid", lines, "See the order", "https://shop.test/orders/1?a=1&b=2");
+        let linked = letter
+            .clone()
+            .action("See the order", "https://shop.test/orders/1?a=1&b=2");
         assert_eq!(
             linked.text(),
             "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nSee the order: https://shop.test/orders/1?a=1&b=2\n\nRegards"
@@ -228,7 +247,7 @@ mod tests {
             escaped("<b>\"Q&A\"</b> it's"),
             "&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt; it&#039;s"
         );
-        assert_eq!(Letter::new("x", Vec::new(), "Go", "").text(), "Hello!\n\nRegards");
+        assert_eq!(Letter::new("x").action("Go", "").text(), "Hello!\n\nRegards");
     }
 
     #[test]
@@ -248,5 +267,13 @@ mod tests {
             r#"{"type":"App\\Notifications\\OrderShipped","data":{"order_id":5,"number":"A-1"}}"#
         );
         assert_eq!(serde_json::from_str::<Notice>(&text).unwrap(), notice);
+        // Made from JSON, its keys keep the order they are given in, as PHP's array keeps them.
+        let made = Notice::new(
+            "App\\Notifications\\OrderShipped",
+            serde_json::json!({"order_id": 5, "number": "A-1"}),
+        );
+        assert_eq!(made, notice);
+        assert_eq!(made.data.keys().collect::<Vec<_>>(), ["order_id", "number"]);
+        assert!(Notice::new("App\\Notifications\\OrderShipped", "A-1").data.is_empty());
     }
 }

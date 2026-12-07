@@ -383,7 +383,8 @@ impl Cx {
                     tactic = definitive(&list, Some(SMALL), one_line_width);
                     if tactic == Tactic::Vertical {
                         if kind == List::Macro && ident == "format!" {
-                            if definitive(&list[1..], None, nested.width) == Tactic::Horizontal {
+                            // What follows the format shares a line only where every argument is simple.
+                            if items.iter().all(is_simple) && definitive(&list[1..], None, nested.width) == Tactic::Horizontal {
                                 tactic = Tactic::Format;
                             }
                         } else if items.iter().all(is_simple)
