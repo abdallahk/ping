@@ -84,10 +84,27 @@ fn step(what: Do) -> Step {
     Step { shown, what }
 }
 
-/// Whether a folder holds Highlevel's entries and nothing else.
-pub fn entries_only(root: &Path) -> bool {
-    root.join("highlevel/app.json").is_file()
-        && std::fs::read_dir(root).is_ok_and(|entries| entries.flatten().all(|e| e.file_name() == "highlevel" || e.file_name() == ".DS_Store"))
+/// Beside the entries in a folder that is no app: the files Highlevel wrote
+/// there and left as they are, which `new` writes again into the app it
+/// makes around them, as `apply --no-app` leaves the folder. `Err` names
+/// the other files, each with why it is in the way. `None` where there are
+/// no entries, or the folder is an app already.
+pub fn beside_entries(root: &Path) -> Option<Result<Vec<String>, Vec<(String, &'static str)>>> {
+    if !root.join("highlevel/app.json").is_file() || doctor::detect(root).is_some() {
+        return None;
+    }
+    let (ours, theirs) = crate::project::Project { root: root.to_path_buf() }.written_here();
+    Some(if theirs.is_empty() { Ok(ours) } else { Err(theirs) })
+}
+
+/// The files in the way, a few by name, for a refusal.
+pub fn in_the_way(theirs: &[(String, &str)]) -> String {
+    const SHOWN: usize = 6;
+    let mut lines: Vec<String> = theirs.iter().take(SHOWN).map(|(path, why)| format!("  {path}   ({why})")).collect();
+    if theirs.len() > SHOWN {
+        lines.push(format!("  and {} more", theirs.len() - SHOWN));
+    }
+    lines.join("\n")
 }
 
 /// The language the entries in a folder are generated in first.
@@ -99,7 +116,7 @@ fn entries_lang(root: &Path) -> Option<String> {
 /// The command that makes the app around the entries in a folder that holds
 /// nothing else, in their first language, run in the folder above it.
 pub fn make_around(root: &Path, lang: &str) -> Option<String> {
-    if !entries_only(root) || entries_lang(root).as_deref().unwrap_or("php") != lang {
+    if !beside_entries(root).is_some_and(|beside| beside.is_ok()) || entries_lang(root).as_deref().unwrap_or("php") != lang {
         return None;
     }
     let name = root.canonicalize().ok()?.file_name()?.to_string_lossy().to_string();
@@ -229,6 +246,19 @@ fn copy(from: &Path, to: &Path, top: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Move files from one folder to the same places under another, making the
+/// folders they go in.
+fn move_files(from: &Path, to: &Path, files: &[String]) -> std::io::Result<()> {
+    for file in files {
+        let target = to.join(file);
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::rename(from.join(file), &target)?;
+    }
+    Ok(())
+}
+
 fn env_value(root: &Path, key: &str) -> Option<String> {
     let env = std::fs::read_to_string(root.join(".env")).ok()?;
     env.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=').map(|v| v.trim().trim_matches('"').to_string())).filter(|v| !v.is_empty())
@@ -346,11 +376,14 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     let root = opts.parent.join(&opts.name);
     let shown = root.display().to_string();
     let mark = root.join(MARK);
-    // The entries of a folder that holds nothing else, set aside while the kit is made.
+    // The entries of a folder that is no app yet, set aside while the kit is
+    // made, with the files Highlevel wrote beside them (`apply --no-app`).
     let mut aside: Option<PathBuf> = None;
+    let mut written: Vec<String> = Vec::new();
     let mut progress = if root.exists() {
         let carried = std::fs::read_to_string(&mark).ok().and_then(|t| serde_json::from_str::<Progress>(&t).ok());
-        if let (None, true) = (&carried, entries_only(&root)) {
+        let beside = if carried.is_none() { beside_entries(&root) } else { None };
+        if let Some(Ok(ours)) = beside {
             let theirs = entries_lang(&root).unwrap_or_else(|| "php".into());
             if let Some(lang) = opts.lang.as_ref().filter(|l| **l != theirs) {
                 return Err(format!(
@@ -358,7 +391,14 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
                 ));
             }
             aside = Some(opts.parent.join(format!(".highlevel-new-{}", opts.name)));
+            written = ours;
             Progress { lang: theirs, from: opts.from.clone(), pages: opts.pages, done: Vec::new() }
+        } else if let Some(Err(theirs)) = beside {
+            return Err(format!(
+                "{shown} holds Highlevel's entries and, beside them, files Highlevel did not write or that were changed since it wrote them:\n{}\n`new` makes the app around the entries only where nothing else would be lost. Move these out of {shown}, or delete them, and run `highlevel new {}` again. Nothing was made.",
+                in_the_way(&theirs),
+                opts.name
+            ));
         } else if let Some(progress) = carried {
             println!("Carrying on with {shown} where `highlevel new` stopped: {} of its steps are done.", progress.done.len());
             progress
@@ -423,7 +463,8 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         }
     }
 
-    // The kit's installer wants a folder of its own: the entries wait beside it.
+    // The kit's installer wants a folder of its own: the entries wait beside
+    // it, and so does the code Highlevel wrote with them, until the kit is made.
     if let Some(aside) = &aside {
         let held = aside.join("highlevel");
         let set_aside = std::fs::create_dir_all(aside).and_then(|()| std::fs::rename(root.join("highlevel"), &held));
@@ -431,16 +472,33 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             let _ = std::fs::remove_dir(aside);
             return Err(format!("could not set the entries in {shown}/highlevel aside while the kit is made: {e}. Nothing was made."));
         }
-        if let Err(e) = std::fs::remove_dir_all(&root) {
+        let moved = move_files(&root, &aside.join("written"), &written);
+        if let Err(e) = moved.and_then(|()| std::fs::remove_dir_all(&root)) {
+            let _ = move_files(&aside.join("written"), &root, &written);
             let _ = std::fs::rename(&held, root.join("highlevel"));
+            let _ = std::fs::remove_dir_all(aside.join("written"));
             let _ = std::fs::remove_dir(aside);
             return Err(format!("could not make room for the kit in {shown}: {e}. Nothing was made."));
         }
         println!("Making the app around the entries in {shown}: they wait in {} while the kit is made.", held.display());
+        if !written.is_empty() {
+            println!("So do the {} files Highlevel wrote beside them with no app: `highlevel apply` writes them again, into the app.", written.len());
+        }
     }
     // The entries back in the app's folder, whether the kit was made or not.
-    let put_back = |aside: &Path| -> Result<(), String> {
+    // Once it is made, the code written with no app and the state that
+    // describes it are let go of: the app is applied afresh.
+    let put_back = |aside: &Path, made: bool| -> Result<(), String> {
         let held = aside.join("highlevel");
+        let kept = aside.join("written");
+        if made {
+            let _ = std::fs::remove_dir_all(held.join("state"));
+            let _ = std::fs::remove_dir_all(&kept);
+        } else {
+            move_files(&kept, &root, &written)
+                .map_err(|e| format!("could not put back the files Highlevel wrote ({e}): they are in {}; move them into {shown}.", kept.display()))?;
+            let _ = std::fs::remove_dir_all(&kept);
+        }
         std::fs::create_dir_all(&root)
             .and_then(|()| std::fs::rename(&held, root.join("highlevel")))
             .map_err(|e| format!("could not put the entries back ({e}): they are in {}; move that folder into {shown}.", held.display()))?;
@@ -473,7 +531,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         match outcome {
             Outcome::Done => {
                 if let (true, Some(aside)) = (makes, aside.take()) {
-                    put_back(&aside)?;
+                    put_back(&aside, true)?;
                     println!("    (the entries are back in {shown}/highlevel)");
                 }
             }
@@ -488,7 +546,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
                     let removed = root.exists() && std::fs::remove_dir_all(&root).is_ok();
                     let mut left = if removed { format!("\nRemoved {shown} again: it held only part of the kit.") } else { String::new() };
                     if let Some(aside) = &aside {
-                        match put_back(aside) {
+                        match put_back(aside, false) {
                             Ok(()) => left = format!("\nThe entries are back in {shown}/highlevel, as they were."),
                             Err(e) => left.push_str(&format!("\n{e}")),
                         }

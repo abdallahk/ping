@@ -194,7 +194,7 @@ One button shows what [`plan`](change.md#plan) shows: the database changes, the 
 
 When the entries have a problem, or the plan cannot be made, the header says what it is and the button says "Cannot apply". The panel lists the reasons and offers nothing to apply.
 
-**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder.
+**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them.
 
 **Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
 

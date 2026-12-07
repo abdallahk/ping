@@ -666,6 +666,7 @@ DRAWERS.review = (d) => {
           h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
       (destructive || breaking || stubs.length || noApp) && !bad.length && changed.length ? sec('Your consent',
         noApp && check('Write the code here all the same, with no app to run it', d.allow.no_app, (v) => { d.allow.no_app = v; }),
+        noApp && h('p', { class: 'hint consent-cost' }, code('highlevel new'), ' still makes the app around the code later, but only while its files are left as Highlevel wrote them.'),
         destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
         stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',

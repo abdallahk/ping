@@ -115,7 +115,7 @@ const TOOLS: &[Tool] = &[
             Arg::Flag("allow_destructive", "--allow-destructive", "Allow dropping tables or columns, or narrowing a column."),
             Arg::Flag("allow_breaking", "--allow-breaking", "Allow API changes that break existing clients."),
             Arg::Flag("allow_stubs", "--allow-stubs", "Generate although some native functions are still stubs."),
-            Arg::Flag("no_app", "--no-app", "Write into a folder with no app of the language; a first apply refuses without it."),
+            Arg::Flag("no_app", "--no-app", "Write with no app to run it; `new` makes the app around it while it is as written."),
         ],
         required: &[],
         reads: false,

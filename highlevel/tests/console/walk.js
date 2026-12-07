@@ -92,11 +92,13 @@ async function main() {
   await shot('wizard-5-access');
   await press('Continue');
   check('each step shows the command that does the same', (await page.locator('.plan .plan-cmd').allInnerTexts()).includes('highlevel add policy Customer list,show=authenticated create,update,delete=role:admin'));
+  check('starting the project names the language', (await page.locator('.plan .plan-cmd').allInnerTexts()).includes('highlevel init --name bookshop --lang go'));
   await press('Create the app');
   await page.waitForSelector('button:has-text("Open the storyboard")');
   await shot('wizard-6-create');
   const app = entry(empty, 'app.json');
   check('the app entry has the name, the language, the mail service and the API', app.name === 'bookshop' && app.targets[0] === 'go' && app.primitives.mail === 'log' && app.apis[0].register === true);
+  check('and the language chosen is its one target: no php left from starting the project', JSON.stringify(app.targets) === '["go"]');
   check('the models are written', entry(empty, 'models/Order.json').fields.length === 5 && has(empty, 'models/Customer.json'));
   check('the policy chosen is written', entry(empty, 'policies/CustomerPolicy.json').rules.delete[0] === 'role:admin');
   check('each model is in the API', has(empty, 'controllers/v1/OrderController.json') && has(empty, 'requests/v1/StoreOrderRequest.json'));
@@ -117,6 +119,7 @@ async function main() {
   await page.click('.drawer-foot button');
   await page.waitForSelector('.refused');
   check('apply is refused there, with the command that makes the app', (await page.innerText('.refused')).includes('highlevel new bookshop --lang go') && !has(empty, 'state/app.json'));
+  check('and the consent says what it costs', (await page.innerText('.drawer-review .consent-cost')).includes('only while its files are left as Highlevel wrote them'));
   await shot('review-no-app');
   await page.check('.drawer-review label.check:has-text("Write the code here all the same") input');
   await page.click('.drawer-foot button');

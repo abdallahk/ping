@@ -55,6 +55,16 @@ error: kits/php-react holds the php-react kit, a php app, not a go one. Leave ou
 
 **Around entries you already have.** Given a folder that holds only a `highlevel/` folder, as `new --bare` and the console's wizard leave it, `new` makes the app around those entries. It sets them aside while the kit is made, puts them back, skips `init`, and applies them. The language is the first of the entries' `targets`. If the kit cannot be made, the entries are put back as they were.
 
+The folder may also hold the code a first `apply --no-app` wrote there, with no app to run it. `new` knows each file it wrote from `highlevel/state/files.json`, or from the header that says a file is generated, and sets those aside too. Once the kit is made it lets them go, with `highlevel/state/`, which describes them, and the `apply` that follows writes the code again, into the app. A file it did not write, or one changed since it wrote it, stays where it is, and `new` refuses, naming it:
+
+```console
+$ highlevel new shop
+error: ./shop holds Highlevel's entries and, beside them, files Highlevel did not write or that were changed since it wrote them:
+  models/order.go   (changed since Highlevel wrote it)
+  notes.txt   (not written by Highlevel)
+`new` makes the app around the entries only where nothing else would be lost. Move these out of ./shop, or delete them, and run `highlevel new shop` again. Nothing was made.
+```
+
 **When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed. If making the kit itself fails, the folder is removed again. A folder that is there already, and was not left by `new`, is refused with what to do instead:
 
 ```console

@@ -131,7 +131,7 @@ enum Cmd {
         /// List every file written, not only how many
         #[arg(long, short)]
         verbose: bool,
-        /// Generate into a folder that holds no app of the language
+        /// Write the code with no app here to run it; `highlevel new` makes the app around it later, while the files are as written
         #[arg(long)]
         no_app: bool,
     },
@@ -2260,6 +2260,10 @@ impl Next {
 /// The steps a change calls for, in the language it was applied in.
 fn changed_steps(l: &Loaded, plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
+    // Written with no app to run it (`--no-app`): there is nothing to migrate, build or hold to the dry runs.
+    if !doctor::has_app(&l.project.root, &plan.lang) {
+        return out;
+    }
     let pages_changed = plan.files.iter().any(|f| f.path.starts_with("resources/js/") && f.action != Action::Unchanged);
     if pages_changed && l.project.root.join("package.json").exists() {
         out.push(match plan.lang.as_str() {
@@ -2384,7 +2388,8 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
             Some(command) => format!("Run `{command}` in the folder above to make it from the {} kit around these entries.", doctor::kit_name(&lang)),
             None => create::make_from_copy(&l.project.root, &lang),
         };
-        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} Or pass --no-app to write the code here all the same. Nothing was changed."));
+        let again = target.lang.as_ref().map(|lang| format!(" --lang {lang}")).unwrap_or_default();
+        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} Or run `highlevel apply{again} --no-app` to write the code here all the same: nothing runs it until the app is made, and `highlevel new` makes the app around it only while the files are as Highlevel wrote them. Nothing was changed."));
     }
     // Every declared function exists in every language, at least as a stub.
     let new_stubs = match l.project.ensure_stubs(&l.app) {

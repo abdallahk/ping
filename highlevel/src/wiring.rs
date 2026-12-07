@@ -178,6 +178,16 @@ pub fn preview(project: &Project, app: &AppManifest, lang: &str, files: &[FilePl
         .collect())
 }
 
+/// The files the wiring changes, as it leaves them when every file of the
+/// plan is written as the plan has it: what an apply that wrote them all
+/// left on the disk.
+pub fn as_written(project: &Project, app: &AppManifest, lang: &str, files: &[FilePlan]) -> Result<BTreeMap<String, String>, String> {
+    let planned = files.iter().filter_map(|f| f.content.as_deref().map(|content| (f.path.as_str(), Some(content)))).collect();
+    let preview = Preview { project, planned, written: RefCell::default() };
+    wire(&preview, app, lang)?;
+    Ok(preview.written.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
