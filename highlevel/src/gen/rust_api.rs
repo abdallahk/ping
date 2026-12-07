@@ -432,12 +432,37 @@ fn model(e: &EntityInfo) -> GenFile {
         record.push_str(&format!("            {}: self.{},\n", lit(column), field_name(column)));
     }
     record.push_str("            \"created_at\": self.created_at,\n            \"updated_at\": self.updated_at,\n");
+    // The files a record holds, for the listeners that forget each once it is replaced or the record deleted.
+    let held: Vec<String> = columns
+        .iter()
+        .filter(|f| f.is_file())
+        .map(|f| {
+            let column = f.column.as_deref().unwrap_or_default();
+            format!("({}, self.{}.as_deref())", lit(column), field_name(column))
+        })
+        .collect();
+    let holds = if held.is_empty() {
+        String::new()
+    } else {
+        used.insert("Files".into());
+        used.insert("HoldsFiles".into());
+        let one_line = format!("vec![{}]", held.join(", "));
+        let list = if 8 + one_line.len() <= WIDTH {
+            one_line
+        } else {
+            format!("vec![\n{}        ]", held.iter().map(|h| format!("            {h},\n")).collect::<String>())
+        };
+        format!(
+            "\n{}impl HoldsFiles for {name} {{\n    fn files(&self) -> Files<'_> {{\n        {list}\n    }}\n}}\n",
+            comment(&format!("The files {} {one} holds, by the columns that hold them: each is forgotten once it is replaced, or the {one} is deleted.", article(&one)), "", "/// "),
+        )
+    };
     let imports = uses(
         &[("laravel::model", &set(["model"])), ("serde_json", &set(["Value", "json"]))],
         &[("crate::highlevel", &used)],
     );
     let content = format!(
-        "{HEADER}{imports}\n{about}#[model(table = {table})]\npub struct {name} {{\n{fields}}}\n\nimpl {name} {{\n{methods}\n    /// The {one} with every column, as Laravel answers with a model.\n    pub fn record(&self) -> Value {{\n        json!({{\n{record}        }})\n    }}\n}}\n",
+        "{HEADER}{imports}\n{about}#[model(table = {table})]\npub struct {name} {{\n{fields}}}\n\nimpl {name} {{\n{methods}\n    /// The {one} with every column, as Laravel answers with a model.\n    pub fn record(&self) -> Value {{\n        json!({{\n{record}        }})\n    }}\n}}\n{holds}",
         about = comment(&format!("A row of `{}`. Methods of your own go in {}.rs.", e.table, model_module(name)), "", "/// "),
         table = lit(&e.table),
     );
@@ -642,10 +667,16 @@ fn answer(app: &AppManifest, entity: &str, field: &str, recv: &str, used: &mut B
     match f.kind.as_str() {
         "file" | "image" => {
             used.insert("file_link".into());
-            format!("file_link({recv}.{}.as_deref())", field_name(column))
+            format!("file_link({recv}.{}.as_deref()).await?", field_name(column))
         }
         _ => format!("{recv}.{}", field_name(column)),
     }
+}
+
+/// The column of an entity's field that holds a file, if it is one.
+fn file_column<'a>(app: &'a AppManifest, entity: &str, field: &str) -> Option<&'a str> {
+    let f = app.entity(entity)?.field(field)?;
+    if f.is_file() { f.column.as_deref() } else { None }
 }
 
 /// What a loaded relation is kept in: `customer_by_id`, `items_of`.
@@ -733,6 +764,16 @@ fn resource(app: &AppManifest, res: &ResourceInfo) -> GenFile {
                 let key = key_of("record", &l.column, l.optional);
                 let mut inner = String::new();
                 for p in res.fields.iter().map(|f| f.split('.').collect::<Vec<_>>()).filter(|p| p.len() == 2 && p[0] == head) {
+                    // A file's link is made outside the closure, which can't wait for it.
+                    if let Some(column) = file_column(app, &l.target, p[1]) {
+                        used.insert("file_link".into());
+                        inner.push_str(&format!(
+                            "                {}: file_link({var}.get(&{key}).and_then(|related| related.{}.as_deref())).await?,\n",
+                            lit(p[1]),
+                            field_name(column)
+                        ));
+                        continue;
+                    }
                     inner.push_str(&format!(
                         "                {}: {var}.get(&{key}).map(|related| json!({})),\n",
                         lit(p[1]),
@@ -914,6 +955,19 @@ fn checked(rules: &str, used: &mut BTreeSet<String>) -> String {
     )
 }
 
+/// Keeps the files a request sent for a record of an entity that holds any,
+/// before the record holds where they are.
+fn kept_files(entity: &EntityInfo, used: &mut BTreeSet<String>) -> String {
+    if !entity.fields.iter().any(FieldInfo::is_file) {
+        return String::new();
+    }
+    used.insert("keep_files".into());
+    format!(
+        "    // The files sent are kept first; the record holds where they are.\n    let mut passed = passed;\n    keep_files({}, &mut passed).await?;\n",
+        lit(&entity.table)
+    )
+}
+
 fn shaped(shape: &str, status: u16, used: &mut BTreeSet<String>) -> String {
     used.insert("data".into());
     format!("    let shaped = {shape}(&[record]).await?;\n    Ok(data({status}, &shaped[0]))\n")
@@ -1020,6 +1074,7 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
         let mut body = caller(route, &mut used, &mut models);
         body.push_str(&allowed(name, "create", false, &mut used));
         body.push_str(&checked("&STORE_RULES", &mut used));
+        body.push_str(&kept_files(entity, &mut used));
         let query = query_of(app, name, &mut used);
         let create = if query.starts_with("on(") {
             body.push_str(&format!("    let create = {query}.create();\n"));
@@ -1050,6 +1105,7 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
         body.push_str(&found(app, name, true, &mut used));
         body.push_str(&allowed(name, "update", true, &mut used));
         body.push_str(&checked(call_rules, &mut used));
+        body.push_str(&kept_files(entity, &mut used));
         body.push_str(&format!(
             "    // Only what differs is written, and only then is the record's time changed.\n    {name}::changed(record.update(), &passed.values).await?;\n"
         ));
@@ -1234,7 +1290,9 @@ fn routes(app: &AppManifest) -> GenFile {
                 "        // A token is needed: without one, the answer is 401.\n        route.middleware(Authenticate::via::<Tokens>()).group(|route| {{\n{signed}        }});\n"
             ));
         }
-        body.push_str(&format!("    route.prefix(\"/{v}\").group(|route| {{\n{group}    }});\n"));
+        body.push_str(&format!(
+            "    // A form with files is read in the order it was sent, as PHP reads it.\n    route.prefix(\"/{v}\").middleware(KeepForm).group(|route| {{\n{group}    }});\n"
+        ));
     }
     let mut outside: Vec<(&str, &BTreeSet<String>)> = Vec::new();
     let auth = set(["Authenticate"]);
@@ -1244,6 +1302,9 @@ fn routes(app: &AppManifest) -> GenFile {
     let routing = set(["Router"]);
     outside.push(("laravel::routing", &routing));
     let mut bridges = BTreeSet::new();
+    if !app.apis.is_empty() {
+        bridges.insert("KeepForm".to_string());
+    }
     if throttles {
         bridges.insert("Throttle".to_string());
     }
@@ -1288,11 +1349,24 @@ fn boot(app: &AppManifest) -> GenFile {
     for (name, driver) in &named {
         connects.push_str(&format!("            connect(config, env, {}, {});\n", lit(name), lit(driver)));
     }
-    let routes = if app.apis.is_empty() {
-        String::new()
-    } else {
-        "        .with_routing(|routing, _| {\n            routing.api(crate::routes::highlevel::api);\n        })\n".to_string()
-    };
+    let mut routing = String::new();
+    if !app.apis.is_empty() {
+        routing.push_str("            routing.api(crate::routes::highlevel::api);\n");
+    }
+    // The models that hold files: their files are served on a signed link, and forgotten once replaced or deleted.
+    let holders: BTreeSet<String> = app.entities.iter().filter(|e| e.fields.iter().any(FieldInfo::is_file)).map(|e| e.name.clone()).collect();
+    let mut events = String::new();
+    if !holders.is_empty() {
+        routing.push_str("            // A record's file, through a link that is signed and works for an hour.\n            routing.routes(super::files::routes);\n");
+        let listeners: String = holders
+            .iter()
+            .map(|m| format!("            events.listen(forget_replaced::<{m}>);\n            events.listen(forget_held::<{m}>);\n"))
+            .collect();
+        events = format!(
+            "        .with_events(|events, _| {{\n            // A record's files are forgotten once they are replaced, or the record is deleted.\n{listeners}        }})\n"
+        );
+    }
+    let routes = if routing.is_empty() { String::new() } else { format!("        .with_routing(|routing, _| {{\n{routing}        }})\n") };
     let connect_fn = if named.is_empty() {
         ""
     } else {
@@ -1305,10 +1379,14 @@ fn boot(app: &AppManifest) -> GenFile {
         outside.push(("laravel::config::database", set(["ConnectionConfig"])));
     }
     let outside: Vec<(&str, &BTreeSet<String>)> = outside.iter().map(|(p, s)| (*p, s)).collect();
-    let imports = uses(&outside, &[("super::web", &set(["MethodNotAllowed", "answer_errors"]))]);
+    let forget = if holders.is_empty() { BTreeSet::new() } else { set(["forget_held", "forget_replaced"]) };
+    let imports = uses(
+        &outside,
+        &[("crate::models", &holders), ("super::files", &forget), ("super::web", &set(["MethodNotAllowed", "answer_errors"]))],
+    );
     let config_args = if named.is_empty() { "config, _" } else { "config, env" };
     let content = format!(
-        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|{config_args}| {{\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n        }})\n}}\n{connect_fn}",
+        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|{config_args}| {{\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n{events}        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n        }})\n}}\n{connect_fn}",
         comment("What the app's entries add to the starter kit's application. The kit's `configure()` passes its builder through `with_highlevel`.", "", "//! "),
         comment("The kit's application with what the entries add: the named connections, every connection keeping moments to the second as the app does in every language, the routes of the APIs, and the answers Laravel PHP gives to what goes wrong, a method a route does not take among them.", "", "/// "),
     );

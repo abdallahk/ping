@@ -692,16 +692,17 @@ mod tests {
 
     #[test]
     fn a_file_is_held_to_its_rules() {
+        let mut content = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00".to_vec();
+        content.resize(3072, 0);
         let photo = Upload {
             name: "photo.jpeg".into(),
-            content: vec![0; 3072],
-            guessed: "jpg".into(),
+            content,
         };
         let script = Upload {
             name: "shell.php".into(),
-            content: vec![0; 10],
-            guessed: "txt".into(),
+            content: b"plain text\n".to_vec(),
         };
+        assert_eq!((photo.extension(), script.extension()), ("jpg", "txt"));
         let sent = Sent {
             values: Ordered::new(),
             files: vec![("photo".into(), photo), ("doc".into(), script)],

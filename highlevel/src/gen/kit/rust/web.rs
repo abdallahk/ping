@@ -8,7 +8,8 @@
 use std::fmt;
 use std::time::Duration;
 
-use laravel::axum::body::Body;
+use laravel::axum::body::{Body, Bytes, to_bytes};
+use laravel::axum::http;
 use laravel::db::{self, Builder, Value as DbValue};
 use laravel::errors::Errors;
 use laravel::http::{HeaderValue, Method, Middleware, Next, Request, Response, StatusCode, header};
@@ -16,7 +17,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::check::{Invalid, Records, Table, number};
-use super::input::{Ordered, Sent, read_json, read_query, tidy};
+use super::input::{Ordered, Sent, read_form, read_json, read_query, tidy};
 use super::values::json_text;
 
 /// A response of JSON text with a status.
@@ -328,8 +329,9 @@ impl Middleware for Throttle {
 /// trimmed and an empty one is nothing. PHP reads a form with files only
 /// from a POST, so such a form sent by PUT or PATCH is read as nothing sent,
 /// unless it was a POST that named its method, as an HTML form does with
-/// `_method`. A form's files are not read here: an endpoint that takes one
-/// reads it with [`Upload::read`](super::input::Upload::read).
+/// `_method`. A form with files is read as it was sent where [`KeepForm`]
+/// kept it: a file is an [`Upload`](super::input::Upload) among the files,
+/// and one not chosen is nothing among the values.
 ///
 /// # Errors
 ///
@@ -341,45 +343,99 @@ pub async fn sent(request: &mut Request) -> laravel::Result<Sent> {
     if request.method() == Method::GET || request.method() == Method::HEAD {
         return Ok(Sent::of(asked));
     }
-    let kind = request
-        .header(header::CONTENT_TYPE)
-        .unwrap_or_default()
+    let content_type = request.header(header::CONTENT_TYPE).unwrap_or_default().to_string();
+    let kind = content_type
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    request.load_input().await?;
-    let body = request.content().map(|bytes| bytes.to_vec()).unwrap_or_default();
-    let mut values = if kind.contains("/json") || kind.contains("+json") {
-        read_json(&body)
-    } else if kind == "application/x-www-form-urlencoded" {
-        read_query(&String::from_utf8_lossy(&body))
-    } else if kind == "multipart/form-data" {
-        let fields = request.parse::<Ordered>()?;
-        let named = fields.contains_key("_method")
+    let mut sent = if kind == "multipart/form-data" {
+        let form = match request.extension::<KeptForm>() {
+            Some(KeptForm(body)) => read_form(body, &content_type),
+            // A form no route kept is read as the framework read it: its
+            // fields, without its files.
+            None => Sent::of(
+                request
+                    .parse::<Ordered>()?
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let value = tidy(&key, value);
+                        (key, value)
+                    })
+                    .collect(),
+            ),
+        };
+        let named = form.values.contains_key("_method")
             || request.header("x-http-method-override").is_some()
             || asked.contains_key("_method");
         if request.method() == Method::POST || named {
-            fields
-                .into_iter()
-                .map(|(key, value)| {
-                    let value = tidy(&key, value);
-                    (key, value)
-                })
-                .collect()
+            form
         } else {
-            Ordered::new()
+            Sent::default()
         }
     } else {
-        Ordered::new()
+        request.load_input().await?;
+        let body = request.content().map(|bytes| bytes.to_vec()).unwrap_or_default();
+        Sent::of(if kind.contains("/json") || kind.contains("+json") {
+            read_json(&body)
+        } else if kind == "application/x-www-form-urlencoded" {
+            read_query(&String::from_utf8_lossy(&body))
+        } else {
+            Ordered::new()
+        })
     };
     for (name, value) in asked {
-        if !values.contains_key(&name) {
-            values.insert(name, value);
+        if !sent.has(&name) {
+            sent.values.insert(name, value);
         }
     }
-    Ok(Sent::of(values))
+    Ok(sent)
+}
+
+/// The most a form with files may hold when it does not say its length, as
+/// the framework's `LimitUploads` has it.
+const UPLOADS: usize = 16 * 1024 * 1024;
+
+/// A form with files as it was sent, kept for [`sent`].
+#[derive(Clone, Debug)]
+struct KeptForm(Bytes);
+
+/// Keeps a form with files as it was sent, for [`sent`] to read in the order
+/// it was sent, with a file field with no file chosen: the framework reads
+/// one into its input, which keeps neither, before the handler runs. It
+/// keeps no more than the request says it sends, which was held to the
+/// route's limit for uploads when it was routed, or else 16 MB. For a group
+/// of routes: `route.prefix("/v1").middleware(KeepForm).group(…)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeepForm;
+
+impl Middleware for KeepForm {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let multipart = request
+            .header(header::CONTENT_TYPE)
+            .and_then(|kind| kind.split(';').next())
+            .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("multipart/form-data"));
+        if !multipart {
+            return Ok(next.run(request).await);
+        }
+        let limit = request
+            .header(header::CONTENT_LENGTH)
+            .and_then(|length| length.trim().parse::<usize>().ok())
+            .unwrap_or(UPLOADS);
+        let (mut parts, body) = request.into_http().into_parts();
+        let Ok(body) = to_bytes(body, limit).await else {
+            return Err(laravel::abort(413));
+        };
+        // An empty body is one the framework read already, or one with
+        // nothing in it: either is read as the framework reads it.
+        if !body.is_empty() {
+            parts.extensions.insert(KeptForm(body.clone()));
+        }
+        Ok(next
+            .run(Request::from_http(http::Request::from_parts(parts, Body::from(body))))
+            .await)
+    }
 }
 
 /// A query on a named connection; `""` is the default one. While the app

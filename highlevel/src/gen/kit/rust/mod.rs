@@ -10,6 +10,7 @@ pub mod cell;
 pub mod check;
 pub mod decimal;
 pub mod email;
+pub mod files;
 pub mod input;
 pub mod list;
 pub mod moment;
@@ -31,14 +32,18 @@ pub use self::decimal::{
     Decimal, Fixed, Money, as_number, decimal_at, decimal_text, float_text, number_written, sum_of,
 };
 pub use self::email::is_email;
-pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_json, read_query, tidy};
+pub use self::files::{
+    FILE_MINUTES, Files, HoldsFiles, file_extension, file_link, file_type, file_url, forget_file, forget_held,
+    forget_replaced, keep_files, read_upload, serve_file, slug, store_file,
+};
+pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_form, read_json, read_query, tidy};
 pub use self::list::{searched, sorted};
 pub use self::moment::{Day, Moment, day_of, moment_text, read_moment, stored_text};
 pub use self::pages::{
     Asked, Links, Meta, Page, PageLink, asked_in_order, link_query, paginate, raw_url_encode, window,
 };
 pub use self::password::{PASSWORD_BYTES, confirm_password, hash_password, password_matches};
-pub use self::records::{by_id, children, file_link};
+pub use self::records::{by_id, children};
 pub use self::richtext::clean_html;
 pub use self::routes::{Named, route, route_path, route_to};
 pub use self::schedule::{cron_due, cron_in, cron_utc};
@@ -52,7 +57,7 @@ pub use self::values::{
     moment_from, object, stamp, text, text_or_nil,
 };
 pub use self::web::{
-    Database, FailedError, MethodNotAllowed, MissingError, Throttle, answer, answer_errors, broken, data, fail,
-    failure, forbidden, has_connection, list_url, message, missing, not_found, on, page_asked, path_id, path_key,
+    Database, FailedError, KeepForm, MethodNotAllowed, MissingError, Throttle, answer, answer_errors, broken, data,
+    fail, failure, forbidden, has_connection, list_url, message, missing, not_found, on, page_asked, path_id, path_key,
     plain, refuse, sent, unauthenticated,
 };

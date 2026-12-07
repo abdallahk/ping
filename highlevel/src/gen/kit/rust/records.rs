@@ -2,14 +2,12 @@
 // Change the entries in highlevel/ and run `highlevel apply`.
 
 //! The records an answer reads beside the ones it is about: the record each
-//! belongs to, and the records that belong to each, each read in one query;
-//! and a kept file as an answer gives it.
+//! belongs to, and the records that belong to each, each read in one query.
 
 use std::collections::HashMap;
 
 use laravel::db::{Builder, col};
 use laravel::model::Model;
-use serde_json::{Value, json};
 
 /// The keys asked for, each once, without none (0).
 fn wanted(keys: impl IntoIterator<Item = u64>) -> Vec<u64> {
@@ -69,30 +67,12 @@ pub async fn children<M: Model>(
     Ok(found)
 }
 
-/// A kept file as an answer gives it: its name, and where it is; nothing
-/// where none is kept.
-pub fn file_link(kept: Option<&str>) -> Value {
-    match kept.filter(|kept| !kept.is_empty()) {
-        None => Value::Null,
-        Some(kept) => {
-            let name = kept.rsplit('/').next().unwrap_or(kept);
-            json!({ "name": name, "url": format!("/highlevel/files/{kept}") })
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn keys_are_asked_once_and_a_file_is_linked_by_its_name() {
+    fn keys_are_asked_once() {
         assert_eq!(wanted([3, 0, 1, 3]), [3, 1]);
-        assert_eq!(file_link(None), Value::Null);
-        assert_eq!(file_link(Some("")), Value::Null);
-        assert_eq!(
-            file_link(Some("products/manual/x1/guide.pdf")).to_string(),
-            r#"{"name":"guide.pdf","url":"/highlevel/files/products/manual/x1/guide.pdf"}"#
-        );
     }
 }
