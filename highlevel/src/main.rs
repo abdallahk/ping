@@ -5,6 +5,7 @@ mod brand;
 mod cadence;
 mod check;
 mod clash;
+mod conform;
 mod agent;
 mod console;
 mod dev;
