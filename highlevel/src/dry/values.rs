@@ -391,6 +391,53 @@ pub fn number_format(n: f64, places: usize) -> String {
     }
 }
 
+/// A number written at a number of places, as every language Highlevel
+/// writes gives one: text, rounded half away from zero, as Laravel's
+/// `decimal:` cast writes a column (`"1347.50"`). A binary fraction is read
+/// as the shortest text that names it first, so a sum of `1347.4999999999998`
+/// is `"1347.50"`, as PHP's `Decimal::at` reads it.
+pub fn at_places(n: f64, places: usize) -> String {
+    decimal_at(&format!("{n}"), places).unwrap_or_default()
+}
+
+/// A number written as text, at a number of places, rounded half away from
+/// zero; nothing where the text is not a number.
+pub fn decimal_at(text: &str, places: usize) -> Option<String> {
+    let text = text.trim();
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (whole, fraction) = rest.split_once('.').unwrap_or((rest, ""));
+    if (whole.is_empty() && fraction.is_empty()) || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: Vec<u8> = whole.bytes().chain(fraction.bytes().chain(std::iter::repeat(b'0')).take(places)).collect();
+    if fraction.as_bytes().get(places).is_some_and(|d| *d >= b'5') {
+        let mut at = digits.len();
+        loop {
+            if at == 0 {
+                digits.insert(0, b'1');
+                break;
+            }
+            at -= 1;
+            if digits[at] == b'9' {
+                digits[at] = b'0';
+            } else {
+                digits[at] += 1;
+                break;
+            }
+        }
+    }
+    let point = digits.len() - places;
+    let whole = String::from_utf8_lossy(&digits[..point]).trim_start_matches('0').to_string();
+    let whole = if whole.is_empty() { "0".to_string() } else { whole };
+    let kept = String::from_utf8_lossy(&digits[point..]).to_string();
+    let zero = whole == "0" && kept.bytes().all(|b| b == b'0');
+    let sign = if negative && !zero { "-" } else { "" };
+    Some(if kept.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{kept}") })
+}
+
 /// PHP's `round`: halves go away from zero.
 pub fn round(n: f64, places: i32) -> f64 {
     let scale = 10f64.powi(places);
@@ -436,6 +483,16 @@ mod tests {
         assert_eq!(date_text(parse_date("1999-12-31 23:59").unwrap() + 60), "2000-01-01 00:00:00");
         assert_eq!(parse_date("soon"), None);
         assert_eq!(parse_date("2026-13-01"), None);
+    }
+
+    #[test]
+    fn a_decimal_is_written_at_its_places_as_every_language_writes_it() {
+        for (n, places, want) in [(1347.4999999999998, 2, "1347.50"), (0.1 + 0.2, 2, "0.30"), (0.00005, 4, "0.0001"), (0.00015, 4, "0.0002"), (1e25, 2, "10000000000000000000000000.00"), (99.999, 2, "100.00"), (449.166_666_666_666_7, 4, "449.1667"), (35.0, 2, "35.00"), (-0.0, 2, "0.00"), (1.5, 0, "2"), (2.5, 0, "3")] {
+            assert_eq!(at_places(n, places), want, "{n} at {places}");
+        }
+        for (text, places, want) in [("19.995", 2, Some("20.00")), ("-19.995", 2, Some("-20.00")), ("-0.001", 2, Some("0.00")), (".5", 0, Some("1")), ("9.99", 4, Some("9.9900")), ("ten", 2, None), ("", 2, None)] {
+            assert_eq!(decimal_at(text, places).as_deref(), want, "{text} at {places}");
+        }
     }
 
     #[test]

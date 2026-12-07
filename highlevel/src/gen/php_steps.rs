@@ -436,7 +436,26 @@ impl<'a> Writer<'a> {
             Does::Aggregate { function, model, field, conds, result } => {
                 let mut chain = self.query(model, conds, &[]);
                 chain.push(format!("->{function}({})", q(&self.column(model, field).0)));
-                self.chained(result, model, chain)
+                // A decimal is written at its places on every database, as in every language:
+                // a sum or a bound of a decimal column at the column's, an average at a decimal's.
+                let kind = self.app.entity(model).and_then(|e| e.field(field)).map(|f| f.kind.as_str()).unwrap_or_default();
+                let places = match (function.as_str(), kind) {
+                    ("avg", _) | (_, "decimal") => Some(4),
+                    (_, "money") => Some(2),
+                    _ => None,
+                };
+                let mut lines = self.chained(result, model, chain);
+                let named = format!("${result}");
+                match places {
+                    Some(places) => {
+                        let decimal = self.class("App\\Highlevel\\Decimal");
+                        lines.push(format!("{named} = {decimal}::at({named}, {places});"));
+                    }
+                    // A database may give a sum of whole numbers as text.
+                    None if function == "sum" && kind == "integer" => lines.push(format!("{named} = (int) {named};")),
+                    None => {}
+                }
+                lines
             }
             Does::Create { model, set, result } => {
                 let class = self.model(model);

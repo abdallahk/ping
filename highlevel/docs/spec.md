@@ -372,7 +372,7 @@ A job and an action are a list of steps. Each step is a JSON object that does on
 | `{"first": "Order", "where": {…}, "sort": "-created_at", "as": "latest"}` | reads the first record that matches, or nothing |
 | `{"query": "Order", "where": {…}, "sort": ["status", "-total"], "limit": 100, "as": "orders"}` | reads every record that matches, as a list |
 | `{"count": "Order", "where": {…}, "as": "open"}` | counts the records that match |
-| `{"sum": "Order.total", "where": {…}, "as": "revenue"}` | one number from a field of the matches. Also `avg`, `min`, `max`. |
+| `{"sum": "Order.total", "where": {…}, "as": "revenue"}` | one number from a field of the matches. Also `avg`, `min`, `max`. Of a decimal or money field it is text at the field's places (`"1347.50"`), and an average is a decimal (`"449.1667"`), on every database and in every language. |
 | `{"create": "OrderItem", "set": {"order": "$order", "quantity": 1}, "as": "item"}` | stores a new record. Every field without a default must be set. |
 | `{"update": "$order", "set": {"status": "paid"}}` | changes a record |
 | `{"delete": "$order"}` | deletes a record |

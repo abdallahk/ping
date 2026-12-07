@@ -1124,7 +1124,7 @@ fn functions_are_tested_and_called() {
     }
     let v = json(&highlevel(&dir, &["--json", "fn", "test", "Revenue"]));
     assert_eq!((v["ok"].as_bool(), v["passed"].as_u64(), v["failed"].as_u64()), (Some(true), Some(2), Some(0)));
-    assert_eq!(v["functions"][0]["tests"][0]["outcome"]["value"], 50.5);
+    assert_eq!(v["functions"][0]["tests"][0]["outcome"]["value"], "50.50");
 
     // A test is added from the command line, checked like any entry, and replaced by its name.
     let added = highlevel(&dir, &["add", "test", "PayOrder", "a shipped order is refused", "--given", r#"{"order": 1}"#, "--records", r#"{"Order": [{"id": 1, "status": "shipped", "number": "A-7"}]}"#, "--fails", "Order A-7 is not a draft.", "--status", "409", "--tells", "none"]);
@@ -1175,7 +1175,7 @@ fn functions_are_tested_and_called() {
     let native = highlevel(&dir, &["fn", "call", "prune_drafts", "30", "--pretend", r#"{"prune_drafts": 7}"#]);
     assert!(native.out.starts_with("7\n") && native.out.contains("prune_drafts is not run here"), "{}", native.out);
     let revenue = json(&highlevel(&dir, &["--json", "fn", "call", "Revenue", "--records", r#"{"Order": [{"state": "paid", "total": 40}, {"state": "draft", "total": 7}]}"#]));
-    assert_eq!(revenue["outcome"]["value"], 40);
+    assert_eq!(revenue["outcome"]["value"], "40.00");
     assert_eq!(revenue["entry"]["kind"], "action");
     for (args, said) in [(vec!["fn", "call", "tax", "1"], "no function `tax`"), (vec!["fn", "call", "str.upper", "a", "b"], "takes 1 argument, and 2 were given"), (vec!["fn", "call", "Revenue", "--data", r#"{"until": 1}"#], "takes no `until`")] {
         let run = highlevel(&dir, &args);
@@ -1568,6 +1568,9 @@ fn the_conformance_host_is_generated_beside_the_tests() {
     assert!(provider.contains("strlen($value) > 72") && provider.contains("Password::defaults("), "{provider}");
     // A moment is taken as ISO 8601 and kept as it is in UTC, as in every language.
     assert!(dir.join("app/Highlevel/Moment.php").exists());
+    // A sum of money is written at its places on every database, as in every language.
+    let revenue = fs::read_to_string(dir.join("app/Domains/Sales/Actions/Revenue.php")).unwrap();
+    assert!(revenue.contains("$total = Decimal::at($total, 2);") && revenue.contains("use App\\Highlevel\\Decimal;"), "{revenue}");
     let request = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Analytics/Http/Requests/Api/V1/StorePageViewRequest.php")).unwrap();
     for line in ["$this->merge(Moment::kept($this->all(), ['seen_at' => 'datetime']));", "'seen_at' => ['required', new Moment],"] {
         assert!(request.contains(line), "{line}: {request}");

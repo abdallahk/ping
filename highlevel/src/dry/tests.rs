@@ -156,13 +156,13 @@ fn loops_called_actions_and_notifications_are_followed() {
     assert_eq!((told["notification"].as_str(), told["to"].as_str()), (Some("OrderShipped"), Some("User #2 (Grace Hopper)")));
     assert_eq!(told["via"], json!(["mail", "database"]));
     assert!(told["data"].is_object());
-    assert_eq!(shipped["effects"]["logs"][0]["message"], "Paid orders are shipped. Revenue so far: 1347.5");
+    assert_eq!(shipped["effects"]["logs"][0]["message"], "Paid orders are shipped. Revenue so far: 1347.50");
 
     let since = tried(&app, "GET /api/v1/orders/revenue?since=2026-03-13", None, None);
-    assert_eq!(since["outcome"]["body"], json!({"data": 1299}));
+    assert_eq!(since["outcome"]["body"], json!({"data": "1299.00"}));
     assert_eq!(states(&since, "Revenue:1"), ["done"]);
     let all = tried(&app, "GET /api/v1/orders/revenue", None, None);
-    assert_eq!(all["outcome"]["body"], json!({"data": 1347.5}));
+    assert_eq!(all["outcome"]["body"], json!({"data": "1347.50"}));
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn jobs_actions_and_events_are_played_by_name() {
     assert!(none["effects"]["logs"].as_array().unwrap().is_empty());
 
     let revenue = tried(&app, "action Revenue", None, Some(json!({"since": "2026-03-13"})));
-    assert_eq!(revenue["outcome"], json!({"kind": "returned", "value": 1299, "shown": "1299"}));
+    assert_eq!(revenue["outcome"], json!({"kind": "returned", "value": "1299.00", "shown": "“1299.00”"}));
     let refused = tried(&app, "action PayOrder", None, Some(json!({"order": 2})));
     assert_eq!(refused["outcome"], json!({"kind": "failed", "message": "Order A-1002 is not a draft.", "status": 409, "broke": false}));
 

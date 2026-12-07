@@ -318,8 +318,8 @@ impl<'a> Run<'a> {
                 V::List(self.world.rows(target).iter().filter(|row| row.get(key).and_then(Value::as_u64) == Some(id)).map(|row| V::Rec(target.to_string(), id_of(row))).collect())
             }
             // Laravel reads a decimal column as text with all its places: "48.50".
-            "money" => raw.as_f64().map(|n| V::text(format!("{n:.2}"))).unwrap_or(V::J(raw)),
-            "decimal" => raw.as_f64().map(|n| V::text(format!("{n:.4}"))).unwrap_or(V::J(raw)),
+            "money" => raw.as_f64().map(|n| V::text(at_places(n, 2))).unwrap_or(V::J(raw)),
+            "decimal" => raw.as_f64().map(|n| V::text(at_places(n, 4))).unwrap_or(V::J(raw)),
             _ => V::J(raw),
         }
     }
@@ -1039,12 +1039,25 @@ impl<'a> Run<'a> {
             Does::Aggregate { function, model, field, conds, result } => {
                 let ids = self.matching(model, conds, &[], vars, at)?;
                 let numbers: Vec<f64> = ids.iter().filter_map(|id| self.world.get(model, *id)?.get(field)?.as_f64()).collect();
-                let value = match (function.as_str(), numbers.is_empty()) {
-                    ("sum", _) => V::num(numbers.iter().sum()),
-                    (_, true) => V::nothing(),
-                    ("avg", _) => V::num(numbers.iter().sum::<f64>() / numbers.len() as f64),
-                    ("min", _) => V::num(numbers.iter().copied().fold(f64::INFINITY, f64::min)),
-                    _ => V::num(numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+                let found = match (function.as_str(), numbers.is_empty()) {
+                    ("sum", _) => Some(numbers.iter().sum()),
+                    (_, true) => None,
+                    ("avg", _) => Some(numbers.iter().sum::<f64>() / numbers.len() as f64),
+                    ("min", _) => Some(numbers.iter().copied().fold(f64::INFINITY, f64::min)),
+                    _ => Some(numbers.iter().copied().fold(f64::NEG_INFINITY, f64::max)),
+                };
+                // A decimal is written at its places, as every language writes it: a sum
+                // or a bound of a decimal column at the column's, an average at a decimal's.
+                let kind = self.app.entity(model).and_then(|e| e.field(field)).map(|f| f.kind.as_str()).unwrap_or_default();
+                let places = match (function.as_str(), kind) {
+                    ("avg", _) | (_, "decimal") => Some(4),
+                    (_, "money") => Some(2),
+                    _ => None,
+                };
+                let value = match (found, places) {
+                    (None, _) => V::nothing(),
+                    (Some(n), Some(places)) => V::text(at_places(n, places)),
+                    (Some(n), None) => V::num(n),
                 };
                 done(self, format!("{result} = {} (over {} {})", show(&value), ids.len(), if ids.len() == 1 { "record" } else { "records" }));
                 vars.insert(result.clone(), value);
