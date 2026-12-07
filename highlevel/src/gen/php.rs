@@ -35,7 +35,7 @@ fn home(domain: &Option<String>) -> (String, String) {
 }
 
 /// The full class name of an entity's model. `User` is Laravel's own.
-pub(super) fn model_class(app: &AppManifest, entity: &str) -> String {
+pub(crate) fn model_class(app: &AppManifest, entity: &str) -> String {
     let domain = app.entity(entity).and_then(|e| e.domain.clone());
     format!("{}\\Models\\{entity}", home(&domain).0)
 }
@@ -52,8 +52,15 @@ pub fn notification_class_name(n: &NotificationInfo) -> String {
     format!("{}\\Notifications\\{}", home(&n.domain).0, n.name)
 }
 
-fn event_class_name(event: &EventInfo) -> String {
+pub fn event_class_name(event: &EventInfo) -> String {
     format!("{}\\Events\\{}", home(&event.domain).0, event.name)
+}
+
+/// Classes and the names the entries give them, as a PHP array:
+/// `[\App\Events\OrderPaid::class => 'OrderPaid']`.
+fn class_names<'a>(pairs: impl Iterator<Item = (String, &'a str)>) -> String {
+    let lines: Vec<String> = pairs.map(|(class, name)| format!("    \\{class}::class => '{name}',\n")).collect();
+    if lines.is_empty() { "[]".to_string() } else { format!("[\n{}]", lines.concat()) }
 }
 
 /// How code in `namespace` names a class: bare when it is a neighbour, in full otherwise.
@@ -228,7 +235,10 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     files.extend(super::php_page_tests::generate(app));
     // The host `highlevel conform` plays the app through, beside its tests.
     if !app.routes.is_empty() || !app.pages.is_empty() {
-        files.push(GenFile::new("tests/Highlevel/host.php", super::fill(include_str!("kit/ConformHost.php"), &[("user", &model_class(app, "User"))])));
+        let events = class_names(app.events.iter().map(|e| (event_class_name(e), e.name.as_str())));
+        let jobs = class_names(app.jobs.iter().map(|j| (job_class_name(j), j.name.as_str())));
+        let host = super::fill(include_str!("kit/ConformHost.php"), &[("user", &model_class(app, "User")), ("events", &events), ("jobs", &jobs)]);
+        files.push(GenFile::new("tests/Highlevel/host.php", host));
     }
     files.extend(super::screens::generate(app));
     if app.stores_notifications() {

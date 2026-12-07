@@ -1,11 +1,12 @@
 //! The conformance suite: the dry runs' cases, played over HTTP against a
 //! running app in any language. Every case starts from the same records at
-//! the same moment, and what the app answers, and the records it keeps, are
-//! held to what the dry run answers and keeps.
+//! the same moment, and what the app answers, the records it keeps, and what
+//! a write sets off (the mail it sends, the jobs it starts and the events it
+//! announces) are held to what the dry run answers, keeps and sets off.
 
 use crate::app::AppManifest;
 use crate::dry::bell::{self, STORED};
-use crate::dry::{play, Scenario, TEST_MOMENT, TOKEN};
+use crate::dry::{play, Scenario, TEST_MOMENT, TOKEN, UUID};
 use crate::gen::screens::has_bell;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -42,6 +43,9 @@ pub struct Case {
     pub form: Option<Vec<(String, Part)>>,
     /// The kind of file the answer is, and the name it is downloaded as.
     pub file: Option<(String, String)>,
+    /// What a write sets off, as the dry run sets it off: `{mail, jobs,
+    /// events}`. None where it is not held: a read.
+    pub set_off: Option<Value>,
 }
 
 /// A part of a form: a text, or a file by its name and what it holds.
@@ -258,6 +262,7 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
         action: false,
         form: None,
         file: None,
+        set_off: (method != "GET").then(|| played["set_off"].clone()),
     })
 }
 
@@ -295,6 +300,7 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         action: false,
         form: None,
         file: None,
+        set_off: None,
     };
     let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
     let mut out = Vec::new();
@@ -366,12 +372,15 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
 pub fn table_cases(app: &AppManifest) -> Vec<Case> {
     use crate::dry::page::{page_data, table_op, PageScenario, Upload};
     let records = crate::dry::page::test_records(app);
+    // The notifications the host starts with, where the app has a bell: the dry run is not given them.
+    let kept: Vec<Value> = page_records(app)[STORED].as_array().cloned().unwrap_or_default();
     let scenario = |page: &str, who: Option<u64>, block: Option<&str>| PageScenario {
         page: page.to_string(),
         who: who.map(|id| id.to_string()),
         records: Some(records.clone()),
         now: Some(TEST_MOMENT.to_string()),
         block: block.map(str::to_string),
+        sync_queue: true,
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -401,6 +410,12 @@ pub fn table_cases(app: &AppManifest) -> Vec<Case> {
                 let file = played["type"].as_str().map(|kind| (kind.to_string(), played["file"].as_str().unwrap_or_default().to_string()));
                 // A workbook is held by its kind and its name: what is in it is the dry run's own to say.
                 let body = if file.as_ref().is_some_and(|(kind, _)| !kind.starts_with("text/")) { Want::Any } else { Want::Body(played["body"].clone()) };
+                let writes = method != "GET";
+                let mut records = if writes { played["records"].clone() } else { Value::Null };
+                if writes && app.stores_notifications() {
+                    let made = records[STORED].as_array().cloned().unwrap_or_default();
+                    records[STORED] = Value::Array(kept.iter().cloned().chain(made).collect());
+                }
                 Some(Case {
                     name,
                     method: method.to_string(),
@@ -410,12 +425,13 @@ pub fn table_cases(app: &AppManifest) -> Vec<Case> {
                     data,
                     status: played["status"].as_u64()?,
                     body,
-                    records: if method == "GET" { Value::Null } else { played["records"].clone() },
+                    records,
                     pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
                     from: From::Pages,
                     action: false,
                     form,
                     file,
+                    set_off: writes.then(|| played["set_off"].clone()),
                 })
             };
             // The rows chosen: the first three the table shows, the last on its page, and one that is not there.
@@ -604,7 +620,8 @@ pub fn page_records(app: &AppManifest) -> Value {
 /// whose it is not, and one that is not there; and one deleted, as its user,
 /// as a guest, as a user whose it is not, one kept for a record of another
 /// kind with the user's id, and one that is not there. After a write, the
-/// notifications kept are held to the dry run's with the other records.
+/// notifications kept are held to the dry run's with the other records, and
+/// nothing is set off.
 pub fn bell_cases(app: &AppManifest) -> Vec<Case> {
     if !has_bell(app) {
         return Vec::new();
@@ -640,6 +657,7 @@ pub fn bell_cases(app: &AppManifest) -> Vec<Case> {
             action: false,
             form: None,
             file: None,
+            set_off: (method != "GET").then(|| json!({"mail": [], "jobs": [], "events": []})),
         }
     };
     let unauthenticated = || (401, json!({"message": "Unauthenticated."}));
@@ -801,8 +819,10 @@ pub fn nested(key: &str, value: &Value) -> String {
     out.join("&")
 }
 
+/// A request played as a host plays it: at the test moment, each job handed
+/// to the queue run as it is handed over, as on Laravel's `sync` queue.
 fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
-    Scenario { entry: entry.to_vec(), who, data, now: Some(TEST_MOMENT.to_string()), ..Scenario::default() }
+    Scenario { entry: entry.to_vec(), who, data, now: Some(TEST_MOMENT.to_string()), sync_queue: true, ..Scenario::default() }
 }
 
 // ---------------------------------------------------------------- records
@@ -823,11 +843,11 @@ pub fn tables(app: &AppManifest, records: &Value) -> Value {
 }
 
 /// Every model's table and the connection it is on: users first; and last,
-/// where the app has a bell, the notifications Laravel keeps for it.
+/// where the app keeps notifications, the table Laravel keeps them in.
 fn places(app: &AppManifest) -> Vec<(String, Option<String>, String)> {
     let mut out = vec![(USERS.to_string(), None, "users".to_string())];
     out.extend(app.entities.iter().map(|e| (e.name.clone(), e.named_connection().map(str::to_string), e.table.clone())));
-    if has_bell(app) {
+    if app.stores_notifications() {
         out.push((STORED.to_string(), None, bell::TABLE.to_string()));
     }
     out
@@ -937,6 +957,16 @@ impl Host {
         }
         let tables = answer.json()["tables"].as_array().cloned().unwrap_or_default();
         Ok(places.into_iter().zip(tables).map(|((model, _, _), rows)| (model, rows)).collect())
+    }
+
+    /// What the app set off since it started again or was last asked: the
+    /// mail it sent, the jobs it started and the events it announced.
+    pub fn told(&self) -> Result<Value, String> {
+        let answer = self.post("/__highlevel/told", &json!({}))?;
+        if answer.status != 200 {
+            return Err(format!("the host does not say what the app set off (it answered {} to /__highlevel/told)", answer.status));
+        }
+        Ok(answer.json())
     }
 
     /// One case, sent as the dry run sent it.
@@ -1086,24 +1116,25 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
             changed = true;
             let kept = host.records(app)?;
             for (model, _, _) in places(app) {
-                // The notifications kept are held where a case says what they are: the bell's own cases.
-                if model == STORED && case.records.get(STORED).is_none() {
-                    continue;
-                }
                 let want: Vec<Value> = case.records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, false))).collect();
                 let got = kept.get(&model).and_then(Value::as_array).cloned().unwrap_or_default();
                 if want.len() != got.len() {
                     problems.push(format!("{model} has {} records where {} were expected", got.len(), want.len()));
                     continue;
                 }
-                for (w, g) in want.iter().zip(&got) {
-                    for (column, value) in w.as_object().into_iter().flatten() {
-                        let kept = g.get(column).unwrap_or(&Value::Null);
-                        if !stored_fits(value, kept) {
-                            problems.push(format!("{model} #{}: {column} is kept as {} where {} was expected", w["id"], short(kept), short(value)));
-                        }
-                    }
+                if model == STORED {
+                    kept_notifications(&want, &got, &mut problems);
+                    continue;
                 }
+                for (w, g) in want.iter().zip(&got) {
+                    row_difference(&model, w, g, &mut problems);
+                }
+            }
+        }
+        if let Some(want) = &case.set_off {
+            match host.told() {
+                Ok(got) => set_off_difference(want, &got, &mut problems),
+                Err(e) => problems.push(e),
             }
         }
         let result = json!({"case": case.name, "ok": problems.is_empty(), "problems": problems, "pretended": case.pretended});
@@ -1113,6 +1144,110 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     let failed = results.iter().filter(|r| r["ok"] != true).count();
     let set_aside: Vec<Value> = set_aside.into_iter().map(|(reason, cases)| json!({"reason": reason, "cases": cases})).collect();
     Ok(json!({"ok": failed == 0, "address": host.address, "played": results.len(), "failed": failed, "set_aside": set_aside, "cases": results}))
+}
+
+/// Where a row kept differs from the dry run's.
+fn row_difference(model: &str, want: &Value, got: &Value, problems: &mut Vec<String>) {
+    for (column, value) in want.as_object().into_iter().flatten() {
+        let kept = got.get(column).unwrap_or(&Value::Null);
+        if !stored_fits(value, kept) {
+            problems.push(format!("{model} #{}: {column} is kept as {} where {} was expected", want["id"], short(kept), short(value)));
+        }
+    }
+}
+
+/// Whether a row kept holds what the dry run's holds, column by column.
+fn row_fits(want: &Value, got: &Value) -> bool {
+    want.as_object().into_iter().flatten().all(|(column, value)| stored_fits(value, got.get(column).unwrap_or(&Value::Null)))
+}
+
+/// The notifications kept, held to the dry run's: one it knows by its id,
+/// and each new one, whose id is new and random, by what it holds. The rows
+/// come back in the order of their ids, so a new one is found wherever it is.
+fn kept_notifications(want: &[Value], got: &[Value], problems: &mut Vec<String>) {
+    let mut left: Vec<&Value> = got.iter().collect();
+    let (new, known): (Vec<&Value>, Vec<&Value>) = want.iter().partition(|row| row["id"] == UUID);
+    for w in known {
+        match left.iter().position(|g| fits(&w["id"], &g["id"])) {
+            Some(at) => row_difference(STORED, w, left.remove(at), problems),
+            None => problems.push(format!("{STORED} #{} is not kept where it was expected", w["id"])),
+        }
+    }
+    for w in new {
+        match left.iter().position(|g| row_fits(w, g)) {
+            Some(at) => {
+                left.remove(at);
+            }
+            None => problems.push(format!("no {STORED} kept fits the new one expected: {}; kept and not known: {}", short(w), short(&Value::Array(left.iter().map(|g| (*g).clone()).collect())))),
+        }
+    }
+}
+
+/// Where what the app set off differs from what the dry run sets off: the
+/// events announced and the jobs started, each in order, and the mail sent.
+/// A function of the app's own that sends mail, which the dry run stands in
+/// for, may send any.
+fn set_off_difference(want: &Value, got: &Value, problems: &mut Vec<String>) {
+    let list = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
+    for (key, what, show) in [("events", "announced", event_text as fn(&Value) -> String), ("jobs", "started", job_text)] {
+        let (want, got) = (list(want, key), list(got, key));
+        if !(want.len() == got.len() && want.iter().zip(&got).all(|(w, g)| fits(w, g))) {
+            problems.push(format!("it {what} {} where {} {} expected", texts(&got, show), texts(&want, show), if want.len() == 1 { "was" } else { "were" }));
+        }
+    }
+    let (want, got) = (list(want, "mail"), list(got, "mail"));
+    if !mail_fits(&want, &got) {
+        problems.push(format!("it sent {} where {} {} expected", texts(&got, mail_text), texts(&want, mail_text), if want.len() == 1 { "was" } else { "were" }));
+    }
+}
+
+/// Whether the mail sent is the mail the dry run sends, in order. Where a
+/// function of the app's own sends mail, any number of emails fit.
+fn mail_fits(want: &[Value], got: &[Value]) -> bool {
+    // fit[i][j]: the first i wanted fit the first j sent.
+    let mut fit = vec![vec![false; got.len() + 1]; want.len() + 1];
+    fit[0][0] = true;
+    for i in 0..=want.len() {
+        for j in 0..=got.len() {
+            if i == 0 && j == 0 {
+                continue;
+            }
+            fit[i][j] = i > 0
+                && match want[i - 1].get("native") {
+                    Some(_) => fit[i - 1][j] || (j > 0 && fit[i][j - 1]),
+                    None => j > 0 && fit[i - 1][j - 1] && fits(&want[i - 1], &got[j - 1]),
+                };
+        }
+    }
+    fit[want.len()][got.len()]
+}
+
+fn texts(items: &[Value], show: fn(&Value) -> String) -> String {
+    if items.is_empty() {
+        return "nothing".to_string();
+    }
+    items.iter().map(show).collect::<Vec<_>>().join(", ")
+}
+
+fn event_text(event: &Value) -> String {
+    format!("{} #{}", event["event"].as_str().unwrap_or("?"), event["record"])
+}
+
+fn job_text(job: &Value) -> String {
+    let args: Vec<String> = job["args"].as_array().into_iter().flatten().map(|arg| arg.to_string()).collect();
+    format!("{}({}){}", job["job"].as_str().unwrap_or("?"), args.join(", "), if job["queued"] == true { " on the queue" } else { " in place" })
+}
+
+fn mail_text(mail: &Value) -> String {
+    if let Some(native) = mail["native"].as_str() {
+        return format!("whatever {native} sends");
+    }
+    let to: Vec<&str> = mail["to"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut text = format!("{:?} to {}: {}", mail["subject"].as_str().unwrap_or(""), to.join(" and "), short(&mail["lines"]));
+    if let Some(action) = mail["action"].as_object() {
+        text.push_str(&format!(" [{}: {}]", action.get("text").and_then(Value::as_str).unwrap_or(""), action.get("url").and_then(Value::as_str).unwrap_or("")));
+    }
+    text
 }
 
 /// The report, as a person reads it: the cases that failed, and a count.
@@ -1166,6 +1301,7 @@ pub fn fits(want: &Value, got: &Value) -> bool {
         }
         (Value::Array(want), Value::Array(got)) => want.len() == got.len() && want.iter().zip(got).all(|(w, g)| fits(w, g)),
         (Value::String(want), Value::String(got)) if want == TOKEN => token(got),
+        (Value::String(want), Value::String(got)) if want == UUID => uuid(got),
         (Value::String(want), Value::String(got)) if want.starts_with(AS_IS) => want[AS_IS.len()..] == *got,
         (Value::String(want), Value::String(got)) => want == got || same_moment(want, got) || same_place(want, got),
         (Value::Number(_), _) | (_, Value::Number(_)) => match (number(want), number(got)) {
@@ -1182,6 +1318,13 @@ fn number(value: &Value) -> Option<f64> {
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
     }
+}
+
+/// A uuid, as Laravel gives a notification kept: five groups of hexadecimal
+/// digits, of 8, 4, 4, 4 and 12, between dashes.
+fn uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12]) && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A token as Laravel Sanctum makes one: `{id}|`, forty letters and digits,
@@ -1618,6 +1761,60 @@ mod tests {
         // The check digits are those of the forty before them.
         assert!(!fits(&json!(TOKEN), &json!("4|z2wBKytxZDYpL6UdtClYeOmtvWXOXNF9PhvROGm81965c26b")));
         assert!(!fits(&json!(TOKEN), &json!("z2wBKytxZDYpL6UdtClYeOmtvWXOXNF9PhvROGm8")));
+    }
+
+    #[test]
+    fn a_write_holds_what_it_set_off() {
+        let app = shop();
+        let cases = cases(&app);
+        let named = |name: &str| cases.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        // Paying tells the customer by mail, and starts the receipt, whose own mail is the app's to say.
+        let paid = named("POST /api/v1/orders/1/pay as Ada Lovelace (admin)").set_off.clone().unwrap();
+        assert_eq!(paid["mail"][0]["subject"], "Order A-1001 is paid");
+        assert_eq!(paid["mail"][0]["to"], json!(["ada@example.com"]));
+        assert_eq!(paid["mail"][0]["action"]["text"], "See the order");
+        assert_eq!(paid["mail"][1], json!({"native": "send_receipt"}));
+        assert_eq!(paid["jobs"], json!([{"job": "SendReceipt", "args": [1], "queued": true}]));
+        // A new order is announced, and its listener starts the receipt.
+        let made = named("POST /api/v1/orders as Ada Lovelace (admin)").set_off.clone().unwrap();
+        assert_eq!(made["events"], json!([{"event": "OrderCreated", "record": 4}]));
+        assert_eq!(made["jobs"][0]["job"], "SendReceipt");
+        // Refused, it sets nothing off; and a read is not asked.
+        assert_eq!(named("POST /api/v1/orders/1/pay as a guest").set_off, Some(json!({"mail": [], "jobs": [], "events": []})));
+        assert_eq!(named("GET /api/v1/orders as a guest").set_off, None);
+        // A notification kept is a row of Laravel's table, its id new.
+        let kept: Vec<Value> = cases.iter().chain(&table_cases(&app)).flat_map(|c| c.records[STORED].as_array().cloned().unwrap_or_default()).filter(|row| row["id"] == UUID).collect();
+        assert!(!kept.is_empty(), "no case keeps a notification");
+        assert!(kept.iter().all(|row| row["notifiable_type"] == bell::USER_TYPE && row["read_at"].is_null() && row["data"]["notice"]["title"].is_string()), "{kept:?}");
+    }
+
+    #[test]
+    fn a_function_of_the_apps_own_may_send_any_mail() {
+        let mail = |subject: &str| json!({"to": ["ada@example.com"], "subject": subject, "lines": ["Hi."], "action": null});
+        let native = json!({"native": "send_receipt"});
+        assert!(mail_fits(&[mail("Paid"), native.clone()], &[mail("Paid")]));
+        assert!(mail_fits(&[mail("Paid"), native.clone()], &[mail("Paid"), mail("Receipt"), mail("Receipt")]));
+        assert!(mail_fits(&[native.clone(), mail("Paid")], &[mail("Receipt"), mail("Paid")]));
+        // What the dry run says is sent is held, in order.
+        assert!(!mail_fits(&[mail("Paid"), native], &[mail("Receipt")]));
+        assert!(!mail_fits(&[mail("Paid"), mail("Shipped")], &[mail("Shipped"), mail("Paid")]));
+        assert!(!mail_fits(&[], &[mail("Paid")]));
+    }
+
+    #[test]
+    fn a_notification_kept_is_found_whatever_its_new_id() {
+        let row = |id: &str, number: &str| json!({"id": id, "data": {"number": number}, "read_at": null});
+        let want = [row(UUID, "A-1"), row(UUID, "A-2"), row("0001", "A-0")];
+        // Kept in the order of their ids, what they hold as JSON text.
+        let mut got = vec![row("0001", "A-0"), row("9e0b7f8a-1d2c-4b3a-8e5f-6a7b8c9d0e1f", "A-2"), row("f1b6d2a4-0c55-4a3e-9d61-2b8f0e7c4a10", "A-1")];
+        got[2]["data"] = json!("{\"number\":\"A-1\"}");
+        let mut problems = Vec::new();
+        kept_notifications(&want, &got, &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        kept_notifications(&[row(UUID, "A-3")], &got[1..2], &mut problems);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(fits(&json!(UUID), &json!("9E0B7F8A-1D2C-4B3A-8E5F-6A7B8C9D0E1F")));
+        assert!(!fits(&json!(UUID), &json!("9e0b7f8a1d2c4b3a8e5f6a7b8c9d0e1f")));
     }
 
     #[test]

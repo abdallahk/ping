@@ -38,6 +38,10 @@ fn as_query(value: Value) -> Value {
 /// gives `{id}|` and forty letters and digits, then their CRC-32.
 pub const TOKEN: &str = "dry-run-token";
 
+/// The id a dry run gives a row that would get a new uuid, such as a kept
+/// notification.
+pub const UUID: &str = "dry-run-uuid";
+
 use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};
 use steps::{Failure, Run, Why};
@@ -59,6 +63,9 @@ pub struct Scenario {
     pub pretend: Option<Value>,
     /// The moment it is played at.
     pub now: Option<String>,
+    /// Whether a queued job runs as it is handed over, as on Laravel's `sync`
+    /// queue, rather than once the work is done.
+    pub sync_queue: bool,
 }
 
 enum Entry<'a> {
@@ -1206,6 +1213,7 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
     let who = scenario.who.as_deref();
 
     let mut run = Run::new(app, world, now, None, pretend);
+    run.sync_queue = scenario.sync_queue;
     let mut used = Map::new();
     let described;
     let outcome;
@@ -1318,6 +1326,7 @@ pub fn play(app: &AppManifest, scenario: &Scenario) -> Result<Value, String> {
         },
         "pretended": run.pretended,
         "records": run.world.to_json(),
+        "set_off": run.set_off(),
     }))
 }
 

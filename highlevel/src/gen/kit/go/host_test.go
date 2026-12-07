@@ -12,6 +12,10 @@
 //	                            hold the clock, and give each user a token
 //	                            and the version of the app's assets
 //	POST /__highlevel/records   the rows of the given tables
+//	POST /__highlevel/told      what the app set off since it started again
+//	                            or was last asked: the mail it sent, the
+//	                            jobs of its own it started and the events of
+//	                            its own it announced, each in order
 //	X-Highlevel-As: <id>        act as that user on the web pages
 //
 //	PORT=8765 go test -tags conformance -run TestServe -timeout 0 ./tests/highlevel
@@ -28,6 +32,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,7 +44,9 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mail"
 	"go.laravel.com/model"
+	"go.laravel.com/queue"
 	"go.laravel.com/schema"
 	"go.laravel.com/vite"
 
@@ -76,7 +84,7 @@ func TestServe(t *testing.T) {
 		"CACHE_STORE":          "memory",
 		"FEATURE_STORE":        "memory",
 		"INERTIA_SSR":          "false",
-		"MAIL_MAILER":          "log",
+		"MAIL_MAILER":          "highlevel",
 		"OTEL_SDK_DISABLED":    "true",
 		"QUEUE_CONNECTION":     "sync",
 		"SEARCH_ENGINE":        "database",
@@ -94,7 +102,20 @@ func TestServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	host := &host{client: laraveltest.New(t, bootstrap.Options(), laraveltest.Env(env)), connections: connections, log: log}
+	said := &told{}
+	said.take()
+	options := bootstrap.Options()
+	// The app's events are heard before its own listeners hear them, and its
+	// mail is kept rather than sent.
+	options.Listeners = append(heard(said), options.Listeners...)
+	options.Mailers = maps.Clone(options.Mailers)
+	if options.Mailers == nil {
+		options.Mailers = map[string]mail.Transport{}
+	}
+	options.Mailers["highlevel"] = said
+	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said}
+	// Each job of the app's is heard as it starts, and then runs as it would.
+	queue.From(host.client.Context()).Fake(said)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("PORT"))
 	if err != nil {
@@ -109,6 +130,8 @@ type host struct {
 	connections []string
 	// Where the errors the app reports are kept, beside its databases.
 	log *os.File
+	// What the app sets off.
+	told *told
 	// One request at a time, as PHP's own server answers them.
 	mu sync.Mutex
 }
@@ -162,6 +185,8 @@ func (h *host) own(w http.ResponseWriter, req *http.Request) {
 		out, err = h.start(asked.Now, asked.Fresh, asked.Tables)
 	case "/__highlevel/records":
 		out, err = h.records(asked.Tables)
+	case "/__highlevel/told":
+		out = h.told.take()
 	default:
 		answer(w, http.StatusNotFound, map[string]any{"message": "Not found."})
 		return
@@ -287,6 +312,8 @@ func (h *host) start(now *string, fresh bool, tables []place) (any, error) {
 	// The version a page is asked for at, as Inertia asks once the app is
 	// loaded: the hash of the built assets, or none before a build.
 	version, _ := vite.From(ctx).ManifestHash()
+	// Nothing is set off yet: what starting again sets off is not the app's.
+	h.told.take()
 	return map[string]any{"tokens": tokens, "version": version}, nil
 }
 
@@ -350,6 +377,116 @@ func (h *host) records(tables []place) (any, error) {
 		out = append(out, rows)
 	}
 	return map[string]any{"tables": out}, nil
+}
+
+// told is what the app sets off, kept as it happens until the run asks: the
+// mail it sends, the jobs of its own it starts and the events of its own it
+// announces. It is the app's mailer, and hears of each job the queue is given.
+type told struct {
+	mu     sync.Mutex
+	mail   []any
+	jobs   []any
+	events []any
+}
+
+// take gives what was set off since it was last taken, and forgets it.
+func (t *told) take() map[string]any {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string]any{"mail": t.mail, "jobs": t.jobs, "events": t.events}
+	t.mail, t.jobs, t.events = []any{}, []any{}, []any{}
+	return out
+}
+
+func (t *told) keep(list *[]any, entry any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	*list = append(*list, entry)
+}
+
+// announced keeps an event of the app's, by its name and its record's id.
+func (t *told) announced(event string, record any) error {
+	t.keep(&t.events, map[string]any{"event": event, "record": record})
+	return nil
+}
+
+// Send keeps an email: to whom, about what, and what it says, line by line,
+// with the link it gives. A notification's email carries what it says, as
+// Laravel's MailMessage keeps it; any other is read from its text.
+func (t *told) Send(_ context.Context, email *mail.Email) error {
+	to := []string{}
+	for _, address := range email.To {
+		to = append(to, address.Email)
+	}
+	entry := map[string]any{"to": to, "subject": email.Subject, "lines": strings.Split(email.Text, "\n"), "action": nil}
+	said, ok, err := email.Option[highlevel.Wrote]()
+	if err != nil {
+		return err
+	}
+	if ok {
+		entry["lines"] = said.Lines
+		if said.Action != nil {
+			entry["action"] = said.Action
+		}
+	}
+	t.keep(&t.mail, entry)
+	return nil
+}
+
+// Records keeps each job of the app's as the queue is given it, with what it
+// is given (a record by its id), and whether it was handed to the queue or
+// run in place; then lets it run.
+func (t *told) Records(job any) bool {
+	name, ok := jobName(job)
+	if !ok {
+		return false
+	}
+	value := reflect.Indirect(reflect.ValueOf(job))
+	args := []any{}
+	for i := range value.NumField() {
+		if value.Type().Field(i).IsExported() {
+			args = append(args, argument(value.Field(i)))
+		}
+	}
+	t.keep(&t.jobs, map[string]any{"job": name, "args": args, "queued": !inPlace()})
+	return false
+}
+
+// Record and RecordBatch are never called: every job runs.
+func (t *told) Record(queue.Pushed)       {}
+func (t *told) RecordBatch(queue.Batched) {}
+
+// argument is what a job is given, as the run holds it: a record by its id.
+func argument(value reflect.Value) any {
+	if value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return nil
+		}
+		if record := value.Elem(); record.Kind() == reflect.Struct {
+			if id := record.FieldByName("ID"); id.IsValid() {
+				return id.Interface()
+			}
+		}
+		return argument(value.Elem())
+	}
+	return value.Interface()
+}
+
+// inPlace reports whether the job the queue is being given is run where it
+// was started, by queue.DispatchSync, rather than handed to the queue.
+func inPlace() bool {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, "queue.(*Queue).recorded") {
+			next, _ := frames.Next()
+			return strings.HasSuffix(next.Function, "queue.(*Queue).DispatchSync")
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 func answer(w http.ResponseWriter, status int, body any) {

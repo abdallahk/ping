@@ -1558,7 +1558,15 @@ fn the_conformance_host_is_generated_beside_the_tests() {
 
     assert_eq!(highlevel(&dir, &["apply"]).code, 0);
     let host = fs::read_to_string(dir.join("tests/Highlevel/host.php")).unwrap();
-    for line in ["'/__highlevel/start' => start($asked, $connections, $state),", "use App\\Models\\User;", "Carbon::setTestNow(Carbon::parse($now));"] {
+    for line in [
+        "'/__highlevel/start' => start($asked, $connections, $state, $told),",
+        "'/__highlevel/told' => told($told),",
+        "use App\\Models\\User;",
+        "Carbon::setTestNow(Carbon::parse($now));",
+        // The app's own events and jobs, heard by their classes.
+        "OrderCreated::class => 'OrderCreated',",
+        "SendReceipt::class => 'SendReceipt',",
+    ] {
         assert!(host.contains(line), "{line}: {host}");
     }
     // A record that is not there is named as the entries name it, in PHP as in every language.

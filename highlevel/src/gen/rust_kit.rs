@@ -76,6 +76,9 @@ mod tests {
         for asked in [
             r#""/__highlevel/start""#,
             r#""/__highlevel/records""#,
+            r#""/__highlevel/told""#,
+            r#""HIGHLEVEL_TOLD""#,
+            r#""highlevel.wrote""#,
             r#""x-highlevel-as""#,
             r#""HIGHLEVEL_DIR""#,
             r#""HIGHLEVEL_CONNECTIONS""#,
