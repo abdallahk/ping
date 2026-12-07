@@ -2,6 +2,7 @@
 //! manifest into files. No emitter reads the source entries. v0.1 ships the Laravel PHP emitter.
 
 pub mod brand;
+pub mod go;
 pub mod openapi;
 pub mod pages;
 pub mod php;
@@ -47,7 +48,7 @@ impl GenFile {
 
 /// Languages this build can emit code for.
 pub fn has_emitter(lang: &str) -> bool {
-    lang == "php"
+    matches!(lang, "php" | "go")
 }
 
 /// Fill `{{key}}` placeholders in a template.

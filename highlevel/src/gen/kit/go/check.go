@@ -20,30 +20,30 @@ import (
 type Kind int
 
 const (
-	// Text is a text, of at most Most characters where Most is set.
-	Text Kind = iota
-	// Integer is a whole number, sent as a number or as text.
-	Integer
-	// Numeric is any number, sent as a number or as text.
-	Numeric
-	// EmailAddress is an email address of at most 255 characters.
-	EmailAddress
-	// Boolean is true or false, 1 or 0, "1" or "0", "true" or "false".
-	Boolean
-	// Date is a day or a moment, as ReadMoment reads one.
-	Date
-	// OneOf is one of Values.
-	OneOf
-	// Exists is the id of a record of In.
-	Exists
-	// HTML is formatted text, cleaned when it is kept.
-	HTML
-	// Tags is a list of words, from Values if any are given.
-	Tags
-	// Pairs is names, each with a text.
-	Pairs
-	// File is an upload, of one of the extensions in Accept if any are given.
-	File
+	// KindText is a text, of at most Most characters where Most is set.
+	KindText Kind = iota
+	// KindInteger is a whole number, sent as a number or as text.
+	KindInteger
+	// KindNumeric is any number, sent as a number or as text.
+	KindNumeric
+	// KindEmail is an email address of at most 255 characters.
+	KindEmail
+	// KindBoolean is true or false, 1 or 0, "1" or "0", "true" or "false".
+	KindBoolean
+	// KindDate is a day or a moment, as ReadMoment reads one.
+	KindDate
+	// KindOneOf is one of Values.
+	KindOneOf
+	// KindExists is the id of a record of In.
+	KindExists
+	// KindHTML is formatted text, cleaned when it is kept.
+	KindHTML
+	// KindTags is a list of words, from Values if any are given.
+	KindTags
+	// KindPairs is names, each with a text.
+	KindPairs
+	// KindFile is an upload, of one of the extensions in Accept if any are given.
+	KindFile
 )
 
 // Table is where records are kept: a table on a connection, "" for the default one.
@@ -181,19 +181,19 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 			var size *float64
 			unit := ""
 			switch rule.Kind {
-			case Integer:
+			case KindInteger:
 				if !whole {
 					said = append(said, "The "+attr+" field must be an integer.")
 				} else {
 					size = &number
 				}
-			case Numeric:
+			case KindNumeric:
 				if !isNumber {
 					said = append(said, "The "+attr+" field must be a number.")
 				} else {
 					size = &number
 				}
-			case Text:
+			case KindText:
 				if !isText {
 					said = append(said, "The "+attr+" field must be a string.")
 					break
@@ -203,26 +203,26 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 				if rule.Most > 0 && len([]rune(text)) > rule.Most && rule.Max == nil {
 					said = append(said, fmt.Sprintf("The %s field must not be greater than %d characters.", attr, rule.Most))
 				}
-			case EmailAddress:
+			case KindEmail:
 				if !isText || !IsEmail(text) {
 					said = append(said, "The "+attr+" field must be a valid email address.")
 				} else if len([]rune(text)) > 255 {
 					said = append(said, "The "+attr+" field must not be greater than 255 characters.")
 				}
-			case Boolean:
+			case KindBoolean:
 				_, isBool := value.(bool)
 				if !isBool && !(isNumber && (number == 0 || number == 1)) && !(isText && (text == "true" || text == "false")) {
 					said = append(said, "The "+attr+" field must be true or false.")
 				}
-			case Date:
+			case KindDate:
 				if _, ok := ReadMoment(text); !isText || !ok {
 					said = append(said, "The "+attr+" field must be a valid date.")
 				}
-			case OneOf:
+			case KindOneOf:
 				if !isText || !slices.Contains(rule.Values, text) {
 					said = append(said, "The selected "+attr+" is invalid.")
 				}
-			case Exists:
+			case KindExists:
 				if !whole {
 					said = append(said, "The "+attr+" field must be an integer.")
 					break
@@ -234,13 +234,13 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 				if !found {
 					said = append(said, "The selected "+attr+" is invalid.")
 				}
-			case HTML:
+			case KindHTML:
 				if !isText {
 					said = append(said, "The "+attr+" field must be a string.")
 				} else {
 					kept, hasKept = CleanHTML(text), true
 				}
-			case Tags:
+			case KindTags:
 				switch v := value.(type) {
 				case []any:
 					count := float64(len(v))
@@ -279,7 +279,7 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 				default:
 					said = append(said, "The "+attr+" field must be an array.")
 				}
-			case Pairs:
+			case KindPairs:
 				var keys []string
 				var at func(string) any
 				switch v := value.(type) {
@@ -311,7 +311,7 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 						items = append(items, itemWrong{rule.Name + "." + key, "The " + shown + " field must be a string."})
 					}
 				}
-			case File:
+			case KindFile:
 				file, ok := value.(*multipart.FileHeader)
 				if !ok {
 					said = append(said, "The "+attr+" field must be a file.")

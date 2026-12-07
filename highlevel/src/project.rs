@@ -452,8 +452,7 @@ impl Project {
     pub fn plan(&self, app: &AppManifest, lang: &str, force: bool) -> Result<Plan, Vec<String>> {
         if !gen::has_emitter(lang) {
             return Err(vec![format!(
-                "the {lang} emitter is not part of v0.1. This build generates php; \
-                 go and rust are planned for v0.5."
+                "this build does not generate {lang} yet. It generates php and go; rust is planned."
             )]);
         }
         let manifest = self.manifest().map_err(|e| vec![e])?;
@@ -463,7 +462,10 @@ impl Project {
         let schema = schema::from_app(app);
         let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))?;
 
-        let mut generated: Vec<GenFile> = gen::php::generate(app);
+        let mut generated: Vec<GenFile> = match lang {
+            "go" => gen::go::generate(app),
+            _ => gen::php::generate(app),
+        };
         generated.extend(gen::openapi::generate(app));
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
         // Every recorded batch becomes one migration in the target language.
@@ -482,7 +484,13 @@ impl Project {
             batches.push(batch);
         }
         for batch in &batches {
-            generated.extend(gen::php::migrations(&batch.changes, batch.batch));
+            match lang {
+                "go" => generated.extend(gen::go::migrations(&batch.changes, batch.batch)),
+                _ => generated.extend(gen::php::migrations(&batch.changes, batch.batch)),
+            }
+        }
+        if lang == "go" {
+            generated.extend(gen::go::migration_list(app, &batches));
         }
         // Every PHP file comes out the way Pint's Laravel preset leaves it.
         for file in &mut generated {

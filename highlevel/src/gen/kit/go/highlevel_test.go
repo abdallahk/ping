@@ -90,10 +90,11 @@ func TestADecimalIsWrittenAtItsPlaces(t *testing.T) {
 		}
 	}
 	sent, _ := json.Marshal(struct {
-		Total Decimal `json:"total"`
+		Total Money   `json:"total"`
+		Rate  Decimal `json:"rate"`
 		None  Decimal `json:"none"`
-	}{DecimalOf("19.9", 2), Decimal{}})
-	if string(sent) != `{"total":"19.90","none":null}` {
+	}{MoneyOf("19.9"), DecimalOf(2.5), Decimal{}})
+	if string(sent) != `{"total":"19.90","rate":"2.5000","none":null}` {
 		t.Errorf("sent as %s", sent)
 	}
 }
@@ -228,19 +229,19 @@ func TestWhatIsSentIsCheckedAsLaravelChecksIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := []Rule{
-		{Name: "name", Kind: Text, Required: true, Most: 255},
-		{Name: "email", Kind: EmailAddress, Required: true},
-		{Name: "total", Kind: Numeric, Min: Float(0)},
-		{Name: "quantity", Kind: Integer, Min: Float(1)},
-		{Name: "status", Kind: OneOf, Values: []string{"draft", "paid"}},
-		{Name: "customer_id", Kind: Exists, Required: true},
-		{Name: "seen_at", Kind: Date},
-		{Name: "labels", Kind: Tags, Values: []string{"new", "sale"}, Max: Float(2)},
-		{Name: "specs", Kind: Pairs, Nullable: true},
-		{Name: "body", Kind: HTML, Nullable: true},
-		{Name: "paid", Kind: Boolean},
-		{Name: "note", Kind: Text, Nullable: true},
-		{Name: "missing", Kind: Text, Nullable: true},
+		{Name: "name", Kind: KindText, Required: true, Most: 255},
+		{Name: "email", Kind: KindEmail, Required: true},
+		{Name: "total", Kind: KindNumeric, Min: Float(0)},
+		{Name: "quantity", Kind: KindInteger, Min: Float(1)},
+		{Name: "status", Kind: KindOneOf, Values: []string{"draft", "paid"}},
+		{Name: "customer_id", Kind: KindExists, Required: true},
+		{Name: "seen_at", Kind: KindDate},
+		{Name: "labels", Kind: KindTags, Values: []string{"new", "sale"}, Max: Float(2)},
+		{Name: "specs", Kind: KindPairs, Nullable: true},
+		{Name: "body", Kind: KindHTML, Nullable: true},
+		{Name: "paid", Kind: KindBoolean},
+		{Name: "note", Kind: KindText, Nullable: true},
+		{Name: "missing", Kind: KindText, Nullable: true},
 	}
 	passed, wrong := Check(context.Background(), noRecords{}, rules, sent)
 	body, _ := json.Marshal(wrong)
@@ -268,8 +269,8 @@ func TestWhatIsSentIsCheckedAsLaravelChecksIt(t *testing.T) {
 		t.Errorf("a field not sent is among the values")
 	}
 	passed, wrong = Check(context.Background(), noRecords{taken: true}, []Rule{
-		{Name: "email", Kind: EmailAddress, Required: true, Unique: &Unique{Column: "email"}},
-		{Name: "specs", Kind: Pairs},
+		{Name: "email", Kind: KindEmail, Required: true, Unique: &Unique{Column: "email"}},
+		{Name: "specs", Kind: KindPairs},
 	}, map[string]any{"email": "ada@example.com", "specs": Ordered{{"z", "1"}, {"a", nil}}})
 	if body, _ := json.Marshal(wrong); string(body) != `{"message":"The email has already been taken.","errors":{"email":["The email has already been taken."]}}` {
 		t.Errorf("got %s", body)

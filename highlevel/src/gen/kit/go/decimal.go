@@ -41,6 +41,8 @@ func DecimalAt(value any, places int) (string, bool) {
 		text = strconv.FormatUint(v, 10)
 	case Decimal:
 		text = v.text
+	case Money:
+		text = v.text
 	default:
 		text = fmt.Sprint(v)
 	}
@@ -111,16 +113,29 @@ func decimalText(text string, places int) (string, bool) {
 	return sign + head + "." + kept, true
 }
 
-// Decimal is a decimal or money column: kept and sent as text at its
-// places, `"19.90"`, never as a float. The zero Decimal is nothing.
+// Decimal is a decimal column: kept and sent as text at four places,
+// `"2.5000"`, as Laravel's `decimal:4` cast sends one, never as a float.
+// The zero Decimal is nothing.
 type Decimal struct {
 	text string
 }
 
-// DecimalOf is a value at a number of places; nothing where it is not a number.
-func DecimalOf(value any, places int) Decimal {
-	text, _ := DecimalAt(value, places)
+// Money is a money column: kept and sent as text at two places, `"19.90"`,
+// as Laravel's `decimal:2` cast sends one. The zero Money is nothing.
+type Money struct {
+	text string
+}
+
+// DecimalOf is a value at four places; nothing where it is not a number.
+func DecimalOf(value any) Decimal {
+	text, _ := DecimalAt(value, 4)
 	return Decimal{text}
+}
+
+// MoneyOf is a value at two places; nothing where it is not a number.
+func MoneyOf(value any) Money {
+	text, _ := DecimalAt(value, 2)
+	return Money{text}
 }
 
 // Valid tells a decimal from nothing.
@@ -130,63 +145,88 @@ func (d Decimal) Valid() bool { return d.text != "" }
 func (d Decimal) String() string { return d.text }
 
 // Float is the decimal as a number, for sums and comparisons.
-func (d Decimal) Float() float64 {
-	f, _ := strconv.ParseFloat(d.text, 64)
+func (d Decimal) Float() float64 { return fixedFloat(d.text) }
+
+// MarshalJSON writes the decimal as text, or `null`.
+func (d Decimal) MarshalJSON() ([]byte, error) { return fixedJSON(d.text), nil }
+
+// UnmarshalJSON reads a number or a text that is one.
+func (d *Decimal) UnmarshalJSON(data []byte) error { return readFixed(&d.text, data, 4) }
+
+// Value keeps the decimal as its text.
+func (d Decimal) Value() (driver.Value, error) { return fixedValue(d.text), nil }
+
+// Scan reads a decimal however the database gives it back.
+func (d *Decimal) Scan(src any) error { return scanFixed(&d.text, src, 4) }
+
+// Valid tells an amount from nothing.
+func (m Money) Valid() bool { return m.text != "" }
+
+// String is the amount as text, or "" for nothing.
+func (m Money) String() string { return m.text }
+
+// Float is the amount as a number, for sums and comparisons.
+func (m Money) Float() float64 { return fixedFloat(m.text) }
+
+// MarshalJSON writes the amount as text, or `null`.
+func (m Money) MarshalJSON() ([]byte, error) { return fixedJSON(m.text), nil }
+
+// UnmarshalJSON reads a number or a text that is one.
+func (m *Money) UnmarshalJSON(data []byte) error { return readFixed(&m.text, data, 2) }
+
+// Value keeps the amount as its text.
+func (m Money) Value() (driver.Value, error) { return fixedValue(m.text), nil }
+
+// Scan reads an amount however the database gives it back.
+func (m *Money) Scan(src any) error { return scanFixed(&m.text, src, 2) }
+
+func fixedFloat(text string) float64 {
+	f, _ := strconv.ParseFloat(text, 64)
 	return f
 }
 
-// At is the decimal at a number of places.
-func (d Decimal) At(places int) Decimal {
-	if !d.Valid() {
-		return d
+func fixedJSON(text string) []byte {
+	if text == "" {
+		return []byte("null")
 	}
-	return DecimalOf(d.text, places)
+	return []byte(strconv.Quote(text))
 }
 
-// MarshalJSON writes the decimal as text, or `null`.
-func (d Decimal) MarshalJSON() ([]byte, error) {
-	if !d.Valid() {
-		return []byte("null"), nil
+func fixedValue(text string) driver.Value {
+	if text == "" {
+		return nil
 	}
-	return []byte(strconv.Quote(d.text)), nil
+	return text
 }
 
-// UnmarshalJSON reads a number or a text that is one.
-func (d *Decimal) UnmarshalJSON(data []byte) error {
+func readFixed(into *string, data []byte, places int) error {
 	text := string(data)
 	if text == "null" {
-		*d = Decimal{}
+		*into = ""
 		return nil
 	}
 	if unquoted, err := strconv.Unquote(text); err == nil {
 		text = unquoted
 	}
-	if _, ok := decimalText(text, 0); !ok {
+	fixed, ok := decimalText(text, places)
+	if !ok {
 		return fmt.Errorf("highlevel: %q is not a number", text)
 	}
-	*d = Decimal{strings.TrimSpace(text)}
+	*into = fixed
 	return nil
 }
 
-// Value keeps the decimal as its text.
-func (d Decimal) Value() (driver.Value, error) {
-	if !d.Valid() {
-		return nil, nil
-	}
-	return d.text, nil
-}
-
-// Scan reads a decimal however the database gives it back. Its places are
-// set where it is read into a model.
-func (d *Decimal) Scan(src any) error {
+// A database may give a decimal back as a float, as SQLite does, or as
+// text; either way it is read at its places.
+func scanFixed(into *string, src any, places int) error {
 	if src == nil {
-		*d = Decimal{}
+		*into = ""
 		return nil
 	}
-	text, ok := DecimalAt(src, 12)
+	fixed, ok := DecimalAt(src, places)
 	if !ok {
 		return fmt.Errorf("highlevel: a decimal cannot be read from %v", src)
 	}
-	*d = Decimal{strings.TrimRight(strings.TrimRight(text, "0"), ".")}
+	*into = fixed
 	return nil
 }
