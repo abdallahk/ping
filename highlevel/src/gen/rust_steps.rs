@@ -2108,7 +2108,7 @@ pub fn native_stub(n: &ServiceInfo) -> String {
         many => format!("    let _ = ({});\n", many.join(", ")),
     };
     format!(
-        "//! The native function `{name}`, declared in highlevel/ as:\n//!\n//!     {sig}\n//!\n//! This is its Rust body: replace the lines that say it is not written yet. It runs in the request or job that\n//! calls it, inside its transaction where it has one.\n\n{imports}\n{}{unused}    Err(not_written({}))\n}}\n",
+        "//! The native function `{name}`, declared in highlevel/ as:\n//!\n//! ```text\n//! {sig}\n//! ```\n//!\n//! This is its Rust body: replace the lines that say it is not written yet. It runs in the request or job that\n//! calls it, inside its transaction where it has one.\n\n{imports}\n{}{unused}    Err(not_written({}))\n}}\n",
         signature(&format!("pub async fn {name}", name = n.name), &params, &format!("laravel::Result<{ret}>"), 0),
         lit(&n.name),
         name = n.name,
