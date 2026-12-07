@@ -1536,6 +1536,29 @@ fn pages_are_generated_as_phpunit_tests_held_to_their_dry_runs() {
 }
 
 #[test]
+fn the_conformance_host_is_generated_beside_the_tests() {
+    let dir = project("conform");
+    // Before the app is written there is no host to start.
+    let before = highlevel(&dir, &["conform"]);
+    assert_ne!(before.code, 0);
+    assert!(before.err.contains("run `highlevel apply` first"), "{}", before.err);
+
+    assert_eq!(highlevel(&dir, &["apply"]).code, 0);
+    let host = fs::read_to_string(dir.join("tests/Highlevel/host.php")).unwrap();
+    for line in ["'/__highlevel/start' => start($asked, $connections, $state),", "use App\\Models\\User;", "Carbon::setTestNow(Carbon::parse($now));"] {
+        assert!(host.contains(line), "{line}: {host}");
+    }
+    // A record that is not there is named as the entries name it, in PHP as in every language.
+    let provider = fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap();
+    assert!(provider.contains("setModel(class_basename($e->getModel()), $e->getIds())"), "{provider}");
+
+    // An app that is not answering is said to be so.
+    let away = highlevel(&dir, &["conform", "--host", "127.0.0.1:1"]);
+    assert_ne!(away.code, 0);
+    assert!(away.err.contains("127.0.0.1:1 did not answer"), "{}", away.err);
+}
+
+#[test]
 fn pages_are_drawn_on_the_kit_with_their_tokens() {
     let dir = project("pages");
     write_bodies(&dir);

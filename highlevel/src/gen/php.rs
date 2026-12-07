@@ -226,6 +226,10 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     files.extend(super::php_tests::generate(app));
     files.extend(super::php_fn_tests::generate(app));
     files.extend(super::php_page_tests::generate(app));
+    // The host `highlevel conform` plays the app through, beside its tests.
+    if !app.routes.is_empty() || !app.pages.is_empty() {
+        files.push(GenFile::new("tests/Highlevel/host.php", super::fill(include_str!("kit/ConformHost.php"), &[("user", &model_class(app, "User"))])));
+    }
     files.extend(super::screens::generate(app));
     if app.stores_notifications() {
         files.push(GenFile::new("database/migrations/2026_01_01_000000_highlevel_notifications.php", NOTIFICATIONS_TABLE));
@@ -1738,6 +1742,15 @@ fn provider(app: &AppManifest) -> GenFile {
             "\n        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {{\n{}        }});\n",
             entries.trim_end_matches('\n').to_string() + "\n"
         ));
+    }
+    // A record that is not there is named as the entries name it, not by its
+    // PHP class: the message is the same in every language Highlevel writes.
+    if !app.entities.is_empty() {
+        for u in ["use Illuminate\\Contracts\\Debug\\ExceptionHandler;", "use Illuminate\\Database\\Eloquent\\ModelNotFoundException;", "use Illuminate\\Foundation\\Exceptions\\Handler;"] {
+            uses.push(u.into());
+        }
+        uses.sort();
+        boot.push_str("\n        // A record that is not there: `No query results for model [Order] 5`, named as\n        // the entries name it, as the app answers in every language Highlevel writes.\n        $this->callAfterResolving(ExceptionHandler::class, function (ExceptionHandler $handler): void {\n            if ($handler instanceof Handler) {\n                $handler->map(fn (ModelNotFoundException $e) => (new ModelNotFoundException)->setModel(class_basename($e->getModel()), $e->getIds()));\n            }\n        });\n");
     }
     // Light and dark: the first paint is in a mode the app has. The kit's
     // middleware shares the visitor's choice; a page's own data wins over it.

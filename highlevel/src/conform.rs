@@ -3,16 +3,15 @@
 //! the same moment, and what the app answers, and the records it keeps, are
 //! held to what the dry run answers and keeps.
 
-// Not yet called: `highlevel conform` wires these up once each port's side
-// of the contract (records, clock, signing in) is settled.
-#![allow(dead_code)]
-
 use crate::app::AppManifest;
-use crate::dry::{play, Scenario, TEST_MOMENT};
-use serde_json::{Map, Value};
+use crate::dry::{play, Scenario, TEST_MOMENT, TOKEN};
+use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The users every app has: not an entity of the app's own.
+const USERS: &str = "User";
 
 /// One request, and what the dry run answers it with.
 #[derive(Debug, Clone)]
@@ -40,16 +39,14 @@ impl Case {
     }
 }
 
-/// Every endpoint, as a guest and as each user of the sample, sending what fits.
+/// Every endpoint, as a guest and as each user of the sample, sending what
+/// fits; then a record that is not there, and a write with nothing sent.
 pub fn cases(app: &AppManifest) -> Vec<Case> {
     let mut out = Vec::new();
     for route in &app.routes {
         let path = route.path.replace("{id}", "1");
         let entry = vec![route.method.clone(), path.clone()];
-        let first = match play(app, &scenario(&entry, Some("guest".into()))) {
-            Ok(first) => first,
-            Err(_) => continue,
-        };
+        let Ok(first) = play(app, &scenario(&entry, Some("guest".into()), None)) else { continue };
         let mut callers: Vec<(Option<u64>, String)> = vec![(None, "a guest".into())];
         for user in first["scenario"]["users"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (user["id"].as_u64(), user["name"].as_str()) {
@@ -57,33 +54,261 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
             }
         }
         for (who, name) in callers {
-            let played = if who.is_none() { Ok(first.clone()) } else { play(app, &scenario(&entry, who.map(|id| id.to_string()))) };
-            let Ok(played) = played else { continue };
-            let outcome = &played["outcome"];
-            let Some(status) = outcome["status"].as_u64() else { continue };
-            out.push(Case {
-                name: format!("{} {} as {name}", route.method, path),
-                method: route.method.clone(),
-                path: path.clone(),
-                who,
-                data: played["scenario"]["data"].clone(),
-                status,
-                body: outcome["body"].clone(),
-                records: played["records"].clone(),
-                pretended: played["pretended"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| p["function"].as_str().map(str::to_string))
-                    .collect(),
-            });
+            let played = if who.is_none() { Ok(first.clone()) } else { play(app, &scenario(&entry, who.map(|id| id.to_string()), None)) };
+            if let Some(case) = played.ok().and_then(|p| case_of(format!("{} {path} as {name}", route.method), &route.method, &path, &p)) {
+                out.push(case);
+            }
+        }
+        // By the first user let in, or a guest where none is.
+        if route.path.contains("{id}") {
+            let missing = route.path.replace("{id}", "999");
+            let entry = vec![route.method.clone(), missing.clone()];
+            if let Some(case) = play(app, &scenario(&entry, None, None)).ok().and_then(|p| case_of(format!("{} {missing}, which is not there", route.method), &route.method, &missing, &p)) {
+                out.push(case);
+            }
+        }
+        if matches!(route.method.as_str(), "POST" | "PATCH" | "PUT") && first["scenario"]["data"].as_object().is_some_and(|d| !d.is_empty()) {
+            if let Some(case) = play(app, &scenario(&entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
+                out.push(case);
+            }
         }
     }
     out
 }
 
-fn scenario(entry: &[String], who: Option<String>) -> Scenario {
-    Scenario { entry: entry.to_vec(), who, now: Some(TEST_MOMENT.to_string()), ..Scenario::default() }
+/// A case from what the dry run played: who it was, what was sent and what came of it.
+fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Case> {
+    let outcome = &played["outcome"];
+    Some(Case {
+        name,
+        method: method.to_string(),
+        path: path.to_string(),
+        who: played["scenario"]["as"]["id"].as_u64(),
+        data: played["scenario"]["data"].clone(),
+        status: outcome["status"].as_u64()?,
+        body: outcome["body"].clone(),
+        records: played["records"].clone(),
+        pretended: played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str().map(str::to_string)).collect(),
+    })
+}
+
+fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
+    Scenario { entry: entry.to_vec(), who, data, now: Some(TEST_MOMENT.to_string()), ..Scenario::default() }
+}
+
+// ---------------------------------------------------------------- records
+
+/// The records as the host puts them in: table by table, a row's columns
+/// as the entries name them. A user is given the password every test signs
+/// in with, and is verified.
+pub fn tables(app: &AppManifest, records: &Value) -> Value {
+    Value::Array(
+        places(app)
+            .into_iter()
+            .map(|(model, connection, table)| {
+                let rows: Vec<Value> = records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, true))).collect();
+                json!({"connection": connection, "table": table, "rows": rows})
+            })
+            .collect(),
+    )
+}
+
+/// Every model's table and the connection it is on: users first.
+fn places(app: &AppManifest) -> Vec<(String, Option<String>, String)> {
+    let mut out = vec![(USERS.to_string(), None, "users".to_string())];
+    out.extend(app.entities.iter().map(|e| (e.name.clone(), e.named_connection().map(str::to_string), e.table.clone())));
+    out
+}
+
+/// A record of the dry run as its row: each field under its column.
+fn columns(app: &AppManifest, model: &str, row: &Map<String, Value>, starting: bool) -> Map<String, Value> {
+    let mut out = Map::new();
+    let get = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
+    match app.entity(model) {
+        Some(entity) => {
+            out.insert("id".into(), get("id"));
+            for field in &entity.fields {
+                if let Some(column) = &field.column {
+                    out.insert(column.clone(), get(&field.name));
+                }
+            }
+            for stamp in ["created_at", "updated_at"] {
+                if let Some(value) = row.get(stamp) {
+                    out.insert(stamp.into(), value.clone());
+                }
+            }
+        }
+        None => {
+            for key in ["id", "name", "email"] {
+                out.insert(key.into(), get(key));
+            }
+            if app.uses_roles() {
+                out.insert("role".into(), get("role"));
+            }
+            if starting {
+                out.insert("password".into(), json!("password"));
+                out.insert("email_verified_at".into(), json!(TEST_MOMENT));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a stored row holds what the dry run's row holds: a yes or no
+/// kept as 1 or 0, and a list or a map kept as JSON text, are the same.
+pub fn stored_fits(want: &Value, got: &Value) -> bool {
+    match (want, got) {
+        (Value::Object(want), Value::Object(got)) => want.iter().all(|(key, value)| stored_fits(value, got.get(key).unwrap_or(&Value::Null))),
+        (Value::Bool(b), Value::Number(n)) => n.as_f64() == Some(f64::from(u8::from(*b))),
+        (Value::Bool(b), Value::String(s)) => s == if *b { "1" } else { "0" },
+        (Value::Array(_) | Value::Object(_), Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(parsed) => empty(want) && empty(&parsed) || fits(want, &parsed),
+            Err(_) => false,
+        },
+        _ => fits(want, got),
+    }
+}
+
+fn empty(value: &Value) -> bool {
+    matches!(value, Value::Array(a) if a.is_empty()) || matches!(value, Value::Object(o) if o.is_empty())
+}
+
+// ---------------------------------------------------------------- playing
+
+/// A running app, as the suite reaches it: the host's address and each user's token.
+pub struct Host {
+    pub address: String,
+    tokens: Map<String, Value>,
+}
+
+impl Host {
+    /// Wait for the host to answer, up to `wait`.
+    pub fn reach(address: &str, wait: Duration) -> Result<Host, String> {
+        let until = Instant::now() + wait;
+        loop {
+            match TcpStream::connect(address) {
+                Ok(_) => return Ok(Host { address: address.to_string(), tokens: Map::new() }),
+                Err(e) if Instant::now() >= until => return Err(format!("{address} did not answer: {e}")),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+
+    /// Start again from the given records at the test moment: from an empty
+    /// database the first time, from emptied tables after.
+    pub fn start(&mut self, app: &AppManifest, records: &Value, fresh: bool) -> Result<(), String> {
+        let asked = json!({"now": TEST_MOMENT, "fresh": fresh, "tables": tables(app, records)});
+        let answer = self.post("/__highlevel/start", &asked)?;
+        if answer.status != 200 {
+            return Err(format!("the host could not start (it answered {}): {}", answer.status, short(&answer.json())));
+        }
+        self.tokens = answer.json()["tokens"].as_object().cloned().unwrap_or_default();
+        Ok(())
+    }
+
+    /// The rows of every model's table, by model.
+    pub fn records(&self, app: &AppManifest) -> Result<Map<String, Value>, String> {
+        let places = places(app);
+        let asked = json!({"tables": places.iter().map(|(_, connection, table)| json!({"connection": connection, "table": table})).collect::<Vec<_>>()});
+        let answer = self.post("/__highlevel/records", &asked)?;
+        if answer.status != 200 {
+            return Err(format!("the host could not give its records (it answered {})", answer.status));
+        }
+        let tables = answer.json()["tables"].as_array().cloned().unwrap_or_default();
+        Ok(places.into_iter().zip(tables).map(|((model, _, _), rows)| (model, rows)).collect())
+    }
+
+    /// One case, sent as the dry run sent it.
+    pub fn send(&self, case: &Case) -> Result<Answer, String> {
+        let token = case.who.and_then(|id| self.tokens.get(&id.to_string())).and_then(Value::as_str).map(|t| format!("Bearer {t}"));
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if let Some(token) = &token {
+            headers.push(("Authorization", token));
+        }
+        if case.writes() {
+            headers.push(("Content-Type", "application/json"));
+            let body = if case.data.is_null() { "{}".to_string() } else { case.data.to_string() };
+            send(&self.address, &case.method, &case.path, &headers, Some(body.as_bytes()))
+        } else {
+            let query = query(&case.data);
+            let path = if query.is_empty() { case.path.clone() } else { format!("{}?{query}", case.path) };
+            send(&self.address, &case.method, &path, &headers, None)
+        }
+    }
+
+    fn post(&self, path: &str, body: &Value) -> Result<Answer, String> {
+        send(&self.address, "POST", path, &[("Content-Type", "application/json")], Some(body.to_string().as_bytes()))
+    }
+}
+
+/// Play every case against the host, and hold each to its dry run. `only`
+/// keeps the cases whose name has it; `told` hears of each case as it ends.
+pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, mut told: impl FnMut(&Value)) -> Result<Value, String> {
+    let sample = crate::dry::sample_records(app);
+    let cases: Vec<Case> = cases(app).into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
+    host.start(app, &sample, true)?;
+    let mut changed = false;
+    let mut results = Vec::new();
+    for case in &cases {
+        if changed {
+            host.start(app, &sample, false)?;
+        }
+        let mut problems = Vec::new();
+        match host.send(case) {
+            Ok(answer) => {
+                if answer.status != case.status {
+                    problems.push(format!("it answered {} where {} was expected: {}", answer.status, case.status, short(&answer.json())));
+                } else {
+                    difference(&case.body, &answer.json(), "", &mut problems);
+                }
+            }
+            Err(e) => problems.push(e),
+        }
+        if case.writes() {
+            changed = true;
+            let kept = host.records(app)?;
+            for (model, _, _) in places(app) {
+                let want: Vec<Value> = case.records[&model].as_array().into_iter().flatten().filter_map(Value::as_object).map(|row| Value::Object(columns(app, &model, row, false))).collect();
+                let got = kept.get(&model).and_then(Value::as_array).cloned().unwrap_or_default();
+                if want.len() != got.len() {
+                    problems.push(format!("{model} has {} records where {} were expected", got.len(), want.len()));
+                    continue;
+                }
+                for (w, g) in want.iter().zip(&got) {
+                    for (column, value) in w.as_object().into_iter().flatten() {
+                        let kept = g.get(column).unwrap_or(&Value::Null);
+                        if !stored_fits(value, kept) {
+                            problems.push(format!("{model} #{}: {column} is kept as {} where {} was expected", w["id"], short(kept), short(value)));
+                        }
+                    }
+                }
+            }
+        }
+        let result = json!({"case": case.name, "ok": problems.is_empty(), "problems": problems, "pretended": case.pretended});
+        told(&result);
+        results.push(result);
+    }
+    let failed = results.iter().filter(|r| r["ok"] != true).count();
+    Ok(json!({"ok": failed == 0, "address": host.address, "played": results.len(), "failed": failed, "cases": results}))
+}
+
+/// The report, as a person reads it: the cases that failed, and a count.
+pub fn render(report: &Value) -> String {
+    let mut out = String::new();
+    for case in report["cases"].as_array().into_iter().flatten().filter(|c| c["ok"] != true) {
+        out.push_str(&format!("✗ {}\n", case["case"].as_str().unwrap_or("")));
+        for problem in case["problems"].as_array().into_iter().flatten() {
+            out.push_str(&format!("    {}\n", problem.as_str().unwrap_or("")));
+        }
+        let pretended: Vec<&str> = case["pretended"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !pretended.is_empty() {
+            out.push_str(&format!("    (the dry run stood in for {}; the app ran them)\n", pretended.join(", ")));
+        }
+    }
+    let played = report["played"].as_u64().unwrap_or(0);
+    let failed = report["failed"].as_u64().unwrap_or(0);
+    out.push_str(&if failed == 0 { format!("{played} cases played against {}: each fits its dry run.\n", report["address"].as_str().unwrap_or("")) } else { format!("{failed} of {played} cases did not fit their dry run.\n") });
+    out
 }
 
 // ---------------------------------------------------------------- holding
@@ -102,6 +327,7 @@ pub fn fits(want: &Value, got: &Value) -> bool {
             })
         }
         (Value::Array(want), Value::Array(got)) => want.len() == got.len() && want.iter().zip(got).all(|(w, g)| fits(w, g)),
+        (Value::String(want), Value::String(got)) if want == TOKEN => token(got),
         (Value::String(want), Value::String(got)) => want == got || same_moment(want, got) || same_place(want, got),
         (Value::Number(_), _) | (_, Value::Number(_)) => match (number(want), number(got)) {
             (Some(w), Some(g)) => (w - g).abs() < 1e-9,
@@ -117,6 +343,29 @@ fn number(value: &Value) -> Option<f64> {
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
     }
+}
+
+/// A token as Laravel Sanctum makes one: `{id}|`, forty letters and digits,
+/// and their CRC-32 in hexadecimal.
+fn token(text: &str) -> bool {
+    let Some((id, rest)) = text.split_once('|') else { return false };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || rest.len() != 48 || !rest.is_ascii() {
+        return false;
+    }
+    let (random, check) = rest.split_at(40);
+    random.bytes().all(|b| b.is_ascii_alphanumeric()) && check == format!("{:08x}", crc32(random.as_bytes()))
+}
+
+/// CRC-32 (IEEE), as PHP's `hash('crc32b', …)` gives it.
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
 }
 
 /// `2026-01-15 09:00:00` and `2026-01-15T09:00:00.000000Z` are the same moment.
@@ -168,7 +417,6 @@ fn same_place(path: &str, url: &str) -> bool {
 #[derive(Debug, Clone)]
 pub struct Answer {
     pub status: u64,
-    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
@@ -178,10 +426,6 @@ impl Answer {
             return Value::Null;
         }
         serde_json::from_slice(&self.body).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&self.body).into_owned()))
-    }
-
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
     }
 }
 
@@ -239,7 +483,7 @@ pub fn send(address: &str, method: &str, path: &str, headers: &[(&str, &str)], b
     } else {
         reader.read_to_end(&mut body).map_err(|e| format!("{method} {path}: {e}"))?;
     }
-    Ok(Answer { status, headers, body })
+    Ok(Answer { status, body })
 }
 
 /// A query string from what a `GET` sends: `status=paid&sort=-total`.
@@ -304,11 +548,6 @@ fn short(value: &Value) -> String {
     }
 }
 
-/// The records by model as one map, for comparing.
-pub fn by_model(records: &Value) -> Map<String, Value> {
-    records.as_object().cloned().unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +573,20 @@ mod tests {
         let mut out = Vec::new();
         difference(&json!({"data": {"status": "paid"}}), &json!({"data": {"status": "draft"}}), "", &mut out);
         assert_eq!(out, vec![r#"data.status: "draft" where "paid" was expected"#]);
+    }
+
+    #[test]
+    fn a_token_fits_in_the_form_sanctum_makes() {
+        assert!(fits(&json!(TOKEN), &json!("4|z2wBKytxZDYpL6UdtClYeOmtvWXOXNF9PhvROGm81965c26a")));
+        // The check digits are those of the forty before them.
+        assert!(!fits(&json!(TOKEN), &json!("4|z2wBKytxZDYpL6UdtClYeOmtvWXOXNF9PhvROGm81965c26b")));
+        assert!(!fits(&json!(TOKEN), &json!("z2wBKytxZDYpL6UdtClYeOmtvWXOXNF9PhvROGm8")));
+    }
+
+    #[test]
+    fn a_stored_row_fits_with_its_json_and_its_ones_and_noughts() {
+        assert!(stored_fits(&json!({"paid": true, "labels": ["new"], "specs": {}}), &json!({"paid": 1, "labels": "[\"new\"]", "specs": "[]"})));
+        assert!(!stored_fits(&json!({"paid": true}), &json!({"paid": 0})));
     }
 
     #[test]

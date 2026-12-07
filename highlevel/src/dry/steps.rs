@@ -714,7 +714,7 @@ impl<'a> Run<'a> {
                     let given = values.iter().find(|(name, _)| *name == field.name || field.column.as_deref() == Some(name.as_str()));
                     let value = match given {
                         Some((_, value)) => stored(field, value),
-                        None => field.default.clone().unwrap_or(Value::Null),
+                        None => super::world::unsaid(field).unwrap_or(Value::Null),
                     };
                     row.insert(field.name.clone(), value);
                 }

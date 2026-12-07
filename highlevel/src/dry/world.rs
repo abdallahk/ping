@@ -75,6 +75,16 @@ pub fn roles(app: &AppManifest) -> Vec<String> {
     out
 }
 
+/// What a field starts as when nothing is said of it: its default, or for
+/// tags and pairs, none of them.
+pub fn unsaid(field: &FieldInfo) -> Option<Value> {
+    field.default.clone().or_else(|| match field.kind.as_str() {
+        "tags" => Some(json!([])),
+        "keyvalue" => Some(json!({})),
+        _ => None,
+    })
+}
+
 /// A value that looks like what a field would hold. `n` is which record it is
 /// for, from 0: the first three are the sample records, later ones are new.
 pub fn sample_value(field: &FieldInfo, n: usize, now: i64) -> Value {
@@ -211,8 +221,8 @@ pub fn give(app: &AppManifest, world: &mut World, records: &Map<String, Value>, 
                         let value = match value {
                             Some(value) => stored(field, value),
                             // What was not said is its default; where there has to be something, something plausible.
-                            None => match &field.default {
-                                Some(default) => default.clone(),
+                            None => match unsaid(field) {
+                                Some(start) => start,
                                 None if field.optional => Value::Null,
                                 None => sample_value(field, table.len(), now),
                             },

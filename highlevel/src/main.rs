@@ -151,6 +151,20 @@ enum Cmd {
         #[arg(long, value_name = "WHEN")]
         now: Option<String>,
     },
+    /// Play every endpoint's dry run against the running app, and hold the app to it
+    ///
+    /// Each case starts from the same records at the same moment, and its
+    /// status, its body and the records afterwards must fit what the dry run
+    /// gives. Without --host, PHP's conformance host is started in the project
+    /// on a database of its own, and stopped after.
+    Conform {
+        /// An app already served by its conformance host: `127.0.0.1:8765`
+        #[arg(long, value_name = "ADDRESS")]
+        host: Option<String>,
+        /// Only the cases whose name has this: `orders`, `as a guest`
+        #[arg(long, value_name = "TEXT")]
+        only: Option<String>,
+    },
     /// Print the OpenAPI document of an API version, as the entries now define it
     Openapi {
         /// The API version (default: the only one, or v1)
@@ -1038,6 +1052,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Format => with(cli, |l| format_cmd(cli, l)),
         Cmd::Diff => with(cli, |l| diff_cmd(cli, l)),
         Cmd::Routes => with(cli, |l| routes(cli, l)),
+        Cmd::Conform { host, only } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref())),
         Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Openapi { api } => with(cli, |l| openapi(cli, l, api.as_deref())),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
@@ -2599,6 +2614,90 @@ fn try_cmd(cli: &Cli, l: &Loaded, entry: &[String], who: Option<&str>, json_args
         }
         Err(message) => fail(cli, &message),
     }
+}
+
+/// `highlevel conform`: the dry runs, played against the running app.
+fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    let mut server = None;
+    let address = match host {
+        Some(address) => address.to_string(),
+        None => match serve_php(l) {
+            Ok((address, child)) => {
+                server = Some(child);
+                address
+            }
+            Err(e) => return fail(cli, &e),
+        },
+    };
+    let wait = std::time::Duration::from_secs(if server.is_some() { 20 } else { 2 });
+    let report = conform::Host::reach(&address, wait).and_then(|mut h| {
+        conform::run(&l.app, &mut h, only, |case| {
+            if !cli.json {
+                eprint!("{}", if case["ok"] == true { "." } else { "F" });
+            }
+        })
+    });
+    if let Some(mut child) = server {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    match report {
+        Ok(report) => {
+            if cli.json {
+                println!("{report}");
+            } else {
+                eprintln!();
+                print!("{}", conform::render(&report));
+            }
+            if report["ok"] == true {
+                OK
+            } else {
+                FAILED
+            }
+        }
+        Err(message) => fail(cli, &message),
+    }
+}
+
+/// PHP's conformance host, on a free port of this machine, its errors kept
+/// beside its databases.
+fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
+    let root = &l.project.root;
+    if !root.join("tests/Highlevel/host.php").is_file() {
+        return Err("tests/Highlevel/host.php is missing: run `highlevel apply` first".into());
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+    let address = format!("127.0.0.1:{port}");
+    let dir = root.join("storage/framework/testing/highlevel");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let log = std::fs::File::create(dir.join("server.log")).map_err(|e| e.to_string())?;
+    let named: Vec<&str> = l.app.named_connections().into_iter().map(|(name, _)| name).collect();
+    let child = Command::new("php")
+        // The server is one process: compiled code is kept between requests.
+        .args(["-d", "opcache.enable_cli=1", "-S", &address, "-t", "public", "tests/Highlevel/host.php"])
+        .current_dir(root)
+        .envs([
+            ("APP_ENV", "testing"),
+            ("APP_DEBUG", "false"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("MAIL_MAILER", "array"),
+            ("CACHE_STORE", "array"),
+            ("SESSION_DRIVER", "array"),
+            ("SCOUT_DRIVER", "collection"),
+            ("BROADCAST_CONNECTION", "null"),
+            // As Laravel's own tests hash: what a hash costs is not held.
+            ("BCRYPT_ROUNDS", "4"),
+        ])
+        .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("php could not be started: {e}"))?;
+    Ok((address, child))
 }
 
 /// `highlevel fn test`: play the tests of the actions.

@@ -155,6 +155,22 @@ Each of the three JSON options also takes `@file`.
 
 With `--json` the answer holds `entry` (with the `inputs` it takes), `scenario` (who called, what was sent, the moment, the records it started from), `outcome` (the status and body, or `done`, `returned`, `failed`), `trace` (one line per check and step, each with the place `at` which it happened and its `state`), `effects` (`writes`, `told`, `jobs`, `logs`, `other`), `pretended` and the `records` as they would be afterwards.
 
+### `highlevel conform [--host <address>] [--only <text>]` — v0.6
+
+Plays the dry runs against the running app and holds the app to them: the same cases, sent over HTTP, to an app in any language Highlevel writes.
+
+```
+highlevel conform
+highlevel conform --only orders
+highlevel conform --host 127.0.0.1:8765 --json
+```
+
+**The cases.** Every endpoint, as `try` plays it: as a guest and as each user of the sample, sending what fits; a record that is not there, for every endpoint with `{id}` in its path; and each write with nothing sent. Each starts from the sample records at the moment the tests are played, `2026-01-15 09:00:00`. Its status and its body must fit the dry run's, and after a write so must every model's records. A case fits as the generated tests do: what the dry run leaves out of a record is not held, a moment fits to the second however it is written, an address fits in full or signed, and a new token fits when it has the form Laravel Sanctum gives one. In the records, a yes or no kept as 1 or 0 and a list kept as JSON text are what they stand for.
+
+**The host.** The app is served as it is, by a conformance host written beside its tests (`tests/Highlevel/host.php` in PHP), which adds three things: `POST /__highlevel/start` empties every table, puts the given rows in, holds the clock and gives each user a token; `POST /__highlevel/records` gives the rows of the given tables; and the header `X-Highlevel-As: <id>` acts as that user on the web pages. It keeps its databases under `storage/framework/testing/highlevel`, never the app's. Without `--host`, `conform` starts PHP's host on a free port of this machine, with jobs run in place, mail and the cache kept in memory and search by the collection engine, and stops it after. With `--host`, it plays against a host that is already answering there.
+
+The exit code is 1 when a case does not fit. A case the dry run played with a stand-in (a native function, a call outside the app) says so: the app ran the real one. With `--json` the report holds `ok`, `played`, `failed` and every case with its `problems`.
+
 ### `highlevel fn test [Action]` — v0.3
 
 Plays the tests written with the app's actions and says which pass. A test is a dry run of the action, as `try action` plays it, held against what it expects. Nothing is written, sent or queued and no PHP is run, so the tests run in a few milliseconds, before the first `apply`, and in CI with nothing but the binary. The exit code is 1 when a test fails.

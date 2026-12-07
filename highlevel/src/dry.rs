@@ -20,6 +20,10 @@ mod world;
 
 pub use fns::{call, played, render_call, render_tests, sample_records, test, TEST_MOMENT};
 
+/// The token a dry run gives for one that would be new and random: an app
+/// gives `{id}|` and forty letters and digits, then their CRC-32.
+pub const TOKEN: &str = "dry-run-token";
+
 use crate::app::{allows_guests, Allow, ActionInfo, AppManifest, EventInfo, FieldInfo, JobInfo, ParamInfo, Route, AUTH_CONTROLLER};
 use serde_json::{json, Map, Value};
 use steps::{Failure, Run, Why};
@@ -1029,7 +1033,7 @@ impl<'r, 'a> Http<'r, 'a> {
             }
             out
         };
-        let token = "dry-run-token";
+        let token = TOKEN;
         match self.route.operation.as_str() {
             "register" => {
                 let mut passed = match validate(self.run, &rules, &sent) {
