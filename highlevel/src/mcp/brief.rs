@@ -213,6 +213,13 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
             if data["pending"].is_object() {
                 lines.push(format!("Pending: {}", plan_counts(&data["pending"])));
             }
+            // Why there is no plan, as `plan` would say it.
+            for e in data["plan_errors"].as_array().into_iter().flatten() {
+                lines.push(format!("No plan: {}", e["message"].as_str().unwrap_or_default()));
+                if let Some(help) = e["help"].as_str() {
+                    lines.push(format!("  = help: {help}"));
+                }
+            }
         }
         "plan" | "apply" => {
             if data["applied"] == true {
@@ -333,9 +340,18 @@ fn refusal(data: &Value) -> Vec<String> {
     for d in &diagnostics {
         let code = d["code"].as_str().map(|c| format!("[{c}]")).unwrap_or_default();
         lines.push(format!("error{code}: {}", d["message"].as_str().unwrap_or_default()));
-        if let Some(file) = d["file"].as_str() {
-            let at = d["at"].as_str().map(|a| format!(": {a}")).unwrap_or_default();
-            lines.push(format!("  --> {file}{at}"));
+        // The place as the command line gives it: a file that is not there yet is not named.
+        let file = d["file"].as_str().unwrap_or_default();
+        let file = match (d["line"].as_u64(), d["col"].as_u64()) {
+            (Some(line), Some(col)) if !file.is_empty() => format!("{file}:{line}:{col}"),
+            _ => file.to_string(),
+        };
+        let at = d["at"].as_str().unwrap_or_default();
+        match (file.is_empty(), at.is_empty()) {
+            (true, true) => {}
+            (_, true) => lines.push(format!("  --> {file}")),
+            (true, false) => lines.push(format!("  --> {at}")),
+            (false, false) => lines.push(format!("  --> {file}: {at}")),
         }
         if let Some(help) = d["help"].as_str() {
             lines.push(format!("  = help: {help}"));
@@ -523,6 +539,21 @@ mod tests {
         assert_eq!(shape("plan", &Map::new(), data.clone()), data);
         let text = headline("add_action", false, &data);
         assert_eq!(text, "error[action]: unknown standard function `is.not_equal`\n  --> highlevel/actions/Pay.json: Pay: steps.1\n1 problem found. Nothing was changed.");
+        // A file the refused edit would have made is not named; a line is given where it is known.
+        let data = json!({"ok": false, "diagnostics": [
+            {"code": "model", "message": "unknown type `txt`", "file": "", "at": "Order: fields.note", "help": "did you mean `text`?"},
+            {"code": "json", "message": "expected `,`", "file": "highlevel/models/Order.json", "at": "", "line": 3, "col": 7, "help": null},
+        ]});
+        let text = headline("add_model", false, &data);
+        assert!(text.contains("unknown type `txt`\n  --> Order: fields.note\n  = help: did you mean `text`?\n"), "{text}");
+        assert!(text.contains("expected `,`\n  --> highlevel/models/Order.json:3:7\n2 problems found."), "{text}");
+    }
+
+    #[test]
+    fn a_status_with_no_plan_says_why() {
+        let data = json!({"ok": true, "app": "shop", "targets": ["php"], "counts": {"models": 1, "jobs": 0}, "generated_files": 3, "pending": null,
+            "plan_errors": [{"code": "schema", "message": "new field `orders.note` is required but has no default", "help": "make it optional"}]});
+        assert_eq!(headline("status", true, &data), "shop (php): 1 model.\n3 generated files.\nNo plan: new field `orders.note` is required but has no default\n  = help: make it optional");
     }
 
     #[test]

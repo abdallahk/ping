@@ -1186,8 +1186,9 @@ fn an_agent_starts_from_an_empty_folder() {
     assert_eq!(text(4), "Added model Order: highlevel/models/Order.json.");
     // A refusal's help reads as the tool call that fixes it.
     assert_eq!(r[5]["isError"], true);
-    assert!(text(5).contains("= help: add a policy: `add_policy {\"model\": \"Order\", \"rules\": [\"list=authenticated\"]}`"), "{}", text(5));
-    assert!(data(5)["diagnostics"][0]["help"].as_str().unwrap().contains("`add_policy {"), "{}", r[5]);
+    let fix = r#"`add_policy {"model": "Order", "rules": ["list,show,create,update=authenticated", "delete=role:admin"]}`"#;
+    assert!(text(5).contains(fix), "{}", text(5));
+    assert!(data(5)["error"].as_str().unwrap().contains(fix), "{}", r[5]);
     assert_eq!(r[7]["isError"], false, "{}", r[7]);
 
     // A dry run: the status first, and the sample records only when asked for.
