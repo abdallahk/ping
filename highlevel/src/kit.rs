@@ -1044,4 +1044,96 @@ mod tests {
         assert!(out.done.is_empty());
         assert!(out.notes.iter().any(|n| n.contains("<HighlevelNav />")), "{:?}", out.notes);
     }
+
+    const RUST_KIT: &str = "/home/user/shadcn/laravel-starter-kits/rust-react";
+
+    /// rust-react's files `wire_rust` edits, as the kit has them, for when its repository is not at hand.
+    const RUST_TEXTS: [(&str, &str); 6] = [
+        (START, "import '../css/app.css';\nimport { createInertiaApp, router } from '@inertiajs/react';\n\nvoid createInertiaApp({\n    serverHead: true,\n});\n\nif (import.meta.env.DEV && typeof document !== 'undefined') {\n    document.addEventListener('laravel:restarted', (event) => {\n        event.preventDefault();\n        router.reload();\n    });\n}\n"),
+        (RUST_ROOT, "<!DOCTYPE html>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n        <link rel=\"preconnect\" href=\"https://fonts.bunny.net\">\n        {{ inertia_head }}\n    </head>\n    <body class=\"antialiased\">\n        {{ inertia }}\n    </body>\n</html>\n"),
+        (RUST_SHARE, "use laravel::inertia::{self, Props, props};\nuse laravel::prelude::*;\n\npub struct HandleInertiaRequests;\n\nimpl inertia::Middleware for HandleInertiaRequests {\n    async fn share(&self, request: &Request) -> laravel::Result<Props> {\n        Ok(props! {\n            name => laravel::config().app.name.clone(),\n        })\n    }\n}\n"),
+        (RUST_WEB, "use laravel::prelude::*;\n\nuse crate::http::handlers::welcome;\n\npub fn routes(route: &mut Router) {\n    route.get(\"/\", welcome::show);\n}\n"),
+        (RUST_APP, "pub fn configure() -> ApplicationBuilder {\n    Application::configure()\n        .with_middleware(|middleware, _| {\n            middleware.web(|web| {\n                web.append(inertia::middleware(HandleInertiaRequests));\n            });\n        })\n}\n"),
+        (RUST_LIB, "mod app;\npub mod config;\npub mod http;\npub mod models;\n#[path = \"../database/seeders/mod.rs\"]\npub mod seeders;\n"),
+    ];
+
+    /// php-react's shell over rust-react's files, with the module Highlevel writes the Rust in.
+    fn rust_kit() -> Memory {
+        let files = kit();
+        for (path, text) in RUST_TEXTS {
+            let text = std::fs::read_to_string(format!("{RUST_KIT}/{path}")).unwrap_or_else(|_| text.to_string());
+            files.0.borrow_mut().insert(path.to_string(), text);
+        }
+        files.0.borrow_mut().insert(crate::gen::rust_front::MODULE.to_string(), "pub mod shell;\n".to_string());
+        files
+    }
+
+    #[test]
+    fn a_rust_app_is_wired_once_and_unwired() {
+        let files = rust_kit();
+        let before = files.0.borrow().clone();
+        let first = wire_rust(&files, &ui("sidebar")).unwrap();
+        let rust = [START, RUST_ROOT, RUST_SHARE, RUST_WEB, RUST_APP, RUST_LIB];
+        assert!(first.notes.iter().all(|n| !rust.iter().any(|path| n.contains(path))), "{:?}", first.notes);
+        let wired = files.0.borrow().clone();
+        let start = &wired[START];
+        assert!(start.contains("layout:") && start.contains("settleAppearance();"), "{start}");
+        assert!(start.contains("document.addEventListener('laravel:restarted', (event) => {"), "the kit's reload stays: {start}");
+        let root = &wired[RUST_ROOT];
+        assert!(root.contains("<html lang=\"en\"{% if appearance is defined and appearance == \"dark\" %} class=\"dark\"{% endif %}>\n"), "{root}");
+        assert!(root.contains("        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\n        <script>\n"), "{root}");
+        assert!(root.contains("            const appearance = '{{ appearance|default(\"system\") }}';\n"), "{root}");
+        assert!(!root.contains(RUST_ICONS), "no icon of the app's: {root}");
+        let lib = &wired[RUST_LIB];
+        assert!(lib.contains("\npub mod highlevel;\npub mod http;\n"), "{lib}");
+        let app = &wired[RUST_APP];
+        assert!(app.contains(&format!("        .with_middleware(|middleware, _| {{\n            {RUST_COOKIES}\n")), "{app}");
+        let share = &wired[RUST_SHARE];
+        assert!(share.contains("        let shared = props! {\n            name => laravel::config().app.name.clone(),\n"), "{share}");
+        assert!(share.contains(&format!("        }};\n        {RUST_SHARED}\n    }}\n")), "{share}");
+        assert!(wired[RUST_WEB].contains(&format!("pub fn routes(route: &mut Router) {{\n    {RUST_ROUTES}\n")), "{}", wired[RUST_WEB]);
+        let again = wire_rust(&files, &ui("sidebar")).unwrap();
+        assert!(again.done.is_empty(), "{:?}", again.done);
+        assert_eq!(*files.0.borrow(), wired);
+        // While the module is there, the crate root keeps declaring it.
+        unwire(&files).unwrap();
+        assert!(files.0.borrow()[RUST_LIB].contains(RUST_MODULE));
+        files.0.borrow_mut().remove(crate::gen::rust_front::MODULE);
+        unwire(&files).unwrap();
+        let unwired = files.0.borrow().clone();
+        for path in [RUST_SHARE, RUST_WEB, RUST_APP, RUST_LIB] {
+            assert_eq!(unwired[path], before[path], "unwired, {path} is as the kit has it");
+        }
+    }
+
+    #[test]
+    fn a_rust_apps_icon_is_its_own_or_the_kits() {
+        let root = RUST_TEXTS[1].1;
+        let linked = rust_icons(root).unwrap().unwrap();
+        assert!(linked.contains(&format!("        {RUST_ICONS}\n        <link rel=\"preconnect\"")), "{linked}");
+        assert_eq!(rust_icons(&linked).unwrap(), None, "once");
+        assert_eq!(rust_icons_off(&linked).as_deref(), Some(root));
+        // A kit's own icon gives way to the app's.
+        let kit = root.replace("<link rel=\"preconnect\"", &format!("{RUST_KIT_ICON}\n        <link rel=\"preconnect\""));
+        let mine = rust_icons(&kit).unwrap().unwrap();
+        assert!(mine.contains(RUST_ICONS) && !mine.contains(RUST_KIT_ICON), "{mine}");
+        assert!(rust_icons("<head></head>\n").is_err());
+        // A module that sorts after `highlevel` keeps its attribute above it.
+        let lib = rust_lib("mod app;\n#[path = \"../database/seeders/mod.rs\"]\npub mod seeders;\n").unwrap().unwrap();
+        assert_eq!(lib, "mod app;\npub mod highlevel;\n#[path = \"../database/seeders/mod.rs\"]\npub mod seeders;\n");
+        assert_eq!(rust_lib("mod app;\nmod highlevel;\n").unwrap(), None);
+    }
+
+    #[test]
+    fn a_rust_file_not_as_the_kit_has_it_is_left_alone() {
+        let files = rust_kit();
+        let share = "impl inertia::Middleware for HandleInertiaRequests {\n    async fn share(&self, request: &Request) -> laravel::Result<Props> {\n        let props = props! {};\n        Ok(props)\n    }\n}\n";
+        files.0.borrow_mut().insert(RUST_SHARE.to_string(), share.to_string());
+        files.0.borrow_mut().insert(RUST_WEB.to_string(), "pub fn web(route: &mut Router) {}\n".to_string());
+        let out = wire_rust(&files, &ui("sidebar")).unwrap();
+        assert_eq!(files.0.borrow()[RUST_SHARE], share);
+        assert!(out.notes.iter().any(|n| n.contains(RUST_SHARED) && n.contains(RUST_SHARE)), "{:?}", out.notes);
+        assert!(out.notes.iter().any(|n| n.contains(RUST_ROUTES) && n.contains(RUST_WEB)), "{:?}", out.notes);
+        assert!(out.done.iter().any(|d| d.contains(RUST_APP)), "the rest is wired: {:?}", out.done);
+    }
 }
