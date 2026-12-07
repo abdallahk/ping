@@ -387,6 +387,16 @@ impl<'a> Gen<'a> {
     /// block shows of them, reaching into the records they point to, keyed
     /// as Laravel's `data_set` nests a dotted path.
     fn rows_func(&mut self, name: &str, model: &str, paths: &[String], with_id: bool) -> String {
+        self.records_func(name, model, paths, with_id, false)
+    }
+
+    /// The function that gives a downloaded file's cells: each path's value
+    /// as the record holds it, by the path, for the file to write as its kind says.
+    fn cells_func(&mut self, name: &str, model: &str, paths: &[String]) -> String {
+        self.records_func(name, model, paths, false, true)
+    }
+
+    fn records_func(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool) -> String {
         if self.written.contains(name) {
             return name.to_string();
         }
@@ -460,6 +470,23 @@ impl<'a> Gen<'a> {
             }
         }
         let mut row = String::new();
+        if raw {
+            // Every path by itself, as `data_get` reads it, its value as the record keeps it.
+            tree.clear();
+            for path in paths {
+                let value = match path.split_once('.') {
+                    None => kept(app, model, path, "record"),
+                    Some((head, rest)) => match loaded.iter().find(|l| l.head == head) {
+                        Some(l) if !l.many && !rest.contains('.') => {
+                            let key = if l.optional { format!("highlevel.KeyOf(record.{})", go_name(&l.column)) } else { format!("record.{}", go_name(&l.column)) };
+                            format!("highlevel.Of({}[{key}], func(related *{}) any {{ return {} }})", go::relation_var(l), model_type(&l.target), kept(app, &l.target, rest, "related"))
+                        }
+                        _ => "nil".to_string(),
+                    },
+                };
+                tree.push((path.clone(), Node::Leaf(value)));
+            }
+        }
         for (key, node) in &tree {
             match node {
                 Node::Leaf(value) => row.push_str(&format!("\t\t\t{},\n", entry(key, value))),
@@ -473,7 +500,11 @@ impl<'a> Gen<'a> {
         let ctx = if uses_ctx { "ctx" } else { "_" };
         let what = words(&table_name(model)).to_lowercase();
         let said: Vec<String> = paths.iter().map(|p| p.replace('.', "'s ").replace('_', " ")).collect();
-        let about = if said.is_empty() { format!("{name} shows {what} by their key.") } else { format!("{name} shows {what} as rows: {}.", said.join(", ")) };
+        let about = match (said.is_empty(), raw) {
+            (_, true) => format!("{name} are what a file of {what} holds: {}.", said.join(", ")),
+            (true, _) => format!("{name} shows {what} by their key."),
+            _ => format!("{name} shows {what} as rows: {}.", said.join(", ")),
+        };
         let text = format!(
             "\n{}func {name}({ctx} context.Context, records []{}) ([]highlevel.Ordered, error) {{\n{loads}\tout := make([]highlevel.Ordered, 0, len(records))\n\tfor _, record := range records {{\n\t\tout = append(out, highlevel.Ordered{{\n{row}\t\t}})\n\t}}\n\treturn out, nil\n}}\n",
             go::comment(&about, ""),
@@ -815,6 +846,8 @@ impl<'a> Gen<'a> {
         }
         if !edits.is_empty() {
             spec.push(format!("Edits: map[string]highlevel.Edit{{\n{}\t\t}}", edits.iter().map(|e| format!("\t\t\t{e},\n")).collect::<String>()));
+            let go = format!("return {}", may(app, &model, "update", "user, record"));
+            spec.push(format!("Updates: {}", lit(&format!("func(record *{ty}) bool"), &go, 2)));
         }
         // What a downloaded file has: each column, and the line under it, by its label and kind.
         if pages::exports(b) {
@@ -824,7 +857,11 @@ impl<'a> Gen<'a> {
                 .flatten()
                 .map(|e| format!("\t\t\t{{Key: {}, Label: {}, Kind: {}}},\n", quote(s(e, "key")), quote(s(e, "label")), quote(s(e, "kind"))))
                 .collect();
+            let paths: Vec<String> = b["export"].as_array().into_iter().flatten().map(|e| s(e, "key").to_string()).collect();
+            let cells = self.cells_func(&format!("{name}Cells"), &model, &paths);
+            spec.push(format!("Lists: {}", may(app, &model, "list", "user")));
             spec.push(format!("Exports: []highlevel.ExportColumn{{\n{}\t\t}}", out.concat()));
+            spec.push(format!("Cells: {cells}"));
             spec.push(format!("File: {}", quote(&file_name(b, &model))));
         }
         // Records made from a file's rows: the model's own rules for a new one
@@ -895,7 +932,8 @@ impl<'a> Gen<'a> {
             .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
             .collect();
         Some(format!(
-            "&highlevel.Import{{\n\t\t\tFields: []highlevel.ImportField{{\n{fields}\t\t\t}},\n\t\t\tRules: []highlevel.Rule{{\n{rules}\t\t\t}},\n{given}\t\t\tMake: func(ctx context.Context, passed map[string]any) error {{\n\t\t\t\trecord := {ty}{{{}}}\n\t\t\t\trecord.Fill(passed)\n\t\t\t\treturn model.Create({}, &record)\n\t\t\t}},\n\t\t}}",
+            "&highlevel.Import{{\n\t\t\tAllowed: {},\n\t\t\tFields: []highlevel.ImportField{{\n{fields}\t\t\t}},\n\t\t\tRules: []highlevel.Rule{{\n{rules}\t\t\t}},\n{given}\t\t\tMake: func(ctx context.Context, passed map[string]any) error {{\n\t\t\t\trecord := {ty}{{{}}}\n\t\t\t\trecord.Fill(passed)\n\t\t\t\treturn model.Create({}, &record)\n\t\t\t}},\n\t\t}}",
+            may(app, model, "create", "user"),
             defaults.join(", "),
             ctx_in(app, model, "ctx")
         ))
@@ -1394,6 +1432,25 @@ fn shown(app: &AppManifest, entity: &str, field: &str, recv: &str, ctx: &str) ->
     }
 }
 
+/// A value of a record as it holds it, read from `recv`, for a file to write.
+fn kept(app: &AppManifest, entity: &str, field: &str, recv: &str) -> String {
+    match (entity, field) {
+        (_, "id") => return format!("{recv}.ID"),
+        (_, "created_at") => return format!("{recv}.CreatedAt"),
+        (_, "updated_at") => return format!("{recv}.UpdatedAt"),
+        (USER, "name") => return format!("{recv}.Name"),
+        (USER, "email") => return format!("{recv}.Email"),
+        (USER, "email_verified_at") => return format!("{recv}.EmailVerifiedAt"),
+        (USER, "role") if app.uses_roles() => return format!("{recv}.Role"),
+        (USER, _) => return "nil".to_string(),
+        _ => {}
+    }
+    match app.entity(entity).and_then(|e| field_by(e, field)).and_then(|f| f.column.clone()) {
+        Some(column) => format!("{recv}.{}", go_name(&column)),
+        None => "nil".to_string(),
+    }
+}
+
 /// The range a block covers: the page's control, for one that follows it;
 /// what the user picked from its own menu, for one with a menu; or its own.
 fn range(page: &PageInfo, b: &Value) -> String {
@@ -1654,15 +1711,21 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         line(&mut lines, "Patch", "_notifications/{notification}", "shared.MarkNotification", "notifications.update");
         line(&mut lines, "Delete", "_notifications/{notification}", "shared.ForgetNotification", "notifications.destroy");
     }
+    // A form with files, and a file of rows to import, are read in the order they were sent, as PHP reads them.
+    let files = app.entities.iter().any(|e| e.fields.iter().any(|f| f.is_file())) || app.pages.iter().any(|p| p.server_blocks().iter().any(|b| pages::imports(b)));
+    if files {
+        imports.push(("highlevel".into(), "app/internal/highlevel".into()));
+    }
     imports.sort_by(|a, b| a.1.cmp(&b.1));
     imports.dedup();
     let own: String = imports
         .iter()
         .map(|(alias, path)| if path.rsplit('/').next() == Some(alias.as_str()) { format!("\t\"{path}\"\n") } else { format!("\t{alias} \"{path}\"\n") })
         .collect();
+    let middleware = if files { "auth.Authenticate{}, auth.RequireVerifiedEmail{}, highlevel.KeepForm{}" } else { "auth.Authenticate{}, auth.RequireVerifiedEmail{}" };
     let group = match ui.prefix.as_deref() {
-        Some(prefix) => format!("route.Prefix({}).Middleware(auth.Authenticate{{}}, auth.RequireVerifiedEmail{{}})", quote(&format!("/{prefix}"))),
-        None => "route.Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{})".to_string(),
+        Some(prefix) => format!("route.Prefix({}).Middleware({middleware})", quote(&format!("/{prefix}"))),
+        None => format!("route.Middleware({middleware})"),
     };
     let content = format!(
         "{HEADER}package routes\n\nimport (\n\t\"go.laravel.com/auth\"\n\t\"go.laravel.com/routing\"\n\n{own})\n\n// HighlevelWeb adds the app's own pages, for signed-in users with a verified\n// email, beside the starter kit's. Each is named under `highlevel.`, so no\n// route of your own takes its name.\nfunc HighlevelWeb(route *routing.Router) {{\n\tpages := {group}\n{lines}}}\n"

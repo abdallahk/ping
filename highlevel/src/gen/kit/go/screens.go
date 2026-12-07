@@ -178,9 +178,7 @@ func MoveCard[T any](ctx context.Context, r *web.Request, named, column string, 
 	}
 	to := passed["to"]
 	values := db.Values{column: to}
-	if typed, ok := any(record).(interface {
-		Changes(map[string]any) db.Values
-	}); ok {
+	if typed, ok := any(record).(changer); ok {
 		values = typed.Changes(map[string]any{column: to})
 	}
 	if err := model.Update(ctx, &record, values); err != nil {

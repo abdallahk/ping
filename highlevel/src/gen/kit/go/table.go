@@ -72,8 +72,13 @@ type TableBlock[T Row] struct {
 	// What can be done to its rows, each guarded by the policy, row by row.
 	Actions map[string]Action[T]
 	Edits   map[string]Edit
-	// What a downloaded file of its rows has, and what it is called.
+	// Updates is whether the user may update a record, as a cell's edit asks.
+	Updates func(record *T) bool
+	// What a downloaded file of its rows has, and what it is called; Lists
+	// is whether the user may list the records, as a download asks.
+	Lists   bool
 	Exports []ExportColumn
+	Cells   func(ctx context.Context, records []T) ([]Ordered, error)
 	File    string
 	// How records are made from the rows of a file, when they can be.
 	Import *Import

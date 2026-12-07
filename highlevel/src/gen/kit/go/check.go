@@ -69,6 +69,8 @@ type Rule struct {
 	In       Table
 	Unique   *Unique
 	Accept   []string
+	// Label is what the field is called in its messages, when not its name.
+	Label string
 }
 
 // Records answers what a check asks of the database.
@@ -150,7 +152,10 @@ func Check(ctx context.Context, records Records, rules []Rule, sent map[string]a
 	passed := map[string]any{}
 	wrong := &Invalid{}
 	for _, rule := range rules {
-		attr := strings.ReplaceAll(rule.Name, "_", " ")
+		attr := rule.Label
+		if attr == "" {
+			attr = strings.ReplaceAll(rule.Name, "_", " ")
+		}
 		value, given := sent[rule.Name]
 		// An empty text is sent as nothing at all, as Laravel's middleware makes it.
 		if text, ok := value.(string); ok && strings.TrimSpace(text) == "" {

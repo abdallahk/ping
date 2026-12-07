@@ -4,12 +4,33 @@
 package highlevel
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"math"
 	"net/http"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 )
+
+// What can be done to a table's rows beside reading them, as the PHP pages
+// do it: something done to the ones chosen, or every one that matches; the
+// rows downloaded as a CSV or an Excel file; and records made from the
+// rows of a CSV file.
 
 // Action is something done to rows of a table: whether the user may do it
 // to a record, the rules of what it is given, and what it does.
@@ -33,14 +54,15 @@ type ExportColumn struct {
 	Kind  string
 }
 
-// Import is how records are made from the rows of a file: the fields a
-// column of it can be matched to, the rules each row is checked by, the
-// values every record is given, and how one is made.
+// Import is how records are made from the rows of a file: whether the user
+// may make one, the fields a column of it can be matched to, the rules each
+// row is checked by, the values every record is given, and how one is made.
 type Import struct {
-	Fields []ImportField
-	Rules  []Rule
-	Given  Ordered
-	Make   func(ctx context.Context, passed map[string]any) error
+	Allowed bool
+	Fields  []ImportField
+	Rules   []Rule
+	Given   Ordered
+	Make    func(ctx context.Context, passed map[string]any) error
 }
 
 // ImportField is a field a column of a file can be matched to: its name,
@@ -61,17 +83,899 @@ type Names struct {
 	Columns []string
 }
 
-// Act does something to rows of a table.
+// changer is a model that knows which of the values given would change a
+// record: only those are written, and only then is its time changed.
+type changer interface {
+	Changes(passed map[string]any) db.Values
+}
+
+// ImportRowsMost is the most rows a file may hold, besides the first, which
+// names the columns.
+const ImportRowsMost = 10000
+
+// refusedByDatabase is what a row is told when the database will not keep it.
+const refusedByDatabase = "The database would not allow it."
+
+// ------------------------------------------------------------------ act
+
+// Act does something to rows of a table: the ones given by key, or every
+// one that matches what the table is asked. Each is done only where the
+// user may do it to that record, and a refusal of one stops none of the
+// rest: the answer says how many were done, skipped and refused, and why.
 func Act[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], spec TableBlock[T]) *web.Response {
-	return web.Abort(http.StatusNotImplemented)
+	sent, err := Sent(r)
+	if err != nil {
+		return Broken(r, err)
+	}
+	wrong := &Invalid{}
+	action, isText := sent["action"].(string)
+	switch {
+	case sent["action"] == nil || isText && strings.TrimSpace(action) == "":
+		wrong.add("action", "The action field is required.")
+	case !isText:
+		wrong.add("action", "The action field must be a string.")
+	}
+	ids := checkKeys(sent, wrong)
+	if all, said := sent["all"]; said && all != nil && !isBoolean(all) {
+		wrong.add("all", "The all field must be true or false.")
+	}
+	if given, said := sent["query"]; said && !isArray(given) {
+		wrong.add("query", "The query field must be an array.")
+	}
+	if !wrong.Empty() {
+		return SendBack(r, wrong)
+	}
+
+	var allows func(record *T) bool
+	var run func(ctx context.Context, record *T) error
+	field, setting := strings.CutPrefix(action, "set:")
+	edit, editable := spec.Edits[field]
+	act, acting := spec.Actions[action]
+	switch {
+	case setting && editable:
+		rule := edit.Rule
+		rule.Name = "value"
+		passed, wrong := Check(r, Database{}, []Rule{rule}, sent)
+		if wrong != nil {
+			return SendBack(r, wrong)
+		}
+		value := passed["value"]
+		allows = spec.Updates
+		run = func(ctx context.Context, record *T) error {
+			values := db.Values{edit.Column: value}
+			if typed, ok := any(*record).(changer); ok {
+				values = typed.Changes(map[string]any{edit.Column: value})
+			}
+			return model.Update(ctx, record, values)
+		}
+	case acting:
+		input := map[string]any{}
+		if len(act.Rules) > 0 {
+			// Its input is checked under `input`, as Laravel names a field of a field.
+			given := map[string]any{}
+			for _, entry := range orderedOf(mapOf(sent["input"])) {
+				given["input."+entry.Key] = entry.Value
+			}
+			rules := make([]Rule, len(act.Rules))
+			for i, rule := range act.Rules {
+				rule.Name = "input." + rule.Name
+				rules[i] = rule
+			}
+			passed, wrong := Check(r, Database{}, rules, given)
+			if wrong != nil {
+				return SendBack(r, wrong)
+			}
+			for name, value := range passed {
+				input[strings.TrimPrefix(name, "input.")] = value
+			}
+		}
+		allows = act.Allows
+		run = func(ctx context.Context, record *T) error { return act.Run(ctx, record, input) }
+	default:
+		return web.Abort(http.StatusNotFound)
+	}
+
+	if Bool(sent["all"]) {
+		query = spec.narrow(query, orderedOf(mapOf(sent["query"])))
+	} else {
+		query = query.WhereIn("id", ids)
+	}
+	done, skipped := 0, 0
+	reasons := []string{}
+	for record, err := range query.Reorder().LazyByID(ctx, 100) {
+		if err != nil {
+			return Broken(r, err)
+		}
+		if allows == nil || !allows(&record) {
+			skipped++
+			continue
+		}
+		reason, err := refusal(r, run(ctx, &record))
+		if err != nil {
+			return Broken(r, err)
+		}
+		if reason == "" {
+			done++
+		} else {
+			reasons = append(reasons, reason)
+		}
+	}
+	said := []string{}
+	for _, reason := range reasons {
+		if !slices.Contains(said, reason) && len(said) < 3 {
+			said = append(said, reason)
+		}
+	}
+	return Answer(http.StatusOK, Ordered{{"done", done}, {"skipped", skipped}, {"failed", len(reasons)}, {"reasons", said}})
 }
 
-// ExportRows is a table's rows as a file to download.
+// refusal is why a record was not done: an action's refusal in its words,
+// or the database's, reported. Anything else is an error.
+func refusal(r *web.Request, err error) (string, error) {
+	if err == nil {
+		return "", nil
+	}
+	if failed, ok := errors.AsType[*FailedError](err); ok {
+		return failed.Message, nil
+	}
+	if _, ok := errors.AsType[*db.QueryError](err); ok {
+		r.Report(err)
+		return refusedByDatabase, nil
+	}
+	return "", err
+}
+
+// checkKeys are the keys a request names, as Laravel checks `ids` to be a
+// list of at most 1000, each one given, and reads them as whole numbers.
+func checkKeys(sent map[string]any, wrong *Invalid) []any {
+	given, said := sent["ids"]
+	if !said {
+		return []any{}
+	}
+	if !isArray(given) {
+		wrong.add("ids", "The ids field must be an array.")
+		return nil
+	}
+	entries := orderedOf(given)
+	if len(entries) > 1000 {
+		wrong.add("ids", "The ids field must not have more than 1000 items.")
+	}
+	ids := make([]any, 0, len(entries))
+	for _, entry := range entries {
+		if blank(entry.Value) {
+			wrong.add("ids."+entry.Key, "The ids."+entry.Key+" field is required.")
+			continue
+		}
+		ids = append(ids, int64(phpInt(entry.Value)))
+	}
+	return ids
+}
+
+func isArray(value any) bool {
+	switch value.(type) {
+	case []any, Ordered:
+		return true
+	}
+	return false
+}
+
+func isBoolean(value any) bool {
+	switch v := value.(type) {
+	case bool:
+		return true
+	case string:
+		return v == "0" || v == "1" || v == "true" || v == "false"
+	}
+	n, ok := Number(value)
+	return ok && (n == 0 || n == 1)
+}
+
+// mapOf is a value that is a map or a list, else nothing.
+func mapOf(value any) any {
+	if isArray(value) {
+		return value
+	}
+	return nil
+}
+
+// --------------------------------------------------------------- export
+
+// ExportRows is a table's rows as a file to download: every one that
+// matches what the table is asked, or the ones given by key; in its order;
+// with the columns asked for, or all of them. A CSV is written as it is
+// read; an Excel workbook has the columns' own formats, and its first row
+// stays in view. Who may list the records may export them.
 func ExportRows[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], spec TableBlock[T]) *web.Response {
-	return web.Abort(http.StatusNotImplemented)
+	if !spec.Lists {
+		return Forbidden()
+	}
+	asked := ReadQuery(r.URL.RawQuery)
+	wrong := &Invalid{}
+	format, _ := asked["format"].(string)
+	switch {
+	case blank(asked["format"]):
+		wrong.add("format", "The format field is required.")
+	case format != "csv" && format != "xlsx":
+		wrong.add("format", "The selected format is invalid.")
+	}
+	var wanted []string
+	if given, said := asked["columns"]; said {
+		if !isArray(given) {
+			wrong.add("columns", "The columns field must be an array.")
+		}
+		for _, entry := range orderedOf(given) {
+			key, isText := entry.Value.(string)
+			known := slices.ContainsFunc(spec.Exports, func(c ExportColumn) bool { return c.Key == key })
+			switch {
+			case !isText:
+				wrong.add("columns."+entry.Key, "The columns."+entry.Key+" field must be a string.")
+				wrong.add("columns."+entry.Key, "The selected columns."+entry.Key+" is invalid.")
+			case !known:
+				wrong.add("columns."+entry.Key, "The selected columns."+entry.Key+" is invalid.")
+			default:
+				wanted = append(wanted, key)
+			}
+		}
+	}
+	ids := checkKeys(asked, wrong)
+	if !wrong.Empty() {
+		return SendBack(r, wrong)
+	}
+
+	given := orderedOf(asked[spec.ID])
+	if _, said := asked["ids"]; said {
+		query = query.WhereIn("id", ids)
+	} else {
+		query = spec.narrow(query, given)
+	}
+	sort := spec.sortOf(given)
+	key := strings.TrimLeft(sort, "-")
+	column, ok := spec.Sorts[key]
+	if !ok {
+		column = key
+	}
+	if strings.HasPrefix(sort, "-") {
+		query = query.Reorder().OrderByDesc(column).OrderByDesc("id")
+	} else {
+		query = query.Reorder().OrderBy(column).OrderBy("id")
+	}
+
+	// The columns in the table's order, whichever order they were asked in.
+	var columns []ExportColumn
+	for _, c := range spec.Exports {
+		if wanted == nil || slices.Contains(wanted, c.Key) {
+			columns = append(columns, c)
+		}
+	}
+	labels := make([]string, len(columns))
+	kinds := make([]string, len(columns))
+	for i, c := range columns {
+		labels[i], kinds[i] = c.Label, c.Kind
+	}
+	name := spec.File + "-" + date.Now(ctx).UTC().Format(time.DateOnly) + "." + format
+	each := func(write func(cells []any) error) error {
+		for records, err := range query.Chunk(ctx, 500) {
+			if err != nil {
+				return err
+			}
+			rows, err := spec.Cells(ctx, records)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				cells := make([]any, len(columns))
+				for i, c := range columns {
+					value, _ := row.Get(c.Key)
+					cells[i] = exportCell(value, c.Kind)
+				}
+				if err := write(cells); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if format == "xlsx" {
+		sheet, err := NewSheet(titleWords(spec.File), labels, kinds)
+		if err != nil {
+			return Broken(r, err)
+		}
+		if err := each(func(cells []any) error { sheet.Add(cells); return nil }); err != nil {
+			sheet.Close()
+			return Broken(r, err)
+		}
+		return web.StreamDownload(name, func(w io.Writer) error {
+			_, err := sheet.WriteTo(w)
+			return err
+		}).WithHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	}
+	return web.StreamDownload(name, func(w io.Writer) error {
+		// Excel reads a CSV as UTF-8 only when it starts with the mark.
+		if _, err := io.WriteString(w, "\uFEFF"+csvLine(labels)); err != nil {
+			return err
+		}
+		return each(func(cells []any) error {
+			texts := make([]string, len(cells))
+			for i, cell := range cells {
+				texts[i] = csvText(cell, kinds[i])
+			}
+			_, err := io.WriteString(w, csvLine(texts))
+			return err
+		})
+	}).WithHeader("Content-Type", "text/csv; charset=UTF-8")
 }
 
-// ImportRows makes records from the rows of a CSV file.
+// exportCell is a value of a record as a file holds it: a yes or no and an
+// enum's value as the table words them, a relation by what it is called, a
+// number as a number, a date as a date in the app's time zone (UTC).
+func exportCell(value any, kind string) any {
+	switch v := value.(type) {
+	case Tags:
+		if len(v) == 0 {
+			return nil
+		}
+		return strings.Join(v, ", ")
+	case *Tags:
+		if v == nil {
+			return nil
+		}
+		return exportCell(*v, kind)
+	case Pairs:
+		if len(v) == 0 {
+			return nil
+		}
+		parts := make([]string, len(v))
+		for i, entry := range v {
+			parts[i] = entry.Key + ": " + phpText(entry.Value)
+		}
+		return strings.Join(parts, "; ")
+	case *Pairs:
+		if v == nil {
+			return nil
+		}
+		return exportCell(*v, kind)
+	}
+	at, isMoment := timeOf(value)
+	raw := rawOf(value)
+	if raw == nil || raw == "" {
+		return nil
+	}
+	switch kind {
+	case "boolean":
+		if truthy(raw) {
+			return "Yes"
+		}
+		return "No"
+	case "enum":
+		text := strings.NewReplacer("_", " ", "-", " ").Replace(phpText(raw))
+		return upperFirst(text)
+	case "file", "image":
+		return path.Base(phpText(raw))
+	case "tags":
+		return strings.Join(TagsOf(raw), ", ")
+	case "keyvalue":
+		return exportCell(PairsOf(raw), kind)
+	case "richtext":
+		return plainText(phpText(raw))
+	case "integer":
+		return int64(phpInt(raw))
+	case "decimal", "money":
+		n, _ := isNumeric(raw)
+		return n
+	case "date", "datetime":
+		if isMoment {
+			return at.UTC()
+		}
+		if parsed, ok := ReadMoment(phpText(raw)); ok {
+			return parsed.UTC()
+		}
+		return nil
+	}
+	return phpText(raw)
+}
+
+// timeOf is a value that is a moment, however a record keeps one.
+func timeOf(value any) (time.Time, bool) {
+	switch v := value.(type) {
+	case time.Time:
+		return v, !v.IsZero()
+	case *time.Time:
+		if v != nil && !v.IsZero() {
+			return *v, true
+		}
+	case Moment:
+		return v.Time, !v.IsZero()
+	case *Moment:
+		if v != nil && !v.IsZero() {
+			return v.Time, true
+		}
+	case Day:
+		return v.Time, !v.IsZero()
+	case *Day:
+		if v != nil && !v.IsZero() {
+			return v.Time, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// csvText is a value as a CSV writes it. Text that a spreadsheet would run
+// as a formula is kept as text by a quote in front of it.
+func csvText(value any, kind string) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case time.Time:
+		if kind == "date" {
+			return v.Format(time.DateOnly)
+		}
+		return v.Format("2006-01-02 15:04")
+	case int64:
+		if kind == "money" {
+			return strconv.FormatFloat(float64(v), 'f', 2, 64)
+		}
+		return strconv.FormatInt(v, 10)
+	case float64:
+		if kind == "money" {
+			return strconv.FormatFloat(math.Round(v*100)/100, 'f', 2, 64)
+		}
+		return phpText(v)
+	}
+	text := phpText(value)
+	if text != "" && strings.ContainsRune("=+-@\t\r", rune(text[0])) {
+		return "'" + text
+	}
+	return text
+}
+
+// csvLine is a line of a CSV as PHP's fputcsv writes one: a cell in quotes
+// when it holds a comma, a quote, a space or a break, its quotes doubled.
+func csvLine(cells []string) string {
+	var b strings.Builder
+	for i, cell := range cells {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		if strings.ContainsAny(cell, ",\"\n\r\t ") {
+			b.WriteString(`"` + strings.ReplaceAll(cell, `"`, `""`) + `"`)
+		} else {
+			b.WriteString(cell)
+		}
+	}
+	b.WriteByte('\n')
+	return b.String()
+}
+
+var (
+	breaksInHTML = regexp.MustCompile(`(?i)<(br|hr|/(p|h2|h3|li|blockquote|pre))\b[^>]*>`)
+	tagsInHTML   = regexp.MustCompile(`<[^>]*>`)
+	spaces       = regexp.MustCompile(`\s+`)
+)
+
+// plainText is formatted text as plain text, a space where a line ended.
+func plainText(text string) string {
+	spaced := breaksInHTML.ReplaceAllString(text, " ")
+	return strings.TrimSpace(spaces.ReplaceAllString(html.UnescapeString(tagsInHTML.ReplaceAllString(spaced, "")), " "))
+}
+
+// titleWords is a name as Laravel's Str::headline words it: `order-items` is `Order Items`.
+func titleWords(name string) string {
+	words := strings.Fields(headline(name))
+	for i, word := range words {
+		words[i] = upperFirst(word)
+	}
+	return strings.Join(words, " ")
+}
+
+func upperFirst(text string) string {
+	first, size := utf8.DecodeRuneInString(text)
+	if size == 0 {
+		return text
+	}
+	return string(unicode.ToUpper(first)) + text[size:]
+}
+
+// --------------------------------------------------------------- import
+
+// ImportRows makes records from the rows of a CSV file: each row's cells,
+// in the columns the user matched to the fields, checked by the rules of
+// the model's own request for a new one and made as its form makes one. A
+// row that breaks a rule is left out, with what was wrong with it; the rest
+// are made. Asked only to check, it makes nothing and says which rows
+// would not be made. Who may make one may import them.
 func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) *web.Response {
-	return web.Abort(http.StatusNotImplemented)
+	in := spec.Import
+	if in == nil {
+		return web.Abort(http.StatusNotFound)
+	}
+	if !in.Allowed {
+		return Forbidden()
+	}
+	sent, err := Sent(r)
+	if err != nil {
+		return Broken(r, err)
+	}
+	wrong := &Invalid{}
+	file, isFile := sent["file"].(*Upload)
+	switch {
+	case sent["file"] == nil:
+		wrong.add("file", "The file field is required.")
+	default:
+		if !isFile {
+			wrong.add("file", "The file field must be a file.")
+		} else if file.Kilobytes() > 10240 {
+			wrong.add("file", "The file field must not be greater than 10240 kilobytes.")
+		}
+		if !isFile || !AcceptsFile([]string{"csv", "txt"}, file) {
+			wrong.add("file", "The file field must be a file of type: csv, txt.")
+		}
+	}
+	fieldOf := func(name string) *ImportField {
+		for i := range in.Fields {
+			if in.Fields[i].Name == name {
+				return &in.Fields[i]
+			}
+		}
+		return nil
+	}
+	var columns Ordered
+	given, said := sent["columns"]
+	switch {
+	case !said || given == nil || isArray(given) && len(orderedOf(given)) == 0:
+		wrong.add("columns", "The columns field is required.")
+	case !isArray(given) || slices.ContainsFunc(orderedOf(given), func(e Entry) bool { return fieldOf(e.Key) == nil }):
+		wrong.add("columns", "The columns field must be an array.")
+	}
+	for _, entry := range orderedOf(mapOf(given)) {
+		if blank(entry.Value) {
+			continue
+		}
+		n, ok := Number(entry.Value)
+		switch {
+		case !ok || n != math.Trunc(n):
+			wrong.add("columns."+entry.Key, "The columns."+entry.Key+" field must be an integer.")
+		case n < 0:
+			wrong.add("columns."+entry.Key, "The columns."+entry.Key+" field must be at least 0.")
+		default:
+			columns = append(columns, Entry{entry.Key, int(n)})
+		}
+	}
+	if check, said := sent["check"]; said && check != nil && !isBoolean(check) {
+		wrong.add("check", "The check field must be true or false.")
+	}
+	if !wrong.Empty() {
+		return SendBack(r, wrong)
+	}
+	checking := Bool(sent["check"])
+
+	// Each row by its number in the file, as a spreadsheet numbers it: the first names the columns.
+	rows := readCSV(file.Content)
+	header := []string{}
+	if len(rows) > 0 {
+		header = rows[0].cells
+		rows = rows[1:]
+	}
+	refuse := func(field, message string) *web.Response {
+		wrong := &Invalid{}
+		wrong.add(field, message)
+		return SendBack(r, wrong)
+	}
+	if len(rows) == 0 {
+		return refuse("file", "The file has no rows under its first.")
+	}
+	if len(rows) > ImportRowsMost {
+		return refuse("file", fmt.Sprintf("The file has %s rows; %s can be imported at once. Split it, and import each part.", thousands(len(rows)), thousands(ImportRowsMost)))
+	}
+	for _, entry := range columns {
+		if entry.Value.(int) >= len(header) {
+			return refuse("columns."+entry.Key, fmt.Sprintf("The file has no column %d.", entry.Value.(int)+1))
+		}
+	}
+
+	// The rules of the model's request, each field called what the file calls it.
+	rules := make([]Rule, len(in.Rules))
+	for i, rule := range in.Rules {
+		if f := fieldOf(rule.Name); f != nil && rule.Label == "" {
+			rule.Label = strings.ToLower(f.Label)
+		}
+		rules[i] = rule
+	}
+	var missing []string
+	for _, f := range in.Fields {
+		required := slices.ContainsFunc(in.Rules, func(rule Rule) bool { return rule.Name == f.Name && rule.Required })
+		_, matched := columns.Get(f.Name)
+		_, isGiven := in.Given.Get(f.Name)
+		if required && !matched && !isGiven {
+			missing = append(missing, f.Label)
+		}
+	}
+	if len(missing) > 0 {
+		return refuse("columns", "Every row needs "+strings.Join(missing, ", ")+": choose the column each is in.")
+	}
+
+	made, ready := 0, 0
+	failures := []Ordered{}
+	found := map[string]map[string]any{}
+	for _, row := range rows {
+		data := map[string]any{}
+		var said []string
+		for _, entry := range columns {
+			f := fieldOf(entry.Key)
+			index := entry.Value.(int)
+			cell := ""
+			if index < len(row.cells) {
+				cell = strings.TrimSpace(row.cells[index])
+			}
+			if cell == "" {
+				continue
+			}
+			if f.Kind == "belongs_to" && f.Names != nil {
+				key, err := recordCalled(ctx, cell, *f.Names, found, f.Name)
+				if err != nil {
+					return Broken(r, err)
+				}
+				if key == nil {
+					said = append(said, "No "+strings.ToLower(f.Label)+" is called “"+cell+"”.")
+					continue
+				}
+				data[f.Name] = key
+			} else {
+				data[f.Name] = cellValue(cell, f.Kind, f.Values)
+			}
+		}
+		for _, entry := range in.Given {
+			data[entry.Key] = entry.Value
+		}
+		passed, invalid := Check(ctx, Database{}, rules, data)
+		if len(said) == 0 && invalid == nil {
+			if checking {
+				ready++
+				continue
+			}
+			err := db.Transaction(ctx, func(ctx context.Context) error { return in.Make(ctx, passed) })
+			reason, err := refusal(r, err)
+			if err != nil {
+				return Broken(r, err)
+			}
+			if reason == "" {
+				made++
+				continue
+			}
+			said = append(said, reason)
+		} else if invalid != nil {
+			for _, name := range invalid.Fields {
+				said = append(said, invalid.Errors[name]...)
+			}
+		}
+		var errs []string
+		for _, message := range said {
+			if !slices.Contains(errs, message) {
+				errs = append(errs, message)
+			}
+		}
+		failures = append(failures, Ordered{{"row", row.number}, {"cells", row.cells}, {"errors", errs}})
+	}
+	return Answer(http.StatusOK, Ordered{
+		{"checked", checking},
+		{"rows", len(rows)},
+		{"made", made},
+		{"ready", ready},
+		{"failed", len(failures)},
+		{"header", header},
+		{"failures", failures[:min(len(failures), 1000)]},
+	})
+}
+
+// csvRow is a row of a CSV file, and its number in the file.
+type csvRow struct {
+	number int
+	cells  []string
+}
+
+// readCSV is a CSV file's rows, each a list of its cells, as PHP's fgetcsv
+// reads them. It may be separated by commas, semicolons or tabs, as its
+// first line is; it is read as UTF-8, or as Windows' Western encoding when
+// it is not UTF-8. Rows with nothing in them are left out; the rest keep
+// their number.
+func readCSV(content []byte) []csvRow {
+	content = bytes.TrimPrefix(content, []byte("\uFEFF"))
+	text := string(content)
+	if !utf8.Valid(content) {
+		text = fromWindows1252(content)
+	}
+	first, _, _ := strings.Cut(strings.TrimLeft(text, "\n"), "\n")
+	delimiter := ','
+	most := strings.Count(first, ",")
+	for _, d := range []rune{';', '\t'} {
+		if n := strings.Count(first, string(d)); n > most {
+			delimiter, most = d, n
+		}
+	}
+
+	var rows []csvRow
+	number := 0
+	runes := []rune(text)
+	for at := 0; at < len(runes); {
+		var cells []string
+		var cell strings.Builder
+		quoted := false
+		started := true
+		for at < len(runes) {
+			c := runes[at]
+			switch {
+			case quoted && c == '"' && at+1 < len(runes) && runes[at+1] == '"':
+				cell.WriteRune('"')
+				at += 2
+				continue
+			case quoted && c == '"':
+				quoted = false
+			case quoted:
+				cell.WriteRune(c)
+			case started && c == '"':
+				// Spaces before a quote are not the cell's, as PHP reads them.
+				cell.Reset()
+				quoted = true
+			case c == delimiter:
+				cells = append(cells, cell.String())
+				cell.Reset()
+				started = true
+				at++
+				continue
+			case c == '\n':
+				at++
+				goto ended
+			default:
+				cell.WriteRune(c)
+			}
+			if !(started && (c == ' ' || c == '\t') && !quoted) {
+				started = false
+			}
+			at++
+		}
+	ended:
+		number++
+		last := strings.TrimSuffix(cell.String(), "\r")
+		cells = append(cells, last)
+		empty := true
+		for _, c := range cells {
+			if strings.TrimSpace(c) != "" {
+				empty = false
+			}
+		}
+		if !empty {
+			rows = append(rows, csvRow{number, cells})
+		}
+	}
+	return rows
+}
+
+// fromWindows1252 is text in Windows' Western encoding, as UTF-8.
+func fromWindows1252(content []byte) string {
+	high := []rune{
+		0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+		0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178,
+	}
+	var b strings.Builder
+	for _, c := range content {
+		if c >= 0x80 && c < 0xA0 {
+			b.WriteRune(high[c-0x80])
+		} else {
+			b.WriteRune(rune(c))
+		}
+	}
+	return b.String()
+}
+
+// cellValue is a cell as its field takes it: yes or no as true or false, an
+// enum's value as it is written or as the table words it, a number without
+// the separators and signs a spreadsheet puts in it.
+func cellValue(cell, kind string, values []string) any {
+	switch kind {
+	case "boolean":
+		switch strings.ToLower(cell) {
+		case "1", "yes", "y", "true", "on":
+			return true
+		case "0", "no", "n", "false", "off":
+			return false
+		}
+		return cell
+	case "enum":
+		plain := func(text string) string { return strings.ToLower(enumJunk.ReplaceAllString(text, "")) }
+		for _, value := range values {
+			if plain(value) == plain(cell) {
+				return value
+			}
+		}
+		return cell
+	case "tags":
+		// Tags in one cell, between commas or semicolons.
+		tags := []any{}
+		for _, tag := range tagBreaks.Split(cell, -1) {
+			if tag = strings.TrimSpace(tag); tag != "" && !slices.Contains(tags, any(tag)) {
+				tags = append(tags, tag)
+			}
+		}
+		return tags
+	case "integer", "decimal", "money":
+		number := notNumber.ReplaceAllString(cell, "")
+		if grouped.MatchString(number) {
+			number = strings.ReplaceAll(number, ",", "")
+		} else if commaPoint.MatchString(number) {
+			number = strings.ReplaceAll(number, ",", ".")
+		}
+		if _, ok := isNumeric(number); ok {
+			return number
+		}
+		return cell
+	}
+	return cell
+}
+
+var (
+	enumJunk   = regexp.MustCompile(`[\s_-]+`)
+	tagBreaks  = regexp.MustCompile(`[,;]`)
+	notNumber  = regexp.MustCompile(`[^\d.,\-]`)
+	grouped    = regexp.MustCompile(`^-?\d{1,3}(,\d{3})+(\.\d+)?$`)
+	commaPoint = regexp.MustCompile(`^-?\d+,\d+$`)
+)
+
+// recordCalled is the key of the record a cell names: by its key, or by
+// what it is called, in any case. What was found is kept for the rows after.
+func recordCalled(ctx context.Context, cell string, names Names, found map[string]map[string]any, field string) (any, error) {
+	if found[field] == nil {
+		found[field] = map[string]any{}
+	}
+	said := strings.ToLower(cell)
+	if key, ok := found[field][said]; ok {
+		return key, nil
+	}
+	on := On(ctx, names.Table.Connection)
+	table := func() *db.Query { return db.Table(names.Table.Name) }
+	keyOf := func(query *db.Query) (any, error) {
+		key, err := query.Value[int64](on, "id")
+		if db.IsNotFound(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
+	var key any
+	var err error
+	if digits.MatchString(cell) {
+		if n, parsed := strconv.ParseInt(cell, 10, 64); parsed == nil {
+			if key, err = keyOf(table().WhereEq("id", n)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	quote := db.From(on).Dialect().Quote
+	for _, column := range names.Columns {
+		if key != nil {
+			break
+		}
+		if key, err = keyOf(table().WhereEq(column, cell)); err != nil {
+			return nil, err
+		}
+		if key == nil {
+			if key, err = keyOf(table().WhereRaw("LOWER("+quote(column)+") = ?", said)); err != nil {
+				return nil, err
+			}
+		}
+	}
+	found[field][said] = key
+	return key, nil
+}
+
+var digits = regexp.MustCompile(`^[0-9]+$`)
+
+// thousands is a whole number as PHP's number_format writes it: `10,000`.
+func thousands(n int) string {
+	text := strconv.Itoa(n)
+	for i := len(text) - 3; i > 0 && text[i-1] != '-'; i -= 3 {
+		text = text[:i] + "," + text[i:]
+	}
+	return text
 }
