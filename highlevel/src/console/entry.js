@@ -403,7 +403,7 @@ function EntryCanvas() {
     h('div', { class: 'legend' }, LEGEND.map(([kind, words]) => h('span', { class: 'node-' + kind }, h('i', { class: 'glyph' }), words)),
       h('span', {}, h('i', { class: 'line solid' }), 'then'), h('span', {}, h('i', { class: 'line dashed' }), 'sets off')),
     groups.map((g) => h('section', { class: 'ep-group', id: 'group-' + g.key, 'data-group': g.key },
-      h('header', { class: 'lane-head' }, h('h2', {}, g.label), h('span', { class: 'how' }, g.about + ' · ' + g.items.length + (g.items.length === 1 ? ' way in' : ' ways in'))),
+      h('header', { class: 'lane-head' }, h('h2', {}, g.label), h('span', { class: 'how' }, g.about + ' · ' + g.items.length + (g.items.length === 1 ? ' entry point' : ' entry points'))),
       h('div', { class: 'wfs' }, g.items.map(Workflow)))),
     !groups.length && h('div', { class: 'blank' }, h('p', {}, 'Nothing leads into the app yet. Add a resource to a model, schedule a job, or add a hook that starts one when a record changes.')),
     h('div', { class: 'new-lanes' }, h('button', { class: 'new-lane', type: 'button', onclick: () => openPanel('new-entry') }, '+ Entry point')),

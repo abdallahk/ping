@@ -567,6 +567,8 @@ mod tests {
         let s = server();
         let state: Value = serde_json::from_slice(&s.answer(&request("GET", "/api/state", "localhost:7878", "secret")).body).unwrap();
         assert_eq!(state["project"], false);
+        // Nor is it any language's app yet: the wizard ends with the commands that make one.
+        assert_eq!(state["made"], serde_json::json!({"php": false, "go": false, "rust": false}));
         // Nothing but starting a project works until there is one.
         let refused: Value = serde_json::from_slice(&s.tool("check", b"").body).unwrap();
         assert_eq!(refused["ok"], false);

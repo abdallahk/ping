@@ -7,7 +7,7 @@
 const pascal = (name) => String(name).split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
 const snake = (name) => lower(name).replace(/ /g, '_');
 const CADENCES = ['every 5 minutes', 'hourly', 'daily at 02:00', 'weekly on monday at 08:00', 'monthly on 1 at 00:00'];
-const HOWS = [['endpoint', 'A request to the API'], ['schedule', 'The clock'], ['record', 'A record changing']];
+const HOWS = [['endpoint', 'An endpoint of the API'], ['schedule', 'A schedule'], ['record', 'A hook: a record created, updated or deleted']];
 
 /// The name the work gets when none is typed: `pay` on an order is PayOrder, `ship_paid` on all of them ShipPaidOrders.
 function workName(spec) {

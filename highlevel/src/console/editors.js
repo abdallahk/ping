@@ -533,7 +533,7 @@ DRAWERS.functions = (d) => {
           h('span', { class: 'sig' }, signature(f)),
           tag(written[f.name] === 'written' ? 'written' : 'stub', written[f.name] === 'written' ? 'ok' : 'warn'),
           h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => { if (confirm('Remove ' + f.name + '? A body written by hand is kept.')) act(tool('remove', { what: 'native', names: [f.name] })); } }, '×')),
-          h('span', { class: 'about' }, code('highlevel/native/' + f.name + '.php'), (f.uses || []).length ? ' · uses ' + f.uses.join(', ') : ''))),
+          h('span', { class: 'about' }, code(nativeFile(f.name)), (f.uses || []).length ? ' · uses ' + f.uses.join(', ') : ''))),
           !native.length && h('li', { class: 'muted' }, 'None yet.')),
         h('details', { class: 'more', open: d.adding, ontoggle: (e) => { d.adding = e.target.open; } }, h('summary', {}, '+ Native function'),
           field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'send_receipt' }), 'Lowercase, with underscores.'),

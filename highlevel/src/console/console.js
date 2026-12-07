@@ -561,6 +561,9 @@ function commandLine(signature, lang) {
   return (l === 'go' ? 'go run . ' : l === 'rust' ? 'cargo run -- ' : 'php artisan ') + signature;
 }
 
+/// Where a native function's body is written by hand, in the app's language.
+const nativeFile = (name, lang) => 'highlevel/native/' + name + ({ go: '.go', rust: '.rs' }[lang || appLang()] || '.php');
+
 /// A path in a command line, quoted when it needs to be.
 const shellPath = (path) => (/^[A-Za-z0-9_./~-]+$/.test(path) ? path : "'" + String(path).replace(/'/g, "'\\''") + "'");
 

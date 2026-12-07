@@ -242,7 +242,7 @@ DRAWERS.fn = (d) => {
       h('p', { class: 'fn-sig big' }, h('strong', {}, f.name), signatureOf(f)),
       f.about && para(f.about),
       f.uses && [].concat(f.uses).length ? para('It needs ', [].concat(f.uses).map((u, i) => [i ? ', ' : '', code(u)]), ', which the app turns on in its settings.') : null,
-      native && para('Its body is in ', code('highlevel/native/' + f.name + '.php'), ': ', state === 'written' ? 'written.' : 'still a stub. Write it by hand, or ask the agent to.'),
+      native && para('Its body is in ', code(nativeFile(f.name)), ': ', state === 'written' ? 'written.' : 'still a stub. Write it by hand, or ask the agent to.'),
       sec('Call it',
         f.params.map((p) => field(p.name, ArgInput(p, d.args, 'data-arg'), p.type)),
         !f.params.length && para('It takes nothing.'),
