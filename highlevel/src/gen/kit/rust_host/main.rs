@@ -3,8 +3,9 @@
 
 //! The conformance host: the app as `highlevel conform` plays it, served
 //! from inside `cargo test`, the one place the app's clock can be held. The
-//! app is served as it is; this test only adds what a run needs, and every
-//! database it uses is a file of the run's own:
+//! app is served as it is; this test only adds what a run needs, every
+//! database it uses is a file of the run's own, its jobs run in place and
+//! the mail it sends is kept in memory, as PHP's host runs and keeps them:
 //!
 //! ```text
 //! POST /__highlevel/start     empty every table, put the given rows in,
@@ -26,11 +27,13 @@ use app::models::User;
 use laravel::Application;
 use laravel::auth::{Authenticate, RequestGuard};
 use laravel::config::database::{ConnectionConfig, Database, Source};
+use laravel::config::mail::MailerConfig;
 use laravel::db::sqlx::AssertSqlSafe;
 use laravel::db::{self, AnyConnection, Values};
 use laravel::http::middleware::LimitBody;
 use laravel::http::{HeaderValue, Middleware, Next, Request, Response};
 use laravel::inertia::Middleware as _;
+use laravel::mail::{Email, SentMessage, Transport};
 use laravel::model::Model;
 use laravel::testing::MakesConsoleRequests;
 use serde_json::{Map, Value, json};
@@ -90,7 +93,7 @@ fn serve() {
         ("INERTIA_SSR", "false"),
         ("LOG_CHANNEL", "stderr"),
         ("LOG_LEVEL", "error"),
-        ("MAIL_MAILER", "log"),
+        ("MAIL_MAILER", "array"),
         ("OTEL_SDK_DISABLED", "true"),
         ("QUEUE_CONNECTION", "sync"),
         ("SEARCH_ENGINE", "database"),
@@ -118,6 +121,7 @@ fn serve() {
                 let name = name.unwrap_or_else(|| config.database.default.clone());
                 point(&mut config.database, &name, url);
             }
+            config.mail.add_mailer("array", MailerConfig::custom("array"));
         })
         .with_routing(|routing, _| {
             routing.routes(|route| {
@@ -133,6 +137,7 @@ fn serve() {
         })
         .with_services(|services| {
             services.instance(ActingAs);
+            services.mail().extend("array", |_, _| async { Ok(Kept) });
         })
         .create();
 
@@ -159,6 +164,25 @@ fn serve() {
             .await
             .expect("the app could not be served");
     });
+}
+
+/// The mail the app sends in a run, kept in memory as PHP's `array` mailer
+/// keeps it.
+static MAIL: std::sync::Mutex<Vec<Email>> = std::sync::Mutex::new(Vec::new());
+
+fn kept_mail() -> std::sync::MutexGuard<'static, Vec<Email>> {
+    MAIL.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The `array` mailer: it keeps each email instead of sending it.
+struct Kept;
+
+impl Transport for Kept {
+    async fn send(&self, email: &Email) -> laravel::Result<SentMessage> {
+        let mut kept = kept_mail();
+        kept.push(email.clone());
+        Ok(SentMessage::new(format!("kept-{}", kept.len())))
+    }
 }
 
 /// Where a connection's database is kept for the run.
@@ -301,6 +325,7 @@ async fn started(asked: &Value) -> laravel::Result<Value> {
     // What the app keeps in its cache, such as how often an address has
     // tried to sign in, starts empty, as PHP's does for every request.
     laravel::cache::flush().await?;
+    kept_mail().clear();
     if asked["fresh"].as_bool().unwrap_or(false) {
         for name in &run.connections {
             drop_tables(&db::connection(name)?).await?;
