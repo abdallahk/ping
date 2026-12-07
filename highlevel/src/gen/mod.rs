@@ -17,6 +17,9 @@ pub mod php_tidy;
 // The Rust emitter, written a part at a time; not served by `apply` yet.
 #[allow(dead_code)]
 pub mod rust;
+// The front end of a Rust app's pages; written by `apply --lang rust` once it serves Rust.
+#[allow(dead_code)]
+pub mod rust_front;
 pub mod screens;
 
 #[derive(Debug, Clone)]

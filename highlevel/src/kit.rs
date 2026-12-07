@@ -229,6 +229,205 @@ const GO_HEAD: &str = "<script>
 </style>
 ";
 
+/// rust-react's root view, a MiniJinja template, in place of php-react's Blade one.
+pub const RUST_ROOT: &str = "resources/views/app.html";
+/// Where rust-react shares props with every page: its Inertia middleware.
+pub const RUST_SHARE: &str = "src/http/middleware/handle_inertia_requests.rs";
+/// rust-react's web routes.
+pub const RUST_WEB: &str = "src/routes/web.rs";
+/// Where rust-react sets up the app, its middleware among the rest.
+pub const RUST_APP: &str = "src/app.rs";
+/// rust-react's crate root, which declares its modules.
+pub const RUST_LIB: &str = "src/lib.rs";
+const RUST_ICONS: &str = "{% include \"highlevel.icons\" %}";
+/// The kit's link to its icon, where a kit has one (go-react's).
+const RUST_KIT_ICON: &str = "<link rel=\"icon\" href=\"/favicon.ico\">";
+const RUST_MODULE: &str = "pub mod highlevel;";
+const RUST_ROUTES: &str = "crate::highlevel::shell::routes(route);";
+const RUST_SHARED: &str = "crate::highlevel::shell::share(request, shared).await";
+/// The cookies the browser writes and the server reads as they are, as
+/// php-react has them: light and dark, and whether the sidebar is open.
+const RUST_COOKIES: &str = "middleware.replace(laravel::cookie::EncryptCookies::except([\"appearance\", \"sidebar_state\"]));";
+
+/// Wire the pages into a Rust app (rust-react), whose shell Highlevel writes
+/// from php-react's as for Go: its start becomes php-react's, its root view
+/// opens a page in the mode the app keeps and links the brand's icon; its
+/// Inertia middleware shares what the shell reads, its web routes serve the
+/// shell's handlers (`rust_front`), and the cookies the browser writes are
+/// read unencrypted. Then the shell is wired as `wire` wires php-react's.
+/// `unwire` takes out again what names the shell's handlers, once they are gone.
+// Called by `apply --lang rust` once it serves Rust.
+#[allow(dead_code)]
+pub fn wire_rust(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
+    let mut out = Wired::default();
+    change(files, &mut out, START, "Drew the pages in the kit's shell, as php-react draws them", rust_start)?;
+    change(files, &mut out, RUST_ROOT, "Opened each page in the mode the app keeps", rust_root)?;
+    if crate::gen::brand::favicon_ready(ui) {
+        change(files, &mut out, RUST_ROOT, "Linked the app's icon in the page head", rust_icons)?;
+    } else {
+        change(files, &mut out, RUST_ROOT, "Took the app's icon out of the page head", |t| Ok(rust_icons_off(t)))?;
+    }
+    if rust_module(files) {
+        change(files, &mut out, RUST_LIB, "Declared the module Highlevel writes the app's Rust in", rust_lib)?;
+    }
+    change(files, &mut out, RUST_APP, "Let the server read the browser's light and dark and the sidebar's state, as php-react does", rust_cookies)?;
+    change(files, &mut out, RUST_SHARE, "Shared the user signed in and the sidebar's state with every page", rust_share)?;
+    change(files, &mut out, RUST_WEB, "Served the kit's shell: signing in and out, the dashboard and the settings", rust_routes)?;
+    let shell = wire(files, ui)?;
+    out.done.extend(shell.done);
+    out.notes.extend(shell.notes);
+    Ok(out)
+}
+
+/// Whether the app has the module Highlevel writes its Rust in.
+fn rust_module(files: &dyn Files) -> bool {
+    files.read(crate::gen::rust_front::MODULE).is_some() || files.read("src/highlevel.rs").is_some()
+}
+
+/// rust-react's start, which draws a page alone, as php-react's, keeping
+/// the kit's reload on a restart of the server.
+fn rust_start(text: &str) -> Change {
+    if text.contains("layout:") {
+        return Ok(None);
+    }
+    if !text.contains("createInertiaApp(") {
+        return Err(format!("Draw the pages in the kit's shell: give `createInertiaApp` in {START} php-react's layouts, title and `<Toaster />`."));
+    }
+    Ok(Some(crate::gen::rust_front::start(text)))
+}
+
+/// The root view's `<html>` dark when the page opens dark, and the script
+/// and colours php-react's Blade view has for a visitor's own mode, in
+/// MiniJinja.
+fn rust_root(text: &str) -> Change {
+    if text.contains("appearance") {
+        return Ok(None);
+    }
+    const DARK: &str = "{% if appearance is defined and appearance == \"dark\" %} class=\"dark\"{% endif %}";
+    let hand = || format!("Open each page in its mode: give the `<html>` of {RUST_ROOT} `{DARK}`.");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some(html) = lines.iter().position(|l| l.trim_start().starts_with("<html") && l.trim_end().ends_with('>')) else { return Err(hand()) };
+    let line = lines[html].trim_end().trim_end_matches('>').to_string();
+    lines[html] = format!("{line}{DARK}>");
+    let Some(meta) = lines.iter().position(|l| l.trim_start().starts_with("<meta name=\"viewport\"")) else { return Err(hand()) };
+    let indent = indent_of(&lines[meta]).to_string();
+    let head = GO_HEAD.replace("{{or .Data.appearance \"system\"}}", "'{{ appearance|default(\"system\") }}'");
+    let head: Vec<String> = head.lines().map(|l| if l.is_empty() { String::new() } else { format!("{indent}{l}") }).collect();
+    lines.splice(meta + 1..meta + 1, std::iter::once(String::new()).chain(head));
+    Ok(Some(joined(text, &lines)))
+}
+
+/// The brand's icon in the page head: in place of the kit's link to its
+/// own, or before the fonts when the kit links none.
+fn rust_icons(text: &str) -> Change {
+    if text.lines().any(|l| l.trim() == RUST_ICONS) {
+        return Ok(None);
+    }
+    if let Some(new) = go_icons(text, RUST_KIT_ICON, RUST_ICONS) {
+        return Ok(Some(new));
+    }
+    before_line(text, |l| l.trim_start().starts_with("<link rel=\"preconnect\""), 0, RUST_ICONS)
+        .map(Some)
+        .ok_or_else(|| format!("Link the app's icon in the page head: put `{RUST_ICONS}` in the `<head>` of {RUST_ROOT}."))
+}
+
+/// The page head without the brand's icon, which is no longer written.
+fn rust_icons_off(text: &str) -> Option<String> {
+    text.lines().any(|l| l.trim() == RUST_ICONS).then(|| without_lines(text, |l| l.trim() == RUST_ICONS))
+}
+
+/// The crate root declaring `highlevel`, among its modules as rustfmt sorts them.
+fn rust_lib(text: &str) -> Change {
+    if text.lines().any(|l| l.trim() == RUST_MODULE || l.trim() == "mod highlevel;") {
+        return Ok(None);
+    }
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let name = |l: &str| l.trim().strip_prefix("pub ").unwrap_or(l.trim()).strip_prefix("mod ").and_then(|n| n.strip_suffix(';')).map(String::from);
+    let mods: Vec<usize> = (0..lines.len()).filter(|&i| name(&lines[i]).is_some()).collect();
+    let Some(&last) = mods.last() else {
+        return Err(format!("Declare the module Highlevel writes the app's Rust in: put `{RUST_MODULE}` in {RUST_LIB}."));
+    };
+    let mut at = mods.iter().copied().find(|&i| name(&lines[i]).is_some_and(|n| n.as_str() > "highlevel")).unwrap_or(last + 1);
+    // A module's attributes stay with it.
+    while at > 0 && at <= last && lines[at - 1].trim_start().starts_with("#[") {
+        at -= 1;
+    }
+    lines.insert(at, RUST_MODULE.to_string());
+    Ok(Some(joined(text, &lines)))
+}
+
+/// The web group reading `appearance` and `sidebar_state` as the browser
+/// writes them.
+fn rust_cookies(text: &str) -> Change {
+    if text.contains("EncryptCookies::except(") {
+        return Ok(None);
+    }
+    after_line(text, |l| l.trim() == ".with_middleware(|middleware, _| {", 4, RUST_COOKIES).map(Some).ok_or_else(|| {
+        format!("Let the server read light and dark and the sidebar's state as the browser writes them: call `{RUST_COOKIES}` in `with_middleware` in {RUST_APP}.")
+    })
+}
+
+/// The kit's shared props passed through the shell's: `Ok(props! { … })`
+/// made `let shared = props! { … };` and given to `shell::share`.
+fn rust_share(text: &str) -> Change {
+    if text.contains(RUST_SHARED) {
+        return Ok(None);
+    }
+    let hand = || format!("Share what the shell reads with every page: in `share` in {RUST_SHARE}, return `{RUST_SHARED}` with the kit's props as `shared`.");
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let Some(at) = lines.iter().position(|l| l.trim_start().starts_with("async fn share(&self, request: &Request)")) else { return Err(hand()) };
+    let open = at + 1;
+    if lines.get(open).map(|l| l.trim()) != Some("Ok(props! {") {
+        return Err(hand());
+    }
+    let indent = indent_of(&lines[open]).to_string();
+    let Some(close) = (open + 1..lines.len()).find(|&i| lines[i] == format!("{indent}}})")) else { return Err(hand()) };
+    lines[open] = format!("{indent}let shared = props! {{");
+    lines[close] = format!("{indent}}};");
+    lines.insert(close + 1, format!("{indent}{RUST_SHARED}"));
+    Ok(Some(joined(text, &lines)))
+}
+
+/// The kit's shared props as the kit wrote them, without the shell's.
+fn rust_share_off(text: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let call = lines.iter().position(|l| l.trim() == RUST_SHARED)?;
+    let indent = indent_of(&lines[call]).to_string();
+    let open = (0..call).rev().find(|&i| lines[i] == format!("{indent}let shared = props! {{"))?;
+    if call == 0 || lines[call - 1] != format!("{indent}}};") {
+        return None;
+    }
+    lines[open] = format!("{indent}Ok(props! {{");
+    lines[call - 1] = format!("{indent}}})");
+    lines.remove(call);
+    Some(joined(text, &lines))
+}
+
+/// The shell's routes among the kit's web routes.
+fn rust_routes(text: &str) -> Change {
+    if text.contains(RUST_ROUTES) {
+        return Ok(None);
+    }
+    after_line(text, |l| l.trim_start().starts_with("pub fn routes(route: &mut Router)") && l.trim_end().ends_with('{'), 4, RUST_ROUTES)
+        .map(Some)
+        .ok_or_else(|| format!("Serve the kit's shell: call `{RUST_ROUTES}` in `routes` in {RUST_WEB}."))
+}
+
+/// Take out of a Rust app what names the shell's handlers, its cookies and
+/// its icon, once the pages are gone; and the module Highlevel writes the
+/// app's Rust in, once it is gone too.
+fn rust_unwire(files: &dyn Files, out: &mut Wired) -> Result<(), String> {
+    let said = "Took the kit's shell out of the app's Rust";
+    change(files, out, RUST_WEB, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_ROUTES))))?;
+    change(files, out, RUST_SHARE, said, |t| Ok(rust_share_off(t)))?;
+    change(files, out, RUST_APP, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_COOKIES))))?;
+    change(files, out, RUST_ROOT, "Took the app's icon out of the page head", |t| Ok(rust_icons_off(t)))?;
+    if !rust_module(files) {
+        change(files, out, RUST_LIB, said, |t| Ok(Some(without_lines(t, |l| l.trim() == RUST_MODULE))))?;
+    }
+    Ok(())
+}
+
 /// One icon link in the root view's head made another.
 fn go_icons(text: &str, from: &str, to: &str) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
@@ -329,6 +528,7 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     for (path, name, folder) in KIT_LINKS {
         change(files, &mut out, path, "Gave the kit back its links to its repository and documentation", |t| Ok(links_on(t, name, folder)))?;
     }
+    rust_unwire(files, &mut out)?;
     brand(files, &mut out, false, false, false)?;
     addresses(files, &mut out)?;
     Ok(out)
