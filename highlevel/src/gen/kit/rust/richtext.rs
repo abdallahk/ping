@@ -178,7 +178,7 @@ fn escape_text(text: &str) -> String {
 }
 
 /// The common entities read as the characters they stand for.
-fn decode(text: &str) -> String {
+pub(super) fn decode(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
     }
