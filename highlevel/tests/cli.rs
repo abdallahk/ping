@@ -1693,6 +1693,21 @@ fn go_is_written_with_its_conformance_host() {
 }
 
 #[test]
+fn rust_is_played_by_its_conformance_host() {
+    let dir = project("rust-host");
+    let entries = dir.join("highlevel/app.json");
+    let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, r#""targets": ["php", "rust"]"#);
+    fs::write(&entries, app).unwrap();
+    // Before the app is written there is no host to build or start.
+    let before = highlevel(&dir, &["conform", "--lang", "rust"]);
+    assert_ne!(before.code, 0);
+    assert!(before.err.contains("tests/highlevel/main.rs is missing"), "{}", before.err);
+    assert!(before.err.contains("run `highlevel apply --lang rust` first"), "{}", before.err);
+    let other = highlevel(&dir, &["conform", "--lang", "go"]);
+    assert!(other.err.contains("`go` is not one of this app's targets"), "{}", other.err);
+}
+
+#[test]
 fn pages_are_drawn_on_the_kit_with_their_tokens() {
     let dir = project("pages");
     write_bodies(&dir);
