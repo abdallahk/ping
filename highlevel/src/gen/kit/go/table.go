@@ -73,7 +73,7 @@ type TableBlock[T Row] struct {
 	Actions map[string]Action[T]
 	Edits   map[string]Edit
 	// What a downloaded file of its rows has, and what it is called.
-	Exports []Export
+	Exports []ExportColumn
 	File    string
 	// How records are made from the rows of a file, when they can be.
 	Import *Import

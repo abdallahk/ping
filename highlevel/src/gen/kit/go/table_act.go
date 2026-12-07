@@ -3,7 +3,13 @@
 
 package highlevel
 
-import "context"
+import (
+	"context"
+	"net/http"
+
+	"go.laravel.com/model"
+	"go.laravel.com/web"
+)
 
 // Action is something done to rows of a table: whether the user may do it
 // to a record, the rules of what it is given, and what it does.
@@ -19,13 +25,53 @@ type Edit struct {
 	Rule   Rule
 }
 
-// Export is a column of a downloaded file: the path of the value, what it
-// is called, and its kind.
-type Export struct {
+// ExportColumn is a column of a downloaded file: the path of the value,
+// what it is called, and its kind.
+type ExportColumn struct {
 	Key   string
 	Label string
 	Kind  string
 }
 
-// Import is how records are made from the rows of a file.
-type Import struct{}
+// Import is how records are made from the rows of a file: the fields a
+// column of it can be matched to, the rules each row is checked by, the
+// values every record is given, and how one is made.
+type Import struct {
+	Fields []ImportField
+	Rules  []Rule
+	Given  Ordered
+	Make   func(ctx context.Context, passed map[string]any) error
+}
+
+// ImportField is a field a column of a file can be matched to: its name,
+// what it is called, its kind, the values of an enum, and how a record it
+// points to is found by what it is called.
+type ImportField struct {
+	Name   string
+	Label  string
+	Kind   string
+	Values []string
+	Names  *Names
+}
+
+// Names are the columns that name a record of a table, as a cell of a file
+// may name it.
+type Names struct {
+	Table   Table
+	Columns []string
+}
+
+// Act does something to rows of a table.
+func Act[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], spec TableBlock[T]) *web.Response {
+	return web.Abort(http.StatusNotImplemented)
+}
+
+// ExportRows is a table's rows as a file to download.
+func ExportRows[T Row](ctx context.Context, r *web.Request, query *model.Builder[T], spec TableBlock[T]) *web.Response {
+	return web.Abort(http.StatusNotImplemented)
+}
+
+// ImportRows makes records from the rows of a CSV file.
+func ImportRows[T Row](ctx context.Context, r *web.Request, spec TableBlock[T]) *web.Response {
+	return web.Abort(http.StatusNotImplemented)
+}

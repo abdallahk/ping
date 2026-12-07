@@ -205,11 +205,11 @@ fn returned(start: &str, chain: &[String]) -> String {
 
 // -------------------------------------------------------------- reading
 
-fn s<'v>(b: &'v Value, key: &str) -> &'v str {
+pub(super) fn s<'v>(b: &'v Value, key: &str) -> &'v str {
     b.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-fn keys(list: Option<&Value>) -> Vec<String> {
+pub(super) fn keys(list: Option<&Value>) -> Vec<String> {
     list.and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("key").and_then(Value::as_str).map(str::to_string)).collect()
 }
 
@@ -240,7 +240,7 @@ pub fn relations(app: &AppManifest, model: &str, paths: &[String]) -> Vec<String
 }
 
 /// `sum:total` with the field's column: `sum:total`.
-fn measure(app: &AppManifest, model: &str, m: &str) -> String {
+pub(super) fn measure(app: &AppManifest, model: &str, m: &str) -> String {
     match m.split_once(':') {
         Some((how, field)) => format!("{how}:{}", column_of(app, model, field)),
         None => "count".into(),
@@ -268,7 +268,7 @@ fn range(page: &PageInfo, b: &Value) -> String {
 }
 
 /// The names `{field}` reads in a template.
-fn placeholders(text: &str) -> Vec<String> {
+pub(super) fn placeholders(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find('{') {
@@ -281,23 +281,23 @@ fn placeholders(text: &str) -> Vec<String> {
 }
 
 /// A table whose rows can be acted on: from a menu, chosen, or in a cell.
-fn acts(b: &Value) -> bool {
+pub(super) fn acts(b: &Value) -> bool {
     let editable = b["columns"].as_array().is_some_and(|c| c.iter().any(|c| c["editable"] == json!(true)));
     s(b, "type") == "table" && (editable || b["actions"].as_array().is_some_and(|a| !a.is_empty()))
 }
 
 /// A table whose rows can be downloaded.
-fn exports(b: &Value) -> bool {
+pub(super) fn exports(b: &Value) -> bool {
     s(b, "type") == "table" && b["export"].as_array().is_some_and(|e| !e.is_empty())
 }
 
 /// A table whose records can be made from the rows of a file.
-fn imports(b: &Value) -> bool {
+pub(super) fn imports(b: &Value) -> bool {
     s(b, "type") == "table" && b["import"].is_object()
 }
 
 /// What a downloaded file of a table's rows is called: its title, or its records.
-fn file_name(b: &Value, model: &str) -> String {
+pub(super) fn file_name(b: &Value, model: &str) -> String {
     let title = b.get("title").and_then(Value::as_str).unwrap_or_default();
     let mut out = String::new();
     for ch in title.chars() {

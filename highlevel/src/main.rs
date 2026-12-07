@@ -1887,9 +1887,6 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
             next.push(format!("Set {var} in .env for the `{name}` connection{hint}."));
         }
     }
-    if l.app.ui.is_some() {
-        next.push("The app's pages are not written in Go yet; its API is.".into());
-    }
     if !plan.changes.is_empty() {
         next.push("Run `go run . migrate` to apply the schema changes.".into());
     }
@@ -2716,16 +2713,7 @@ fn conform(cli: &Cli, l: &Loaded, host: Option<&str>, only: Option<&str>, lang: 
         (Some(_), "go") => 300,
         (Some(_), _) => 20,
     });
-    let aside = |case: &conform::Case| -> Option<String> {
-        if lang != "go" {
-            return None;
-        }
-        if case.by != conform::By::Token {
-            Some("pages are not written in Go yet.".into())
-        } else {
-            None
-        }
-    };
+    let aside = |_: &conform::Case| -> Option<String> { None };
     // A host that stops before it answers, as Go's does when the app does not build, says why.
     if let Some(child) = server.as_mut() {
         let until = std::time::Instant::now() + wait;

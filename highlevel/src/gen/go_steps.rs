@@ -1164,7 +1164,7 @@ impl<'a> Writer<'a> {
     }
 
     /// A query of a model, its conditions and its order.
-    fn query(&mut self, model: &str, conds: &[Cond], sorts: &[Sort]) -> G {
+    pub(super) fn query(&mut self, model: &str, conds: &[Cond], sorts: &[Sort]) -> G {
         let app = self.app;
         let model_type = self.model_type(model);
         self.import("go.laravel.com/model");

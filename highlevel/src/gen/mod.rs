@@ -3,6 +3,7 @@
 
 pub mod brand;
 pub mod go;
+mod go_pages;
 mod go_steps;
 pub mod openapi;
 pub mod pages;
