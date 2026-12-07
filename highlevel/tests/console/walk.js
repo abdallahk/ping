@@ -68,45 +68,54 @@ async function main() {
   await page.goto(await consoleIn(empty));
   await page.waitForSelector('.wizard');
   await shot('wizard-1-app');
-  await page.fill('.wizard-card input', 'Book Shop');
+  check('the wizard asks which language the app is for', (await page.locator('.choice input[name=lang]').count()) === 3 && await page.isChecked('.choice:has-text("PHP") input'));
+  await page.fill('.wizard-card input[type=text]', 'Book Shop');
   await press('Continue');
   check('a name that is not lowercase is refused', await page.isVisible('.refused'));
-  await page.fill('.wizard-card input', 'bookshop');
+  await page.fill('.wizard-card input[type=text]', 'bookshop');
+  await page.check('.choice:has-text("Go") input');
+  check('and says the folder is not that app yet', (await page.innerText('.where')).includes('not a Laravel for Go app yet'));
   await press('Continue');
   await page.selectOption('.prim:has-text("Mail") select', 'log');
   await shot('wizard-2-runs-on');
   await press('Continue');
-  await page.check('text=Anyone may create an account');
+  await page.check('text=Anyone may register an account');
   await shot('wizard-3-api');
   await press('Continue');
   await page.click('.templates >> text=Shop');
   await shot('wizard-4-entities');
   await press('Continue');
   await page.selectOption('.access-row:has-text("Customer") select', 'admins');
+  check('it asks whether the app has pages', await page.isChecked('.choice:has-text("With pages") input'));
   await shot('wizard-5-access');
   await press('Continue');
+  check('each step shows the command that does the same', (await page.locator('.plan .plan-cmd').allInnerTexts()).includes('highlevel add policy Customer list,show=authenticated create,update,delete=role:admin'));
   await press('Create the app');
   await page.waitForSelector('button:has-text("Open the storyboard")');
   await shot('wizard-6-create');
   const app = entry(empty, 'app.json');
-  check('the app entry has the name, the mail service and the API', app.name === 'bookshop' && app.primitives.mail === 'log' && app.apis[0].register === true);
-  check('the entities are written', entry(empty, 'models/Order.json').fields.length === 5 && has(empty, 'models/Customer.json'));
-  check('the access chosen is in the policy', entry(empty, 'policies/CustomerPolicy.json').rules.delete[0] === 'role:admin');
-  check('each entity is in the API', has(empty, 'controllers/v1/OrderController.json') && has(empty, 'requests/v1/StoreOrderRequest.json'));
+  check('the app entry has the name, the language, the mail service and the API', app.name === 'bookshop' && app.targets[0] === 'go' && app.primitives.mail === 'log' && app.apis[0].register === true);
+  check('the models are written', entry(empty, 'models/Order.json').fields.length === 5 && has(empty, 'models/Customer.json'));
+  check('the policy chosen is written', entry(empty, 'policies/CustomerPolicy.json').rules.delete[0] === 'role:admin');
+  check('each model is in the API', has(empty, 'controllers/v1/OrderController.json') && has(empty, 'requests/v1/StoreOrderRequest.json'));
+  check('the pages are on', entry(empty, 'ui.json').api === 'v1');
+  const commands = await page.innerText('.make-app pre');
+  check('and it ends with the commands that make the app around them, for its language',
+    commands.includes('laravel new bookshop --go') && commands.includes('npx shadcn add shadcn/laravel-starter-kits/go-react') && commands.includes('go run . migrate') && !commands.includes('composer'));
   await press('Open the storyboard');
   await page.waitForSelector('#lane-Order');
-  check('the storyboard shows a lane for each entity', (await page.locator('.lane').count()) === 2);
+  check('the storyboard shows a lane for each model', (await page.locator('.lane').count()) === 2);
   await shot('wizard-7-storyboard');
 
   console.log('The storyboards of the example app');
   await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));
   await page.waitForSelector('#lane-Order');
-  check('five entities and two flows are drawn', (await page.locator('.lane:not(.flow)').count()) === 5 && (await page.locator('.lane.job-lane').count()) === 2);
+  check('five models and two jobs are drawn', (await page.locator('.lane:not(.flow)').count()) === 5 && (await page.locator('.lane.job-lane').count()) === 2);
   check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 4 && (await page.locator('.lane.note-lane').count()) === 2);
   check('the table is drawn from the resource', (await page.locator('#lane-Order .rows th').allInnerTexts()).join(' ').toUpperCase().includes('NUMBER'));
   await shot('board');
 
-  // Entity: add a field, which also joins the table and the forms.
+  // A model: add a field, which also joins the table and the forms.
   await page.click('#lane-Order .frame >> nth=0');
   await press('+ Field');
   await page.fill('.field-form input >> nth=0', 'gift_note');
@@ -116,7 +125,7 @@ async function main() {
   await press('Add field');
   await settled();
   const order = () => entry(shop, 'domains/sales/models/Order.json');
-  check('the field is in the entity', order().fields.some((f) => f.name === 'gift_note' && f.type === 'longtext' && f.optional));
+  check('the field is in the model', order().fields.some((f) => f.name === 'gift_note' && f.type === 'longtext' && f.optional));
   check('and in the table and both forms', entry(shop, 'domains/sales/resources/v1/OrderResource.json').fields.includes('gift_note')
     && entry(shop, 'domains/sales/requests/v1/StoreOrderRequest.json').fields.includes('gift_note')
     && entry(shop, 'domains/sales/requests/v1/UpdateOrderRequest.json').fields.includes('gift_note'));
@@ -164,16 +173,16 @@ async function main() {
   check('a role added is in the policy', entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.delete.includes('role:manager'));
   await shot('access');
 
-  // Triggers.
+  // Hooks.
   await page.click('#lane-Order .frame >> nth=5');
   await page.selectOption('.drawer .inline select >> nth=0', 'updated');
   await page.click('.drawer .inline button:has-text("Add")');
   await settled();
-  check('a trigger added becomes an event and a listener', has(shop, 'domains/sales/events/OrderUpdated.json') && has(shop, 'domains/sales/listeners/SendReceiptOnOrderUpdated.json'));
-  await shot('triggers');
+  check('a hook added becomes an event and a listener', has(shop, 'domains/sales/events/OrderUpdated.json') && has(shop, 'domains/sales/listeners/SendReceiptOnOrderUpdated.json'));
+  await shot('hooks');
 
-  // A flow: add a step that uses an earlier result, and a schedule.
-  await page.click('#flow-PruneDrafts .frame >> nth=0');
+  // A job: add a step that uses an earlier result, and a schedule.
+  await page.click('#job-PruneDrafts .frame >> nth=0');
   await press('+ Step');
   await page.selectOption('.step-form select.fn', 'log.warning');
   await page.fill('.step-form input >> nth=0', '$message');
@@ -187,7 +196,7 @@ async function main() {
   await press('Schedule');
   await settled();
   check('the schedule is added', JSON.stringify(entry(shop, 'schedules.json')).includes('every 5 minutes'));
-  check('the flow is drawn with its steps', (await page.locator('#flow-PruneDrafts .frame').count()) === 7);
+  check('the job is drawn with its steps', (await page.locator('#job-PruneDrafts .frame').count()) === 7);
   await shot('job');
 
   // Actions: steps of every kind, blocks inside blocks, and the endpoints that run them.
@@ -225,7 +234,7 @@ async function main() {
   await settled();
   check('an endpoint is added with who may call it', entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'settle' && e.action === 'PayOrder')
     && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle) === '["role:admin"]');
-  check('and is drawn on the entity', (await page.locator('#lane-Order .endpoints li').count()) === 5);
+  check('and is drawn on the model', (await page.locator('#lane-Order .endpoints li').count()) === 5);
 
   await page.click('.rail-head:has-text("Actions") .add');
   await page.fill('.drawer input >> nth=0', 'ReopenOrder');
@@ -258,20 +267,20 @@ async function main() {
   await page.locator('#note-OrderPaid').scrollIntoViewIfNeeded();
   await shot('notification-lane');
 
-  // A new job and a new entity.
-  await page.click('.rail-head:has-text("Flows") .add');
+  // A new job and a new model.
+  await page.click('.rail-head:has-text("Jobs") .add');
   await page.fill('.drawer input >> nth=0', 'Welcome');
   await page.selectOption('.drawer .field:has-text("Is given") select', 'Customer');
   await page.fill('.step-form input >> nth=0', '$customer.name');
   await press('Create job');
   await settled();
   check('a job is created with its parameter', entry(shop, 'jobs/Welcome.json').params[0].type === 'Customer');
-  await page.click('.rail-head:has-text("Entities") .add');
+  await page.click('.rail-head:has-text("Models") .add');
   await page.fill('.drawer input >> nth=0', 'Coupon');
   await page.fill('.drawer .field-row input >> nth=0', 'code');
-  await press('Create entity');
+  await press('Create model');
   await settled();
-  check('an entity is created with its policy and its place in the API', has(shop, 'models/Coupon.json') && has(shop, 'policies/CouponPolicy.json') && has(shop, 'controllers/v1/CouponController.json'));
+  check('a model is created with its policy and its resource in the API', has(shop, 'models/Coupon.json') && has(shop, 'policies/CouponPolicy.json') && has(shop, 'controllers/v1/CouponController.json'));
 
   // The art board: zoomed with its tools and keys, panned by dragging, with a map of the whole.
   console.log('The art board and the entry points');
@@ -327,7 +336,7 @@ async function main() {
   check('a step opens in its action', (await page.innerText('.drawer-head')).includes('PayOrder') && (await page.locator(pay + ' .node-write.on').count()) === 1);
   await page.click(pay + ' .node-gate:has-text("Allowed")');
   await page.waitForSelector('.drawer h3:has-text("Order")').catch(() => {});
-  check('and a check opens where it is decided', (await page.innerText('.drawer-head')).toLowerCase().includes('access'));
+  check('and a check opens where it is decided: the policy', (await page.innerText('.drawer-head')).toLowerCase().includes('policy'));
   await page.click('.drawer .close');
   check('a schedule runs its job', (await page.innerText('.wf-schedule >> nth=0')).includes('PruneDrafts') && (await page.locator('.wf-schedule >> nth=0').locator('.node-step').count()) >= 4);
   check('a record changing starts what listens', (await page.innerText('.wf-event >> nth=0')).includes('SendReceipt'));
@@ -406,12 +415,26 @@ async function main() {
   const nightly = await page.locator('.wf-schedule:has-text("PruneDrafts") >> nth=0').getAttribute('id');
   await page.evaluate((id) => focusId(id), nightly);
   await page.click('#' + nightly + ' .play');
-  await ended('Done');
+  await ended('Due');
+  check('a schedule is played as the scheduler, at the next minute it is due', /^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(await page.inputValue('[data-scenario=now]')) && (await page.innerText('.outcome-asked')).startsWith('The scheduler, at'));
   await page.fill('[data-pretend=prune_drafts]', '4');
   await page.click('.play-again');
   await page.waitForFunction(() => { const el = document.querySelector('.drawer-play .fx-log'); return el && el.textContent.includes('removed: 4'); });
   await played('#' + nightly);
-  check('a scheduled job is played, with what its hand-written code is said to return', (await allRan('#' + nightly + ' .region-job', 'done')) && (await page.innerText('#' + nightly + ' .ran-chip')) === 'done');
+  check('its job is played, with what its hand-written code is said to return', (await allRan('#' + nightly + ' .region-job', 'done')) && (await page.innerText('#' + nightly + ' .ran-chip')) === 'due');
+  await page.fill('[data-scenario=now]', '2026-01-01 00:01');
+  await page.click('.play-again');
+  await ended('Nothing due');
+  check('at a minute it is not due, it says so', (await page.innerText('#' + nightly + ' .ran-chip')) === 'nothing due');
+  const command = '#' + await page.locator('.wf-command >> nth=0').getAttribute('id');
+  await page.evaluate((id) => focusId(id.slice(1)), command);
+  await page.click(command + ' .play');
+  await ended('Exit 0');
+  check('a command is played as it is run', (await page.innerText('.outcome-asked')).includes('php artisan job:prune-drafts') && (await page.innerText('.outcome pre')).includes('PruneDrafts ran'));
+  await page.selectOption('[data-scenario=queue]', 'queue');
+  await page.click('.play-again');
+  await page.waitForFunction(() => document.querySelector('.drawer-play .outcome pre').textContent.includes('handed to the queue'));
+  check('and with --queue, its job is handed to a queue worker', (await page.innerText('.outcome-asked')).includes('--queue') && (await page.innerText(command + ' .ran-chip')) === 'exit 0');
   const happened = await page.locator('.wf-event >> nth=0').getAttribute('id');
   await page.evaluate((id) => focusId(id), happened);
   await page.click('#' + happened + ' .play');

@@ -303,7 +303,7 @@ function StepForm(step, owner, path, redraw) {
   const v = verbOf(step);
   const refs = refsAt(owner, at);
   const scope = scopeAt(owner, at);
-  const modelPick = (key) => field('Of', select(String(step[key]).split('.')[0], [['', 'Choose an entity…'], ...modelNames()], (m) => {
+  const modelPick = (key) => field('Of', select(String(step[key]).split('.')[0], [['', 'Choose a model…'], ...modelNames()], (m) => {
     step[key] = AGGREGATES.includes(key) ? m + '.' : m;
     if (key === 'create') step._set = storedFields(m).filter((f) => !f.optional && f.default === undefined).map((f) => ({ field: f.name, value: '' }));
     redraw();
@@ -469,7 +469,7 @@ function LogicLane(ref, kind) {
     ? [o.run === 'sync' ? 'runs in place' : 'runs on the queue' + (o.queue ? ' “' + o.queue + '”' : ''), o.timeout && 'stops after ' + o.timeout + ' s', o.retries && 'tried ' + o.retries + ' times'].filter(Boolean).join(' · ')
     : [o.returns ? 'gives back ' + typeShown(o.returns) : 'gives nothing back', o.transaction === false ? 'no transaction' : 'its writes succeed or fail together'].join(' · ');
   const meaning = glossary()[o.name];
-  return h('section', { class: 'lane flow ' + kind + '-lane', id: (kind === 'job' ? 'flow-' : 'action-') + o.name, 'data-map': kind },
+  return h('section', { class: 'lane flow ' + kind + '-lane', id: (kind === 'job' ? 'job-' : 'action-') + o.name, 'data-map': kind },
     h('header', { class: 'lane-head' }, h('h2', {}, o.name), o.domain && tag(o.domain, 'domain'), h('span', { class: 'how' }, how), meaning && h('p', { class: 'meaning' }, meaning)),
     h('div', { class: 'frames' },
       kind === 'job' ? Frame('▸', 'Starts', target(), StartScreen(ref)) : Frame('▸', 'Called', target(), CalledScreen(ref)),
@@ -537,7 +537,7 @@ function ActionsScreen(name) {
   const policy = policyOf(name);
   const rules = (policy && policy.entry.rules) || {};
   const rows = controllersOf(name).flatMap((c) => (c.entry.endpoints || []).map((e) => ({ api: c.entry.api, e })));
-  if (!rows.length) return h('div', { class: 'blank' }, h('p', {}, 'Nothing beyond the usual: list, show, create, change, delete.'), h('span', { class: 'link' }, 'Add an action'));
+  if (!rows.length) return h('div', { class: 'blank' }, h('p', {}, 'No endpoints beyond the usual: list, show, create, update, delete.'), h('span', { class: 'link' }, 'Add an endpoint'));
   return h('ul', { class: 'endpoints' }, rows.map(({ e }) => h('li', {},
     h('span', { class: 'fake-btn' }, title(e.name)),
     h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#action-' + e.action, onclick: (ev) => ev.stopPropagation() }, e.action),
@@ -604,7 +604,7 @@ DRAWERS.job = (d) => {
             h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'hook', names: [s.model, s.on, d.job] })) }, '×')))),
           starts.schedules.map((s) => h('li', {}, h('strong', {}, s.when), s.timezone ? ' (' + s.timezone + ')' : '',
             h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'schedule', names: [d.job, s.when] })) }, '×')))),
-          starts.commands.map((c) => h('li', {}, code('php artisan ' + c.signature))),
+          starts.commands.map((c) => h('li', {}, code(commandLine(c.signature)))),
           !starts.hooks.length && !starts.schedules.length && !starts.commands.length && h('li', { class: 'muted' }, 'Nothing yet.')),
         noParams
           ? [h('div', { class: 'inline' },
@@ -615,7 +615,7 @@ DRAWERS.job = (d) => {
             const ran = await tool('schedule_run', { job: d.job });
             toast(ran.ok ? d.job + ' ran.' : problems(ran).map((p) => p.text).join(' '), ran.ok ? 'ok' : 'bad');
           }))]
-          : para('It is given ', (j.params || []).map((p, i) => [i ? ', ' : '', code(p.name + ': ' + typeShown(p))]), '. Start it from that entity’s Triggers frame, or from a step.')),
+          : para('It is given ', (j.params || []).map((p, i) => [i ? ', ' : '', code(p.name + ': ' + typeShown(p))]), '. Start it from that model’s Hooks frame, or from a step.')),
       sec('How it runs',
         h('div', { class: 'row2' },
           field('Where', select(d.set.run, [['async', 'On the queue'], ['sync', 'In place']], (v) => { d.set.run = v; })),
@@ -636,7 +636,7 @@ DRAWERS.job = (d) => {
           input(d.rename !== undefined ? d.rename : d.job, (v) => { d.rename = v.trim(); }),
           button('Rename', () => { const to = d.rename; if (to && to !== d.job) act(tool('rename', { what: 'job', names: [d.job, to] }), () => { d.job = to; d.rename = undefined; }); })),
         h('div', { class: 'actions' },
-          button('Remove ' + d.job, () => { if (confirm('Remove ' + d.job + ', with its triggers and schedules?')) act(tool('remove', { what: 'job', names: [d.job] }), () => { S.drawer = null; }); }, 'danger'),
+          button('Remove ' + d.job, () => { if (confirm('Remove ' + d.job + ', with its command, its schedules and the hooks that start it?')) act(tool('remove', { what: 'job', names: [d.job] }), () => { S.drawer = null; }); }, 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
   };
@@ -688,7 +688,7 @@ DRAWERS.action = (d) => {
         h('ul', { class: 'list' },
           uses.served.map((s) => h('li', { class: 'pick-row', onclick: () => openPanel('endpoints', { model: s.model }) }, code((s.endpoint.method || 'post').toUpperCase() + ' ' + endpointPath(s.model, s.endpoint)), h('span', { class: 'about' }, 'an action of ' + s.model))),
           uses.callers.map((name) => h('li', {}, 'a step of ', h('strong', {}, name))),
-          !uses.served.length && !uses.callers.length && h('li', { class: 'muted' }, 'Nothing calls it yet. Call it from a step, or serve it from an entity’s Actions frame.'))),
+          !uses.served.length && !uses.callers.length && h('li', { class: 'muted' }, 'Nothing calls it yet. Call it from a step, or serve it from a model’s Endpoints frame.'))),
       sec('What it takes and gives back',
         ParamRows(shape.params, redrawDrawer),
         h('div', { class: 'row2' },
@@ -724,7 +724,7 @@ DRAWERS['new-action'] = (d) => {
     over: 'New',
     title: 'Action',
     body: [
-      para('An action is a piece of work with a name: steps that other steps can call, and that an entity can offer as a button of its own.'),
+      para('An action is a piece of work with a name: steps that other steps can call, and that an endpoint of a model can run, as a button of its own.'),
       h('div', { class: 'row2' },
         field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'PayOrder', autofocus: true }), 'What it does, capitalised.'),
         field('Is given', select(spec.takes, [['', 'Nothing'], ...modelNames().map((m) => [m, An(m)])], (v) => { spec.takes = v; redrawDrawer(); }), 'An action on a record takes that record first.')),
@@ -864,12 +864,12 @@ DRAWERS.endpoints = (d) => {
   if (!d.spec) d.spec = { name: '', action: (fits[0] || any[0] || { entry: {} }).entry.name || '', on: 'record', method: 'post', allow: 'authenticated' };
   const spec = d.spec;
   const offered = spec.on === 'record' ? fits : any;
-  if (!ctrls.length) return { over: d.model, title: 'Actions', body: [para('An action is served through the API, and ' + d.model + ' is not in it yet.'), Expose(d)] };
+  if (!ctrls.length) return { over: d.model, title: 'Endpoints', body: [para('An endpoint is served through the API, and ' + d.model + ' is not in it yet.'), Expose(d)] };
   return {
     over: d.model,
-    title: 'Actions',
+    title: 'Endpoints',
     body: [
-      para('What can be done with ' + an(d.model) + ' beyond listing, showing, creating, changing and deleting it. Each is an endpoint that runs an action.'),
+      para('What can be done with ' + an(d.model) + ' beyond listing, showing, creating, updating and deleting it. Each endpoint runs an action.'),
       sec('Served now',
         h('ul', { class: 'list' },
           ctrls.flatMap((c) => (c.entry.endpoints || []).map((e) => h('li', {},

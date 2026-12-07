@@ -140,7 +140,7 @@ function shellMenu() {
   const ui = S.state.ui;
   if (ui && Array.isArray(ui.menu)) return ui.menu;
   // Before the pages are on: each model, under the app's name.
-  return models().map((m) => ({ group: m.entry.domain ? title(m.entry.domain) : appEntry().name || 'App', title: title(m.entry.name) + 's', icon: 'Table2', page: m.entry.name + '.list', url: '' }));
+  return models().map((m) => ({ group: m.entry.domain ? title(m.entry.domain) : appEntry().name || 'App', title: title(plural(lower(m.entry.name))), icon: 'Table2', page: m.entry.name + '.list', url: '' }));
 }
 
 function shellGroups(nav) {

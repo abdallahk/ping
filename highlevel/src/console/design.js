@@ -377,7 +377,9 @@ function TurnOn() {
   return h('section', { class: 'dz-turn-on' },
     h('h2', {}, 'Turn on the pages'),
     h('p', {}, 'Highlevel draws a list, a form to create and a record page for each model of an API, with its endpoints as buttons, as Inertia and React pages in the shadcn Laravel starter kit. They use the API’s requests, resources and policies, and sit in the kit’s sidebar beside its own pages.'),
-    h('p', { class: 'muted' }, 'The app is made from the kit: ', code('laravel new my-app --react'), ', then ', code('npx shadcn add shadcn/laravel-starter-kits/php-react'), '. Until then the tokens can be tried here, on the kit’s own look.'),
+    h('div', { class: 'muted' },
+      h('p', {}, 'The app is made from the starter kit: ', code('laravel new my-app ' + (LANGS[appLang()] || LANGS.php).template), ', then ', code('npx shadcn add shadcn/laravel-starter-kits/' + (LANGS[appLang()] || LANGS.php).kit), '. Until then the tokens can be tried here, on the kit’s own look.'),
+      !madeHere() && h('details', { class: 'more' }, h('summary', {}, 'The commands for this folder'), MakeApp(appLang(), true))),
     apis.length
       ? h('div', { class: 'dz-turn-on-form' },
         field('API', select(spec.api, apis, (v) => { spec.api = v; })),
@@ -843,7 +845,7 @@ function sampleRows(model) {
 
 function Preview(mode) {
   const ui = uiState();
-  const screens = ui ? ui.screens : models().map((m) => ({ model: m.entry.name, title: title(m.entry.name) + 's', path: '' }));
+  const screens = ui ? ui.screens : models().map((m) => ({ model: m.entry.name, title: title(plural(lower(m.entry.name))), path: '' }));
   const first = screens[0] || { model: '', title: 'Records' };
   const { fields, rows } = first.model ? sampleRows(first.model) : { fields: [], rows: [] };
   const cols = fields.length ? fields.map((f) => f.name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())) : ['Name', 'Status', 'Total'];

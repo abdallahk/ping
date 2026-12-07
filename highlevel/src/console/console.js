@@ -363,14 +363,14 @@ function Rail() {
   const link = (label, target, sub) => h('a', { class: 'rail-link', href: '#' + target, onclick: (e) => { e.preventDefault(); focusId(target); } }, label, sub && h('span', { class: 'sub' }, sub));
   const natives = functions().filter((f) => f.kind === 'native').length;
   return h('nav', { class: 'rail' },
-    h('div', { class: 'rail-head' }, 'Entities', h('button', { class: 'add', title: 'Add an entity', onclick: () => openPanel('new-entity') }, '+')),
+    h('div', { class: 'rail-head' }, 'Models', h('button', { class: 'add', title: 'Add a model', onclick: () => openPanel('new-entity') }, '+')),
     Object.keys(byDomain).sort().map((domain) => [
       domain && h('div', { class: 'rail-domain' }, domain),
       byDomain[domain].map((name) => link(name, 'lane-' + name, fieldsOf(name).length || '')),
     ]),
     !models().length && h('p', { class: 'rail-empty' }, 'None yet.'),
-    h('div', { class: 'rail-head' }, 'Flows', h('button', { class: 'add', title: 'Add a job', onclick: () => openPanel('new-job') }, '+')),
-    jobs().map((j) => link(j.entry.name, 'flow-' + j.entry.name, (j.entry.steps || []).length || '')),
+    h('div', { class: 'rail-head' }, 'Jobs', h('button', { class: 'add', title: 'Add a job', onclick: () => openPanel('new-job') }, '+')),
+    jobs().map((j) => link(j.entry.name, 'job-' + j.entry.name, (j.entry.steps || []).length || '')),
     !jobs().length && h('p', { class: 'rail-empty' }, 'None yet.'),
     h('div', { class: 'rail-head' }, 'Actions', h('button', { class: 'add', title: 'Add an action', onclick: () => openPanel('new-action') }, '+')),
     actions().map((a) => link(a.entry.name, 'action-' + a.entry.name, (a.entry.steps || []).length || '')),
@@ -384,11 +384,11 @@ function Rail() {
       h('button', { class: 'rail-link', onclick: () => startWizard() }, 'Setup wizard')));
 }
 
-function Frame(number, label, target, body, note) {
+function Frame(number, label, target, body, note, kind) {
   const same = (key) => S.drawer[key] === target[key] || (S.drawer[key] == null && target[key] == null);
   const on = S.drawer && target && S.drawer.type === target.type && ['model', 'op', 'job', 'action', 'notification', 'step'].every(same);
   return h('article', {
-    class: 'frame' + (on ? ' on' : ''), tabindex: '0', role: 'button',
+    class: 'frame' + (kind ? ' ' + kind : '') + (on ? ' on' : ''), tabindex: '0', role: 'button',
     onclick: () => target && openPanel(target.type, target),
     onkeydown: (e) => { if (e.key === 'Enter' && target) openPanel(target.type, target); },
   },
@@ -421,7 +421,7 @@ function EntityScreen(name) {
 }
 
 function TableScreen(name, ctrl) {
-  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'Not in the API yet.'), h('span', { class: 'link' }, 'Expose it'));
+  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'Not in the API yet: it has no resource.'), h('span', { class: 'link' }, 'Add its resource'));
   const c = ctrl.entry;
   const res = named('resource', c.resource);
   const columns = (res ? res.entry.fields : ['id']) || [];
@@ -475,17 +475,19 @@ function FormScreen(name, ctrl, op) {
   ];
 }
 
+/// Who a policy's rule lets in, in words. A role is named as it is written,
+/// never made plural by rule: `role:staff` is the staff role, not "staffs".
 function whoText(who) {
   if (who === 'public') return 'anyone';
   if (who === 'authenticated') return 'signed-in users';
-  if (who.startsWith('role:')) return who.slice(5) + 's';
+  if (who.startsWith('role:')) return who.slice(5) + ' role';
   if (who.startsWith('owner:')) return 'its ' + who.slice(6);
   return who;
 }
 
 function AccessScreen(name) {
   const policy = policyOf(name);
-  if (!policy) return h('div', { class: 'blank' }, h('p', {}, 'No rules: nobody may use it through the API.'), h('span', { class: 'link' }, 'Say who may'));
+  if (!policy) return h('div', { class: 'blank' }, h('p', {}, 'No policy: nobody may use it through the API.'), h('span', { class: 'link' }, 'Add its policy'));
   const rules = policy.entry.rules || {};
   const own = controllersOf(name).flatMap((c) => (c.entry.endpoints || []).map((e) => e.name));
   return h('table', { class: 'access' }, h('tbody', {}, [...OPS, ...new Set(own)].map((op) => h('tr', {},
@@ -493,11 +495,11 @@ function AccessScreen(name) {
     h('td', {}, (rules[op] || []).length ? rules[op].map((w) => h('span', { class: 'who who-' + w.split(':')[0] }, whoText(w))) : h('span', { class: 'who none' }, 'no one'))))));
 }
 
-function TriggersScreen(name) {
+function HooksScreen(name) {
   const hooks = hooksOf(name);
-  if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, 'Nothing starts when a record changes.'), h('span', { class: 'link' }, 'Start a job'));
+  if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, 'No hooks: no job starts when a record changes.'), h('span', { class: 'link' }, 'Add a hook'));
   return h('ul', { class: 'triggers' }, hooks.map((hook) => h('li', {},
-    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#flow-' + hook.job, onclick: (e) => e.stopPropagation() }, hook.job))));
+    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#job-' + hook.job, onclick: (e) => e.stopPropagation() }, hook.job))));
 }
 
 function EntityLane(m) {
@@ -506,24 +508,31 @@ function EntityLane(m) {
   const ctrl = ctrls[0];
   const meaning = glossary()[name];
   const api = ctrl ? ctrl.entry.api : null;
+  // The frames in three groups, so that they can wrap onto a second and a third row
+  // when the board is narrow: see `boardLayout`.
+  const group = (kind, ...kids) => h('div', { class: 'frow fr-' + kind }, kids);
   return h('section', { class: 'lane entity-lane', id: 'lane-' + name, 'data-map': 'entity' },
     h('header', { class: 'lane-head' },
       h('h2', {}, name), m.entry.domain && tag(m.entry.domain, 'domain'), api && tag('api ' + ctrls.map((c) => c.entry.api).join(', '), 'api'),
       meaning && h('p', { class: 'meaning' }, meaning)),
-    h('div', { class: 'frames' },
-      Frame(1, 'Entity', { type: 'entity', model: name }, EntityScreen(name), fieldsOf(name).length + ' fields'),
-      Arrow('listed as'),
-      Frame(2, 'Table', { type: 'table', model: name }, TableScreen(name, ctrl)),
-      Arrow('filled in with'),
-      Frame(3, 'New form', { type: 'form', model: name, op: 'create' }, FormScreen(name, ctrl, 'create')),
-      Arrow(),
-      Frame(4, 'Edit form', { type: 'form', model: name, op: 'update' }, FormScreen(name, ctrl, 'update')),
-      Arrow('guarded by'),
-      Frame(5, 'Access', { type: 'access', model: name }, AccessScreen(name)),
-      Arrow('sets off'),
-      Frame(6, 'Triggers', { type: 'triggers', model: name }, TriggersScreen(name)),
-      Arrow('and offers'),
-      Frame(7, 'Actions', { type: 'endpoints', model: name }, ActionsScreen(name))));
+    h('div', { class: 'frames model-frames' },
+      group('ab',
+        group('a',
+          Frame(1, 'Model', { type: 'entity', model: name }, EntityScreen(name), fieldsOf(name).length + ' fields'),
+          Arrow('listed as'),
+          Frame(2, 'Table', { type: 'table', model: name }, TableScreen(name, ctrl), null, 'f-table')),
+        group('b',
+          Arrow('filled in with'),
+          Frame(3, 'New form', { type: 'form', model: name, op: 'create' }, FormScreen(name, ctrl, 'create')),
+          Arrow(),
+          Frame(4, 'Edit form', { type: 'form', model: name, op: 'update' }, FormScreen(name, ctrl, 'update')))),
+      group('c',
+        Arrow('guarded by'),
+        Frame(5, 'Policy', { type: 'access', model: name }, AccessScreen(name)),
+        Arrow('on a change'),
+        Frame(6, 'Hooks', { type: 'triggers', model: name }, HooksScreen(name)),
+        Arrow('and serves'),
+        Frame(7, 'Endpoints', { type: 'endpoints', model: name }, ActionsScreen(name), null, 'f-endpoints'))));
 }
 
 function StartScreen(job) {
@@ -534,7 +543,7 @@ function StartScreen(job) {
     h('ul', { class: 'starts' },
       starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), 'when ', h('a', { class: 'jobref', href: '#lane-' + s.model, onclick: (e) => e.stopPropagation() }, s.model), ' is ' + s.on)),
       starts.schedules.map((s) => h('li', {}, h('i', { class: 'ic clock' }), s.when, s.timezone ? ' (' + s.timezone + ')' : '')),
-      starts.commands.map((c) => h('li', {}, h('i', { class: 'ic term' }), code('php artisan ' + c.signature))),
+      starts.commands.map((c) => h('li', {}, h('i', { class: 'ic term' }), code(commandLine(c.signature)))),
       none && h('li', { class: 'muted' }, 'Nothing starts it yet.')),
     (j.params || []).length ? h('p', { class: 'foot' }, 'Given ', j.params.map((p, i) => [i ? ', ' : '', h('span', { class: 'ref' }, p.name), ' (' + p.type + ')'])) : '',
   ];
@@ -543,13 +552,91 @@ function StartScreen(job) {
 function Notices() {
   const st = S.state;
   const out = [];
-  if (!st.laravel) {
-    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not a Laravel app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate and run it, create the app around it with ',
-      code('composer create-project laravel/laravel .'), ', then start ', code('highlevel dev'), '.'));
-  } else if (!st.app) {
+  const lang = LANGS[appLang()] || LANGS.php;
+  if (!madeHere()) {
+    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not ' + lang.an + ' app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate the code and run it, make the app around it from the starter kit.',
+      h('details', { class: 'more' }, h('summary', {}, 'How'), MakeApp(appLang(), !!st.ui))));
+  } else if (!st.app && appLang() === 'php') {
     out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
+  } else if (!st.app) {
+    out.push(h('div', { class: 'notice quiet' }, 'To run the app, apply the entries, then run ', code(commandLine('migrate')), ' and ', code('npm run dev'), ' in the app’s folder: its server, queue worker and pages’ build.'));
   }
   return out;
+}
+
+// ---------------------------------------------------------------- the app around the entries
+
+/// The languages an app is generated in, each on its framework and its starter kit.
+const LANGS = {
+  php: { name: 'PHP', framework: 'Laravel', an: 'a Laravel', kit: 'php-react', template: '--react' },
+  go: { name: 'Go', framework: 'Laravel for Go', an: 'a Laravel for Go', kit: 'go-react', template: '--go' },
+  rust: { name: 'Rust', framework: 'Laravel for Rust', an: 'a Laravel for Rust', kit: 'rust-react', template: '--rust' },
+};
+
+/// The language the app is generated in: the first of its targets.
+const appLang = () => ((appEntry().targets || [])[0]) || 'php';
+/// Whether this folder is already the app of a language, as `apply` looks for it.
+const madeHere = (lang) => !!((S.state.made || {})[lang || appLang()]);
+
+/// How a command of the app is run, in its language.
+function commandLine(signature, lang) {
+  const l = lang || appLang();
+  return (l === 'go' ? 'go run . ' : l === 'rust' ? 'cargo run -- ' : 'php artisan ') + signature;
+}
+
+/// Where a native function's body is written by hand, in the app's language.
+const nativeFile = (name, lang) => 'highlevel/native/' + name + ({ go: '.go', rust: '.rs' }[lang || appLang()] || '.php');
+
+/// A path in a command line, quoted when it needs to be.
+const shellPath = (path) => (/^[A-Za-z0-9_./~-]+$/.test(path) ? path : "'" + String(path).replace(/'/g, "'\\''") + "'");
+
+/// How the app runs once it is made, in its language: `highlevel dev` for
+/// PHP; for Go and Rust, the kit's own `npm run dev` after an apply.
+function runCommands(lang) {
+  if (lang === 'php' || !LANGS[lang]) return [['highlevel dev', 'applies the entries, migrates, and runs the app, its queue worker and scheduler, with this console beside it']];
+  return [
+    ['highlevel apply', 'generates the ' + LANGS[lang].name + ' code from the entries'],
+    [commandLine('migrate', lang), 'creates the tables'],
+    ['npm install && npm run dev', 'runs the app, its queue worker and Vite'],
+  ];
+}
+
+/// The commands that make the app around the entries in this folder: the
+/// framework's installer (or Composer, for a PHP API without pages) wants a
+/// folder of its own, so the entries are set aside while it runs and put back
+/// after. With pages, the starter kit's components come next.
+function makeAppCommands(lang, pages) {
+  const l = LANGS[lang] || LANGS.php;
+  const root = String(S.state.root || '.').replace(/\/+$/, '');
+  const dir = root.split('/').pop() || 'app';
+  const parent = root.slice(0, root.length - dir.length).replace(/\/+$/, '') || '/';
+  const aside = dir + '-highlevel';
+  const bare = lang === 'php' && !pages;
+  return [
+    ['cd ' + shellPath(parent), 'the folder above this one'],
+    ['mv ' + shellPath(dir + '/highlevel') + ' ' + shellPath(aside) + ' && rmdir ' + shellPath(dir), 'the installer wants an empty folder, so the entries step aside'],
+    [bare ? 'composer create-project laravel/laravel ' + shellPath(dir) : 'laravel new ' + shellPath(dir) + ' ' + l.template, bare ? 'a Laravel app, for an API without pages' : 'the ' + l.framework + ' app, from its starter kit'],
+    ['mv ' + shellPath(aside) + ' ' + shellPath(dir + '/highlevel'), 'the entries back in it'],
+    ['cd ' + shellPath(dir)],
+    pages && ['npx shadcn add shadcn/laravel-starter-kits/' + l.kit, 'the kit’s components, which the pages are drawn with'],
+    ...runCommands(lang),
+  ].filter(Boolean);
+}
+
+/// The commands, as a block to copy and run in a terminal. Each says why in a
+/// comment above it; what is copied is the commands alone, since an
+/// interactive zsh does not take comments.
+function MakeApp(lang, pages) {
+  const lines = makeAppCommands(lang, pages);
+  const text = lines.map(([line]) => line).join('\n');
+  const php = lang === 'php' || !LANGS[lang];
+  return h('div', { class: 'make-app' },
+    h('p', { class: 'para' }, 'Stop this console first (Ctrl+C where it runs). Then, in a terminal:'),
+    h('pre', { class: 'commands' }, lines.map(([line, why]) => [why ? h('span', { class: 'muted' }, '# ' + why + '\n') : '', line, '\n'])),
+    h('div', { class: 'actions' }, button('Copy the commands', () => { navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('The browser did not allow copying.', 'bad')); }, 'small')),
+    php
+      ? (pages && h('p', { class: 'para' }, 'The pages are built by Vite: keep ', code('npm run dev'), ' running in a second terminal while you work.'))
+      : h('p', { class: 'para' }, code('highlevel console'), ', in a second terminal, opens this console again. Apply after each change, here or with ', code('highlevel apply'), '.'));
 }
 
 /// The storyboards: what is drawn on the art board.
@@ -558,10 +645,10 @@ function BoardCanvas() {
   const js = jobs();
   return [
     Notices(),
-    h('h1', { class: 'section' }, 'Entities', h('span', {}, 'Each one as the screens it implies: its table, its forms, who may use them and what they set off.')),
+    h('h1', { class: 'section' }, 'Models', h('span', {}, 'Each one with what is made from it: the table and the forms its resource and requests draw, its policy, the jobs its hooks start and its endpoints.')),
     ms.map(EntityLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Entity'),
-    h('h1', { class: 'section' }, 'Flows', h('span', {}, 'Jobs: what starts each one, then its steps in order.')),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Model'),
+    h('h1', { class: 'section' }, 'Jobs', h('span', {}, 'What starts each one, then its steps in order.')),
     js.map(FlowLane),
     h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, '+ Job'),
     h('h1', { class: 'section' }, 'Actions', h('span', {}, 'Work with a name: steps that are called, by an endpoint or by another step, and that can give something back.')),

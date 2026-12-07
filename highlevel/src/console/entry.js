@@ -303,7 +303,7 @@ function ScheduleRows(s) {
 function CommandRows(c) {
   const ctx = { seen: [], http: false, held: false, pre: '' };
   return [
-    Node('trigger', [h('span', { class: 'path' }, 'php artisan ' + c.signature)], [code('--queue'), ' hands it to a queue worker instead.'], { at: 'trigger', target: { type: 'job', job: c.job } }),
+    Node('trigger', [h('span', { class: 'path' }, commandLine(c.signature))], [code('--queue'), ' hands it to a queue worker instead.'], { at: 'trigger', target: { type: 'job', job: c.job } }),
     JobRow(c.job, ctx, { run: 'sync' }),
   ];
 }
@@ -339,19 +339,19 @@ function entryGroups() {
   if (signing.length) groups.push({ key: 'auth', label: 'Signing in', about: 'through the API', items: signing });
   const schedules = ofKind('schedule').map((s, i) => ({
     id: 'ep-schedule-' + slug(s.entry.job + '-' + s.entry.when) + '-' + i, kind: 'schedule', search: (s.entry.when + ' ' + s.entry.job).toLowerCase(),
-    title: s.entry.job, label: [h('i', { class: 'ic clock' }), s.entry.when], note: 'schedule', rows: () => ScheduleRows(s.entry), play: { kind: 'job', job: s.entry.job },
+    title: s.entry.job, label: [h('i', { class: 'ic clock' }), s.entry.when], note: 'schedule', rows: () => ScheduleRows(s.entry), play: { kind: 'schedule', job: s.entry.job, when: s.entry.when, timezone: s.entry.timezone || '' },
   }));
-  if (schedules.length) groups.push({ key: 'schedule', label: 'On a schedule', about: 'started by the clock', items: schedules });
+  if (schedules.length) groups.push({ key: 'schedule', label: 'Schedules', about: 'started by the scheduler', items: schedules });
   const commands = ofKind('command').map((c) => ({
     id: 'ep-command-' + slug(c.entry.signature), kind: 'command', search: (c.entry.signature + ' ' + c.entry.job).toLowerCase(),
-    title: c.entry.job, label: [h('i', { class: 'ic term' }), h('span', { class: 'path' }, c.entry.signature)], note: 'command', rows: () => CommandRows(c.entry), play: { kind: 'job', job: c.entry.job },
+    title: c.entry.job, label: [h('i', { class: 'ic term' }), h('span', { class: 'path' }, c.entry.signature)], note: 'command', rows: () => CommandRows(c.entry), play: { kind: 'command', command: c.entry.signature, job: c.entry.job },
   }));
-  if (commands.length) groups.push({ key: 'command', label: 'From the terminal', about: 'started by hand', items: commands });
+  if (commands.length) groups.push({ key: 'command', label: 'Commands', about: 'run from the terminal', items: commands });
   const events = ofKind('event').map((e) => ({
     id: 'ep-event-' + slug(e.entry.name), kind: 'event', search: (e.entry.model + ' ' + e.entry.on + ' ' + e.entry.name).toLowerCase(),
-    title: e.entry.model + ' ' + e.entry.on, label: [h('i', { class: 'ic rec' }), e.entry.model + ' ' + e.entry.on], note: 'record', rows: () => EventRows(e), play: { kind: 'event', event: e.entry.name, model: e.entry.model, record: true },
+    title: e.entry.model + ' ' + e.entry.on, label: [h('i', { class: 'ic rec' }), e.entry.model + ' ' + e.entry.on], note: 'event', rows: () => EventRows(e), play: { kind: 'event', event: e.entry.name, model: e.entry.model, record: true },
   }));
-  if (events.length) groups.push({ key: 'event', label: 'When a record changes', about: 'started by the app itself', items: events });
+  if (events.length) groups.push({ key: 'event', label: 'Events', about: 'when a record is created, updated or deleted', items: events });
   return groups;
 }
 
@@ -403,9 +403,9 @@ function EntryCanvas() {
     h('div', { class: 'legend' }, LEGEND.map(([kind, words]) => h('span', { class: 'node-' + kind }, h('i', { class: 'glyph' }), words)),
       h('span', {}, h('i', { class: 'line solid' }), 'then'), h('span', {}, h('i', { class: 'line dashed' }), 'sets off')),
     groups.map((g) => h('section', { class: 'ep-group', id: 'group-' + g.key, 'data-group': g.key },
-      h('header', { class: 'lane-head' }, h('h2', {}, g.label), h('span', { class: 'how' }, g.about + ' · ' + g.items.length + (g.items.length === 1 ? ' way in' : ' ways in'))),
+      h('header', { class: 'lane-head' }, h('h2', {}, g.label), h('span', { class: 'how' }, g.about + ' · ' + g.items.length + (g.items.length === 1 ? ' entry point' : ' entry points'))),
       h('div', { class: 'wfs' }, g.items.map(Workflow)))),
-    !groups.length && h('div', { class: 'blank' }, h('p', {}, 'Nothing leads into the app yet. Put an entity in the API, schedule a job, or start one when a record changes.')),
+    !groups.length && h('div', { class: 'blank' }, h('p', {}, 'Nothing leads into the app yet. Add a resource to a model, schedule a job, or add a hook that starts one when a record changes.')),
     h('div', { class: 'new-lanes' }, h('button', { class: 'new-lane', type: 'button', onclick: () => openPanel('new-entry') }, '+ Entry point')),
     h('p', { class: 'ep-none muted', hidden: true }, 'No entry point matches.'),
   ];

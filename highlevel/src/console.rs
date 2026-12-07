@@ -219,6 +219,12 @@ impl Server {
             "root": folder.display().to_string(),
             "folder": name,
             "laravel": self.root.join("artisan").exists(),
+            // Which language's app the folder already is, as `apply` looks for each.
+            "made": {
+                "php": self.root.join("artisan").exists(),
+                "go": self.root.join("go.mod").exists(),
+                "rust": std::fs::read_to_string(self.root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
+            },
             // With `dev`: where the app runs. Changes are then applied as they are made.
             "app": self.app,
         });
@@ -561,6 +567,8 @@ mod tests {
         let s = server();
         let state: Value = serde_json::from_slice(&s.answer(&request("GET", "/api/state", "localhost:7878", "secret")).body).unwrap();
         assert_eq!(state["project"], false);
+        // Nor is it any language's app yet: the wizard ends with the commands that make one.
+        assert_eq!(state["made"], serde_json::json!({"php": false, "go": false, "rust": false}));
         // Nothing but starting a project works until there is one.
         let refused: Value = serde_json::from_slice(&s.tool("check", b"").body).unwrap();
         assert_eq!(refused["ok"], false);
