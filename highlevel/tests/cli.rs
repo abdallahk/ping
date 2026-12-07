@@ -1844,16 +1844,21 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(logic.contains("pub mod native;\n") && logic.contains("pub use pay_order::pay_order;\n"), "{logic}");
     assert!(logic.contains("impl Plain for Order {\n    fn plain(&self) -> Held {\n        Held::Record(\"Order\", self.id)\n    }\n}\n"), "{logic}");
     // A job is queued by the name it has in highlevel/, tried as PHP tries it, and fails when its record is gone;
-    // its steps call the native functions.
+    // it tells the conformance host it started, then its steps call the native functions.
     let job = read("src/logic/send_receipt_job.rs");
     for line in [
         "#[derive(Queueable)]\npub struct SendReceiptJob {\n    pub order: Order,\n}\n",
-        "#[job(name = \"SendReceipt\", tries = 4, timeout = 30.seconds(), fail_when_missing_models)]\nimpl SendReceiptJob {\n    async fn handle(self) -> laravel::Result<()> {\n",
+        "#[job(name = \"SendReceipt\", tries = 4, timeout = 30.seconds(), fail_when_missing_models)]\nimpl SendReceiptJob {\n    async fn handle(self) -> laravel::Result<()> {\n        job_started(\"SendReceipt\", json!([self.order.id]));\n",
         "        native::send_receipt(&self.order).await?;\n",
     ] {
         assert!(job.contains(line), "{line}: {job}");
     }
     assert!(read("src/logic/prune_drafts_job.rs").contains("#[job(name = \"PruneDrafts\", tries = 1, timeout = 60.seconds())]\n"));
+    // The kit tells the conformance host the jobs and events, where `HIGHLEVEL_TOLD` names a file, and a
+    // notification's email carries what it says, as the host reads them.
+    let told = read("src/highlevel/told.rs");
+    assert!(told.contains("pub fn job_started(job: &str, args: Value) {") && told.contains("const TOLD: &str = \"HIGHLEVEL_TOLD\";"), "{told}");
+    assert!(read("src/highlevel/notices.rs").contains(".with(self.wrote()))"));
     // The native functions are modules of the logic, their bodies in highlevel/native/.
     assert!(read("src/logic/native.rs").contains("#[path = \"../../highlevel/native/send_receipt.rs\"]\nmod send_receipt;\n"));
     let stub = read("highlevel/native/prune_drafts.rs");
@@ -1883,11 +1888,11 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let customer = read("src/models/customer_gen.rs");
     assert!(customer.contains("impl ReceivesMail for Customer {\n") && customer.contains("Recipient::new(\"App\\\\Domains\\\\Sales\\\\Models\\\\Customer\", self.id)"), "{customer}");
     assert!(user.contains("impl Receives<Notices> for User {\n") && user.contains("impl ReceivesMail for User {\n"), "{user}");
-    // A write is announced once it is kept: laravel-rust's model event, observed, announces the app's event, whose
-    // listener starts its job.
+    // A write is announced once it is kept: laravel-rust's model event, observed, announces the app's event (told to
+    // the conformance host first), whose listener starts its job.
     assert!(read("src/logic/order_created_event.rs").contains("#[derive(Event)]\npub struct OrderCreatedEvent {\n    pub record: Order,\n}\n"));
     let observer = read("src/logic/order_observer.rs");
-    assert!(observer.contains("#[listener]\npub async fn order_observer_created(event: Event<Created<Order>>) -> laravel::Result<()> {\n    OrderCreatedEvent {\n        record: event.model.clone(),\n    }\n    .dispatch()\n    .await\n}\n"), "{observer}");
+    assert!(observer.contains("#[listener]\npub async fn order_observer_created(event: Event<Created<Order>>) -> laravel::Result<()> {\n    event_announced(\"OrderCreated\", event.model.id);\n    OrderCreatedEvent {\n        record: event.model.clone(),\n    }\n    .dispatch()\n    .await\n}\n"), "{observer}");
     let listener = read("src/logic/send_receipt_on_order_created.rs");
     assert!(listener.contains("pub async fn send_receipt_on_order_created(event: Event<OrderCreatedEvent>) -> laravel::Result<()> {\n    SendReceiptJob {\n        order: event.record.clone(),\n    }\n    .dispatch()\n    .await?;\n"), "{listener}");
     // A command by the name PHP's artisan gives it; the schedule's tasks named as PHP names them, one kept in a zone
@@ -1895,13 +1900,13 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     let command = read("src/logic/run_prune_drafts.rs");
     for line in [
         "/// Run the PruneDrafts job\n#[command(\"job:prune-drafts\")]\npub async fn run_prune_drafts(\n    /// Hand the job to the queue workers instead of running it here\n    #[arg(long)]\n    queue: bool,\n",
-        "    PruneDraftsJob.dispatch_sync().await?;\n    console.line(\"PruneDrafts ran.\");\n",
+        "    in_place(PruneDraftsJob.dispatch_sync()).await?;\n    console.line(\"PruneDrafts ran.\");\n",
     ] {
         assert!(command.contains(line), "{line}: {command}");
     }
     let schedule = read("src/logic/schedule.rs");
     for line in [
-        "#[schedule::tasks]\nfn schedule(schedule: &mut Schedule) {\n    // daily at 02:00\n    schedule\n        .call(|| PruneDraftsJob.dispatch_sync())\n        .name(\"highlevel:PruneDrafts:1\")\n        .cron(\"0 2 * * *\")\n",
+        "#[schedule::tasks]\nfn schedule(schedule: &mut Schedule) {\n    // daily at 02:00\n    schedule\n        .call(|| in_place(PruneDraftsJob.dispatch_sync()))\n        .name(\"highlevel:PruneDrafts:1\")\n        .cron(\"0 2 * * *\")\n",
         "        .job(PruneDraftsJob)\n        .name(\"highlevel:PruneDrafts:2\")\n        .cron(cron_utc(\"0 9 * * 1\", \"Europe/London\"))\n        .when(cron_in(\"0 9 * * 1\", \"Europe/London\"))\n",
     ] {
         assert!(schedule.contains(line), "{line}: {schedule}");

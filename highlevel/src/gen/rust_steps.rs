@@ -1637,7 +1637,8 @@ impl<'a> Writer<'a> {
                 let value = R::Struct(job_type(job), fields);
                 let mode = run.clone().unwrap_or_else(|| target.run.clone());
                 let dispatch = if mode == "sync" {
-                    value.method("dispatch_sync", vec![])
+                    // Run where it is started, and told so.
+                    R::call(self.kit("in_place"), vec![value.method("dispatch_sync", vec![])])
                 } else {
                     match delay.filter(|seconds| *seconds > 0) {
                         Some(seconds) => {
@@ -1979,6 +1980,25 @@ fn job_file(app: &AppManifest, j: &crate::app::JobInfo) -> GenFile {
     }
     let mutable = !w.changed.is_empty();
     let body = w.body(&j.steps, j.transaction);
+    // As it starts, it tells what it is given, a record by its id.
+    let given: Vec<R> = j
+        .params
+        .iter()
+        .map(|p| {
+            let field = local(&p.name);
+            let held = R::atom(format!("self.{field}"));
+            match Ty::of(&p.ty()) {
+                Ty::Record(_) => R::Field(Box::new(held), "id".into()),
+                Ty::MaybeRecord(_) => held
+                    .method("as_ref", vec![])
+                    .method("map", vec![R::Closure(format!("|{field}|"), Box::new(R::atom(format!("{field}.id"))))]),
+                ty => json_value(&Expr::new(held, ty, Hold::Place)),
+            }
+        })
+        .collect();
+    w.uses("serde_json", "json");
+    let started = R::call(w.kit("job_started"), vec![R::text(&j.name), R::Macro("json".into(), vec![R::Array(given)])]);
+    let body = format!("{}{body}", statement(&started, ";", 8));
     w.uses("laravel::queue", "Queueable");
     w.uses("laravel::queue", "job");
     let mut options = vec![format!("name = {}", lit(&j.name))];
@@ -2255,9 +2275,11 @@ fn observer_file(app: &AppManifest, o: &crate::app::ObserverInfo) -> (GenFile, V
         w.uses("laravel::model", &kind);
         w.uses("super", &ty);
         let func = observer_fn(o, moment);
+        let told = R::call(w.kit("event_announced"), vec![R::text(name), R::atom("event.model.id")]);
         funcs.push_str(&format!(
-            "\n/// Announces `{name}` when {a} {one} is {moment}.\n#[listener]\npub async fn {func}(event: Event<{kind}<{}>>) -> laravel::Result<()> {{\n{}}}\n",
+            "\n/// Announces `{name}` when {a} {one} is {moment}.\n#[listener]\npub async fn {func}(event: Event<{kind}<{}>>) -> laravel::Result<()> {{\n{}{}}}\n",
             o.entity,
+            statement(&told, ";", 4),
             statement(&R::Await(Box::new(R::Struct(ty, vec![("record".into(), R::atom("event.model.clone()"))]).method("dispatch", vec![]))), "", 4),
         ));
         names.push(func);
@@ -2312,7 +2334,8 @@ fn listener_file(app: &AppManifest, l: &crate::app::ListenerInfo) -> GenFile {
             w.uses("super", &job_type(&job.name));
             let value = job_given(app, job, &entity, R::atom("event.record"));
             if l.run == "sync" {
-                (statement(&R::Await(Box::new(value.method("dispatch_sync", vec![]))), "", 4), "runs")
+                let ran = R::call(w.kit("in_place"), vec![value.method("dispatch_sync", vec![])]);
+                (statement(&R::Await(Box::new(ran)), "", 4), "runs")
             } else {
                 let mut body = statement(&value.method("dispatch", vec![]).awaited(), ";", 4);
                 body.push_str("    Ok(())\n");
@@ -2341,8 +2364,9 @@ fn command_file(app: &AppManifest, c: &crate::app::CommandInfo) -> GenFile {
     let body = match app.job(&c.job) {
         Some(job) if job.params.is_empty() => {
             w.uses("super", &ty);
+            let in_place = w.kit("in_place");
             format!(
-                "    if queue {{\n        {ty}.dispatch().await?;\n        console.line({});\n        return Ok(());\n    }}\n    {ty}.dispatch_sync().await?;\n    console.line({});\n    Ok(())\n",
+                "    if queue {{\n        {ty}.dispatch().await?;\n        console.line({});\n        return Ok(());\n    }}\n    {in_place}({ty}.dispatch_sync()).await?;\n    console.line({});\n    Ok(())\n",
                 lit(&format!("{} was handed to the queue.", c.job)),
                 lit(&format!("{} ran.", c.job)),
             )
@@ -2383,7 +2407,8 @@ fn schedule_file(app: &AppManifest) -> GenFile {
         }
         w.uses("super", &ty);
         let start = if s.run == "sync" {
-            R::atom("schedule").method("call", vec![R::Closure("||".into(), Box::new(R::atom(&ty).method("dispatch_sync", vec![])))])
+            let ran = R::call(w.kit("in_place"), vec![R::atom(&ty).method("dispatch_sync", vec![])]);
+            R::atom("schedule").method("call", vec![R::Closure("||".into(), Box::new(ran))])
         } else {
             R::atom("schedule").method("job", vec![R::atom(&ty)])
         };
