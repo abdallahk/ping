@@ -931,8 +931,15 @@ impl<'r, 'a> Http<'r, 'a> {
                 let total_before = rows.len();
                 for name in &route.filters {
                     let Some(value) = passed.get(name).filter(|v| !v.is_null()) else { continue };
-                    let boolean = entity.and_then(|e| e.field(name)).is_some_and(|f| f.kind == "boolean");
-                    let wanted = if boolean { V::bool(matches!(value, Value::Bool(true)) || matches!(value.as_str(), Some("1" | "true")) || value.as_f64() == Some(1.0)) } else { V::J(value.clone()) };
+                    let kind = entity.and_then(|e| e.field(name)).map(|f| f.kind.as_str()).unwrap_or_default();
+                    // A date or a moment asked for is a day: the records of that day, in UTC.
+                    if matches!(kind, "date" | "datetime") {
+                        let day = |v: &Value| v.as_str().and_then(values::parse_date).map(|at| at.div_euclid(86_400));
+                        let wanted = day(value);
+                        rows.retain(|row| row.get(name).and_then(day).is_some_and(|held| Some(held) == wanted));
+                        continue;
+                    }
+                    let wanted = if kind == "boolean" { V::bool(matches!(value, Value::Bool(true)) || matches!(value.as_str(), Some("1" | "true")) || value.as_f64() == Some(1.0)) } else { V::J(value.clone()) };
                     rows.retain(|row| row.get(name).is_some_and(|held| !held.is_null() && loose_eq(&V::J(held.clone()), &wanted)));
                 }
                 let search = passed.get("search").and_then(Value::as_str).filter(|_| route.search).map(str::to_lowercase);
@@ -1053,8 +1060,19 @@ impl<'r, 'a> Http<'r, 'a> {
                     Err(errors) => Map::from_iter([("errors".to_string(), Value::Object(errors))]),
                 };
                 let mut errors = passed.remove("errors").and_then(|e| e.as_object().cloned()).unwrap_or_default();
-                if !errors.contains_key("password") && sent.get("password") != sent.get("password_confirmation") {
-                    errors.insert("password".into(), json!(["The password field confirmation does not match."]));
+                // Every rule of the password is checked, in Laravel's order: that it is confirmed,
+                // then its length; and bcrypt reads 72 bytes of it, so a longer one is refused.
+                if let Some(password) = sent.get("password").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+                    let mut said: Vec<Value> = errors.get("password").and_then(Value::as_array).cloned().unwrap_or_default();
+                    if sent.get("password_confirmation") != sent.get("password") {
+                        said.insert(0, json!("The password field confirmation does not match."));
+                    }
+                    if password.len() > 72 {
+                        said.push(json!("The password field must not be greater than 72 bytes."));
+                    }
+                    if !said.is_empty() {
+                        errors.insert("password".into(), Value::Array(said));
+                    }
                 }
                 if !errors.is_empty() {
                     let first = errors.values().find_map(|list| list[0].as_str()).unwrap_or_default().to_string();

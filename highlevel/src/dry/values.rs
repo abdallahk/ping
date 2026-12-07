@@ -206,31 +206,73 @@ pub fn civil(days: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// A moment written as `2026-03-14`, `2026-03-14 09:12`, `2026-03-14 09:12:30`
-/// or `2026-03-14T09:12:30.000000Z`, in seconds. Every moment is read as UTC.
+/// A moment, in seconds, as the app reads one in every language Highlevel
+/// writes: ISO 8601, a day (`2026-03-14`) or a day and a time of day
+/// (`2026-03-14 09:12`, `2026-03-14T09:12:30.000000Z`), then `Z`, an offset
+/// (`+02:00`, `-0530`) or nothing, which is UTC. A day that is not on the
+/// calendar, and words such as `tomorrow`, are none.
 pub fn parse_date(text: &str) -> Option<i64> {
-    let text = text.trim();
     let bytes = text.as_bytes();
+    let digits = |from: usize, to: usize| -> Option<i64> {
+        let part = bytes.get(from..to)?;
+        part.iter().all(u8::is_ascii_digit).then(|| text[from..to].parse().ok()).flatten()
+    };
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let part = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
-    let (y, m, d) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    let (y, m, d) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    // A day on the calendar: no 30 February, a 29th only in a leap year.
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=12).contains(&m) || d < 1 || d > days[(m - 1) as usize] {
         return None;
     }
     let mut secs = days_from_civil(y, m, d) * DAY;
     if bytes.len() == 10 {
         return Some(secs);
     }
-    if !matches!(bytes[10], b' ' | b'T') || bytes.len() < 16 || bytes[13] != b':' {
+    // A time of day: `09:30`, `09:30:15`, `09:30:15.123`.
+    if !matches!(bytes[10], b' ' | b'T') || bytes.get(13) != Some(&b':') {
         return None;
     }
-    secs += part(11, 13)? * 3600 + part(14, 16)? * 60;
-    if bytes.len() >= 19 && bytes[16] == b':' {
-        secs += part(17, 19)?;
+    let (h, i) = (digits(11, 13)?, digits(14, 16)?);
+    let mut at = 16;
+    let mut s = 0;
+    if bytes.get(at) == Some(&b':') {
+        s = digits(17, 19)?;
+        at = 19;
+        if bytes.get(at) == Some(&b'.') {
+            let fraction = bytes[at + 1..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if !(1..=9).contains(&fraction) {
+                return None;
+            }
+            at += 1 + fraction;
+        }
     }
-    Some(secs)
+    if h > 23 || i > 59 || s > 59 {
+        return None;
+    }
+    secs += h * 3600 + i * 60 + s;
+    // Then UTC, an offset from it, or nothing, which is UTC.
+    match &text[at..] {
+        "" | "Z" => Some(secs),
+        offset => {
+            let sign = match offset.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let rest = offset[1..].replace(':', "");
+            if rest.len() != 4 || offset[1..].len() > 5 || (offset.len() == 6 && offset.as_bytes()[3] != b':') || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let (oh, om) = (rest[..2].parse::<i64>().ok()?, rest[2..].parse::<i64>().ok()?);
+            if oh > 23 || om > 59 {
+                return None;
+            }
+            Some(secs - sign * (oh * 3600 + om * 60))
+        }
+    }
 }
 
 fn clock(secs: i64) -> (i64, i64, i64, i64, i64, i64) {
@@ -406,5 +448,27 @@ mod tests {
         assert_eq!(round(2.5, 0), 3.0);
         assert_eq!(round(1.005, 2), 1.01);
         assert_eq!(round(-2.5, 0), -3.0);
+    }
+}
+
+#[cfg(test)]
+mod moments {
+    use super::*;
+
+    #[test]
+    fn a_moment_is_read_as_iso_8601_in_utc() {
+        let read = |text: &str| parse_date(text).map(date_text);
+        assert_eq!(read("2026-01-15").as_deref(), Some("2026-01-15 00:00:00"));
+        assert_eq!(read("2026-01-15T09:30").as_deref(), Some("2026-01-15 09:30:00"));
+        assert_eq!(read("2026-01-15T09:30:00.123456789Z").as_deref(), Some("2026-01-15 09:30:00"));
+        assert_eq!(read("2026-01-15T09:30Z").as_deref(), Some("2026-01-15 09:30:00"));
+        assert_eq!(read("2026-01-15T09:30:00+02:00").as_deref(), Some("2026-01-15 07:30:00"));
+        assert_eq!(read("2026-01-15T09:30:00-0530").as_deref(), Some("2026-01-15 15:00:00"));
+        assert_eq!(read("2026-01-15T23:30:00-05:00").as_deref(), Some("2026-01-16 04:30:00"));
+        assert_eq!(read("2024-02-29").as_deref(), Some("2024-02-29 00:00:00"));
+        // As the app refuses them: no such day, words, no such hour, not ISO 8601.
+        for text in ["2026-02-29", "2026-02-30", "tomorrow", "2026-01-15 24:00", " 2026-01-15", "2026-1-5", "2026-01-15T09", "2026-01-15T09:30:00+2:00", "2026-01-15T09:30:00 UTC"] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 }

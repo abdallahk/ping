@@ -108,6 +108,16 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
                 }
             }
         }
+        // Values a language could read its own way: each is taken, or refused, as in every language.
+        if let Some(sent) = first["scenario"]["data"].as_object().filter(|_| matches!(route.method.as_str(), "POST" | "PATCH" | "PUT")) {
+            for (how, changed) in odd_values(app, route, sent) {
+                let mut data = sent.clone();
+                data.extend(changed);
+                if let Some(case) = play(app, &scenario(&entry, None, Some(Value::Object(data)))).ok().and_then(|p| case_of(format!("{} {path} {how}", route.method), &route.method, &path, &p)) {
+                    out.push(case);
+                }
+            }
+        }
         if matches!(route.method.as_str(), "POST" | "PATCH" | "PUT") && first["scenario"]["data"].as_object().is_some_and(|d| !d.is_empty()) {
             if let Some(case) = play(app, &scenario(&entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
                 out.push(case);
@@ -147,6 +157,32 @@ pub fn list_asks(app: &AppManifest, route: &crate::app::Route) -> Vec<(String, V
         }
     }
     out.push(("2 a page, the second".into(), json!({"per_page": 2, "page": 2})));
+    out
+}
+
+/// What a write is sent in place of what fits, where a language could read
+/// it its own way: a moment with an offset, which is kept as it is in UTC; a
+/// date in words, or on a day that is not on the calendar, which are refused;
+/// and a password longer than bcrypt reads, which is refused.
+fn odd_values(app: &AppManifest, route: &crate::app::Route, sent: &Map<String, Value>) -> Vec<(String, Map<String, Value>)> {
+    let one = |key: &str, value: Value| Map::from_iter([(key.to_string(), value)]);
+    let mut out = Vec::new();
+    let entity = app.entity(&route.entity);
+    for key in sent.keys() {
+        let Some(field) = entity.and_then(|e| e.fields.iter().find(|f| f.column.as_deref() == Some(key.as_str()))) else { continue };
+        if matches!(field.kind.as_str(), "date" | "datetime") {
+            out.push((format!("with {key} at an offset"), one(key, json!("2026-01-15T09:30:00+02:00"))));
+            out.push((format!("with {key} in words"), one(key, json!("5 January 2026"))));
+            out.push((format!("with {key} on a day not on the calendar"), one(key, json!("2026-02-30"))));
+        }
+    }
+    if sent.contains_key("password") && sent.contains_key("password_confirmation") {
+        for (how, password) in [("of 73 bytes", "a".repeat(73)), ("of 40 letters and 80 bytes", "é".repeat(40)), ("of 72 bytes", "a".repeat(72))] {
+            out.push((format!("with a password {how}"), Map::from_iter([("password".to_string(), json!(password)), ("password_confirmation".to_string(), json!(password))])));
+        }
+        // Every rule of it is checked, in the order Laravel checks them.
+        out.push(("with a short password that is not confirmed".into(), Map::from_iter([("password".to_string(), json!("short")), ("password_confirmation".to_string(), json!("other"))])));
+    }
     out
 }
 

@@ -236,6 +236,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     }
     files.push(native_class(app).of("services", "*"));
     files.push(GenFile::new("app/Highlevel/runtime.php", RUNTIME));
+    files.push(GenFile::new("app/Highlevel/Moment.php", MOMENT));
     // Files and formatted text are kept by classes of their own, written only for an app that has them.
     if holds_files(app) {
         files.push(GenFile::new("app/Highlevel/Files.php", FILES));
@@ -767,6 +768,8 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
     let table = rule_table(app, &r.entity);
     let entity = app.entity(&r.entity);
     let mut rules = String::new();
+    // The dates and moments sent, as `'seen_at' => 'datetime'`.
+    let mut moments: Vec<String> = Vec::new();
     for f in r.fields.iter().filter_map(|name| entity?.field(name)) {
         let Some(column) = &f.column else { continue };
         let mut r: Vec<String> = Vec::new();
@@ -845,7 +848,10 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
                     }
                     "longtext" => r.push(q("string")),
                     "boolean" => r.push(q("boolean")),
-                    "date" | "datetime" => r.push(q("date")),
+                    "date" | "datetime" => {
+                        r.push("new Moment".into());
+                        moments.push(format!("{} => {}", q(column), q(scalar)));
+                    }
                     _ => {}
                 }
                 bound(&mut r);
@@ -873,15 +879,29 @@ fn request(app: &AppManifest, r: &RequestInfo) -> GenFile {
     } else {
         format!("Gate::allows('create', {}::class)", r.entity)
     };
+    let mut uses = vec![model_class(app, &r.entity), "Illuminate\\Foundation\\Http\\FormRequest".into(), "Illuminate\\Support\\Facades\\Gate".into(), "Illuminate\\Validation\\Rule".into()];
+    // A moment is kept as it is in UTC, in every language Highlevel writes.
+    let prepare = if moments.is_empty() {
+        String::new()
+    } else {
+        uses.push("App\\Highlevel\\Moment".into());
+        format!(
+            "\n    /** A moment is kept as it is in UTC: one sent with an offset is written so before it is checked. */\n    protected function prepareForValidation(): void\n    {{\n        $this->merge(Moment::kept($this->all(), [{}]));\n    }}\n",
+            moments.join(", ")
+        )
+    };
+    uses.sort();
+    let uses: String = uses.iter().map(|u| format!("use {u};\n")).collect();
     let content = fill(
-        "{{header}}namespace {{ns}}\\Http\\Requests\\Api\\{{v}};\n\nuse {{model_class}};\nuse Illuminate\\Foundation\\Http\\FormRequest;\nuse Illuminate\\Support\\Facades\\Gate;\nuse Illuminate\\Validation\\Rule;\n\nclass {{class}} extends FormRequest\n{\n    public function authorize(): bool\n    {\n        return {{gate}};\n    }\n\n    public function rules(): array\n    {\n        return [\n{{rules}}        ];\n    }\n}\n",
+        "{{header}}namespace {{ns}}\\Http\\Requests\\Api\\{{v}};\n\n{{uses}}\nclass {{class}} extends FormRequest\n{\n    public function authorize(): bool\n    {\n        return {{gate}};\n    }\n{{prepare}}\n    public function rules(): array\n    {\n        return [\n{{rules}}        ];\n    }\n}\n",
         &[
             ("header", HEADER),
             ("ns", &generated_ns(&ns)),
             ("v", &v),
-            ("model_class", &model_class(app, &r.entity)),
+            ("uses", &uses),
             ("class", class),
             ("gate", &gate),
+            ("prepare", &prepare),
             ("rules", &rules),
         ],
     );
@@ -966,6 +986,8 @@ pub(super) struct ListQuery {
     pub sort: String,
     /// The checks use `Rule`.
     pub rule_class: bool,
+    /// A date is read with `Moment`.
+    pub moment: bool,
 }
 
 pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) -> ListQuery {
@@ -973,6 +995,7 @@ pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) ->
     let entity = app.entity(model);
     let searchable = entity.is_some_and(|e| !e.searchable.is_empty());
     let mut rule_class = false;
+    let mut moment = false;
     let mut filters = String::new();
     let mut checks = String::new();
     if searchable {
@@ -993,12 +1016,20 @@ pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) ->
             "integer" | "belongs_to" => (q("integer"), format!("(int) $request->query({})", q(name))),
             "decimal" | "money" => (q("numeric"), format!("$request->query({})", q(name))),
             "boolean" => (q("in:0,1,true,false"), format!("$request->boolean({})", q(name))),
-            "date" | "datetime" => (q("date"), format!("$request->query({})", q(name))),
+            // A date or a moment asked for is a day: the records of that day, in UTC.
+            "date" | "datetime" => {
+                moment = true;
+                ("new Moment".to_string(), format!("Moment::read($request->query({}))?->toDateString()", q(name)))
+            }
             _ => (q("string"), format!("$request->query({})", q(name))),
         };
         checks.push_str(&format!("            {} => ['nullable', {check}],\n", q(name)));
         // Tags are a list: a record is kept when one of its tags is the one asked for.
-        let method = if kind == "tags" { "whereJsonContains" } else { "where" };
+        let method = match kind {
+            "tags" => "whereJsonContains",
+            "date" | "datetime" => "whereDate",
+            _ => "where",
+        };
         filters.push_str(&format!(
             "        if ($request->filled({n})) {{\n            $query->{method}({c}, {value});\n        }}\n",
             n = q(name),
@@ -1037,7 +1068,7 @@ pub(super) fn list_query(app: &AppManifest, res: &ControllerInfo, with: &str) ->
     } else {
         format!("        $query = {model}::query(){with};\n")
     };
-    ListQuery { validate, start, filters, sort, rule_class }
+    ListQuery { validate, start, filters, sort, rule_class, moment }
 }
 
 /// What an endpoint takes besides its record: the checks on it, and the
@@ -1061,7 +1092,7 @@ pub(super) fn endpoint_inputs(app: &AppManifest, action: &ActionInfo, on_record:
             "integer" => "'integer'".to_string(),
             "decimal" | "money" => "'numeric'".to_string(),
             "boolean" => "'boolean'".to_string(),
-            "date" | "datetime" => "'date'".to_string(),
+            "date" | "datetime" => "new Moment".to_string(),
             "email" => "'email', 'max:255'".to_string(),
             "text" => "'string', 'max:255'".to_string(),
             "longtext" => "'string'".to_string(),
@@ -1076,13 +1107,14 @@ pub(super) fn endpoint_inputs(app: &AppManifest, action: &ActionInfo, on_record:
         passed.push(match (record, input.kind.as_str(), input.optional) {
             (true, model, false) => format!("{model}::findOrFail({value})"),
             (true, model, true) => format!("isset({value}) ? {model}::find({value}) : null"),
+            // The moment in UTC, as it is taken in every language Highlevel writes.
             (_, "date" | "datetime", false) => {
-                uses.push("use Illuminate\\Support\\Carbon;".to_string());
-                format!("Carbon::parse({value})")
+                uses.push("use App\\Highlevel\\Moment;".to_string());
+                format!("Moment::read({value})")
             }
             (_, "date" | "datetime", true) => {
-                uses.push("use Illuminate\\Support\\Carbon;".to_string());
-                format!("isset({value}) ? Carbon::parse({value}) : null")
+                uses.push("use App\\Highlevel\\Moment;".to_string());
+                format!("Moment::read({value} ?? null)")
             }
             (_, _, true) => format!("{value} ?? null"),
             _ => value,
@@ -1119,9 +1151,13 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
 
     let mut methods = Vec::new();
     let mut rule_class = false;
+    let mut extra_uses: Vec<String> = Vec::new();
     if has("list") {
-        let ListQuery { validate, start, filters, sort, rule_class: uses_rule } = list_query(app, res, &with);
+        let ListQuery { validate, start, filters, sort, rule_class: uses_rule, moment } = list_query(app, res, &with);
         rule_class |= uses_rule;
+        if moment {
+            extra_uses.push("use App\\Highlevel\\Moment;".to_string());
+        }
         methods.push(fill(
             "    public function index(Request $request)\n    {\n        Gate::authorize('viewAny', {{model}}::class);\n{{validate}}\n{{start}}{{filters}}{{sort}}\n        $perPage = min(max((int) $request->query('per_page', 25), 1), 100);\n\n        return {{shape}}::collection($query->paginate($perPage));\n    }\n",
             &[("model", model), ("shape", shape), ("validate", &validate), ("start", &start), ("filters", &filters), ("sort", &sort)],
@@ -1154,7 +1190,6 @@ fn controller(app: &AppManifest, res: &ControllerInfo) -> GenFile {
 
     let mut needs_request = has("list");
     let mut needs_gate = has("list") || has("show") || has("delete");
-    let mut extra_uses: Vec<String> = Vec::new();
     for e in &res.endpoints {
         let Some(action) = app.action(&e.action) else { continue };
         let on_record = e.on == "record";
@@ -1631,6 +1666,7 @@ fn native_class(app: &AppManifest) -> GenFile {
 const FILES: &str = include_str!("kit/Files.php");
 const HAS_FILES: &str = include_str!("kit/HasFiles.php");
 const RICH_TEXT: &str = include_str!("kit/RichText.php");
+const MOMENT: &str = include_str!("kit/Moment.php");
 
 const FILE_ROUTES: &str = "<?php\n\n// Generated by Highlevel. Do not edit this file.\n// Change the entries in highlevel/ and run `highlevel apply`.\n\nuse App\\Highlevel\\Files;\nuse Illuminate\\Support\\Facades\\Route;\n\n// A record's file, through a link that is signed and works for an hour.\nRoute::get('highlevel/files/{path}', [Files::class, 'serve'])\n    ->where('path', '.*')\n    ->middleware('signed')\n    ->name('highlevel.files');\n";
 
@@ -1743,6 +1779,14 @@ fn provider(app: &AppManifest) -> GenFile {
             entries.trim_end_matches('\n').to_string() + "\n"
         ));
     }
+    // bcrypt reads 72 bytes of a password: a longer one is refused, as in every
+    // language Highlevel writes, where PHP would cut it short. It is laid over
+    // the app's own password rule, once every provider has set it.
+    for u in ["use Closure;", "use Illuminate\\Validation\\Rules\\Password;"] {
+        uses.push(u.into());
+    }
+    uses.sort();
+    boot.push_str("\n        // A password is hashed with bcrypt, which reads 72 bytes of it: a longer one\n        // is refused, as in every language Highlevel writes, not cut short.\n        $this->app->booted(function (): void {\n            $password = Password::default();\n            if ($password instanceof Password) {\n                Password::defaults(fn (): Password => (clone $password)->rules([\n                    function (string $attribute, mixed $value, Closure $fail): void {\n                        if (is_string($value) && strlen($value) > 72) {\n                            $fail(__('The :attribute field must not be greater than :max bytes.', ['max' => 72]));\n                        }\n                    },\n                ]));\n            }\n        });\n");
     // A record that is not there is named as the entries name it, not by its
     // PHP class: the message is the same in every language Highlevel writes.
     if !app.entities.is_empty() {

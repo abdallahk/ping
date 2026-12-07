@@ -947,16 +947,8 @@ final class Blocks
     /** `?shipped_at[from]=2026-01-01&shipped_at[to]=2026-01-31`, or one day: a record with no date meets neither. */
     private static function betweenDates(Builder $query, string $column, mixed $asked): void
     {
-        $day = static function (mixed $text): ?string {
-            if (! is_string($text) || trim($text) === '') {
-                return null;
-            }
-            try {
-                return CarbonImmutable::parse($text)->toDateString();
-            } catch (\Throwable) {
-                return null;
-            }
-        };
+        // A day as the app reads one in every language: ISO 8601, in UTC.
+        $day = static fn (mixed $text): ?string => Moment::read($text)?->toDateString();
         if (! is_array($asked)) {
             $on = $day($asked);
             // A day that cannot be read is met by no record.

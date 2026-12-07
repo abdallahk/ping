@@ -1564,6 +1564,14 @@ fn the_conformance_host_is_generated_beside_the_tests() {
     // A record that is not there is named as the entries name it, in PHP as in every language.
     let provider = fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap();
     assert!(provider.contains("setModel(class_basename($e->getModel()), $e->getIds())"), "{provider}");
+    // A password is refused past the 72 bytes bcrypt reads, as in every language.
+    assert!(provider.contains("strlen($value) > 72") && provider.contains("Password::defaults("), "{provider}");
+    // A moment is taken as ISO 8601 and kept as it is in UTC, as in every language.
+    assert!(dir.join("app/Highlevel/Moment.php").exists());
+    let request = fs::read_to_string(dir.join("app/Highlevel/Generated/Domains/Analytics/Http/Requests/Api/V1/StorePageViewRequest.php")).unwrap();
+    for line in ["$this->merge(Moment::kept($this->all(), ['seen_at' => 'datetime']));", "'seen_at' => ['required', new Moment],"] {
+        assert!(request.contains(line), "{line}: {request}");
+    }
 
     // An app that is not answering is said to be so.
     let away = highlevel(&dir, &["conform", "--host", "127.0.0.1:1"]);
