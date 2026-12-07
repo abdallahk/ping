@@ -5,7 +5,10 @@
 //! than an action's tests start from. A guest is let in nowhere; each user
 //! opens it or is refused as the dry run says; and for each user it opens
 //! for, the record it shows and what each block reads are what the dry run
-//! shows and reads, a block the user may not see reading nothing.
+//! shows and reads, a block the user may not see reading nothing. Each table
+//! is read each way it can be (each sort, a search, each filter, view and
+//! grouping, a second page), and holds the records the dry run holds, in its
+//! order.
 
 use super::pages::{php, place};
 use super::php::{model_class, q, HEADER};
@@ -122,6 +125,26 @@ abstract class PageTestCase extends DryRunTestCase
         $this->check($response->status() === 200, "{{$url}} answered {{$response->status()}}.");
         $got = $this->plain($response->json());
         $this->check($this->fits($want, $got), "{{$url}} read ".$this->shown($got).', where '.$this->shown($want).' was expected.');
+    }}
+
+    /**
+     * That a table, asked this way, holds the records the dry run holds, in
+     * its order, of as many, and what else is given as the dry run gives it.
+     *
+     * @param  list<int>  $ids
+     * @param  array<string, mixed>  $also
+     */
+    protected function assertRows(string $url, int $total, array $ids, array $also = []): void
+    {{
+        $response = $this->getJson($url);
+        $this->check($response->status() === 200, "{{$url}} answered {{$response->status()}}.");
+        $this->check($response->json('total') === $total, "{{$url}} counted ".$this->shown($response->json('total')).", where {{$total}} was expected.");
+        $got = array_column($response->json('rows') ?? [], 'id');
+        $this->check($got === $ids, "{{$url}} read the records ".$this->shown($got).', where '.$this->shown($ids).' were expected.');
+        foreach ($also as $key => $want) {{
+            $read = $this->plain($response->json($key));
+            $this->check($this->fits($want, $read), "{{$url}} gave the {{$key}} ".$this->shown($read).', where '.$this->shown($want).' was expected.');
+        }}
     }}
 
     /** That a block the user may not see reads nothing. */
@@ -255,6 +278,43 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
                     method_name(&format!("what {name} sees"), &mut taken)
                 ));
             }
+
+            // Each table, read each way it can be, by the first user it is shown to.
+            let records = crate::dry::page::test_records(app);
+            for b in page.server_blocks().into_iter().filter(|b| b["type"] == "table") {
+                let block = b["id"].as_str().unwrap_or_default();
+                let Some((id, name, _)) = opened.iter().find(|(_, _, seen)| seen["blocks"][block].get("hidden").is_none() && seen["blocks"].get(block).is_some()) else { continue };
+                let user_class = model_class(app, USER);
+                uses.insert(user_class.clone());
+                let mut body = format!("        $this->startFrom({moment}, self::RECORDS);\n        $this->actingAs({}::query()->findOrFail({id}));\n", short(&user_class));
+                for (how, ask) in crate::dry::page::table_asks(app, b, &records) {
+                    let scenario = PageScenario {
+                        page: page.name.clone(),
+                        who: Some(id.to_string()),
+                        records: Some(records.clone()),
+                        now: Some(crate::dry::TEST_MOMENT.to_string()),
+                        query: Some(json!({ block: ask })),
+                        block: Some(block.to_string()),
+                        ..PageScenario::default()
+                    };
+                    let Ok(seen) = page_data(app, &scenario) else { continue };
+                    let data = &seen["blocks"][block]["data"];
+                    let ids: Vec<String> = data["rows"].as_array().into_iter().flatten().filter_map(|r| r["id"].as_u64()).map(|n| n.to_string()).collect();
+                    let address = format!("{url}/data/{block}?{}", crate::conform::nested(block, &ask).replace("%5B", "[").replace("%5D", "]"));
+                    let mut call = format!("        $this->assertRows({}, {}, [{}]", q(&address), data["total"].as_u64().unwrap_or(0), ids.join(", "));
+                    // A grouping is held to its groups; a filter to how many each of its values has.
+                    let also = if ask.get("group").is_some() { Some(("groups", &data["groups"])) } else if ask.get("filter").is_some() { Some(("facets", &data["facets"])) } else { None };
+                    if let Some((key, want)) = also.filter(|(_, want)| want.as_object().is_some_and(|m| !m.is_empty())) {
+                        let start = format!("{call}, [{} => ", q(key));
+                        call = format!("{start}{}]", php(want, 2, start.len()));
+                    }
+                    body.push_str(&format!("\n        // {}.\n{call});\n", capital(&how)));
+                }
+                methods.push(format!(
+                    "    /** The {block} table, as {name} reads it each way it can be: the records the dry run holds, in its order. */\n    public function {}(): void\n    {{\n{body}    }}\n",
+                    method_name(&format!("how the {block} table reads"), &mut taken)
+                ));
+            }
         }
     }
     let uses: String = uses.iter().map(|u| format!("use {u};\n")).collect();
@@ -267,4 +327,10 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str) -> GenFile {
         methods.join("\n"),
     );
     GenFile::new(format!("tests/Feature/Highlevel/Pages/{class}.php"), content)
+}
+
+/// `Sorted by total`, from `sorted by total`.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }

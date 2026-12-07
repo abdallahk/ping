@@ -181,8 +181,48 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
                 out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 200, want));
             }
         }
+        // Each table, read each way it can be, by the first user it is shown to.
+        for b in page.server_blocks().into_iter().filter(|b| b["type"] == "table") {
+            let block = b["id"].as_str().unwrap_or_default();
+            let shown = first["scenario"]["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_u64()?, u["name"].as_str()?.to_string()))).find(|(id, _)| {
+                read(&page.name, Some(id.to_string())).is_ok_and(|seen| seen["opens"] == true && seen["blocks"][block].get("hidden").is_none())
+            });
+            let Some((id, name)) = shown else { continue };
+            for (how, ask) in crate::dry::page::table_asks(app, b, &records) {
+                let scenario = crate::dry::page::PageScenario {
+                    page: page.name.clone(),
+                    who: Some(id.to_string()),
+                    records: Some(records.clone()),
+                    now: Some(TEST_MOMENT.to_string()),
+                    query: Some(json!({ block: ask })),
+                    block: Some(block.to_string()),
+                    ..Default::default()
+                };
+                let Ok(seen) = crate::dry::page::page_data(app, &scenario) else { continue };
+                let path = format!("{url}/data/{block}?{}", nested(block, &ask));
+                out.push(get(format!("page {}, block {block}, {how}, as {name}", page.name), &path, Some(id), By::Web, 200, Want::Body(seen["blocks"][block]["data"].clone())));
+            }
+        }
     }
     out
+}
+
+/// A query as PHP and the ports read nested ones: `records[filter][status][]=paid`.
+pub fn nested(key: &str, value: &Value) -> String {
+    fn put(key: String, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => map.iter().for_each(|(k, v)| put(format!("{key}[{k}]"), v, out)),
+            Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| match v {
+                Value::Object(_) | Value::Array(_) => put(format!("{key}[{i}]"), v, out),
+                _ => put(format!("{key}[]"), v, out),
+            }),
+            Value::Null => {}
+            other => out.push(format!("{}={}", encode(&key), encode(&plain(other)))),
+        }
+    }
+    let mut out = Vec::new();
+    put(key.to_string(), value, &mut out);
+    out.join("&")
 }
 
 fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
@@ -704,6 +744,24 @@ mod tests {
         assert!(matches!(&read.body, Want::Body(data) if data["total"].is_u64()));
         // A block the user may not see reads nothing.
         assert_eq!(named("page Overview, block visits, as Grace Hopper (staff)").body, Want::Empty);
+
+        // A table is read each way it can be, and each filter and search narrows its rows without emptying them.
+        let total = |name: &str| match &named(name).body {
+            Want::Body(data) => data["total"].as_u64().unwrap(),
+            other => panic!("{name}: {other:?}"),
+        };
+        let all = total("page Order.list, block records, sorted by total, as Ada Lovelace (admin)");
+        let narrowed: Vec<&Case> = pages.iter().filter(|c| c.name.starts_with("page Order.list, block records, ") && (c.name.contains("filtered") || c.name.contains("searched"))).collect();
+        let hows: Vec<&str> = narrowed.iter().map(|c| c.name.trim_start_matches("page Order.list, block records, ").trim_end_matches(", as Ada Lovelace (admin)")).collect();
+        assert_eq!(hows, ["searched for 1002", "searched for grace, a customer's", "filtered by status", "filtered by customer", "filtered by total", "filtered by created_at, one day", "filtered by created_at"]);
+        for case in narrowed {
+            let n = total(&case.name);
+            assert!(n > 0 && n < all, "{}: {n} of {all}", case.name);
+        }
+        assert!(named("page Order.list, block records, sorted by total, last first, as Ada Lovelace (admin)").path.ends_with("?records%5Bsort%5D=-total"));
+        for how in ["in the view drafts", "grouped by customer", "10 a page, the second"] {
+            named(&format!("page Order.list, block records, {how}, as Ada Lovelace (admin)"));
+        }
         assert!(pages.iter().all(|c| c.from == From::Pages && !c.writes()));
     }
 
@@ -748,6 +806,11 @@ mod tests {
         assert!(fits(&json!("/files/a.jpg"), &json!("http://127.0.0.1:8123/files/a.jpg")));
         assert!(fits(&json!("/files/a.jpg"), &json!("http://127.0.0.1:8123/files/a.jpg?expires=1&signature=ab")));
         assert!(!fits(&json!("/files/a.jpg"), &json!("http://127.0.0.1:8123/files/b.jpg")));
+    }
+
+    #[test]
+    fn a_nested_query_is_written_as_php_reads_it() {
+        assert_eq!(nested("records", &json!({"filter": {"status": ["paid"], "total": {"min": "50"}}, "sort": "-total"})), "records%5Bfilter%5D%5Bstatus%5D%5B%5D=paid&records%5Bfilter%5D%5Btotal%5D%5Bmin%5D=50&records%5Bsort%5D=-total");
     }
 
     #[test]

@@ -1524,6 +1524,19 @@ fn pages_are_generated_as_phpunit_tests_held_to_their_dry_runs() {
     assert!(overview.contains("$this->assertHidden('/overview/data/visits');"), "{overview}");
     let record = fs::read_to_string(tests.join("Pages/OrderRecordTest.php")).unwrap();
     assert!(record.contains("$this->assertShows('/orders/1', ["), "{record}");
+    // Each table is read each way it can be, held to the records the dry run holds, in its order.
+    for line in [
+        "public function test_how_the_records_table_reads(): void",
+        "$this->assertRows('/orders/data/records?records[sort]=-total', 16, [",
+        "        // Searched for grace, a customer's.\n",
+        "$this->assertRows('/orders/data/records?records[filter][status][]=paid', 7, [",
+        "$this->assertRows('/orders/data/records?records[group]=status', 16, [",
+        "$this->assertRows('/orders/data/records?records[per_page]=10&records[page]=2', 16, [",
+    ] {
+        assert!(list.contains(line), "{line}: {list}");
+    }
+    let base_rows = "protected function assertRows(string $url, int $total, array $ids, array $also = []): void";
+    assert!(base.contains(base_rows), "{base}");
     // A page with nothing to read is tested for who may open it alone.
     let create = fs::read_to_string(tests.join("Pages/OrderCreateTest.php")).unwrap();
     assert!(create.contains("test_who_may_open_it") && !create.contains("assertReads"), "{create}");

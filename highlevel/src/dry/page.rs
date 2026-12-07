@@ -40,7 +40,7 @@ pub struct PageScenario {
     pub records: Option<Value>,
     /// The moment it is read at.
     pub now: Option<String>,
-    /// What a block is asked, by its id: `{"orders": {"search": "ada", "sort": "-total", "page": 2, "status": ["paid"]}}`.
+    /// What a block is asked, by its id: `{"orders": {"search": "ada", "filter": {"status": ["paid"]}, "sort": "-total", "page": 2}}`.
     pub query: Option<Value>,
     /// Only this block.
     pub block: Option<String>,
@@ -1073,6 +1073,85 @@ const TEST_SAMPLES: usize = 8;
 /// are played: the page's sample, smaller.
 pub fn test_records(app: &AppManifest) -> Value {
     sized(app, parse_date(super::TEST_MOMENT).unwrap_or(0), TEST_SAMPLES).to_json()
+}
+
+/// What a table is asked, to read each way it can be read: each column it
+/// sorts by, both ways; a search, in its own columns and through a relation;
+/// each filter; each view and each grouping; and a second page. Each is
+/// named for a test and given as the table's query: `{"sort": "-total"}`.
+/// The values are taken from the records it starts from, so that each
+/// narrows the rows without emptying them.
+pub fn table_asks(app: &AppManifest, b: &Value, records: &Value) -> Vec<(String, Value)> {
+    let model = s(b, "model");
+    let rows = |of: &str| records[of].as_array().cloned().unwrap_or_default();
+    // A word of a value, long enough to narrow a search: `Grace Hopper` gives `grace`.
+    let word = |value: &Value| text(value).split(|c: char| !c.is_alphanumeric()).find(|w| w.chars().count() >= 3).map(str::to_lowercase);
+    let second = |of: &str, field: &str| {
+        let list = rows(of);
+        list.get(1).or(list.first()).and_then(|r| r.get(field)).cloned().unwrap_or(Value::Null)
+    };
+    let mut out: Vec<(String, Value)> = Vec::new();
+
+    let mut sorts: Vec<String> = Vec::new();
+    for c in b["columns"].as_array().into_iter().flatten() {
+        if let Some(sort) = c.get("sort").and_then(Value::as_str).filter(|s| !sorts.iter().any(|x| x == s)) {
+            sorts.push(sort.to_string());
+        }
+    }
+    for sort in &sorts {
+        out.push((format!("sorted by {sort}"), json!({"sort": sort})));
+        out.push((format!("sorted by {sort}, last first"), json!({"sort": format!("-{sort}")})));
+    }
+
+    let searched = strings(b.get("search"));
+    if let Some(term) = searched.iter().find(|c| !c.contains('.')).and_then(|c| word(&second(model, &field_name(app, model, c)))) {
+        out.push((format!("searched for {term}"), json!({"search": term})));
+    }
+    let through = searched.iter().find_map(|path| {
+        let (relation, column) = path.split_once('.')?;
+        let target = app.entity(model)?.field(relation)?.target.clone()?;
+        word(&second(&target, &field_name(app, &target, column))).map(|term| (relation.to_string(), term))
+    });
+    if let Some((relation, term)) = through {
+        out.push((format!("searched for {term}, a {relation}'s"), json!({"search": term})));
+    }
+
+    let day = |secs: i64| super::values::day_text(secs);
+    let now = parse_date(super::TEST_MOMENT).unwrap_or(0);
+    for filter in b["filters"].as_array().into_iter().flatten() {
+        let name = s(filter, "name");
+        let field = field_name(app, model, s(filter, "column"));
+        let values = strings(filter.get("values"));
+        let asked = match s(filter, "kind") {
+            "enum" => values.get(1).or(values.first()).map(|v| json!([v])),
+            "boolean" => Some(json!("1")),
+            "date" | "datetime" => {
+                out.push((format!("filtered by {name}, one day"), json!({"filter": {name: second(model, &field).as_str().and_then(parse_date).map(day).unwrap_or_else(|| day(now))}})));
+                Some(json!({"from": day(now - 30 * DAY), "to": day(now)}))
+            }
+            "integer" | "decimal" | "money" => Some(json!({"min": "50", "max": "500"})),
+            "text" | "email" => word(&second(model, &field)).map(Value::from),
+            "tags" => values.first().cloned().or_else(|| second(model, &field).as_array().and_then(|t| t.first()).map(text)).map(|t| json!([t])),
+            "belongs_to" => Some(json!(["2"])),
+            _ => None,
+        };
+        if let Some(asked) = asked {
+            out.push((format!("filtered by {name}"), json!({"filter": {name: asked}})));
+        }
+    }
+
+    for v in b["views"].as_array().into_iter().flatten() {
+        out.push((format!("in the view {}", s(v, "key")), json!({"view": s(v, "key")})));
+    }
+    for g in b["groups"].as_array().into_iter().flatten() {
+        out.push((format!("grouped by {}", s(g, "name")), json!({"group": s(g, "name")})));
+    }
+    let smallest = b["page_sizes"].as_array().into_iter().flatten().filter_map(Value::as_u64).min();
+    out.push(match smallest {
+        Some(size) => (format!("{size} a page, the second"), json!({"per_page": size, "page": 2})),
+        None => ("the second page".to_string(), json!({"page": 2})),
+    });
+    out
 }
 
 /// The sample of a page, with this many records of every model.

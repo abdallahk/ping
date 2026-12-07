@@ -496,7 +496,7 @@ const TOOLS: &[Tool] = &[
             Arg::Opt("record", "--record", "The record of a record's page, by id. Left out, the first."),
             Arg::Opt("range", "--range", "The range the page is set to: 7d, 30d, 90d, 12m or all. Left out, the page's own."),
             Arg::Opt("as", "--as", "Who opens it: `guest`, a user's id, or a role. Left out, the first user the page lets in."),
-            Arg::Json("query", "--query", "What blocks are asked, by id: {\"orders\": {\"search\": \"ada\", \"sort\": \"-total\", \"page\": 2, \"status\": [\"paid\"]}}."),
+            Arg::Json("query", "--query", "What blocks are asked, by id: {\"orders\": {\"search\": \"ada\", \"filter\": {\"status\": [\"paid\"]}, \"sort\": \"-total\", \"page\": 2}}."),
             Arg::Json("records", "--records", "The records to start from, by model, in place of the sample ones: {\"Order\": [{\"id\": 1, \"status\": \"paid\", \"customer\": 1}]}."),
             Arg::Opt("now", "--now", "The moment it is read at: 2026-03-14 or `2026-03-14 09:30`. Left out, now."),
         ],

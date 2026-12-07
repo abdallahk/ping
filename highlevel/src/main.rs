@@ -515,7 +515,7 @@ enum PageCmd {
         /// Who opens it: `guest`, a user's id, or a role (default: the first user the page lets in)
         #[arg(long = "as", value_name = "WHO")]
         who: Option<String>,
-        /// What blocks are asked, by id: {"orders": {"search": "ada", "sort": "-total", "page": 2, "status": ["paid"]}}
+        /// What blocks are asked, by id: {"orders": {"search": "ada", "filter": {"status": ["paid"]}, "sort": "-total", "page": 2}}
         #[arg(long, value_name = "JSON")]
         query: Option<String>,
         /// The records to start from, as JSON by model, or `@file`: {"Order": [{"id": 1, "status": "paid"}]}
