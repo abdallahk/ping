@@ -1,0 +1,15 @@
+Laravel: http://localhost
+
+# Hello!
+
+Your report is ready.
+
+Download the report: https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é
+
+Regards,
+Laravel
+
+If you're having trouble clicking the "Download the report" button, copy and paste the URL below
+into your web browser: [https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é](https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é)
+
+© 2026 Laravel. All rights reserved.

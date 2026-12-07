@@ -7,6 +7,7 @@
 //! sent, no job is queued, no file is touched. What would have happened is
 //! written down instead.
 
+use super::letter::{kept_line, letter_html, letter_text, Said, Sender};
 use super::values::*;
 use super::world::{id_of, stored, Row, World, USER};
 use crate::app::{AppManifest, FieldInfo, ParamInfo, TypeInfo};
@@ -252,13 +253,9 @@ fn plain(v: &V) -> Value {
     }
 }
 
-/// A line of a notification's email, as Laravel's `MailMessage::line` keeps
-/// it: its own lines joined by a space, each trimmed as PHP's `trim` trims.
-fn mail_line(line: &str) -> String {
-    let trim = |text: &str| text.trim_matches([' ', '\t', '\n', '\r', '\0', '\x0B']).to_string();
-    let parts: Vec<String> = line.split("\r\n").flat_map(|part| part.split(['\r', '\n'])).map(trim).collect();
-    trim(&parts.join(" "))
-}
+/// The app a run's email is from, as the conformance hosts set it: its name
+/// (`APP_NAME`) and its address (`APP_URL`).
+pub const MAIL_FROM: (&str, &str) = ("Laravel", "http://localhost");
 
 /// The lines of a plain email's text, as it is sent.
 fn text_lines(text: &str) -> Vec<String> {
@@ -612,7 +609,7 @@ impl<'a> Run<'a> {
             "mail.send" => {
                 // Sent straight away: it does not wait for the writes to be kept.
                 self.told.push(json!({ "mail": true, "to": text(0), "via": ["mail"], "subject": text(1), "lines": [text(2)], "state": "sent", "at": at }));
-                self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null }));
+                self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null, "text": text(2), "html": null }));
                 V::nothing()
             }
             "cache.get" | "http.get" | "http.post" | "storage.get" | "storage.exists" => {
@@ -1283,9 +1280,14 @@ impl<'a> Run<'a> {
                             entry["action"] = action.clone();
                         }
                         // To the address the recipient is reached at, as Laravel's `routeNotificationForMail`
-                        // finds it (with none, no mail is sent), each line as `MailMessage::line` keeps it.
-                        let lines: Vec<String> = lines.iter().map(|line| mail_line(line)).collect();
-                        mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action }));
+                        // finds it (with none, no mail is sent), each line as `MailMessage::line` keeps it, and
+                        // the whole email as Laravel writes it, dated on the run's clock.
+                        let lines: Vec<String> = lines.iter().map(|line| kept_line(line)).collect();
+                        let button = note.action.as_ref().map(|link| (self.text(&link.text, &inner), self.text(&link.url, &inner)));
+                        let from = Sender { name: MAIL_FROM.0, url: MAIL_FROM.1, year: civil(self.now.div_euclid(86_400)).0 as i32 };
+                        let said = Said { intro: &lines, action: button.as_ref().map(|(text, url)| (text.as_str(), url.as_str())), outro: &[] };
+                        let (text, html) = (letter_text(&from, &said), letter_html(&from, &said));
+                        mail = self.address_of(&recipient).map(|to| json!({ "to": [to], "subject": subject, "lines": lines, "action": action, "text": text, "html": html }));
                     }
                     let mut kept = None;
                     if note.via.iter().any(|via| via == "database") {

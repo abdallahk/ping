@@ -1,0 +1,21 @@
+Laravel: http://localhost
+
+# Hello!
+
+padded
+
+two lines
+
+a b c
+
+Spaced action: https://shop.test/x
+
+Bye.
+
+Regards,
+Laravel
+
+If you're having trouble clicking the "  Spaced action  " button, copy and paste the URL below
+into your web browser: [https://shop.test/x](https://shop.test/x)
+
+© 2026 Laravel. All rights reserved.

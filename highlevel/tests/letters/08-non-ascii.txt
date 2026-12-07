@@ -1,0 +1,21 @@
+Café Zoë: https://café.test
+
+# Hello!
+
+Grüße, Zoë — your order “A-1” is on its way to 東京 🎉
+
+a b c
+
+Ça coûte 12,50 €.
+
+Voir la commande →: https://shop.test/commandes/é?q=ü
+
+Merci !
+
+Regards,
+Café Zoë
+
+If you're having trouble clicking the "Voir la commande →" button, copy and paste the URL below
+into your web browser: [https://shop.test/commandes/é?q=ü](https://shop.test/commandes/é?q=ü)
+
+© 2026 Café Zoë. All rights reserved.

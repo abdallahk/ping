@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::input::Ordered;
+use super::letter::{Said, Sender, kept_line, letter_html, letter_text};
 use super::moment::Moment;
 use super::values::json_text;
 
@@ -106,21 +107,25 @@ pub(super) fn now_kept() -> Moment {
     laravel::time::Timestamp::from_second(now.as_second()).map_or(Moment::of(now), Moment::of)
 }
 
-/// The email of a notification, as Laravel's MailMessage lays one out: a
-/// greeting, its lines, a link to follow, and a sign-off. It is sent as text,
-/// and as HTML in the same words. What it says goes with it, for a test to
-/// read back (`Wrote`).
+/// The email of a notification, as Laravel's MailMessage writes one with
+/// Laravel's own templates: the app's name, a greeting, its lines, a button
+/// to follow and the lines after it, a sign-off, and a footer; as text, and
+/// as HTML in the same words, word for word as Laravel sends them (see
+/// [`letter_html`]). What it says goes with it, for a test to read back
+/// (`Wrote`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Letter {
     pub subject: String,
+    /// The lines before its button.
     pub lines: Vec<String>,
-    /// What the link says; it is shown only with a `url`.
-    pub action: String,
-    pub url: String,
+    /// Its button: what it says, and where it leads.
+    pub action: Option<MailAction>,
+    /// The lines after its button.
+    pub outro: Vec<String>,
 }
 
 impl Letter {
-    /// A letter of a subject, its lines and link given as Laravel's
+    /// A letter of a subject, its lines and button given as Laravel's
     /// MailMessage is given them:
     /// `Letter::new("Paid").line("Thank you.").action("See the order", url)`.
     pub fn new(subject: impl Into<String>) -> Self {
@@ -132,81 +137,77 @@ impl Letter {
 
     /// A line of the letter, a paragraph of its own, after those before it,
     /// kept as MailMessage keeps it: its own lines joined by a space, trimmed.
+    /// A line given once the button says something comes after the button.
     #[must_use]
     pub fn line(mut self, line: impl Into<String>) -> Self {
-        self.lines.push(mail_line(&line.into()));
+        let line = kept_line(&line.into());
+        // PHP's `! $this->actionText`: a button that says nothing, or `0`, is not yet one.
+        let after = self
+            .action
+            .as_ref()
+            .is_some_and(|action| !matches!(action.text.as_str(), "" | "0"));
+        if after {
+            self.outro.push(line)
+        } else {
+            self.lines.push(line)
+        }
         self
     }
 
-    /// The link to follow, below the lines; shown where `url` is not empty.
+    /// The button, below the lines given so far.
     #[must_use]
     pub fn action(mut self, text: impl Into<String>, url: impl Into<String>) -> Self {
-        self.action = text.into();
-        self.url = url.into();
+        self.action = Some(MailAction {
+            text: text.into(),
+            url: url.into(),
+        });
         self
     }
 
-    /// The letter as text.
-    pub fn text(&self) -> String {
-        let mut body = String::from("Hello!\n\n");
-        for line in &self.lines {
-            body.push_str(line);
-            body.push_str("\n\n");
-        }
-        if !self.url.is_empty() {
-            body.push_str(&format!("{}: {}\n\n", self.action, self.url));
-        }
-        body.push_str("Regards");
-        body
+    /// The letter as text, from an app of a name and address, in a year.
+    pub fn text(&self, from: &Sender) -> String {
+        letter_text(from, &self.said())
     }
 
-    /// The letter as HTML: the greeting a heading, each line a paragraph,
-    /// the link a button.
-    pub fn html(&self) -> String {
-        let mut body = String::from("<h1>Hello!</h1>\n");
-        for line in &self.lines {
-            body.push_str(&format!("<p>{}</p>\n", escaped(line)));
-        }
-        if !self.url.is_empty() {
-            body.push_str(&format!(
-                "<p><a href=\"{}\" class=\"button button-primary\" target=\"_blank\" rel=\"noopener\" style=\"{BUTTON}\">{}</a></p>\n",
-                escaped(&self.url),
-                escaped(&self.action)
-            ));
-        }
-        body.push_str("<p>Regards</p>");
-        format!(
-            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n</head>\n<body style=\"{PAGE}\">\n{body}\n</body>\n</html>\n",
-            escaped(&self.subject)
-        )
+    /// The letter as HTML, from an app of a name and address, in a year.
+    pub fn html(&self, from: &Sender) -> String {
+        letter_html(from, &self.said())
     }
 
-    /// What the letter says, line by line, and the link it gives.
+    fn said(&self) -> Said<'_> {
+        Said {
+            intro: &self.lines,
+            action: self
+                .action
+                .as_ref()
+                .map(|action| (action.text.as_str(), action.url.as_str())),
+            outro: &self.outro,
+        }
+    }
+
+    /// What the letter says, line by line, and the button it gives.
     pub fn wrote(&self) -> Wrote {
         Wrote {
-            lines: self.lines.clone(),
-            action: (!self.url.is_empty()).then(|| MailAction {
-                text: self.action.clone(),
-                url: self.url.clone(),
-            }),
+            lines: self.lines.iter().chain(&self.outro).cloned().collect(),
+            action: self.action.clone(),
         }
     }
 }
 
-/// How the letter's page is set.
-const PAGE: &str = "margin: 0; padding: 32px 24px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, \
-                    Helvetica, Arial, sans-serif; font-size: 16px; line-height: 1.6; color: #18181b;";
-
-/// How the letter's link is drawn: a button.
-const BUTTON: &str = "display: inline-block; padding: 12px 20px; border-radius: 6px; background-color: #09090b; \
-                      color: #ffffff; font-size: 14px; font-weight: 600; text-decoration: none;";
-
 impl Mailable for Letter {
+    /// The letter from the app, as `app.name` and `app.url` name it, dated
+    /// on the app's clock.
     fn build(&self) -> laravel::Result<Message> {
+        let config = laravel::config();
+        let from = Sender {
+            name: &config.app.name,
+            url: &config.app.url,
+            year: i32::from(laravel::now().year()),
+        };
         Ok(Message::new()
             .subject(self.subject.clone())
-            .html(self.html())
-            .text(self.text())
+            .html(self.html(&from))
+            .text(self.text(&from))
             .with(self.wrote()))
     }
 }
@@ -231,77 +232,123 @@ impl TransportOption for Wrote {
     const NAME: &'static str = "highlevel.wrote";
 }
 
-/// A line as MailMessage keeps it: its own lines joined by a space, each
-/// trimmed as PHP's `trim` trims.
-fn mail_line(line: &str) -> String {
-    const SPACE: &[char] = &[' ', '\t', '\n', '\r', '\0', '\x0B'];
-    let line = line.replace("\r\n", "\n").replace('\r', "\n");
-    let parts: Vec<&str> = line.split('\n').map(|part| part.trim_matches(SPACE)).collect();
-    parts.join(" ").trim_matches(SPACE).to_string()
-}
-
-/// A text as HTML shows it, as Blade's `{{ }}` escapes one.
-fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#039;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// FNV-1a, 64 bits: what a page is held to.
+    fn hash(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
     #[test]
-    fn a_letter_is_laid_out_as_a_mail_message() {
-        let letter = Letter::new("Order A-1 has shipped")
-            .line("Order A-1 is on its way.")
-            .line("Thank you.");
-        assert_eq!(
-            letter.text(),
-            "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nRegards"
-        );
-        let linked = letter
-            .clone()
-            .action("See the order", "https://shop.test/orders/1?a=1&b=2");
-        assert_eq!(
-            linked.text(),
-            "Hello!\n\nOrder A-1 is on its way.\n\nThank you.\n\nSee the order: https://shop.test/orders/1?a=1&b=2\n\nRegards"
-        );
-        let html = linked.html();
-        assert!(
-            html.contains("<p>Order A-1 is on its way.</p>\n<p>Thank you.</p>\n"),
-            "{html}"
-        );
-        assert!(
-            html.contains("href=\"https://shop.test/orders/1?a=1&amp;b=2\""),
-            "{html}"
-        );
-        assert!(html.contains(">See the order</a></p>\n<p>Regards</p>"), "{html}");
-        assert_eq!(
-            escaped("<b>\"Q&A\"</b> it's"),
-            "&lt;b&gt;&quot;Q&amp;A&quot;&lt;/b&gt; it&#039;s"
-        );
-        assert_eq!(Letter::new("x").action("Go", "").text(), "Hello!\n\nRegards");
+    fn a_letter_is_written_word_for_word_as_laravel_writes_it() {
+        // Laravel 13's MailMessage, rendered as its mailer renders it (highlevel/tests/letters):
+        // the app's name and address, the lines, the button, the lines after it, in 2026.
+        let cases = [
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("Order A-1 is on its way."),
+            "Laravel: http://localhost\n\n# Hello!\n\nOrder A-1 is on its way.\n\nRegards,\nLaravel\n\n© 2026 Laravel. All rights reserved.\n",
+            6931,
+            0x6b1ab8fb37d8cf1a,
+        ),
+        (
+            "Laravel",
+            "http://localhost:8000",
+            Letter::new("Subject").line("Order A-1 is on its way.").action("See the order", "https://shop.test/orders/1?a=1&b=2").line("Thank you."),
+            "Laravel: http://localhost:8000\n\n# Hello!\n\nOrder A-1 is on its way.\n\nSee the order: https://shop.test/orders/1?a=1&b=2\n\nThank you.\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"See the order\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1?a=1&b=2](https://shop.test/orders/1?a=1&b=2)\n\n© 2026 Laravel. All rights reserved.\n",
+            11268,
+            0xd3ad5b44c8bc8f9a,
+        ),
+        (
+            "Shop",
+            "https://shop.test",
+            Letter::new("Subject").line("Hello Ada Lovelace,").line("We received 12.50 for order A-1001.").line("It ships tomorrow.").action("See the order", "https://shop.test/orders/1").line("Thank you for shopping with us.").line("Write back with any question."),
+            "Shop: https://shop.test\n\n# Hello!\n\nHello Ada Lovelace,\n\nWe received 12.50 for order A-1001.\n\nIt ships tomorrow.\n\nSee the order: https://shop.test/orders/1\n\nThank you for shopping with us.\n\nWrite back with any question.\n\nRegards,\nShop\n\nIf you're having trouble clicking the \"See the order\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)\n\n© 2026 Shop. All rights reserved.\n",
+            11762,
+            0xac0bd309cd4e3d14,
+        ),
+        (
+            "Fish & Chips <Ltd>",
+            "https://fish.test/?a=1&b=\"2\"",
+            Letter::new("Subject").line("Tom & Jerry <b>bold</b> \"quoted\" 'single' > x < y").line("Tom &amp; Jerry &copy; &#65; \\& \\* \\\\[ x").line("ends with a backslash \\").line("a\ttab").action("Q&A \"now\" it's", "https://shop.test/a?x=1&y=<2>&z='3'"),
+            "Fish & Chips <Ltd>: https://fish.test/?a=1&b=\"2\"\n\n# Hello!\n\nTom & Jerry <b>bold</b> \"quoted\" 'single' > x < y\n\nTom &amp; Jerry &copy; &#65; \\& \\* \\\\[ x\n\nends with a backslash \\\n\na\ttab\n\nQ&A \"now\" it's: https://shop.test/a?x=1&y=<2>&z='3'\n\nRegards,\nFish & Chips <Ltd>\n\nIf you're having trouble clicking the \"Q&A \"now\" it's\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/a?x=1&y=<2>&z='3'](https://shop.test/a?x=1&y=<2>&z='3')\n\n© 2026 Fish & Chips <Ltd>. All rights reserved.\n",
+            11691,
+            0xbc767281d3c3c852,
+        ),
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("Your report is ready.").action("Download the report", "https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é"),
+            "Laravel: http://localhost\n\n# Hello!\n\nYour report is ready.\n\nDownload the report: https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"Download the report\" button, copy and paste the URL below\ninto your web browser: [https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é](https://reports.shop.test/exports/2026/01/15/orders-and-customers-with-totals.csv?signature=3f9a1c7e5b2d8a4f6e0c9b1d7a3e5f2c8b4d6a0e9f1c3b5d7a9e2f4c6b8d0a1e&expires=1768467600&columns=number,customer,status,total,note,placed&filter%5Bstatus%5D=paid&sort=-placed&page=1&per_page=500&tz=Europe%2FAmsterdam&q=caf%C3%A9 &x=é)\n\n© 2026 Laravel. All rights reserved.\n",
+            11681,
+            0x17739dcc923db15a,
+        ),
+        (
+            "Café Zoë",
+            "https://café.test",
+            Letter::new("Subject").line("Grüße, Zoë — your order “A-1” is on its way to 東京 🎉").line("a b c").line("Ça coûte 12,50 €.").action("Voir la commande →", "https://shop.test/commandes/é?q=ü").line("Merci !"),
+            "Café Zoë: https://café.test\n\n# Hello!\n\nGrüße, Zoë — your order “A-1” is on its way to 東京 🎉\n\na b c\n\nÇa coûte 12,50 €.\n\nVoir la commande →: https://shop.test/commandes/é?q=ü\n\nMerci !\n\nRegards,\nCafé Zoë\n\nIf you're having trouble clicking the \"Voir la commande →\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/commandes/é?q=ü](https://shop.test/commandes/é?q=ü)\n\n© 2026 Café Zoë. All rights reserved.\n",
+            11533,
+            0x9830951a58956746,
+        ),
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("a *em* **strong** ***both*** _u_ __uu__ `code & <x>` x_y_z a*b*c snake_case_name").line("[a link](https://x.test/a?b=1&c=2) and ![an image](https://x.test/i.png) and [![in a link](https://x.test/i.png)](https://y.test/(z))").line("**Total:** 12.50 *(paid)* and *nested **strong** here* and **bold *em***").line("unmatched * star and _ underscore and ** two and [bracket] and ]x[ and `tick").line("[title](https://x.test (a title)) [empty]() [spaced](https://x.test/a b) [js](javascript:alert(1))").line("*a **b** c* __a *b* c__ *a*b* _a_b_ **a**b **").line("`` a ` b `` ` x ` `  ` \\`not code\\`").action("See *it*", "https://shop.test/orders/1"),
+            "Laravel: http://localhost\n\n# Hello!\n\na *em* **strong** ***both*** _u_ __uu__ `code & <x>` x_y_z a*b*c snake_case_name\n\n[a link](https://x.test/a?b=1&c=2) and ![an image](https://x.test/i.png) and [![in a link](https://x.test/i.png)](https://y.test/(z))\n\n**Total:** 12.50 *(paid)* and *nested **strong** here* and **bold *em***\n\nunmatched * star and _ underscore and ** two and [bracket] and ]x[ and `tick\n\n[title](https://x.test (a title)) [empty]() [spaced](https://x.test/a b) [js](javascript:alert(1))\n\n*a **b** c* __a *b* c__ *a*b* _a_b_ **a**b **\n\n`` a ` b `` ` x ` `  ` \\`not code\\`\n\nSee *it*: https://shop.test/orders/1\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"See *it*\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)\n\n© 2026 Laravel. All rights reserved.\n",
+            19544,
+            0xc05fe3b6123c29d8,
+        ),
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("# A heading").line("## Second *level* ##").line("- first item").line("- second item").line("1. one").line("1. two").line("---").line("2) from two").line("* * *").line("+ plus *em*").line("- - nested").line("1. - in an ordered one").line("####### seven").line("#notheading").line("-").line("3.not a list"),
+            "Laravel: http://localhost\n\n# Hello!\n\n# A heading\n\n## Second *level* ##\n\n- first item\n\n- second item\n\n1. one\n\n1. two\n\n---\n\n2) from two\n\n* * *\n\n+ plus *em*\n\n- - nested\n\n1. - in an ordered one\n\n####### seven\n\n#notheading\n\n-\n\n3.not a list\n\nRegards,\nLaravel\n\n© 2026 Laravel. All rights reserved.\n",
+            14912,
+            0x88ba323086dea088,
+        ),
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("").line("   padded   ").line("two\nlines").line("a\r\nb\rc").action("  Spaced action  ", "https://shop.test/x").line("").line("Bye."),
+            "Laravel: http://localhost\n\n# Hello!\n\npadded\n\ntwo lines\n\na b c\n\nSpaced action: https://shop.test/x\n\nBye.\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"  Spaced action  \" button, copy and paste the URL below\ninto your web browser: [https://shop.test/x](https://shop.test/x)\n\n© 2026 Laravel. All rights reserved.\n",
+            11772,
+            0xa4a281ab21137746,
+        ),
+        (
+            "Laravel",
+            "http://localhost",
+            Letter::new("Subject").line("Write to us.").action("Write", "mailto:ada@example.com"),
+            "Laravel: http://localhost\n\n# Hello!\n\nWrite to us.\n\nWrite: mailto:ada@example.com\n\nRegards,\nLaravel\n\nIf you're having trouble clicking the \"Write\" button, copy and paste the URL below\ninto your web browser: [ada@example.com](mailto:ada@example.com)\n\n© 2026 Laravel. All rights reserved.\n",
+            10884,
+            0x3d29c38502c71f51,
+        ),
+        ];
+        for (name, url, letter, text, length, html) in cases {
+            let from = Sender { name, url, year: 2026 };
+            assert_eq!(letter.text(&from), text, "{name} {url}");
+            let page = letter.html(&from);
+            assert_eq!((page.len(), hash(&page)), (length, html), "{name} {url}\n{page}");
+        }
     }
 
     #[test]
     fn a_letter_keeps_its_lines_as_mail_message_keeps_them_and_carries_them() {
-        // What PHP's MailMessage keeps of the same lines and link.
+        // What PHP's MailMessage keeps of the same lines and button: a line once the button says
+        // something comes after it.
         let letter = Letter::new("Order A-1 has shipped")
             .line("  Order A-1\n  is on its way.  ")
             .line("a\r\nb\rc")
+            .action("See the order", "https://shop.test/orders/1")
             .line("\t x \0")
-            .line("  \n  ")
-            .action("See the order", "https://shop.test/orders/1");
+            .line("  \n  ");
+        assert_eq!(letter.lines, ["Order A-1 is on its way.", "a b c"]);
+        assert_eq!(letter.outro, ["x", ""]);
         let wrote = Wrote {
             lines: vec![
                 "Order A-1 is on its way.".into(),
@@ -315,13 +362,18 @@ mod tests {
             }),
         };
         assert_eq!(letter.wrote(), wrote);
-        assert!(
-            letter
-                .text()
-                .starts_with("Hello!\n\nOrder A-1 is on its way.\n\na b c\n\nx\n\n")
-        );
+        let from = Sender {
+            name: "Laravel",
+            url: "http://localhost",
+            year: 2026,
+        };
+        assert!(letter.text(&from).contains(
+            "Order A-1 is on its way.\n\na b c\n\nSee the order: https://shop.test/orders/1\n\nx\n\nRegards,"
+        ));
+        // A button that says nothing yet leaves the lines before it.
+        assert_eq!(Letter::new("x").action("", "/").line("Paid.").lines, ["Paid."]);
         assert_eq!(
-            serde_json::to_value(Letter::new("x").line("Paid.").action("Go", "").wrote()).unwrap(),
+            serde_json::to_value(Letter::new("x").line("Paid.").wrote()).unwrap(),
             serde_json::json!({"lines": ["Paid."], "action": null})
         );
         assert_eq!(<Wrote as TransportOption>::NAME, "highlevel.wrote");

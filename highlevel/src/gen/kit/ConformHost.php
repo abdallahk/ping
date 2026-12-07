@@ -10,9 +10,10 @@
  *                               and the version of the app's assets
  *   POST /__highlevel/records   the rows of the given tables
  *   POST /__highlevel/told      what the app set off since it started again
- *                               or was last asked: the mail it sent, the
- *                               jobs of its own it started and the events of
- *                               its own it announced, each in order
+ *                               or was last asked: the mail it sent, each
+ *                               email whole, the jobs of its own it started
+ *                               and the events of its own it announced, each
+ *                               in order
  *   X-Highlevel-As: <id>        act as that user on the web pages
  *
  *   php -S 127.0.0.1:8765 -t public tests/Highlevel/host.php
@@ -27,6 +28,7 @@ use Illuminate\Foundation\Bootstrap\LoadConfiguration;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Mail\Markdown;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
@@ -62,6 +64,7 @@ $app->afterBootstrapping(LoadConfiguration::class, function ($app) use ($dir, $c
         }
         $config->set("database.connections.{$name}", ['driver' => 'sqlite', 'database' => $file, 'prefix' => '', 'foreign_key_constraints' => true]);
     }
+    $config->set('mail.markdown.paths', [dated($dir), ...(array) $config->get('mail.markdown.paths', [])]);
 });
 
 $kernel = $app->make(Kernel::class);
@@ -112,6 +115,27 @@ function hold(?string $now): void
         Carbon::setTestNow(Carbon::parse($now));
         CarbonImmutable::setTestNow(CarbonImmutable::parse($now));
     }
+}
+
+/**
+ * Laravel's own mail message, its footer dated on the app's clock, which a
+ * run holds, rather than the machine's: `now()` for `date('Y')`.
+ */
+function dated(string $dir): string
+{
+    $views = dirname((string) (new ReflectionClass(Markdown::class))->getFileName()).'/resources/views';
+    foreach (['html', 'text'] as $kind) {
+        $file = "{$dir}/mail/{$kind}/message.blade.php";
+        $source = str_replace("{{ date('Y') }}", '{{ now()->year }}', (string) file_get_contents("{$views}/{$kind}/message.blade.php"));
+        if (! is_file($file) || file_get_contents($file) !== $source) {
+            if (! is_dir(dirname($file))) {
+                mkdir(dirname($file), 0777, true);
+            }
+            file_put_contents($file, $source);
+        }
+    }
+
+    return $dir.'/mail';
 }
 
 /**
@@ -218,7 +242,8 @@ function overhear(string $told, array $events, array $jobs): void
         $write('jobs', ['job' => $name, 'args' => $args, 'queued' => $command->connection === null]);
     });
 
-    // A notification's email, as its MailMessage says it; any other, by its text.
+    // A notification's email, as its MailMessage says it; any other, by its
+    // text. Each whole: its text, and its HTML where it has one.
     Event::listen(MessageSent::class, function (MessageSent $event) use ($write): void {
         $email = $event->message;
         $said = $event->data;
@@ -230,7 +255,14 @@ function overhear(string $told, array $events, array $jobs): void
             $lines = explode("\n", (string) $email->getTextBody());
             $action = null;
         }
-        $write('mail', ['to' => $to, 'subject' => $email->getSubject(), 'lines' => $lines, 'action' => $action]);
+        $write('mail', [
+            'to' => $to,
+            'subject' => $email->getSubject(),
+            'lines' => $lines,
+            'action' => $action,
+            'text' => $email->getTextBody(),
+            'html' => $email->getHtmlBody(),
+        ]);
     });
 }
 

@@ -392,3 +392,32 @@ fn a_yes_or_no_is_held_to_laravels_boolean() {
         assert!(!crate::dry::laravel_boolean(&value), "{value}");
     }
 }
+
+/// Each letter of `tests/letters`, as Laravel 13 rendered it (`render.php`):
+/// the kits' letter writes its text and its HTML byte for byte.
+#[test]
+fn a_letter_is_written_byte_for_byte_as_laravel_writes_it() {
+    use super::letter::{kept_line, letter_html, letter_text, Said, Sender};
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/letters");
+    let cases: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/cases.json")).unwrap()).unwrap();
+    let texts = |value: &Value| -> Vec<String> { value.as_array().into_iter().flatten().filter_map(Value::as_str).map(kept_line).collect() };
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 10);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let (intro, outro) = (texts(&case["lines"]), texts(&case["outro"]));
+        let action = case["action"].as_array().map(|link| (link[0].as_str().unwrap(), link[1].as_str().unwrap()));
+        let from = Sender { name: case["app"].as_str().unwrap(), url: case["url"].as_str().unwrap(), year: 2026 };
+        let said = Said { intro: &intro, action, outro: &outro };
+        let text = std::fs::read_to_string(format!("{dir}/{name}.txt")).unwrap();
+        let html = std::fs::read_to_string(format!("{dir}/{name}.html")).unwrap();
+        assert_eq!(letter_text(&from, &said), text, "{name}.txt");
+        let written = letter_html(&from, &said);
+        if written != html {
+            let at = written.bytes().zip(html.bytes()).take_while(|(a, b)| a == b).count();
+            panic!("{name}.html differs at byte {at}: {:?} where {:?} was expected", &written[at.saturating_sub(60)..(at + 60).min(written.len())], &html[at.saturating_sub(60)..(at + 60).min(html.len())]);
+        }
+    }
+    // A line as `MailMessage::line` keeps it.
+    assert_eq!(kept_line("  two\n  lines\r\nand\rmore  "), "two lines and more");
+}

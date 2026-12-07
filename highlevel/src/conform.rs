@@ -1184,9 +1184,9 @@ fn kept_notifications(want: &[Value], got: &[Value], problems: &mut Vec<String>)
 }
 
 /// Where what the app set off differs from what the dry run sets off: the
-/// events announced and the jobs started, each in order, and the mail sent.
-/// A function of the app's own that sends mail, which the dry run stands in
-/// for, may send any.
+/// events announced and the jobs started, each in order, and the mail sent,
+/// each email whole, its text and its HTML word for word. A function of the
+/// app's own that sends mail, which the dry run stands in for, may send any.
 fn set_off_difference(want: &Value, got: &Value, problems: &mut Vec<String>) {
     let list = |value: &Value, key: &str| value[key].as_array().cloned().unwrap_or_default();
     for (key, what, show) in [("events", "announced", event_text as fn(&Value) -> String), ("jobs", "started", job_text)] {
@@ -1197,8 +1197,67 @@ fn set_off_difference(want: &Value, got: &Value, problems: &mut Vec<String>) {
     }
     let (want, got) = (list(want, "mail"), list(got, "mail"));
     if !mail_fits(&want, &got) {
-        problems.push(format!("it sent {} where {} {} expected", texts(&got, mail_text), texts(&want, mail_text), if want.len() == 1 { "was" } else { "were" }));
+        match worded_differently(&want, &got) {
+            Some(differences) => problems.extend(differences),
+            None => problems.push(format!("it sent {} where {} {} expected", texts(&got, mail_text), texts(&want, mail_text), if want.len() == 1 { "was" } else { "were" })),
+        }
     }
+}
+
+/// Where the mail sent is the mail expected but for its words: where each
+/// email's text and HTML first differ from what was expected. None where
+/// more than the words differ.
+fn worded_differently(want: &[Value], got: &[Value]) -> Option<Vec<String>> {
+    if want.len() != got.len() || want.iter().any(|w| w.get("native").is_some()) {
+        return None;
+    }
+    let unworded = |mail: &Value| {
+        let mut mail = mail.clone();
+        if let Some(fields) = mail.as_object_mut() {
+            fields.remove("text");
+            fields.remove("html");
+        }
+        mail
+    };
+    let mut differences = Vec::new();
+    for (w, g) in want.iter().zip(got) {
+        if fits(w, g) {
+            continue;
+        }
+        if !fits(&unworded(w), &unworded(g)) {
+            return None;
+        }
+        for (key, what) in [("text", "text"), ("html", "HTML")] {
+            if !fits(&w[key], &g[key]) {
+                differences.push(format!("{}: its {what} {}", mail_text(w), first_difference(&w[key], &g[key])));
+            }
+        }
+    }
+    Some(differences)
+}
+
+/// Where a text first differs from the one expected: the line, and what it
+/// says there.
+fn first_difference(want: &Value, got: &Value) -> String {
+    let (Some(want), Some(got)) = (want.as_str(), got.as_str()) else {
+        return format!("is {} where {} was expected", short(got), short(want));
+    };
+    let (mut wanted, mut said) = (want.split('\n'), got.split('\n'));
+    for number in 1.. {
+        match (wanted.next(), said.next()) {
+            (Some(w), Some(g)) if w == g => continue,
+            (None, None) => break,
+            (w, g) => {
+                let at = w.unwrap_or("").chars().zip(g.unwrap_or("").chars()).take_while(|(a, b)| a == b).count();
+                let around = |line: Option<&str>| match line {
+                    Some(line) => format!("{:?}", line.chars().skip(at.saturating_sub(30)).take(80).collect::<String>()),
+                    None => "nothing".to_string(),
+                };
+                return format!("has {} on line {number} where {} was expected", around(g), around(w));
+            }
+        }
+    }
+    "differs".to_string()
 }
 
 /// Whether the mail sent is the mail the dry run sends, in order. Where a
@@ -1773,6 +1832,12 @@ mod tests {
         assert_eq!(paid["mail"][0]["subject"], "Order A-1001 is paid");
         assert_eq!(paid["mail"][0]["to"], json!(["ada@example.com"]));
         assert_eq!(paid["mail"][0]["action"]["text"], "See the order");
+        // The email whole, as Laravel writes it: its text and its HTML.
+        let text = paid["mail"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Laravel: http://localhost\n\n# Hello!\n\nHello Ada Lovelace,\n\nWe received 120.00 for order A-1001.\n\nSee the order: https://shop.test/orders/1\n\nRegards,\nLaravel\n\n"), "{text}");
+        assert!(text.ends_with("\n\n© 2026 Laravel. All rights reserved.\n"), "{text}");
+        let html = paid["mail"][0]["html"].as_str().unwrap();
+        assert!(html.starts_with("<!DOCTYPE html PUBLIC") && html.contains(">See the order</a>") && html.ends_with("</html>"), "{html}");
         assert_eq!(paid["mail"][1], json!({"native": "send_receipt"}));
         assert_eq!(paid["jobs"], json!([{"job": "SendReceipt", "args": [1], "queued": true}]));
         // A new order is announced, and its listener starts the receipt.
@@ -1786,6 +1851,30 @@ mod tests {
         let kept: Vec<Value> = cases.iter().chain(&table_cases(&app)).flat_map(|c| c.records[STORED].as_array().cloned().unwrap_or_default()).filter(|row| row["id"] == UUID).collect();
         assert!(!kept.is_empty(), "no case keeps a notification");
         assert!(kept.iter().all(|row| row["notifiable_type"] == bell::USER_TYPE && row["read_at"].is_null() && row["data"]["notice"]["title"].is_string()), "{kept:?}");
+    }
+
+    #[test]
+    fn an_email_is_held_word_for_word() {
+        let mail = |text: &str| json!({"to": ["ada@example.com"], "subject": "Paid", "lines": ["Hi."], "action": null, "text": text, "html": null});
+        let sent = |mail: Value| json!({"mail": [mail], "jobs": [], "events": []});
+        let mut problems = Vec::new();
+        set_off_difference(&sent(mail("Laravel\n\nHi.\n")), &sent(mail("Laravel\n\nHi.\n")), &mut problems);
+        assert!(problems.is_empty(), "{problems:?}");
+        // Where only the words differ, where they first do.
+        set_off_difference(&sent(mail("Laravel\n\nHi.\n")), &sent(mail("Laravel\n\nHello.\n")), &mut problems);
+        assert_eq!(problems, [r#""Paid" to ada@example.com: ["Hi."]: its text has "Hello." on line 3 where "Hi." was expected"#]);
+        problems.clear();
+        let mut html = mail("Hi.");
+        html["html"] = json!("<p>Hi.</p>");
+        set_off_difference(&sent(html), &sent(mail("Hi.")), &mut problems);
+        assert_eq!(problems, [r#""Paid" to ada@example.com: ["Hi."]: its HTML is nothing where "<p>Hi.</p>" was expected"#]);
+        // Where more differs, the mail as a whole.
+        problems.clear();
+        let mut other = mail("Hello.");
+        other["subject"] = json!("Shipped");
+        set_off_difference(&sent(mail("Hi.")), &sent(other), &mut problems);
+        assert_eq!(problems, [r#"it sent "Shipped" to ada@example.com: ["Hi."] where "Paid" to ada@example.com: ["Hi."] was expected"#]);
+        assert_eq!(first_difference(&json!("a\nb"), &json!("a")), "has nothing on line 2 where \"b\" was expected");
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub mod decimal;
 pub mod email;
 pub mod files;
 pub mod input;
+pub mod letter;
 pub mod list;
 pub mod moment;
 pub mod named;
@@ -54,6 +55,7 @@ pub use self::files::{
     forget_replaced, keep_files, read_upload, serve_file, slug, store_file,
 };
 pub use self::input::{NOT_TRIMMED, Ordered, Sent, Upload, read_form, read_json, read_query, tidy};
+pub use self::letter::{Said, Sender, kept_line, letter_html, letter_text};
 pub use self::list::{searched, sorted};
 pub use self::moment::{Day, Moment, day_of, moment_text, read_moment, stored_text};
 pub use self::notices::{Letter, MailAction, Notice, Notices, Notifiable, Recipient, Wrote, keep_notice};
