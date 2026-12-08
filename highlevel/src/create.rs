@@ -675,6 +675,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         _ => {
             println!("  npm run dev         # the app, a queue worker and Vite (or `laravel dev`)");
             println!("Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.");
+            println!("`{}` runs the app alone, with no queue worker or Vite.", doctor::app_command(&lang, "serve"));
         }
     }
     for line in sign_in {

@@ -70,6 +70,7 @@ To see the app:
   cd ./shop
   npm run dev         # the app, a queue worker and Vite (or `laravel dev`)
 Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.
+`go run . serve` runs the app alone, with no queue worker or Vite.
 ```
 
 The database is the one setting `new` leaves to you: it names the line to add to `.env`, and the migration to run after.
@@ -116,6 +117,7 @@ shop (go)
 | | PHP | Go | Rust |
 | --- | --- | --- | --- |
 | The app, a queue worker and Vite | `highlevel dev` (which also applies each change and serves the console) | `npm run dev` | `npm run dev` |
+| The app alone | `php artisan serve` | `go run . serve` | `cargo run -- serve` |
 | The console | served by `highlevel dev` | `highlevel console` | `highlevel console` |
 | The app key | `php artisan key:generate` | `go run . key:generate` | `cargo run -- key:generate` |
 | The migrations | `php artisan migrate` | `go run . migrate` | `cargo run -- migrate` |

@@ -637,7 +637,7 @@ fn new_makes_go_and_rust_apps_from_a_kit_or_the_laravel_cli() {
     assert!(made.out.contains("(skipped: DATABASE_URL in .env is not a sqlite database yet"), "{}", made.out);
     assert!(made.out.contains("DATABASE_URL=sqlite:database/database.sqlite"), "{}", made.out);
     assert!(made.out.contains("Then run `go run . migrate`"), "{}", made.out);
-    assert!(made.out.contains("npm run dev"), "{}", made.out);
+    assert!(made.out.contains("npm run dev") && made.out.contains("`go run . serve` runs the app alone"), "{}", made.out);
 
     // A kit of another language than the one asked for is refused before anything is made.
     let wrong = run_in(&dir, &["new", "other", "--lang", "rust", "--from", kit.to_str().unwrap()], Some(&with_path(&bin)));
