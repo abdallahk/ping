@@ -1,0 +1,64 @@
+# Developing Highlevel
+
+Highlevel is one Rust crate, in this folder. Build it with `cargo build`; the binary is `target/debug/highlevel`. The console's files and the kit files it writes into apps are compiled into the binary, so build again after changing them.
+
+The source is not run through `rustfmt`: keep to the style of the lines around a change.
+
+## The tests
+
+```
+cargo test
+```
+
+The unit tests cover the source reader, the checker, every kind of step, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the dry run, the MCP tool table, the console's guard on its API and the reading of an agent's output.
+
+`tests/cli.rs` drives the binary through whole projects:
+
+- check, plan, apply, a second apply that changes nothing, a new field that produces a second migration, an escaped file, a destructive change, every edit command and checked writes;
+- dry runs, the tests of actions (written, played, failing when the steps change, following a rename) and direct calls of functions;
+- a `dev` session with its console, and a job run, against a stand-in (a fake) for PHP;
+- the pages on a stand-in for the starter kit: tokens set, refused, imported from a shadcn theme and exported, the stylesheet, the kit wired once, the pages taken away again; pages composed block by block and read from sample records;
+- a conversation with the MCP server, and an agent's first minute in an empty folder;
+- the console's HTTP API from an empty folder to an applied app, with an agent run, resumed and stopped against a stand-in for Claude Code.
+
+`tests/first_run.rs` covers `new`, `init` and `doctor` against stand-ins for the kits and their installers. `tests/tutorial.rs` runs the [tutorial](docs/tutorial.md) as it is written.
+
+`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, every editor on the example app, refusals, the art board, the entry points and composing, the play button, the function library and its tests, the Design and Pages views, Review with and without an app, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
+
+```
+cargo build && node tests/console/walk.js
+```
+
+`tests/e2e/run.sh` tests the generated PHP code against real databases. It builds a Laravel app, generates the example into it, and for each of SQLite, PostgreSQL, MySQL and MariaDB runs:
+
+- Pint over every PHP file, after the first apply and again after the renames and changes;
+- the migrations, the feature test of the API (sign-in, search, and actions that write, fail and roll back, loop and notify), and the tests Highlevel generates;
+- the same searches answered by a real Meilisearch, and a call to every endpoint held to the generated OpenAPI document;
+- a round of renames and column changes that must keep the data, a full rollback, and a job run by hand;
+- a `highlevel dev` session in which a field added while the app is served reaches the API, the same through the console, and a dropped column that waits for consent given in the console.
+
+The databases and Meilisearch run in Docker (`tests/e2e/docker-compose.yml`); PHP, Composer and the binary run on the host.
+
+```
+tests/e2e/run.sh              # every database
+tests/e2e/run.sh pgsql        # one
+```
+
+To do the same by hand, apply the example inside a Laravel app, as `run.sh` does:
+
+```
+composer create-project laravel/laravel shop && cd shop
+php artisan install:api          # Sanctum; then add HasApiTokens to App\Models\User
+cp -r <this repository>/highlevel/examples/shop/highlevel .
+cp <this repository>/highlevel/examples/shop/tests/Highlevel*Test.php tests/Feature/
+highlevel apply
+highlevel doctor                 # lists the steps above and below, and checks them
+touch database/analytics.sqlite  # the second connection's database
+php artisan migrate
+```
+
+Add `<env name="DB_ANALYTICS_DATABASE" value=":memory:"/>` to `phpunit.xml`, then run `php artisan test --filter=HighlevelTest`.
+
+## Conformance
+
+`highlevel conform --lang php|go|rust` plays every dry run of an app against that app running, over HTTP, and holds each answer, write, mail, job and event to it. Run it in an app generated from `examples/shop/highlevel/` (with its native functions copied in for Rust): every case must pass in all three languages. See [conformance](docs/conformance.md) and [the conformance hosts](docs/conformance-hosts.md).
