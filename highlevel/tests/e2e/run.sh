@@ -80,18 +80,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Two empty databases, `shop` and `analytics`, and the settings to reach them.
+# Two empty databases, `shop` and `analytics`, and the settings to reach them;
+# and `analytics_test`, which the generated tests are given in place of
+# `analytics`, as they never empty the database .env gives a named connection.
 prepare_database() {
     local driver=$1 port user
     case $driver in
         sqlite)
             : > database/database.sqlite
             : > database/analytics.sqlite
+            : > database/analytics_test.sqlite
+            TESTS_ANALYTICS="$PWD/database/analytics_test.sqlite"
             printf 'DB_CONNECTION=sqlite\n' >> .env
             return ;;
         pgsql)
             port=${E2E_PGSQL_PORT:-54329} user=postgres
-            for db in shop analytics; do
+            for db in shop analytics analytics_test; do
                 "${COMPOSE[@]}" exec -T pgsql psql -q -U postgres -c "drop database if exists $db with (force)" -c "create database $db" >/dev/null
             done ;;
         mysql|mariadb)
@@ -99,11 +103,12 @@ prepare_database() {
             if [ "$driver" = mysql ]; then port=${E2E_MYSQL_PORT:-33069}; else port=${E2E_MARIADB_PORT:-33079}; fi
             local client=mysql
             [ "$driver" = mariadb ] && client=mariadb
-            for db in shop analytics; do
+            for db in shop analytics analytics_test; do
                 "${COMPOSE[@]}" exec -T "$driver" "$client" -uroot -psecret -e "drop database if exists $db; create database $db" 2>/dev/null
             done ;;
         *) echo "unknown driver: $driver" >&2; exit 2 ;;
     esac
+    TESTS_ANALYTICS=analytics_test
     cat >> .env <<ENV
 DB_CONNECTION=$driver
 DB_HOST=127.0.0.1
@@ -253,8 +258,12 @@ run_driver() {
     php artisan db:wipe --database=analytics --force --quiet
     php artisan test --filter=HighlevelPagesTest
     echo "  the tests Highlevel generates for the app"
-    php artisan db:wipe --database=analytics --force --quiet
-    php artisan test tests/Feature/Highlevel
+    DB_ANALYTICS_DATABASE="$TESTS_ANALYTICS" php artisan test tests/Feature/Highlevel
+    if php artisan test tests/Feature/Highlevel/Api >/dev/null 2>&1; then
+        echo "the generated tests ran on the analytics database .env gives them" >&2
+        exit 1
+    fi
+    echo "  ok  without one of their own, they stop before emptying the one .env gives them"
     if [ "$driver" = sqlite ]; then
         echo "  the same tests in memory, as a new Laravel app runs them"
         DB_DATABASE=:memory: DB_ANALYTICS_DATABASE=/nonexistent/analytics.sqlite php artisan test tests/Feature/Highlevel
@@ -322,8 +331,7 @@ run_driver() {
     php "$HERE/php/verify.php" changed
 
     say "$driver: the generated tests follow the renames and changes"
-    php artisan db:wipe --database=analytics --force --quiet
-    php artisan test tests/Feature/Highlevel
+    DB_ANALYTICS_DATABASE="$TESTS_ANALYTICS" php artisan test tests/Feature/Highlevel
 
     say "$driver: a job run by hand"
     "$HL" schedule run PruneDrafts

@@ -33,13 +33,15 @@ highlevel add ui
 highlevel apply && npm run build
 ```
 
+`add ui` also gives the brand the app's name, in words (`Shop` for `shop`), where a new Laravel app's `APP_NAME` would say `Laravel`; [`ui brand`](#navigation-light-and-dark-shape-brand) changes it.
+
 In a folder without the kit (no `resources/js/app.tsx`), `add ui` still turns the pages on. It says that `apply` would write pages nothing shows, and how to make the app from the kit. In a kit without the UI SDK's components, it gives the `npx shadcn add` command that adds them. `highlevel doctor` checks both again.
 
 Each model with a controller in the API gets three pages in the kit's navigation, signed in, beside the kit's own Dashboard and Settings. Each is made of blocks ([below](#pages-made-of-components)). Until it is given others, it has these:
 
 | Page | What it is |
 | --- | --- |
-| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages |
+| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages. A relation the resource shows by its id (`customer.id`) is shown by what its record is called, as its picker names it, and a yes or no as a tick |
 | `/orders/create` (`Order.create`) | a header and the form of the create request, with the control each type calls for; a relation is a picker that searches the records it can point to |
 | `/orders/{id}` (`Order.record`) | a header with the record's endpoints as buttons (a dialog when they take input) and delete; the form of the update request beside the record's details; a table for each list of records that belong to it |
 
@@ -353,7 +355,7 @@ Set the shape: corners of 0.5rem, compact spacing (90%), the kit's shadows
 Run `highlevel plan` to see what it changes.
 ```
 
-**Brand.** `ui brand` sets the app's mark where the kit draws its logo, the name beside it, and the browser's icon drawn from it. A new mark takes the place of the one there was. Alone, it says what the brand is.
+**Brand.** `ui brand` sets the app's mark where the kit draws its logo, the name beside it, and the browser's icon drawn from it. A new mark takes the place of the one there was. Alone, it says what the brand is. `add ui` starts it as the kit's mark beside the app's name; `--app-name` puts `APP_NAME` there instead, and `--reset` gives the kit's logo back.
 
 ```console
 $ highlevel ui brand --letters S --name Shop

@@ -295,7 +295,7 @@ pub const CATALOG: &[Component] = &[
         props: &[
             TITLE,
             MODEL,
-            p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out."),
+            p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out, a relation by what its record is called."),
             WHERE,
             p("views", "views", "Tabs above the rows, each a `where` of its own, with how many records each holds: `[{\"label\": \"Paid\", \"where\": {\"status\": \"paid\"}}]`. A tab for all of them comes first."),
             SORT,
@@ -398,7 +398,7 @@ pub const CATALOG: &[Component] = &[
         server: false,
         about: "The record of a record's page, as labels and values.",
         views: &["record"],
-        props: &[TITLE, p("columns", "fields", "The fields it shows. What the API shows when left out.")],
+        props: &[TITLE, p("columns", "fields", "The fields it shows. What the API shows when left out, a relation by what its record is called.")],
     },
     Component {
         name: "form",
@@ -609,6 +609,27 @@ pub fn shown_of(app: &AppManifest, model: &str) -> Vec<String> {
     app.entity(model)
         .map(|e| e.fields.iter().filter(|f| f.column.is_some()).map(|f| f.name.clone()).collect())
         .unwrap_or_default()
+}
+
+/// What a table or a record's details show when they are not told: what the
+/// API shows, but a relation by what its record is called, not by its id.
+/// `customer.id` is shown as `customer`, which reads `customer.name`, and is
+/// given back beside it, as what a download of the rows keeps; when the API
+/// shows the relation otherwise (`customer.name`), its id is left out.
+pub fn shown_by_default(app: &AppManifest, model: &str) -> Vec<(String, Option<String>)> {
+    let shown = shown_of(app, model);
+    let entity = app.entity(model);
+    shown
+        .iter()
+        .filter_map(|path| {
+            let Some(relation) = path.strip_suffix(".id") else { return Some((path.clone(), None)) };
+            if !entity.and_then(|e| e.field(relation)).is_some_and(|f| f.kind == "belongs_to") {
+                return Some((path.clone(), None));
+            }
+            let otherwise = shown.iter().any(|p| p != path && p.split('.').next() == Some(relation));
+            (!otherwise).then(|| (relation.to_string(), Some(path.clone())))
+        })
+        .collect()
 }
 
 /// The fields a model's request for `op` takes.
@@ -948,7 +969,7 @@ fn link_of(ctx: &Ctx, b: &Map<String, Value>, model: &str) -> Value {
 }
 
 fn columns_of(ctx: &Ctx, model: &str, given: Option<&Value>, limit: usize) -> Vec<Value> {
-    let paths = strings(given).unwrap_or_else(|| shown_of(ctx.app, model).into_iter().take(limit).collect());
+    let paths = strings(given).unwrap_or_else(|| shown_by_default(ctx.app, model).into_iter().map(|(path, _)| path).take(limit).collect());
     paths.iter().map(|p| column(ctx.app, model, p)).collect()
 }
 
@@ -1180,6 +1201,8 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
 pub fn shown_as(kind: &str) -> &'static str {
     match kind {
         "enum" => "badge",
+        // A tick for yes, a dash for no, each named for a screen reader.
+        "boolean" => "icon",
         "money" => "money",
         "integer" | "decimal" => "number",
         "date" => "date",
@@ -1251,20 +1274,39 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
     let app = ctx.app;
     let entity = app.entity(model);
     let editable_fields: Vec<String> = request_fields(app, model, "update").iter().map(|f| f.name.clone()).collect();
+    // A relation shown by what its record is called, where the API shows its
+    // id, and the id a download keeps: `customer` and `customer.id`.
+    let mut kept: Vec<(String, String)> = Vec::new();
     let specs = column_objects(b.get("columns")).unwrap_or_else(|| {
+        // On a record's page, the column that points back to the record says nothing.
+        let back = relation_of(ctx, b, model).map(|(field, _)| field);
         // Pairs take more room than a cell has, so a table names them to show them.
-        shown_of(app, model)
+        shown_by_default(app, model)
             .into_iter()
-            .filter(|f| field_kind(app, model, f).as_deref() != Some("keyvalue"))
+            .filter(|(f, _)| field_kind(app, model, f).as_deref() != Some("keyvalue"))
+            .filter(|(f, _)| f.split('.').next() != back.as_deref())
             .take(6)
-            .map(|f| Map::from_iter([("field".to_string(), json!(f))]))
+            .map(|(f, id)| {
+                if let Some(id) = id {
+                    kept.push((f.clone(), id));
+                }
+                Map::from_iter([("field".to_string(), json!(f))])
+            })
             .collect()
     });
     let sortable = strings(b.get("sortable"));
     let mut columns = Vec::new();
+    // What a download has for each column, where it is not what the column shows.
+    let mut downloaded: Vec<Option<Value>> = Vec::new();
     for spec in &specs {
         let Some(field) = spec.get("field").and_then(Value::as_str) else { continue };
+        let download = kept.iter().find(|(f, _)| f == field).map(|(_, id)| column(app, model, id));
         let mut c = column(app, model, field);
+        // So that a download of what the table shows has it.
+        if let Some(id) = &download {
+            c["download"] = id["key"].clone();
+        }
+        downloaded.push(download);
         let kind = c["kind"].as_str().unwrap_or("text").to_string();
         let own = !field.contains('.') && entity.and_then(|e| e.field(field)).is_none_or(|f| f.kind != "belongs_to");
         if let Some(label) = spec.get("label").and_then(Value::as_str) {
@@ -1443,9 +1485,9 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
         json!(false)
     } else {
         let mut list: Vec<Value> = Vec::new();
-        for c in &columns {
+        for (c, kept) in columns.iter().zip(&downloaded) {
             let under = c.get("description").and_then(Value::as_str).map(|d| column(app, model, d));
-            for one in std::iter::once(c).chain(under.as_ref()) {
+            for one in std::iter::once(kept.as_ref().unwrap_or(c)).chain(under.as_ref()) {
                 if !list.iter().any(|e| e["key"] == one["key"]) {
                     list.push(json!({ "key": one["key"], "label": one["label"], "kind": one["kind"] }));
                 }
@@ -1599,7 +1641,7 @@ pub fn default_blocks(app: &AppManifest, c: &ControllerInfo, view: &str) -> Vec<
                     let head = path.split('.').next().unwrap_or(path);
                     asked.iter().any(|f| f.name == head || f.column.as_deref() == Some(head))
                 };
-                let rest: Vec<String> = shown_of(app, model).into_iter().filter(|p| !in_form(p)).collect();
+                let rest: Vec<String> = shown_by_default(app, model).into_iter().map(|(p, _)| p).filter(|p| !in_form(p)).collect();
                 let mut main = vec![json!({ "type": "form", "id": "edit", "mode": "update", "span": 2 })];
                 if !rest.is_empty() {
                     main.push(json!({ "type": "details", "id": "details", "title": "Details", "columns": rest }));
@@ -1611,13 +1653,8 @@ pub fn default_blocks(app: &AppManifest, c: &ControllerInfo, view: &str) -> Vec<
             if let Some(e) = app.entity(model) {
                 for (relation, target, back) in related(app, e) {
                     if controller_of(app, &target).is_some_and(|tc| has(tc, "list")) {
-                        // On the record's own page, the column that points back to it says nothing.
-                        let columns: Vec<String> = shown_of(app, &target)
-                            .into_iter()
-                            .filter(|p| p.split('.').next() != Some(back.as_str()))
-                            .take(6)
-                            .collect();
-                        blocks.push(json!({ "type": "table", "id": relation, "title": words(&relation), "model": target, "columns": columns, "where": { back: "$record" }, "search": false, "per_page": 10 }));
+                        // Its columns are a table's own, without the one that points back to the record.
+                        blocks.push(json!({ "type": "table", "id": relation, "title": words(&relation), "model": target, "where": { back: "$record" }, "search": false, "per_page": 10 }));
                     }
                 }
             }
@@ -1748,4 +1785,65 @@ pub fn describe(app: &AppManifest) -> Value {
         })
         .collect();
     Value::Array(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::Project;
+    use std::path::Path;
+
+    fn shop() -> (Source, AppManifest) {
+        let project = Project::locate(Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let app = crate::app::from_source(&source).unwrap();
+        (source, app)
+    }
+
+    fn block<'a>(pages: &'a [PageInfo], page: &str, id: &str) -> &'a Value {
+        let page = pages.iter().find(|p| p.name == page).unwrap();
+        page.all_blocks().into_iter().find(|b| b["id"] == json!(id)).unwrap()
+    }
+
+    fn keys(list: &Value) -> Vec<&str> {
+        list.as_array().unwrap().iter().map(|c| c["key"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_table_left_to_its_defaults_names_a_relation_and_ticks_a_yes_or_no() {
+        let (source, mut app) = shop();
+        // An order as `add resource` shows it: its relations by their ids, and a yes or no.
+        let order = app.entities.iter_mut().find(|e| e.name == "Order").unwrap();
+        let note = order.fields.iter().find(|f| f.name == "note").unwrap();
+        let mut gift: FieldInfo = serde_json::from_value(serde_json::to_value(note).unwrap()).unwrap();
+        (gift.name, gift.kind, gift.column) = ("gift".into(), "boolean".into(), Some("gift".into()));
+        order.fields.push(gift);
+        let resource = app.resources.iter_mut().find(|r| r.name == "OrderResource").unwrap();
+        resource.fields = ["id", "number", "total", "customer.id", "owner.id", "gift"].map(String::from).to_vec();
+        let pages = build(&source, &app);
+
+        // On a customer's page, its orders: the owner by name, and not the customer whose page it is.
+        let orders = block(&pages, "Customer.record", "orders");
+        assert_eq!(keys(&orders["columns"]), ["number", "total", "owner.name", "gift"]);
+        let owner = &orders["columns"][2];
+        assert_eq!((owner["label"].as_str(), owner["kind"].as_str()), (Some("Owner"), Some("text")));
+        assert_eq!(orders["columns"][3]["as"], json!("icon"));
+        // A download keeps the id the API gives, picked at first as the column is shown.
+        assert_eq!(keys(&orders["export"]), ["number", "total", "owner.id", "gift"]);
+        assert_eq!(orders["export"][2]["label"], json!("Owner id"));
+        assert_eq!(owner["download"], json!("owner.id"));
+        assert_eq!(orders["columns"][0].get("download"), None);
+
+        // A column that is named is shown, and downloaded, as it is named.
+        let records = block(&pages, "Order.list", "records");
+        assert_eq!(keys(&records["columns"]), ["number", "status", "customer.name", "total", "note", "created_at"]);
+        assert_eq!(keys(&records["export"])[..4], ["number", "customer.email", "status", "customer.name"]);
+
+        // Where the API shows the relation otherwise, its id is left out.
+        let resource = app.resources.iter_mut().find(|r| r.name == "OrderResource").unwrap();
+        resource.fields = ["id", "number", "customer.id", "customer.email", "owner.id"].map(String::from).to_vec();
+        let shown = shown_by_default(&app, "Order");
+        assert_eq!(shown, [("number".to_string(), None), ("customer.email".into(), None), ("owner".into(), Some("owner.id".to_string()))]);
+    }
 }

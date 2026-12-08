@@ -132,7 +132,9 @@ fn base_case(app: &AppManifest) -> GenFile {
     let mut uses = vec!["use Illuminate\\Foundation\\Testing\\RefreshDatabase;", "use Tests\\TestCase;"];
     let mut body = String::new();
     if !named.is_empty() {
+        uses.push("use Dotenv\\Dotenv;");
         uses.push("use Illuminate\\Foundation\\Testing\\RefreshDatabaseState;");
+        uses.push("use Illuminate\\Support\\ConfigurationUrlParser;");
         uses.push("use Illuminate\\Support\\Facades\\Artisan;");
         let mut all = vec!["null".to_string()];
         all.extend(named.iter().cloned());
@@ -141,8 +143,26 @@ fn base_case(app: &AppManifest) -> GenFile {
             list(&all)
         ));
         body.push_str(&format!(
-            "    protected function beforeRefreshingDatabase(): void\n    {{\n        $named = {};\n        // Tests in memory stay in memory: a named connection never reaches the database in .env.\n        if ($this->usingInMemoryDatabase()) {{\n            foreach ($named as $name) {{\n                config([\"database.connections.{{$name}}\" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]);\n            }}\n\n            return;\n        }}\n        // On real test databases the named ones are emptied with the default one.\n        if (! RefreshDatabaseState::$migrated) {{\n            foreach ($named as $name) {{\n                Artisan::call('db:wipe', ['--database' => $name, '--force' => true]);\n            }}\n        }}\n    }}\n\n",
+            "    protected function beforeRefreshingDatabase(): void\n    {{\n        $named = {};\n        // Tests in memory stay in memory: a named connection never reaches the database in .env.\n        if ($this->usingInMemoryDatabase()) {{\n            foreach ($named as $name) {{\n                config([\"database.connections.{{$name}}\" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]);\n            }}\n\n            return;\n        }}\n        // On real test databases the named ones are emptied with the default one,\n        // but never the database .env gives one of them.\n        if (! RefreshDatabaseState::$migrated) {{\n            $this->keepOutOfTheDatabasesInEnv();\n            foreach ($named as $name) {{\n                Artisan::call('db:wipe', ['--database' => $name, '--force' => true]);\n            }}\n        }}\n    }}\n\n",
             list(&named)
+        ));
+        // Each named connection as `.env` gives it, read as config/highlevel.php
+        // reads it, with the prefix of its settings and a database to suggest.
+        let in_env: String = app
+            .named_connections()
+            .iter()
+            .map(|(name, driver)| {
+                let env = super::php::connection_env(name);
+                let mut settings = vec![format!("'driver' => {}", q(driver))];
+                for (key, default) in super::php::connection_place(name, driver) {
+                    settings.push(format!("'{key}' => $env['{env}_{}'] ?? {}", key.to_uppercase(), default.unwrap_or_else(|| "null".into())));
+                }
+                let example = if *driver == "sqlite" { ":memory:".to_string() } else { format!("{name}_test") };
+                format!("            {} => [[{}], {}, {}],\n", q(name), settings.join(", "), q(&env), q(&example))
+            })
+            .collect();
+        body.push_str(&format!(
+            "    /**\n     * Stop before anything is emptied while a named connection is still the\n     * database .env gives it: the tests need one of their own, set in phpunit.xml.\n     */\n    private function keepOutOfTheDatabasesInEnv(): void\n    {{\n        $file = $this->app->environmentPath().DIRECTORY_SEPARATOR.'.env';\n        $env = is_file($file) ? Dotenv::parse((string) file_get_contents($file)) : [];\n        $inEnv = [\n{in_env}        ];\n        $parser = new ConfigurationUrlParser;\n        foreach ($inEnv as $name => [$outside, $prefix, $example]) {{\n            $testing = $parser->parseConfiguration(config(\"database.connections.{{$name}}\"));\n            if ($this->databaseOf($testing) !== $this->databaseOf($parser->parseConfiguration($outside))) {{\n                continue;\n            }}\n            $add = \"<env name=\\\"{{$prefix}}_DATABASE\\\" value=\\\"{{$example}}\\\"/>\";\n            if (! empty($outside['url'])) {{\n                $add .= \" and <env name=\\\"{{$prefix}}_URL\\\" value=\\\"\\\"/>\";\n            }}\n            $this->fail(\"The tests would empty the database of the `{{$name}}` connection, and it is the one .env gives it. Give the tests a database of their own: add {{$add}} to phpunit.xml, or a database made for them. Nothing was emptied.\");\n        }}\n    }}\n\n    /**\n     * Where a connection's database is: its file, or its server and its name.\n     *\n     * @param  array<string, mixed>  $settings\n     */\n    private function databaseOf(array $settings): string\n    {{\n        $database = (string) ($settings['database'] ?? '');\n        if (($settings['driver'] ?? null) === 'sqlite') {{\n            return realpath($database) ?: realpath(base_path($database)) ?: $database;\n        }}\n        $host = (string) ($settings['host'] ?? '');\n\n        return implode(' ', [in_array($host, ['localhost', '::1'], true) ? '127.0.0.1' : $host, (string) ($settings['port'] ?? ''), $database]);\n    }}\n\n"
         ));
     }
     let scout = if searchable {

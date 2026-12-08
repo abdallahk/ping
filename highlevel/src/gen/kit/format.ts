@@ -34,6 +34,8 @@ export type Column = {
     /** Changed in its cell: a yes/no or an enum, by its field. */
     editable?: boolean;
     field?: string;
+    /** What a download has for it, where that is not what it shows: a relation's id. */
+    download?: string;
 };
 
 export type Format = 'number' | 'money' | 'percent';
