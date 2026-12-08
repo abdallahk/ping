@@ -903,15 +903,28 @@ async function main() {
   fs.writeFileSync(controller, written);
   await page.waitForSelector('.top-mid .pill.blocked', { state: 'detached' });
   check('put back, the agent’s change can be applied again', /Review and apply/.test(await header()) && /No problems/.test(await header()));
+  // A generated base under a class of yours: the change can go into that class, and ejecting it takes --base.
+  const base = 'app/Highlevel/Generated/Domains/Sales/Models/Customer.php';
+  fs.appendFileSync(path.join(shop, base), '// changed by hand\n');
+  await page.waitForSelector('.top-mid .pill.blocked');
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review .ways-on');
+  check('a base edited by hand offers the class of yours over it', (await page.innerText('.drawer-review .ways-on')).includes('app/Domains/Sales/Models/Customer.php, the class of yours over it'));
+  check('and ejects it as `eject --base` does', (await page.getAttribute('.drawer-review button:has-text("Eject it")', 'title')) === 'highlevel eject ' + base + ' --base');
+  await press('Eject it');
+  await page.waitForSelector('.top-mid .pill.blocked', { state: 'detached' });
+  check('which is not refused: the base is ejected, and apply is no longer blocked', base in (entry(shop, 'state/files.json').ejected || {}) &&/Review and apply/.test(await header()));
+  await page.click('.drawer .close');
 
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');
   fs.cpSync(path.join(repo, 'examples', 'shop'), live, { recursive: true });
   fs.writeFileSync(path.join(live, 'artisan'), '');
-  // A stand-in for PHP: `artisan serve` waits to be stopped, and the rest succeed.
+  // A stand-in for PHP: `artisan serve` waits to be stopped, and the rest
+  // succeed; `migrate` fails as Laravel's does while `migrate-fails` is there.
   const php = path.join(work, 'bin');
   fs.mkdirSync(php);
-  fs.writeFileSync(path.join(php, 'php'), '#!/bin/sh\ncase "$*" in *serve*) exec sleep 300;; esac\nexit 0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(php, 'php'), '#!/bin/sh\ncase "$*" in *serve*) exec sleep 300;; esac\ncase "$*" in *migrate*) if [ -f migrate-fails ]; then cat migrate-fails; exit 1; fi;; esac\nexit 0\n', { mode: 0o755 });
   const dev = await devIn(live, { PATH: php + path.delimiter + process.env.PATH });
   await page.goto(dev.url);
   await page.waitForSelector('.top-end .btn:text-is("Applied")');
@@ -950,6 +963,43 @@ async function main() {
   await press('Apply again');
   await page.waitForSelector('.top-end .btn:text-is("Applied")', { timeout: 20000 });
   check('ticked, it is applied', !(await page.isVisible('.top-mid .pill.blocked')));
+  await page.click('.drawer .close');
+
+  // A migration that fails after an apply: the code is applied, the database is not.
+  fs.writeFileSync(path.join(live, 'migrate-fails'), [
+    '', '   INFO  Running migrations.  ', '',
+    '  2026_01_01_000003_highlevel_batch_3 ................................ 3.41ms FAIL', '',
+    '   Illuminate\\Database\\QueryException ', '',
+    '  SQLSTATE[HY000]: General error: 1 duplicate column name: nickname (Connection: sqlite, SQL: alter table "customers" add column "nickname" varchar)', '',
+    '  at vendor/laravel/framework/src/Illuminate/Database/Connection.php:825',
+    '    821▕                     $this->getName(), $query, $this->prepareBindings($bindings), $e',
+    '  ➜ 825▕             throw new QueryException(', '',
+    '      +9 vendor frames ', '  10  database/migrations/2026_01_01_000003_highlevel_batch_3.php:14', '',
+  ].join('\n'));
+  fs.writeFileSync(liveCustomer, JSON.stringify(nickname, null, 2) + '\n');
+  await page.waitForSelector('.top-mid .pill.unmigrated', { timeout: 20000 });
+  check('a migration that fails is shown in the header, with the migrator’s message', /Not migrated/.test(await header()) && /duplicate column name: nickname/.test(await header()) && /Migration failed/.test(await header()));
+  check('never as applied, nor as no problems', !/No problems|Applying|Applied/.test(await header()));
+  await page.click('.top-end .btn >> nth=0');
+  await page.waitForSelector('.drawer-review .ways-on');
+  const review = await page.innerText('.drawer-review');
+  check('Review says the migration failed after dev applied the change', /The migration failed/.test(review) && /highlevel dev applied the change, then php artisan migrate failed/.test(review));
+  check('and never that everything is applied', !review.includes('Everything is applied'));
+  const migrator = await page.textContent('.drawer-review .said-text');
+  check('with what the migrator said, trimmed to what failed and why',
+    migrator.includes('2026_01_01_000003_highlevel_batch_3 3.41ms FAIL') && migrator.includes('SQLSTATE[HY000]') && !/Connection\.php|vendor frames|INFO|\.\.\.\./.test(migrator));
+  check('and the ways on: migrate again once the cause is put right, or change the entries',
+    await page.isVisible('.drawer-review button:has-text("Migrate again")') && /Or change the entries/.test(review) && /php artisan migrate/.test(review));
+  check('dev’s terminal says the same, and names the way on', /db +\| The migration failed: the code is applied, and the database is not up to date with it\.\ndb +\| Put the cause right, then run `php artisan migrate` \(Migrate again in the console's Review, http/.test(dev.said()));
+  await shot('dev-migration-failed');
+  await press('Migrate again');
+  await page.waitForSelector('.refused');
+  check('migrated again before the cause is put right, it fails again, and says why', (await page.innerText('.refused')).includes('duplicate column name') && await page.isVisible('.top-mid .pill.unmigrated'));
+  fs.rmSync(path.join(live, 'migrate-fails'));
+  await press('Migrate again');
+  await page.waitForSelector('.top-mid .pill.unmigrated', { state: 'detached' });
+  check('once it is, Migrate again brings the database up to date, and the header says so', /No problems/.test(await header()) && /Applied/.test(await header()));
+  check('as dev’s terminal does', /db +\| Migrating again, as the console's Review asked\./.test(dev.said()));
   await page.goto('about:blank');
   await dev.stop();
 

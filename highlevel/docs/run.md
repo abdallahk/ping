@@ -39,6 +39,15 @@ Before they start, and again whenever a file in `highlevel/` changes (`state/` a
 
 When the entries are invalid, a change would lose data, or a generated file was edited by hand, the problem is printed under `apply`. The app keeps running as it was last applied until the next change. The console says so too: its header reads "Not applied", with the reason, and its Review offers each way on (see [the console](console.md#review-and-apply)). A stub, a function not written yet, is allowed here: it fails with "not written yet" when called.
 
+When `php artisan migrate` fails after an apply, the code is applied and the database is not. What the migrator said is printed under `db`, then the ways on:
+
+```console
+db    | The migration failed: the code is applied, and the database is not up to date with it.
+db    | Put the cause right, then run `php artisan migrate` (Migrate again in the console's Review, http://127.0.0.1:7878/, does it); or change the entries, and dev applies them and migrates again.
+```
+
+The console says so too: its header reads "Not migrated", with the migrator's message, until a migration succeeds, and its Review shows what the migrator said and offers "Migrate again" (see [the console](console.md#review-and-apply)).
+
 A change that loses data waits for consent. A flag cannot reach a running `dev`, so it says where to give it:
 
 ```console

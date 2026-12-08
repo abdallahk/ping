@@ -152,13 +152,10 @@ fn start_kept(mut command: Command, label: &'static str, paint: &Paint, kept: Op
     Ok(Running { label, child, readers })
 }
 
-/// Run a command to its end under a label. True when it succeeded.
-fn finish(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<bool> {
-    finish_kept(command, label, paint, None)
-}
-
-fn finish_kept(command: Command, label: &'static str, paint: &Paint, kept: Option<Kept>) -> std::io::Result<bool> {
-    let mut running = start_kept(command, label, paint, kept)?;
+/// Run a command to its end under a label, keeping what it prints. True
+/// when it succeeded.
+fn finish(command: Command, label: &'static str, paint: &Paint, kept: Kept) -> std::io::Result<bool> {
+    let mut running = start_kept(command, label, paint, Some(kept))?;
     let status = running.child.wait()?;
     for reader in running.readers {
         let _ = reader.join();
@@ -254,8 +251,8 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, appl
         command.env(MIGRATES, "1");
     }
     command.env(CONSOLE, console.unwrap_or_default());
-    match finish_kept(command, "apply", paint, Some(kept.clone())) {
-        Ok(true) => ended(true, None),
+    match finish(command, "apply", paint, kept.clone()) {
+        Ok(true) => {}
         Ok(false) => {
             ended(false, None);
             println!("{}The app runs as it was last applied. Waiting for the next change.", paint.label("apply"));
@@ -267,13 +264,49 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, appl
             return;
         }
     }
+    // The console says "Applying" until the database has followed.
     if opts.migrate {
-        match finish(artisan(root, &["migrate", "--force"]), "db", paint) {
-            Ok(true) => {}
-            Ok(false) => println!("{}The migration failed; the database is as it was.", paint.label("db")),
-            Err(e) => println!("{}cannot start php: {e}", paint.label("db")),
-        }
+        migrate(root, console, paint, applies);
     }
+    ended(true, None);
+}
+
+/// Bring the database up to date with what was just applied. When the
+/// migration fails, the terminal says so with the ways on, and the console
+/// beside it is told what the migrator said.
+fn migrate(root: &Path, console: Option<&str>, paint: &Paint, applies: &Applies) {
+    let kept: Kept = Arc::default();
+    let (ok, said) = match finish(artisan(root, &["migrate", "--force"]), "db", paint, kept.clone()) {
+        Ok(true) => (true, String::new()),
+        Ok(false) => {
+            for line in migration_failed(console) {
+                println!("{}{line}", paint.label("db"));
+            }
+            (false, kept.lock().map(|lines| lines.join("\n")).unwrap_or_default())
+        }
+        Err(e) => {
+            println!("{}cannot start php: {e}", paint.label("db"));
+            (false, format!("cannot start php: {e}"))
+        }
+    };
+    if let Some(Ok(mut a)) = applies.as_ref().map(|a| a.lock()) {
+        a.migrated(crate::console::Migrated { ok, text: crate::console::trimmed(&said), by: "dev" });
+    }
+}
+
+/// What `dev` says when the migration after an apply fails, and the ways on.
+/// `console` is the address of the console beside it, if any; empty when
+/// the migration was asked for there.
+pub fn migration_failed(console: Option<&str>) -> [String; 2] {
+    let review = match console {
+        None => String::new(),
+        Some("") => " (Migrate again in the console's Review does it)".to_string(),
+        Some(url) => format!(" (Migrate again in the console's Review, {url}, does it)"),
+    };
+    [
+        "The migration failed: the code is applied, and the database is not up to date with it.".to_string(),
+        format!("Put the cause right, then run `php artisan migrate`{review}; or change the entries, and dev applies them and migrates again."),
+    ]
 }
 
 pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {

@@ -634,6 +634,7 @@ DRAWERS.review = (d) => {
   const live = !!st.app;
   const blocked = blockedNow();
   const applying = live && !!(st.dev && st.dev.applying);
+  const unmigrated = migrationFailed();
   // A first apply writes into the app around the entries, and is refused
   // where there is none, unless told to write the code here all the same.
   const noApp = !madeHere() && !((st.status && st.status.generated_files) || 0);
@@ -660,14 +661,16 @@ DRAWERS.review = (d) => {
   };
   return {
     over: live ? 'Running' : 'Review',
-    title: live ? (blocked ? 'Not applied' : 'Applied as you go') : 'Review and apply',
+    title: live ? (blocked ? 'Not applied' : unmigrated ? 'Not migrated' : 'Applied as you go') : 'Review and apply',
     body: [
       bad.length ? sec('Problems', para('Nothing is generated until these are fixed.'), Problems(blockers())) : '',
       stuck.length ? sec('The plan cannot be made', para('Nothing can be applied until this is fixed.'), Problems(blockers())) : '',
       live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.',
         blocked ? '' : applying ? ' A change is being applied now.' : changed.length ? ' What is listed below is not applied yet: Apply applies it.' : ''),
       blocked ? Blocked(blocked, { live, applyNow, d }) : '',
-      made && !bad.length && !changed.length && para('Everything is applied: the code matches the entries.'),
+      unmigrated ? MigrationFailed(unmigrated) : '',
+      // Not while the database is behind the code: the section above says so.
+      made && !bad.length && !changed.length && !unmigrated && para('Everything is applied: the code matches the entries.'),
       noApp && !bad.length && changed.length ? sec('No app here yet',
         h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries with ', code(newCommand(appLang(), !!st.ui)), ' in the folder above, or tick below to write the code here all the same.'),
         h('details', { class: 'more' }, h('summary', {}, 'The commands'), MakeApp(appLang(), !!st.ui))) : '',
@@ -689,7 +692,8 @@ DRAWERS.review = (d) => {
         stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',
       d.result && sec('Done', para(d.result.count + (d.result.count === 1 ? ' file written.' : ' files written.')),
         (d.result.next || []).length ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
-        d.result.migrated && para(d.result.migrated.ok ? 'The database was migrated.' : 'The migration failed: ' + d.result.migrated.text)),
+        // A migration that failed is shown above, with the ways on, until one succeeds.
+        d.result.migrated && d.result.migrated.ok && para('The database was migrated.')),
     ],
     foot: !bad.length && !stuck.length && changed.length ? button(blocked && blocked.last ? 'Apply again' : 'Apply', () => applyNow(), 'primary') : null,
   };
@@ -742,6 +746,22 @@ function Blocked(blocked, { live, applyNow, d }) {
       : para('Apply would be refused, and change nothing, until one of the ways below is taken.'),
     last && last.text ? h('details', { class: 'more said-by', open: !why.length }, h('summary', {}, 'What it said'), h('pre', { class: 'said-text' }, last.text)) : '',
     ways.length ? h('ul', { class: 'problems ways-on' }, ways) : para('Apply again once the cause is put right.'));
+}
+
+/// The migration after an apply failed: the code is applied and the
+/// database is not. What the migrator said, and the two ways on: put the
+/// cause right and migrate again, or change the entries.
+function MigrationFailed(m) {
+  return sec('The migration failed',
+    para(m.by === 'console' ? 'The apply made from here wrote the code, then ' : [code('highlevel dev'), ' applied the change, then '],
+      code('php artisan migrate'), ' failed: the code is applied, and the database is not up to date with it.'),
+    m.text ? h('details', { class: 'more said-by', open: true }, h('summary', {}, 'What the migrator said'), h('pre', { class: 'said-text' }, m.text)) : '',
+    h('ul', { class: 'problems ways-on' },
+      h('li', {}, h('strong', {}, 'Put the cause right, then migrate again.'),
+        h('span', { class: 'help' }, 'Migrate again runs ', code('php artisan migrate'), ' here. Run in another terminal instead, it is seen here at the next apply.'),
+        h('div', { class: 'actions' }, button('Migrate again', () => act(api('POST', '/api/migrate')), 'small', { title: 'php artisan migrate' }))),
+      h('li', {}, h('strong', {}, 'Or change the entries.'),
+        h('span', { class: 'help' }, code('highlevel dev'), ' applies the change, then migrates again.'))));
 }
 
 /// How a file Highlevel writes differs from what it wrote, as `highlevel diff <file>` shows it.
