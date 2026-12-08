@@ -138,5 +138,12 @@
     "lines": ["Order A-1 is on its way."],
     "action": ["Go\n\n```\nopen <?php x ?> <!-- é -->", "https://shop.test/orders/1"],
     "outro": ["Thank you."]
+  },
+  {
+    "name": "19-labels-folded-past-their-lowercase",
+    "app": "Shop",
+    "url": "https://shop.test",
+    "lines": ["[ﬁle]: https://shop.test/file", "[ſtore]: https://shop.test/store", "[ᏸ]: https://shop.test/cherokee", "[Ꭰ]: https://shop.test/capital", "[µ]: https://shop.test/micro", "[ᾈ]: https://shop.test/iota", "[İ]: https://shop.test/dotted", "[straße]: https://shop.test/street", "See [FILE], [STORE], [Ᏸ], [ꭰ], [μ], [ἀι], [i̇] and [STRAẞE]."],
+    "action": ["See the order", "https://shop.test/orders/1"]
   }
 ]

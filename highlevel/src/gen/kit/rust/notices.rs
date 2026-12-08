@@ -409,6 +409,14 @@ mod tests {
             10437,
             0xd325c9e79bd54ca9,
         ),
+        (
+            "Shop",
+            "https://shop.test",
+            Letter::new("Subject").line("[ﬁle]: https://shop.test/file").line("[ſtore]: https://shop.test/store").line("[ᏸ]: https://shop.test/cherokee").line("[Ꭰ]: https://shop.test/capital").line("[µ]: https://shop.test/micro").line("[ᾈ]: https://shop.test/iota").line("[İ]: https://shop.test/dotted").line("[straße]: https://shop.test/street").line("See [FILE], [STORE], [Ᏸ], [ꭰ], [μ], [ἀι], [i̇] and [STRAẞE].").action("See the order", "https://shop.test/orders/1"),
+            "Shop: https://shop.test\n\n# Hello!\n\n[ﬁle]: https://shop.test/file\n\n[ſtore]: https://shop.test/store\n\n[ᏸ]: https://shop.test/cherokee\n\n[Ꭰ]: https://shop.test/capital\n\n[µ]: https://shop.test/micro\n\n[ᾈ]: https://shop.test/iota\n\n[İ]: https://shop.test/dotted\n\n[straße]: https://shop.test/street\n\nSee [FILE], [STORE], [Ᏸ], [ꭰ], [μ], [ἀι], [i̇] and [STRAẞE].\n\nSee the order: https://shop.test/orders/1\n\nRegards,\nShop\n\nIf you're having trouble clicking the \"See the order\" button, copy and paste the URL below\ninto your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)\n\n© 2026 Shop. All rights reserved.\n",
+            12826,
+            0x41b9af9149f1f0a9,
+        ),
         ];
         for (name, url, letter, text, length, html) in cases {
             let from = Sender { name, url, year: 2026 };
