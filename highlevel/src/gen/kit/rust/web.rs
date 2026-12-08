@@ -51,13 +51,110 @@ pub fn data(status: u16, data: &(impl Serialize + ?Sized)) -> Response {
     answer(status, &Data { data })
 }
 
-/// `{"message": …}` with a status, as Laravel answers an error.
+/// `{"message": …}` with a status, as Laravel answers an error to an address
+/// of the API or a caller that expects JSON. [`ErrorPages`] gives any other
+/// caller, a browser loading a page or an Inertia visit, Laravel's error page
+/// for the status instead, where Laravel has one.
 pub fn message(status: u16, message: &str) -> Response {
     #[derive(Serialize)]
     struct Message<'a> {
         message: &'a str,
     }
-    answer(status, &Message { message })
+    let mut answered = answer(status, &Message { message });
+    answered.extensions_mut().insert(ErrorAnswer(message.to_string()));
+    answered
+}
+
+/// The message of an error the app answered, for [`ErrorPages`].
+#[derive(Clone, Debug)]
+struct ErrorAnswer(String);
+
+/// Whether Laravel answers a request's errors in JSON, as the app's
+/// `bootstrap/app.php` has it in PHP: at an address of the API, or to a
+/// caller that expects JSON.
+pub fn answers_json(request: &Request) -> bool {
+    request.path().starts_with("/api/") || request.expects_json()
+}
+
+/// Laravel's error page for a status, as its views `errors::403`,
+/// `errors::404` and the others draw it in `errors::minimal`: the title, the
+/// status and the message, byte for byte. The page shows the title as its
+/// message too, but for 403, which shows why the request was refused. There
+/// is none for a status Laravel has no page for.
+pub fn error_page(status: u16, message: &str) -> Option<Response> {
+    let page = error_page_text(status, message)?;
+    let mut response = laravel::axum::http::Response::new(Body::from(page));
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    Some(Response::from_http(response))
+}
+
+/// The text of Laravel's error page for a status, for [`error_page`].
+fn error_page_text(status: u16, message: &str) -> Option<String> {
+    let title = match status {
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        404 => "Not Found",
+        419 => "Page Expired",
+        429 => "Too Many Requests",
+        500 => "Server Error",
+        503 => "Service Unavailable",
+        _ => return None,
+    };
+    let message = if status == 403 && !message.is_empty() { message } else { title };
+    Some(
+        ERROR_PAGE
+            .replace("{title}", &escape(title))
+            .replace("{code}", &status.to_string())
+            .replace("{message}", &escape(message)),
+    )
+}
+
+/// A text as Laravel's `e()` writes it in a page.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#039;")
+}
+
+/// Laravel's `errors::minimal` view (MIT), as it renders, with the title, the
+/// status and the message to fill in.
+const ERROR_PAGE: &str = include_str!("error_page.html");
+
+/// Gives a caller that does not ask for JSON Laravel's error page in place of
+/// an error the app answered in JSON with [`message`], as Laravel renders an
+/// error to a browser: a page a policy refuses, a record that is not there.
+/// The kit's own errors are left to the kit, which draws them with its error
+/// page. Global middleware:
+/// `.with_middleware(|middleware, _| { middleware.append(ErrorPages); })`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ErrorPages;
+
+impl Middleware for ErrorPages {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let wants_json = answers_json(&request);
+        let mut response = next.run(request).await;
+        let Some(ErrorAnswer(said)) = response.extensions_mut().remove::<ErrorAnswer>() else {
+            return Ok(response);
+        };
+        if wants_json {
+            return Ok(response);
+        }
+        let Some(mut page) = error_page(response.status().as_u16(), &said) else {
+            return Ok(response);
+        };
+        for (name, value) in response.headers() {
+            if name != header::CONTENT_TYPE && name != header::CONTENT_LENGTH {
+                page.headers_mut().append(name.clone(), value.clone());
+            }
+        }
+        Ok(page)
+    }
 }
 
 /// Laravel's answer to a request that needs a user and has none.
@@ -198,7 +295,7 @@ pub fn answer_errors(errors: &mut Errors, debug: bool) {
     });
     errors.render(|record: &MissingError, _: &Request, _| Some(missing(&record.model, &record.id)));
     errors.respond(move |response, error, request| {
-        if !(request.path().starts_with("/api/") || request.expects_json()) {
+        if !answers_json(request) {
             return response;
         }
         if error.is::<Invalid>() || failed(error).is_some() || error.is::<MissingError>() {
@@ -271,7 +368,7 @@ pub struct MethodNotAllowed;
 
 impl Middleware for MethodNotAllowed {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
-        let wants_json = request.path().starts_with("/api/") || request.expects_json();
+        let wants_json = answers_json(&request);
         let method = request.method().clone();
         let path = route_path(request.path());
         let response = next.run(request).await;
@@ -625,6 +722,31 @@ mod tests {
         assert_eq!(failed(&error).map(|failed| failed.status), Some(409));
         assert_eq!(error.to_string(), "Order A-1 is not a draft.");
         assert_eq!(format!("{error:#}"), "Order A-1 is not a draft.");
+    }
+
+    /// A page's error is Laravel's page: its title and status, and the
+    /// reason a 403 gives or the title.
+    #[test]
+    fn an_error_page_is_laravels() {
+        let page = |status: u16, said: &str| error_page_text(status, said).unwrap_or_default();
+        let refused = page(403, "This action is unauthorized.");
+        assert!(refused.starts_with("<!DOCTYPE html>\n<html lang=\"en\">\n"), "{refused}");
+        assert!(refused.contains("        <title>Forbidden</title>\n"), "{refused}");
+        assert!(refused.contains("                        403                    </h1>\n"), "{refused}");
+        assert!(
+            refused.contains("                        This action is unauthorized.                    </div>\n"),
+            "{refused}"
+        );
+        let missing = page(404, "No query results for model [Order] 5");
+        assert!(missing.contains("<title>Not Found</title>") && !missing.contains("Order"), "{missing}");
+        assert!(page(403, "<Ada's> & \"Grace\"").contains("&lt;Ada&#039;s&gt; &amp; &quot;Grace&quot;"));
+        assert!(page(403, "").contains("                        Forbidden                    </div>"));
+        assert!(error_page_text(409, "Order A-1 is not a draft.").is_none());
+        let answered = error_page(500, "Server Error").map(Response::into_http).unwrap();
+        assert_eq!(
+            (answered.status().as_u16(), answered.headers().get(header::CONTENT_TYPE)),
+            (500, Some(&HeaderValue::from_static("text/html; charset=utf-8")))
+        );
     }
 
     #[test]

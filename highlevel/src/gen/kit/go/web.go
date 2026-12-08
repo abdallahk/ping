@@ -6,6 +6,7 @@ package highlevel
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -39,10 +40,71 @@ func Data(status int, data any) *web.Response {
 	return Answer(status, map[string]any{"data": data})
 }
 
-// Message is `{"message": …}` with a status, as Laravel answers an error.
+// Message is `{"message": …}` with a status, as Laravel answers an error to
+// an address of the API or a caller that expects JSON. Any other caller, a
+// browser loading a page or an Inertia visit, is given Laravel's error page
+// for the status instead, where Laravel has one (see ErrorPage).
 func Message(status int, message string) *web.Response {
-	return web.JSON(map[string]string{"message": message}).WithStatus(status)
+	return web.JSON(map[string]string{"message": message}).WithStatus(status).Then(func(r *web.Request, res *web.Response) error {
+		if AnswersJSON(r) {
+			return nil
+		}
+		if page, ok := ErrorPage(res.Status, message); ok {
+			res.Body = []byte(page)
+			res.Header.Set("Content-Type", "text/html; charset=utf-8")
+		}
+		return nil
+	})
 }
+
+// AnswersJSON tells whether Laravel answers a request's errors in JSON, as
+// the app's bootstrap/app.php has it in PHP: at an address of the API, or
+// to a caller that expects JSON.
+func AnswersJSON(r *web.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/") || r.ExpectsJSON()
+}
+
+// errorTitles are the statuses Laravel has an error page for, each with its
+// title. The page shows the title as its message too, but for 403, which
+// shows why the request was refused.
+var errorTitles = map[int]string{
+	http.StatusUnauthorized:        "Unauthorized",
+	http.StatusPaymentRequired:     "Payment Required",
+	http.StatusForbidden:           "Forbidden",
+	http.StatusNotFound:            "Not Found",
+	419:                            "Page Expired",
+	http.StatusTooManyRequests:     "Too Many Requests",
+	http.StatusInternalServerError: "Server Error",
+	http.StatusServiceUnavailable:  "Service Unavailable",
+}
+
+// ErrorPage is Laravel's error page for a status, as its views
+// errors::403, errors::404 and the others draw it in errors::minimal: the
+// title, the status and the message, byte for byte. There is none for a
+// status Laravel has no page for.
+func ErrorPage(status int, message string) (string, bool) {
+	title, ok := errorTitles[status]
+	if !ok {
+		return "", false
+	}
+	if status != http.StatusForbidden || message == "" {
+		message = title
+	}
+	// As Laravel's e() writes a text in a page.
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#039;")
+	page := strings.NewReplacer(
+		"{title}", escape.Replace(title),
+		"{code}", strconv.Itoa(status),
+		"{message}", escape.Replace(message),
+	)
+	return page.Replace(errorPage), true
+}
+
+// errorPage is Laravel's errors::minimal view (MIT), as it renders, with
+// the title, the status and the message to fill in.
+//
+//go:embed error_page.html
+var errorPage string
 
 // Unauthenticated is Laravel's answer to a request that needs a user and has none.
 func Unauthenticated() *web.Response { return Message(http.StatusUnauthorized, "Unauthenticated.") }
@@ -398,10 +460,12 @@ func ListURL(r *web.Request) string {
 	return scheme + "://" + r.Host + r.URL.Path
 }
 
-// RenderError answers an error no handler of the app answered, as Laravel
-// answers it: an address of the API no route has names itself.
+// RenderError answers an error no handler of the app answered, at an
+// address of the API or to a caller that expects JSON, as Laravel answers
+// it: an address no route has names itself. Any other error is the kit's
+// to answer, with its error page.
 func RenderError(r *web.Request, err error) *web.Response {
-	if !strings.HasPrefix(r.URL.Path, "/api/") {
+	if !AnswersJSON(r) {
 		return nil
 	}
 	// A `fail` step answers with its message and its status.
