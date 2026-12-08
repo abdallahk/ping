@@ -3154,8 +3154,9 @@ fn icons_mark_every_slot_and_follow_what_they_mark() {
     assert!(read("resources/js/components/highlevel/brand-mark.tsx").contains("import { Ledger } from './icons';"));
     assert!(read("public/highlevel/favicon.svg").contains("<svg class=\"m\" x=\"6\" y=\"6\" width=\"20\" height=\"20\" viewBox=\"0 -8 32 32\" fill=\"currentColor\">"));
     let nav = read("resources/js/components/highlevel/nav.tsx");
-    // Product has no icon set: the word gives it one.
-    assert!(nav.contains("import {\n    ChartLine,\n    LayoutDashboard,\n    Package,\n    Receipt,\n    Users,\n} from 'lucide-react';") && nav.contains("title: 'Products',\n                href: ProductController.index.url(),\n                icon: Package,"), "{nav}");
+    // Product has no icon set: the word gives it one. A domain's heading has its own.
+    assert!(nav.contains("import {\n    BadgeDollarSign,\n    ChartLine,\n    LayoutDashboard,\n    Package,\n    Receipt,\n    Users,\n} from 'lucide-react';") && nav.contains("title: 'Products',\n                href: ProductController.index.url(),\n                icon: Package,"), "{nav}");
+    assert!(nav.contains("        label: 'Sales',\n        icon: BadgeDollarSign,\n        items: ["), "{nav}");
 
     // Renamed with what they mark.
     assert_eq!(highlevel(&dir, &["ui", "icon", "Order.pay", "Banknote"]).code, 0);

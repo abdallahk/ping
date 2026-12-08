@@ -41,6 +41,7 @@ import {
     Check,
     Combobox,
     Dot,
+    NamedIcon,
     options,
     RadioList,
     RecordCombobox,
@@ -67,6 +68,8 @@ export type Field = {
     widget: string;
     required?: boolean;
     values?: string[];
+    /** The icon of each value that has one, by value. */
+    icons?: Record<string, string>;
     default?: unknown;
     min?: number;
     max?: number;
@@ -186,7 +189,7 @@ export function Control({
     const { links } = usePageState();
     const name = field.name;
     const values = field.values ?? [];
-    const enumItems = options(values, true);
+    const enumItems = options(values, true, field.icons);
     const aria = {
         'aria-invalid': invalid || undefined,
         'aria-describedby': field.help ? `field-${name}-help` : undefined,
@@ -316,7 +319,7 @@ export function Control({
                                 value={o.value}
                                 label={o.label}
                             >
-                                <Dot tone={o.tone} />
+                                <Dot tone={o.tone} icon={o.mark} />
                                 {o.label}
                             </SelectItem>
                         ))}
@@ -738,7 +741,7 @@ export function FormBlock({ block }: { block: FormBlockSpec }) {
     const [round, setRound] = useState(0);
     if (!to) {
         return (
-            <Panel title={block.title}>
+            <Panel title={block.title} icon={block.icon}>
                 <p className="text-sm text-muted-foreground">
                     {block.mode === 'update'
                         ? `You can't change this ${what}.`
@@ -750,7 +753,7 @@ export function FormBlock({ block }: { block: FormBlockSpec }) {
     const creating = block.mode === 'create';
     const sent = sending(block.fields, to.method);
     return (
-        <Panel title={block.title} flush>
+        <Panel title={block.title} icon={block.icon} flush>
             <div ref={root} onKeyDown={saveKey}>
                 <Form
                     action={to.action}
@@ -859,7 +862,7 @@ export function ActionBlock({ block }: { block: ActionBlockSpec }) {
         return null;
     }
     return (
-        <Panel title={block.title} flush>
+        <Panel title={block.title} icon={block.icon} flush>
             <Form
                 action={to.action}
                 method={to.method}
@@ -928,7 +931,7 @@ function EndpointButton({
                     )
                 }
             >
-                {running && <Busy />}
+                {running ? <Busy /> : <NamedIcon name={button.icon} />}
                 {button.label}
             </Button>
         );
@@ -936,6 +939,7 @@ function EndpointButton({
     return (
         <>
             <Button variant={variant} onClick={() => setOpen(true)}>
+                <NamedIcon name={button.icon} />
                 {button.label}
             </Button>
             <Dialog open={open} onOpenChange={setOpen}>

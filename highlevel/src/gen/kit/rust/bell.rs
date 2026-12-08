@@ -198,16 +198,15 @@ async fn unread_answer(to: &Recipient) -> laravel::Result<Response> {
     Ok(answer(200, &json!({"unread": unread})))
 }
 
-/// A notification as the bell lists it. One kept without a notice, by code
+/// A notification as the bell lists it, with the notification it is, by
+/// the name of its class, for its icon. One kept without a notice, by code
 /// of the app's own, is called after its class: `Order shipped`.
 fn item(row: &Kept) -> Value {
     let data: Value = serde_json::from_str(&row.data).unwrap_or(Value::Null);
     let empty = Ordered::new();
     let notice = data.get("notice").and_then(Value::as_object).unwrap_or(&empty);
-    let title = filled(notice.get("title")).unwrap_or_else(|| {
-        let named = row.r#type.rsplit('\\').next().unwrap_or_default();
-        headline(named)
-    });
+    let named = row.r#type.rsplit('\\').next().unwrap_or_default();
+    let title = filled(notice.get("title")).unwrap_or_else(|| headline(named));
     let tone = notice
         .get("tone")
         .and_then(Value::as_str)
@@ -218,6 +217,7 @@ fn item(row: &Kept) -> Value {
         .map(|at| format!("{}+00:00", stored_text(at).replacen(' ', "T", 1)));
     json!({
         "id": row.id,
+        "notification": named,
         "title": title,
         "body": filled(notice.get("body")),
         "url": link_of(notice.get("url")),
@@ -417,7 +417,7 @@ mod tests {
         );
         assert_eq!(
             json_text(&item(&shipped)),
-            r#"{"id":"9d0c3b6e-0000-4000-8000-000000000001","title":"Order A-1 has shipped","body":null,"url":"\/orders\/5","tone":"success","read":false,"at":"2026-01-15T09:30:00+00:00"}"#
+            r#"{"id":"9d0c3b6e-0000-4000-8000-000000000001","notification":"OrderShipped","title":"Order A-1 has shipped","body":null,"url":"\/orders\/5","tone":"success","read":false,"at":"2026-01-15T09:30:00+00:00"}"#
         );
         let plain = kept(
             "App\\Notifications\\InvoicePaidHTMLNotice",

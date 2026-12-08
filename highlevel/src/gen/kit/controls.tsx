@@ -20,32 +20,76 @@ import { useEffect, useId, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { date as formatDate, words } from './format';
+import { icons } from './page-icons';
 
 /** A choice: what is sent, what is shown, and the colour of its value. */
 export type Option = {
     value: string;
     label: string;
     tone?: string | null;
+    /** The name of the value's own icon, worn in place of its dot. */
+    mark?: string;
     /** Drawn in place of the label, which screen readers still hear. */
     icon?: React.ComponentType<{ className?: string }>;
 };
 
-export function options(values: string[], tones = false): Option[] {
+/**
+ * An enum's values as choices: each in its colour with `tones`, and with
+ * its icon where `marks` gives it one.
+ */
+export function options(
+    values: string[],
+    tones = false,
+    marks?: Record<string, string>,
+): Option[] {
     return values.map((value, i) => ({
         value,
         label: words(value),
         tone: tones ? `var(--series-${Math.min(i, 5) + 1})` : null,
+        mark: marks?.[value],
     }));
 }
 
-/** The small mark an enum value wears wherever it is shown. */
+/** An icon the pages name, one of those the app draws; else nothing. */
+export function NamedIcon({
+    name,
+    className,
+    style,
+}: {
+    name?: string | null;
+    className?: string;
+    style?: React.CSSProperties;
+}) {
+    const Drawn = name ? icons[name] : undefined;
+    return Drawn ? (
+        <Drawn aria-hidden="true" className={className} style={style} />
+    ) : null;
+}
+
+/**
+ * The small mark an enum value wears wherever it is shown: its icon in its
+ * colour, when it has one, else a dot.
+ */
 export function Dot({
     tone,
+    icon,
     className,
 }: {
     tone?: string | null;
+    /** The name of the value's icon. */
+    icon?: string | null;
+    /** The dot's own. */
     className?: string;
 }) {
+    if (icon && icons[icon]) {
+        return (
+            <NamedIcon
+                name={icon}
+                className="size-3.5 shrink-0"
+                style={tone ? { color: tone } : undefined}
+            />
+        );
+    }
     if (!tone) {
         return null;
     }
@@ -193,7 +237,11 @@ export function Segmented({
                     value={item.value}
                     className="inline-flex h-full items-center gap-1.5 rounded-[calc(var(--radius)-3px)] px-3 text-sm whitespace-nowrap text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 has-[svg:only-of-type]:px-2 data-checked:text-foreground"
                 >
-                    <Dot tone={item.tone} className="size-1.5" />
+                    <Dot
+                        tone={item.tone}
+                        icon={item.mark}
+                        className="size-1.5"
+                    />
                     {item.icon ? (
                         <>
                             <item.icon className="size-4" />
@@ -248,7 +296,7 @@ export function RadioList({
                         className="size-4 shrink-0 rounded-full border border-input shadow-xs transition-[border-width] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 data-checked:border-[5px] data-checked:border-primary"
                     />
                     <span className="flex-1">{item.label}</span>
-                    <Dot tone={item.tone} />
+                    <Dot tone={item.tone} icon={item.mark} />
                 </label>
             ))}
         </RadioPrimitive.RadioGroup>
@@ -341,7 +389,7 @@ export function Checklist({
                                     <CheckIcon className="size-3.5" />
                                 </CheckboxPrimitive.CheckboxIndicator>
                             </CheckboxPrimitive.Checkbox>
-                            <Dot tone={item.tone} />
+                            <Dot tone={item.tone} icon={item.mark} />
                             <span className="flex-1">{item.label}</span>
                             {counts && (
                                 <span className="text-xs text-muted-foreground tabular-nums">
@@ -706,7 +754,7 @@ function Items({ list }: { list: Option[] }) {
             label={item.label}
             className={row}
         >
-            <Dot tone={item.tone} />
+            <Dot tone={item.tone} icon={item.mark} />
             <ComboboxPrimitive.ComboboxItemText className="flex-1 truncate [&_mark]:bg-transparent [&_mark]:font-medium [&_mark]:text-foreground" />
             <ComboboxPrimitive.ComboboxItemIndicator className="absolute right-2 flex">
                 <CheckIcon className="size-4" />
@@ -730,6 +778,7 @@ function Box({
     placeholder,
     loading,
     tone,
+    mark,
     id,
     label,
     invalid,
@@ -738,10 +787,11 @@ function Box({
     placeholder: string;
     loading?: boolean;
     tone?: string | null;
+    mark?: string;
 }) {
     return (
         <div ref={setAnchor} className={cn(box, 'gap-2 pr-1 pl-3')}>
-            <Dot tone={tone} />
+            <Dot tone={tone} icon={mark} />
             <ComboboxPrimitive.ComboboxInput
                 id={id}
                 aria-label={label}
@@ -816,6 +866,7 @@ export function Combobox({
                 setAnchor={setAnchor}
                 placeholder={placeholder}
                 tone={value?.tone}
+                mark={value?.mark}
             />
             <ComboboxPrimitive.ComboboxContent
                 anchor={anchor}

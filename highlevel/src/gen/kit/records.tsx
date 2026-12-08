@@ -58,7 +58,14 @@ import type {
     StatBlockSpec,
     TimelineBlockSpec,
 } from './page';
-import { Hidden, Panel, RangeMenu, rangeBefore, rangeName } from './page';
+import {
+    Hidden,
+    Panel,
+    RangeMenu,
+    rangeBefore,
+    rangeName,
+    Title,
+} from './page';
 
 /** Fields a record's page shows under their name, not beside it. */
 const WIDE_VALUES = ['longtext', 'richtext', 'keyvalue'];
@@ -108,7 +115,10 @@ export function Cell({
         case 'enum':
             return (
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Dot tone={tone(value, column.values)} />
+                    <Dot
+                        tone={tone(value, column.values)}
+                        icon={column.icons?.[text(value)]}
+                    />
                     {words(text(value))}
                 </span>
             );
@@ -320,7 +330,7 @@ export function StatBlock({
         >
             <div className="flex min-h-5 items-center justify-between gap-2">
                 <span className="text-sm text-muted-foreground">
-                    {block.label}
+                    <Title icon={block.icon}>{block.label}</Title>
                 </span>
                 {own && <span className="-my-1.5 -mr-2">{own}</span>}
             </div>
@@ -399,7 +409,7 @@ export function ProgressBlock({ block }: { block: ProgressBlockSpec }) {
                 >
                     <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                         <MeterPrimitive.MeterLabel className="text-sm text-muted-foreground">
-                            {block.label}
+                            <Title icon={block.icon}>{block.label}</Title>
                         </MeterPrimitive.MeterLabel>
                         <span className="text-sm">
                             <span className="text-lg font-medium tabular-nums">
@@ -445,6 +455,7 @@ export function ChartBlock({ block }: { block: ChartBlockSpec }) {
     const subtitle = data && !own ? over(data.range) : null;
     return (
         <Panel
+            icon={block.icon}
             title={
                 <span className="flex flex-wrap items-baseline gap-x-2">
                     {block.title}
@@ -560,7 +571,11 @@ export function ListBlock({ block }: { block: ListBlockSpec }) {
     const { data, stale, reload } = useBlockData<{ rows: Row[] }>(block.id);
     usePoll(block.poll, () => reload(undefined, true));
     return (
-        <Panel title={block.title} flush={!!data?.rows.length}>
+        <Panel
+            title={block.title}
+            icon={block.icon}
+            flush={!!data?.rows.length}
+        >
             {data === undefined ? (
                 <Lines count={Math.min(block.limit, 5)} />
             ) : data === null ? (
@@ -624,7 +639,7 @@ export function TimelineBlock({ block }: { block: TimelineBlockSpec }) {
     const { data, stale, reload } = useBlockData<{ rows: Row[] }>(block.id);
     usePoll(block.poll, () => reload(undefined, true));
     return (
-        <Panel title={block.title}>
+        <Panel title={block.title} icon={block.icon}>
             {data === undefined ? (
                 <Lines count={Math.min(block.limit, 5)} />
             ) : data === null ? (
@@ -754,7 +769,7 @@ export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
 
     if (data === null) {
         return (
-            <Panel title={block.title}>
+            <Panel title={block.title} icon={block.icon}>
                 <Hidden />
             </Panel>
         );
@@ -763,7 +778,9 @@ export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
     return (
         <div className="grid gap-3">
             {block.title && (
-                <h3 className="text-sm font-medium">{block.title}</h3>
+                <h3 className="text-sm font-medium">
+                    <Title icon={block.icon}>{block.title}</Title>
+                </h3>
             )}
             <div
                 className={cn(
@@ -805,7 +822,10 @@ export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
                         )}
                     >
                         <header className="flex items-center gap-2 px-1 pb-1 text-sm">
-                            <Dot tone={tone(lane.value, block.values)} />
+                            <Dot
+                                tone={tone(lane.value, block.values)}
+                                icon={block.icons?.[lane.value]}
+                            />
                             <span>{words(lane.value)}</span>
                             {lane.count >= 0 && (
                                 <span className="text-muted-foreground tabular-nums">
@@ -898,7 +918,7 @@ export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
 export function DetailsBlock({ block }: { block: DetailsBlockSpec }) {
     const { record } = usePageState();
     return (
-        <Panel title={block.title}>
+        <Panel title={block.title} icon={block.icon}>
             {!record ? (
                 <Lines count={4} />
             ) : (

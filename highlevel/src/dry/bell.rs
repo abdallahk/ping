@@ -281,16 +281,19 @@ pub fn url(app: &AppManifest) -> String {
 
 // ---------------------------------------------------------------- items
 
-/// A notification as the bell lists it. One kept without a notice, by code
+/// A notification as the bell lists it, with the notification it is, by
+/// the name of its class, for its icon. One kept without a notice, by code
 /// of the app's own, is called after its class: `Order shipped`.
 fn item(row: &Value) -> Value {
     let notice = row["data"].get("notice").filter(|n| n.is_object()).cloned().unwrap_or(json!({}));
-    let title = filled(&notice["title"]).unwrap_or_else(|| headline(text(&row["type"]).rsplit('\\').next().unwrap_or_default()));
+    let named = text(&row["type"]).rsplit('\\').next().unwrap_or_default();
+    let title = filled(&notice["title"]).unwrap_or_else(|| headline(named));
     let tone = notice["tone"].as_str().filter(|t| TONES.contains(t));
     let at = text(&row["created_at"]);
     let at = parse_date(at).map(|secs| format!("{}+00:00", date_text(secs).replacen(' ', "T", 1)));
     json!({
         "id": row["id"],
+        "notification": named,
         "title": title,
         "body": filled(&notice["body"]),
         "url": link(&notice["url"]),

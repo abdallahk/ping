@@ -60,6 +60,7 @@ function GroupMenu({ group }: { group: NavGroup }) {
                     current && 'text-foreground',
                 )}
             >
+                {group.icon && <group.icon className="mr-2 h-4 w-4" />}
                 {group.label}
             </NavigationMenuTrigger>
             <NavigationMenuContent>
@@ -113,7 +114,8 @@ export function HighlevelSheetNav() {
                     className="flex flex-col space-y-4"
                 >
                     {group.label && (
-                        <span className="text-xs text-muted-foreground">
+                        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                            {group.icon && <group.icon className="h-4 w-4" />}
                             {group.label}
                         </span>
                     )}

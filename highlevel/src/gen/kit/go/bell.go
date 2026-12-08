@@ -168,15 +168,16 @@ func unreadAnswer(r *web.Request, to Recipient) *web.Response {
 	return Answer(http.StatusOK, Ordered{{"unread", unread}})
 }
 
-// item is a notification as the bell lists it. One kept without a notice,
+// item is a notification as the bell lists it, with the notification it
+// is, by the name of its class, for its icon. One kept without a notice,
 // by code of the app's own, is called after its class: `Order shipped`.
 func item(row kept) Ordered {
 	var data map[string]any
 	_ = json.Unmarshal([]byte(row.Data), &data)
 	notice, _ := data["notice"].(map[string]any)
+	named := row.Type[strings.LastIndex(row.Type, "\\")+1:]
 	title := filled(notice["title"])
 	if title == nil {
-		named := row.Type[strings.LastIndex(row.Type, "\\")+1:]
 		title = headline(named)
 	}
 	var tone any
@@ -193,6 +194,7 @@ func item(row kept) Ordered {
 	}
 	return Ordered{
 		{"id", row.ID},
+		{"notification", named},
 		{"title", title},
 		{"body", filled(notice["body"])},
 		{"url", linkOf(notice["url"])},

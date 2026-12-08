@@ -21,7 +21,7 @@ import {
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
-import { Segmented } from './controls';
+import { NamedIcon, Segmented } from './controls';
 import type { FormTarget, Links } from './data';
 import { PageContext, reloadRange } from './data';
 import type { Column, Row } from './format';
@@ -53,6 +53,8 @@ export type Button = {
     fields?: Field[];
     what?: string;
     to?: string;
+    /** An endpoint's icon, when it has one. */
+    icon?: string;
 };
 
 export type Filter = {
@@ -61,6 +63,7 @@ export type Filter = {
     label: string;
     kind: string;
     values?: string[];
+    icons?: Record<string, string>;
     options?: string;
 };
 
@@ -69,6 +72,8 @@ export type HeaderBlock = Base & {
     title: string;
     description?: string;
     buttons: Button[];
+    /** On a model's page, its model's icon. */
+    icon?: string;
 };
 export type TextBlock = Base & { type: 'text'; body?: string };
 export type CalloutBlock = Base & {
@@ -77,6 +82,8 @@ export type CalloutBlock = Base & {
     tone: string;
     title?: string;
     body?: string;
+    /** In place of its tone's. */
+    icon?: string;
 };
 export type DividerBlock = Base & { type: 'divider' };
 /** A component of the developer's own, in resources/js/components/custom. */
@@ -92,6 +99,8 @@ export type GridBlock = Base & {
 };
 export type SectionBlock = Base & {
     type: 'section';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     description?: string;
     blocks: Block[];
@@ -102,6 +111,8 @@ export type TabsBlock = Base & {
 };
 export type StatBlockSpec = Base & {
     type: 'stat';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     label: string;
     model: string;
     /** number, money or percent. */
@@ -120,6 +131,8 @@ export type StatBlockSpec = Base & {
 };
 export type ProgressBlockSpec = Base & {
     type: 'progress';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     label: string;
     model: string;
     /** number, money or percent. */
@@ -133,6 +146,8 @@ export type ProgressBlockSpec = Base & {
 };
 export type ChartBlockSpec = Base & {
     type: 'chart';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title: string;
     model: string;
     /** bar, line, area or share. */
@@ -170,6 +185,9 @@ export type TableAction = {
     field?: string;
     of?: string;
     values?: string[];
+    /** An endpoint's icon, or the icons of the values it sets. */
+    icon?: string;
+    icons?: Record<string, string>;
 };
 /** A field a table's rows are grouped by. */
 export type TableGroup = {
@@ -180,9 +198,12 @@ export type TableGroup = {
     /** Where a row holds what the group is called: `customer.name`. */
     key: string;
     values?: string[];
+    icons?: Record<string, string>;
 };
 export type TableBlockSpec = Base & {
     type: 'table';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     model: string;
     /** What the user's columns and density are kept under, in the browser. */
@@ -207,6 +228,8 @@ export type TableBlockSpec = Base & {
     link: string | null;
     /** Its model has a form for a new record. */
     create: boolean;
+    /** Its model's icon, shown while it has no records. */
+    model_icon?: string;
     /** It lists what belongs to the page's record, by this field of its model. */
     relation?: { field: string; column: string };
     /** A new one is made in a dialog, with these fields. */
@@ -233,6 +256,8 @@ export type RelationForm = {
 };
 export type ListBlockSpec = Base & {
     type: 'list';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     model: string;
     show: Column;
@@ -246,6 +271,8 @@ export type ListBlockSpec = Base & {
 };
 export type TimelineBlockSpec = Base & {
     type: 'timeline';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     model: string;
     show: Column;
@@ -258,11 +285,15 @@ export type TimelineBlockSpec = Base & {
 };
 export type KanbanBlockSpec = Base & {
     type: 'kanban';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     model: string;
     group: string;
     column: string;
     values: string[];
+    /** The icon of each lane's value, where it has one. */
+    icons?: Record<string, string>;
     card: Column[];
     sort: string;
     limit: number;
@@ -272,11 +303,15 @@ export type KanbanBlockSpec = Base & {
 };
 export type DetailsBlockSpec = Base & {
     type: 'details';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     columns: Column[];
 };
 export type FormBlockSpec = Base & {
     type: 'form';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title?: string;
     model: string;
     /** create or update. */
@@ -290,6 +325,8 @@ export type FormBlockSpec = Base & {
 };
 export type ActionBlockSpec = Base & {
     type: 'action';
+    /** An icon beside its title, by name: lucide's or the app's own. */
+    icon?: string;
     title: string;
     description?: string;
     model: string;
@@ -330,15 +367,40 @@ export type PageProps = {
 
 // ----------------------------------------------------------------- frame
 
+/** A block's title, with its icon before it when it has one. */
+export function Title({
+    icon,
+    children,
+}: {
+    icon?: string;
+    children: React.ReactNode;
+}) {
+    if (!icon) {
+        return children;
+    }
+    return (
+        <span className="flex min-w-0 items-center gap-2">
+            <NamedIcon
+                name={icon}
+                className="size-4 shrink-0 text-muted-foreground"
+            />
+            {children}
+        </span>
+    );
+}
+
 /** A block's frame: a hairline box, with a title row when it has a title. */
 export function Panel({
     title,
+    icon,
     aside,
     children,
     flush,
     className,
 }: {
     title?: React.ReactNode;
+    /** Beside the title. */
+    icon?: string;
     aside?: React.ReactNode;
     children: React.ReactNode;
     flush?: boolean;
@@ -353,7 +415,11 @@ export function Panel({
         >
             {(title || aside) && (
                 <header className="flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-3">
-                    {title && <h3 className="text-sm font-medium">{title}</h3>}
+                    {title && (
+                        <h3 className="text-sm font-medium">
+                            <Title icon={icon}>{title}</Title>
+                        </h3>
+                    )}
                     {aside}
                 </header>
             )}
@@ -556,16 +622,21 @@ const tones = {
     danger: { icon: OctagonAlertIcon, className: 'text-destructive' },
 } as const;
 
-/** A note between the blocks: a hairline above and below, and an icon. */
+/**
+ * A note between the blocks: a hairline above and below, and an icon: its
+ * own, or its tone's.
+ */
 function Callout({ block }: { block: CalloutBlock }) {
     const tone = tones[block.tone as keyof typeof tones] ?? tones.info;
     const Icon = tone.icon;
+    const look = cn('mt-0.5 size-4 shrink-0', tone.className);
     return (
         <aside className="flex gap-3 border-y py-3 text-sm">
-            <Icon
-                aria-hidden="true"
-                className={cn('mt-0.5 size-4 shrink-0', tone.className)}
-            />
+            {block.icon ? (
+                <NamedIcon name={block.icon} className={look} />
+            ) : (
+                <Icon aria-hidden="true" className={look} />
+            )}
             <div className="grid gap-0.5">
                 {block.title && <p>{block.title}</p>}
                 {block.body && (
@@ -711,7 +782,9 @@ export function One({ block, bare = false }: { block: Block; bare?: boolean }) {
                         <div className="grid gap-1">
                             {block.title && (
                                 <h2 className="text-base font-medium">
-                                    {block.title}
+                                    <Title icon={block.icon}>
+                                        {block.title}
+                                    </Title>
                                 </h2>
                             )}
                             {block.description && (
@@ -839,9 +912,15 @@ export function BlockPage({
                         {(header || control) && (
                             <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-b pb-5">
                                 <div className="grid min-w-0 gap-1">
-                                    <h1 className="truncate text-xl font-medium tracking-tight">
-                                        {shown}
-                                    </h1>
+                                    <div className="flex min-w-0 items-center gap-2.5">
+                                        <NamedIcon
+                                            name={header?.icon}
+                                            className="size-5 shrink-0 text-muted-foreground"
+                                        />
+                                        <h1 className="truncate text-xl font-medium tracking-tight">
+                                            {shown}
+                                        </h1>
+                                    </div>
                                     {header?.description && (
                                         <p className="max-w-2xl text-sm text-muted-foreground">
                                             {fill(header.description, record)}

@@ -15,6 +15,8 @@ export type Column = {
     label: string;
     kind: string;
     values?: string[];
+    /** The icon of each value that has one, by value, when it is an enum. */
+    icons?: Record<string, string>;
     sort?: string;
     /** How a table shows it: text, badge, icon, number, money, percent, progress, date, datetime, since, email, url, image. */
     as?: string;

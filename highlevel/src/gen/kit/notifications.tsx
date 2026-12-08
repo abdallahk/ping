@@ -17,15 +17,18 @@ import {
 import { useEffect, useSyncExternalStore } from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { Segmented } from './controls';
+import { NamedIcon, Segmented } from './controls';
 import { query, send } from './data';
 import { ago } from './format';
+import { notices } from './page-icons';
 
 type Tone = 'info' | 'success' | 'warning' | 'danger';
 
 /** A notification as the bell lists it. */
 export type Notice = {
     id: string;
+    /** The notification it is, by name: `OrderShipped`. */
+    notification?: string;
     title: string;
     body: string | null;
     url: string | null;
@@ -517,6 +520,8 @@ function Inbox({ state: now }: { state: State }) {
 function Item({ notice: n }: { notice: Notice }) {
     const tone = n.tone ? TONES[n.tone] : null;
     const Icon = tone?.icon;
+    // Its notification's icon, in its tone's colour; else its tone's.
+    const own = n.notification ? notices[n.notification] : undefined;
     return (
         <li className="group relative">
             <button
@@ -536,14 +541,24 @@ function Item({ notice: n }: { notice: Notice }) {
                 </span>
                 <span className="grid min-w-0 flex-1 gap-0.5 pr-12">
                     <span className="flex items-center gap-1.5 text-sm">
-                        {Icon && (
-                            <Icon
-                                aria-hidden="true"
+                        {own ? (
+                            <NamedIcon
+                                name={own}
                                 className={cn(
                                     'size-3.5 shrink-0',
-                                    tone.className,
+                                    tone?.className ?? 'text-muted-foreground',
                                 )}
                             />
+                        ) : (
+                            Icon && (
+                                <Icon
+                                    aria-hidden="true"
+                                    className={cn(
+                                        'size-3.5 shrink-0',
+                                        tone.className,
+                                    )}
+                                />
+                            )
                         )}
                         <span
                             className={cn(

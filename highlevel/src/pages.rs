@@ -19,6 +19,7 @@ use crate::names::{snake, table_name, url_segment};
 use crate::source::{PageDecl, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 
 // ------------------------------------------------------------- catalog
 
@@ -682,6 +683,9 @@ pub fn form_of(app: &AppManifest, model: &str, op: &str, only: Option<&[String]>
     let said = |name: &str| placed.iter().find(|(_, n, _)| n == name).and_then(|(_, _, m)| m.as_ref());
     let field = |f: &FieldInfo| -> Option<Value> {
         let mut v = form_field(f)?;
+        if let Some(icons) = value_icons(app, model, &f.name) {
+            v["icons"] = icons;
+        }
         if let Some(term) = app.glossary.get(&format!("{model}.{}", f.name)) {
             v["help"] = json!(term);
         }
@@ -809,7 +813,89 @@ fn column(app: &AppManifest, model: &str, path: &str) -> Value {
             col["values"] = json!(f.values);
         }
     }
+    if let Some(icons) = value_icons_at(app, model, path) {
+        col["icons"] = icons;
+    }
     col
+}
+
+// --------------------------------------------------------------- icons
+
+/// The icons of an enum field's values, by value, where they have one: on
+/// its badges, its filter, its groups and its choices in a form. None when
+/// no value has one.
+pub fn value_icons(app: &AppManifest, model: &str, field: &str) -> Option<Value> {
+    let ui = app.ui.as_ref()?;
+    let f = app.entity(model)?.field(field)?;
+    let icons: Map<String, Value> = f
+        .values
+        .iter()
+        .filter_map(|v| ui.icon(&format!("{model}.{}={v}", f.name)).map(|i| (v.clone(), json!(i.name))))
+        .collect();
+    (!icons.is_empty()).then_some(Value::Object(icons))
+}
+
+/// The icons of the values a shown path holds, through a relation too:
+/// `customer.tier` has the values of Customer's `tier`.
+fn value_icons_at(app: &AppManifest, model: &str, path: &str) -> Option<Value> {
+    match path.split_once('.') {
+        None => value_icons(app, model, path),
+        Some((relation, rest)) => {
+            let target = app.entity(model)?.field(relation)?.target.clone()?;
+            value_icons_at(app, &target, rest)
+        }
+    }
+}
+
+/// The icon of an endpoint of a model's own, on its buttons, when it has one.
+pub fn endpoint_icon(app: &AppManifest, model: &str, endpoint: &str) -> Option<String> {
+    app.ui.as_ref()?.icon(&format!("{model}.{endpoint}")).map(|i| i.name.clone())
+}
+
+/// The icons a block draws, by name: its own beside its title, the one its
+/// header or its empty table shows of its model, its endpoints' on their
+/// buttons, and its values' wherever an enum is shown or chosen. The
+/// standard actions are not here: the library draws each with its own.
+pub fn block_icons(b: &Value) -> BTreeSet<String> {
+    /// What one thing names: its `icon`, and its values' `icons`.
+    fn marks(item: &Value, out: &mut BTreeSet<String>) {
+        let values = item["icons"].as_object().into_iter().flat_map(|m| m.values());
+        out.extend(std::iter::once(&item["icon"]).chain(values).filter_map(Value::as_str).map(str::to_string));
+    }
+    let mut out = BTreeSet::new();
+    // A component of the developer's own draws what it likes from its props.
+    if ty(b) == "custom" {
+        return out;
+    }
+    marks(b, &mut out);
+    out.extend(b["model_icon"].as_str().map(str::to_string));
+    // Columns, filters, groups, buttons, actions and fields, each with its
+    // own, and the fields a button or an action asks for.
+    for key in ["columns", "card", "filters", "groups", "buttons", "actions", "fields"] {
+        for item in b[key].as_array().into_iter().flatten() {
+            marks(item, &mut out);
+            for field in item["fields"].as_array().into_iter().flatten() {
+                marks(field, &mut out);
+            }
+        }
+    }
+    // A list's and a timeline's lines, and a table's dialogs.
+    for key in ["show", "description", "meta", "badge", "date"] {
+        if b[key].is_object() {
+            marks(&b[key], &mut out);
+        }
+    }
+    for key in ["form", "edit"] {
+        for field in b[key]["fields"].as_array().into_iter().flatten() {
+            marks(field, &mut out);
+        }
+    }
+    out
+}
+
+/// The icons a page draws, by name, every block's.
+pub fn page_icons(page: &PageInfo) -> BTreeSet<String> {
+    page.all_blocks().into_iter().flat_map(block_icons).collect()
 }
 
 fn strings(v: Option<&Value>) -> Option<Vec<String>> {
@@ -825,6 +911,8 @@ struct Ctx<'a> {
     /// The model of a model's page.
     model: Option<&'a str>,
     title: String,
+    /// The icon its header shows: its model's, on a model's page.
+    icon: Option<String>,
     ids: Vec<String>,
 }
 
@@ -916,7 +1004,7 @@ pub fn resolve_endpoint(app: &AppManifest, view: &str, page_model: Option<&str>,
 
 fn endpoint_button(ctx: &Ctx, text: &str) -> Option<Value> {
     let (model, e) = resolve_endpoint(ctx.app, ctx.view, ctx.model, text)?;
-    Some(json!({
+    let mut button = json!({
         "key": e.name,
         "kind": "endpoint",
         "label": words(&e.name),
@@ -924,7 +1012,11 @@ fn endpoint_button(ctx: &Ctx, text: &str) -> Option<Value> {
         "endpoint": e.name,
         "on": e.on,
         "fields": with_widgets(endpoint_fields(ctx.app, &e), None),
-    }))
+    });
+    if let Some(icon) = endpoint_icon(ctx.app, &model, &e.name) {
+        button["icon"] = json!(icon);
+    }
+    Some(button)
 }
 
 fn number(b: &Map<String, Value>, key: &str, default: i64, min: i64, max: i64) -> i64 {
@@ -1016,6 +1108,9 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
                 .filter_map(|(n, item)| button(ctx, item, n + 1))
                 .collect();
             put(&mut out, "buttons", Value::Array(buttons));
+            if let Some(icon) = &ctx.icon {
+                put(&mut out, "icon", json!(icon));
+            }
         }
         "text" => copy(&mut out, b, &["body"]),
         "callout" => {
@@ -1117,6 +1212,10 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             let id = out["id"].as_str().unwrap_or_default().to_string();
             put(&mut out, "store", json!(format!("{}.{id}", ctx.page)));
             table(ctx, b, &model, &mut out);
+            // Its model's icon, drawn while it has no records.
+            if let Some(ui) = &app.ui {
+                put(&mut out, "model_icon", json!(ui.model_icon(&model)));
+            }
         }
         "list" | "timeline" => {
             let model = model?;
@@ -1153,6 +1252,9 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             put(&mut out, "group", json!(group));
             put(&mut out, "column", json!(column_of(app, &model, &group)));
             put(&mut out, "values", json!(values));
+            if let Some(icons) = value_icons(app, &model, &group) {
+                put(&mut out, "icons", icons);
+            }
             let card = match strings(b.get("card")) {
                 Some(list) => list,
                 None => vec![ctx.label_field(&model)],
@@ -1252,7 +1354,13 @@ fn row_actions(app: &AppManifest, model: &str) -> Vec<Value> {
         .endpoints
         .iter()
         .filter(|e| e.on == "record")
-        .map(|e| json!({ "key": e.name, "kind": "endpoint", "label": words(&e.name), "fields": with_widgets(endpoint_fields(app, e), None) }))
+        .map(|e| {
+            let mut a = json!({ "key": e.name, "kind": "endpoint", "label": words(&e.name), "fields": with_widgets(endpoint_fields(app, e), None) });
+            if let Some(icon) = endpoint_icon(app, model, &e.name) {
+                a["icon"] = json!(icon);
+            }
+            a
+        })
         .collect();
     if has(c, "delete") {
         out.push(json!({ "key": "delete", "kind": "delete", "label": "Delete", "fields": [] }));
@@ -1394,6 +1502,9 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
                 if !field.values.is_empty() {
                     f["values"] = json!(field.values);
                 }
+                if let Some(icons) = value_icons(app, model, name) {
+                    f["icons"] = icons;
+                }
                 if let Some(t) = &field.target {
                     f["options"] = json!(t);
                 }
@@ -1444,6 +1555,9 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
             if !f.values.is_empty() {
                 g["values"] = json!(f.values);
             }
+            if let Some(icons) = value_icons(app, model, name) {
+                g["icons"] = icons;
+            }
             Some(g)
         })
         .collect();
@@ -1474,8 +1588,10 @@ fn table(ctx: &Ctx, b: &Map<String, Value>, model: &str, out: &mut Map<String, V
         for c in columns.iter().filter(|c| c["editable"] == json!(true)) {
             let field = c["field"].as_str().unwrap_or_default();
             let mut a = json!({ "key": format!("set:{field}"), "kind": "set", "label": format!("Set {}", c["label"].as_str().unwrap_or(field).to_lowercase()), "field": field, "of": c["kind"], "row": false, "bulk": true, "fields": [] });
-            if let Some(values) = c.get("values") {
-                a["values"] = values.clone();
+            for key in ["values", "icons"] {
+                if let Some(v) = c.get(key) {
+                    a[key] = v.clone();
+                }
             }
             actions.push(a);
         }
@@ -1694,8 +1810,8 @@ fn view_path(c: &ControllerInfo, view: &str) -> String {
     }
 }
 
-fn build_page(app: &AppManifest, name: &str, title: String, view: &str, model: Option<&str>, written: &[Value]) -> Vec<Value> {
-    let mut ctx = Ctx { app, page: name, view, model, title, ids: Vec::new() };
+fn build_page(app: &AppManifest, name: &str, title: String, view: &str, model: Option<&str>, icon: Option<String>, written: &[Value]) -> Vec<Value> {
+    let mut ctx = Ctx { app, page: name, view, model, title, icon, ids: Vec::new() };
     written.iter().filter_map(|b| normalize(&mut ctx, b)).collect()
 }
 
@@ -1714,8 +1830,11 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             let written = decl.is_some_and(|d| !d.blocks.is_empty());
             let blocks = if written { decl.map(|d| d.blocks.clone()).unwrap_or_default() } else { default_blocks(app, c, view) };
             let name = format!("{}.{view}", c.entity);
+            // A model's list keeps the icon its page sets; its other pages show the model's.
+            let icon = if view == "list" { Some(decl.and_then(|d| d.icon.clone()).unwrap_or_else(|| ui.model_icon(&c.entity))) } else { None };
+            let header = icon.clone().unwrap_or_else(|| ui.model_icon(&c.entity));
             pages.push(PageInfo {
-                blocks: build_page(app, &name, title.clone(), view, Some(&c.entity), &blocks),
+                blocks: build_page(app, &name, title.clone(), view, Some(&c.entity), Some(header), &blocks),
                 name,
                 title,
                 view: view.to_string(),
@@ -1723,7 +1842,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
                 domain: c.domain.clone(),
                 path: view_path(c, view),
                 allow: Vec::new(),
-                icon: if view == "list" { Some(decl.and_then(|d| d.icon.clone()).unwrap_or_else(|| ui.model_icon(&c.entity))) } else { None },
+                icon,
                 nav: view == "list" && decl.and_then(|d| d.nav).unwrap_or(true),
                 written,
                 range: decl.and_then(|d| d.range.clone()),
@@ -1744,7 +1863,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
         };
         let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| crate::names::snake(name).replace('_', "-"));
         pages.push(PageInfo {
-            blocks: build_page(app, name, title.clone(), "custom", None, &d.blocks),
+            blocks: build_page(app, name, title.clone(), "custom", None, None, &d.blocks),
             name: name.clone(),
             title,
             view: "custom".into(),
@@ -1859,5 +1978,36 @@ mod tests {
         resource.fields = ["id", "number", "customer.id", "customer.email", "owner.id"].map(String::from).to_vec();
         let shown = shown_by_default(&app, "Order");
         assert_eq!(shown, [("number".to_string(), None), ("customer.email".into(), None), ("owner".into(), Some("owner.id".to_string()))]);
+    }
+
+    #[test]
+    fn blocks_name_the_icons_they_draw() {
+        let (source, app) = shop();
+        let pages = build(&source, &app);
+        let status = json!({"draft": "FilePen", "paid": "CircleCheck", "shipped": "Truck"});
+
+        // A model's page heads with its model's icon, and an endpoint's button carries its own.
+        let header = block(&pages, "Order.record", "header");
+        assert_eq!(header["icon"], json!("Receipt"));
+        let pay = header["buttons"].as_array().unwrap().iter().find(|b| b["key"] == json!("pay")).unwrap();
+        assert_eq!(pay["icon"], json!("CreditCard"));
+        // A value is drawn with its icon wherever it is shown or picked.
+        let edit = block(&pages, "Order.record", "edit");
+        let field = edit["fields"].as_array().unwrap().iter().find(|f| f["name"] == json!("status")).unwrap();
+        assert_eq!(field["icons"], status);
+        let records = block(&pages, "Order.list", "records");
+        assert_eq!(records["columns"][1]["icons"], status);
+        assert_eq!(records["filters"][0]["icons"], status);
+        assert_eq!(records["model_icon"], json!("Receipt"));
+        let actions = records["actions"].as_array().unwrap();
+        let set = actions.iter().find(|a| a["key"] == json!("set:status")).unwrap();
+        assert_eq!(set["icons"], status);
+        assert_eq!(actions.iter().find(|a| a["key"] == json!("pay")).unwrap()["icon"], json!("CreditCard"));
+        // So a page names the icons it draws, and not the kit's fixed ones.
+        let order = pages.iter().find(|p| p.name == "Order.list").unwrap();
+        let drawn: Vec<String> = page_icons(order).into_iter().collect();
+        assert_eq!(drawn, ["CircleCheck", "CreditCard", "FilePen", "Plus", "Receipt", "Truck"]);
+        // A custom page's header is its own: no model's icon is put on it.
+        assert_eq!(block(&pages, "Overview", "header").get("icon"), None);
     }
 }

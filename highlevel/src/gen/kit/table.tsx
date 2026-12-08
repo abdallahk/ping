@@ -21,6 +21,7 @@ import {
     ExternalLinkIcon,
     FileTextIcon,
     MinusIcon,
+    PencilIcon,
     PlusIcon,
     SearchIcon,
     SlidersHorizontalIcon,
@@ -59,6 +60,7 @@ import {
     Contains,
     DateRange,
     Dot,
+    NamedIcon,
     NumberRange,
     options,
     RecordFilter,
@@ -286,7 +288,10 @@ function Shown({ row, column }: { row: Row; column: Column }) {
             }
             return (
                 <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                    <Dot tone={tone(value, column.values)} />
+                    <Dot
+                        tone={tone(value, column.values)}
+                        icon={column.icons?.[text(value)]}
+                    />
                     {words(text(value))}
                 </span>
             );
@@ -491,7 +496,10 @@ function Edit({
                 >
                     {(column.values ?? []).map((v) => (
                         <DropdownMenuRadioItem key={v} value={v} closeOnSelect>
-                            <Dot tone={tone(v, column.values)} />
+                            <Dot
+                                tone={tone(v, column.values)}
+                                icon={column.icons?.[v]}
+                            />
                             {words(v)}
                         </DropdownMenuRadioItem>
                     ))}
@@ -581,7 +589,7 @@ function FilterControl({
             return (
                 <Checklist
                     label={filter.label}
-                    items={options(filter.values ?? [], true)}
+                    items={options(filter.values ?? [], true, filter.icons)}
                     value={Array.isArray(value) ? value : []}
                     counts={counts}
                     onValueChange={(next) =>
@@ -2034,6 +2042,8 @@ function RowMenu({
     }
     const doing = mine.filter((a) => a.kind !== 'delete');
     const deleting = mine.find((a) => a.kind === 'delete');
+    // With an icon on one line, the lines without one stand in line with it.
+    const inset = !!editing || doing.some((a) => a.icon);
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -2053,17 +2063,26 @@ function RowMenu({
                 className="max-h-(--available-height) min-w-44 overflow-y-auto"
             >
                 {editing && (
-                    <DropdownMenuItem onClick={onEdit}>Edit…</DropdownMenuItem>
+                    <DropdownMenuItem onClick={onEdit}>
+                        <PencilIcon />
+                        Edit…
+                    </DropdownMenuItem>
                 )}
                 {row._url && (
                     <DropdownMenuItem
+                        inset={inset}
                         onClick={() => router.visit(row._url as string)}
                     >
                         Open
                     </DropdownMenuItem>
                 )}
                 {doing.map((a) => (
-                    <DropdownMenuItem key={a.key} onClick={() => onAct(a)}>
+                    <DropdownMenuItem
+                        key={a.key}
+                        inset={inset && !a.icon}
+                        onClick={() => onAct(a)}
+                    >
+                        <NamedIcon name={a.icon} />
                         {a.label}
                         {a.fields.length > 0 && '…'}
                     </DropdownMenuItem>
@@ -2160,7 +2179,10 @@ function Chosen({
                                     onClick={() => onAct(a, v)}
                                 >
                                     {a.values && (
-                                        <Dot tone={tone(v, a.values)} />
+                                        <Dot
+                                            tone={tone(v, a.values)}
+                                            icon={a.icons?.[String(v)]}
+                                        />
                                     )}
                                     {String(label)}
                                 </DropdownMenuItem>
@@ -2179,7 +2201,11 @@ function Chosen({
                         )}
                         onClick={() => onAct(a)}
                     >
-                        {a.kind === 'delete' && <Trash2Icon />}
+                        {a.kind === 'delete' ? (
+                            <Trash2Icon />
+                        ) : (
+                            <NamedIcon name={a.icon} />
+                        )}
                         {a.label}
                     </Button>
                 ),
@@ -2263,7 +2289,7 @@ function GroupName({ row, group }: { row: Row; group: TableGroup }) {
     }
     return (
         <span className="inline-flex items-center gap-1.5">
-            <Dot tone={tone(key, group.values)} />
+            <Dot tone={tone(key, group.values)} icon={group.icons?.[key]} />
             {words(key)}
         </span>
     );
@@ -2674,7 +2700,14 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             ) : (
                 <>
                     <span className="flex size-10 items-center justify-center rounded-full border text-muted-foreground">
-                        <Table2Icon className="size-5" />
+                        {block.model_icon ? (
+                            <NamedIcon
+                                name={block.model_icon}
+                                className="size-5"
+                            />
+                        ) : (
+                            <Table2Icon className="size-5" />
+                        )}
                     </span>
                     <p className="text-sm">There are no {many} yet.</p>
                     {block.empty && (
@@ -2906,6 +2939,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
     return (
         <Panel
             title={counted}
+            icon={block.icon}
             aside={
                 // A table with nothing beside its title has no header at all.
                 nothing ||

@@ -69,7 +69,8 @@ final class NotificationsController extends Controller
     }
 
     /**
-     * A notification as the bell lists it. One stored without a notice, by
+     * A notification as the bell lists it, with the notification it is, by
+     * the name of its class, for its icon. One stored without a notice, by
      * code of the app's own, is called after its class: `Order shipped`.
      *
      * @return array<string, mixed>
@@ -78,11 +79,13 @@ final class NotificationsController extends Controller
     {
         $notice = is_array($notification->data['notice'] ?? null) ? $notification->data['notice'] : [];
         $tone = $notice['tone'] ?? null;
+        $named = class_basename($notification->type);
 
         return [
             'id' => $notification->id,
+            'notification' => $named,
             'title' => self::said($notice['title'] ?? null)
-                ?? Str::ucfirst(Str::lower(Str::headline(class_basename($notification->type)))),
+                ?? Str::ucfirst(Str::lower(Str::headline($named))),
             'body' => self::said($notice['body'] ?? null),
             'url' => self::link($notice['url'] ?? null),
             'tone' => in_array($tone, self::TONES, true) ? $tone : null,
