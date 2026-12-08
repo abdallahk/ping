@@ -36,27 +36,37 @@ $ highlevel try POST /api/v1/orders --data '{"total": "12.50"}'
 A dry run: nothing was written, sent or queued.
 ```
 
-When you want to run the app, `highlevel new <folder>`, run in the folder above, makes it from the language's starter kit around the entries (see [around entries you already have](#new)):
+When you want to run the app, `highlevel new`, in the same folder, makes it from the language's starter kit around the entries (see [around entries you already have](#new)):
 
 ```console
-$ cd .. && highlevel new shop
+$ highlevel new
+Making the app around the entries in this folder: the starter kit is made in .highlevel-new/, then its files are moved up into the folder.
+==> laravel new shop --go
+…
 ```
 
-**The app first.** `highlevel new <name>` makes the app at once from the starter kit, ready to run, with its entries and its pages: `--lang go` or `--lang rust` for Go or Rust, PHP otherwise. This needs the language's tools from the start. In an app you already made from a starter kit, `highlevel init` adds the entries to it.
+**The app first.** In an empty folder, `highlevel new` makes the app at once from the starter kit, ready to run, with its entries and its pages: `--lang go` or `--lang rust` for Go or Rust, PHP otherwise. `highlevel new <name>` makes it in a new folder of that name instead. This needs the language's tools from the start. In an app you already made from a starter kit, `highlevel init` adds the entries to it.
 
 ## `new`
 
 ```
-highlevel new <name> [--lang php|go|rust] [--from <path>] [--no-pages] [--bare] [--admin <email>]
+highlevel new [<name>] [--lang php|go|rust] [--from <path>] [--no-pages] [--bare] [--admin <email>]
 ```
 
 ```console
-$ highlevel new shop
+$ mkdir shop && cd shop
+$ highlevel new
+Making the app in this folder: the starter kit is made in .highlevel-new/, then its files are moved up into the folder.
+
 ==> composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop
 …
 ```
 
 Makes an app from its language's starter kit and ends with it ready to run: the kit, its packages, a `highlevel/` folder, the pages, the generated code, the app key, the database and the built pages. Each step prints its command, then that command's output as it runs.
+
+Without a name, or with `.`, it makes the app in the folder it is run in, under that folder's name. The folder is empty, but for a `.git` folder, which is kept, or it holds only Highlevel's entries (see [around entries you already have](#around-entries-you-already-have)). With a name, it makes the app in a new folder of that name, or in a folder of that name that is empty or holds only entries.
+
+**In a folder that is there already.** A kit's installer makes a folder of its own, so `new` has it make the kit in `.highlevel-new/`, inside the folder, then moves what it made up into the folder and removes `.highlevel-new/`. Nothing is written outside the folder, and the folder itself is never removed. If the kit cannot be made, or a file is both in the kit and in the folder, the folder is left as it was.
 
 The app is made as each kit's README makes it:
 
@@ -65,6 +75,8 @@ The app is made as each kit's README makes it:
 | `php` (default) | `composer create-project --no-interaction --stability=dev laravel/react-starter-kit <name>`, which is what `laravel new --react` runs |
 | `go` | `laravel new <name> --go` |
 | `rust` | `laravel new <name> --rust` |
+
+`<name>` is the app's folder's name.
 
 Then the UI SDK's files go over it, with `npx --yes shadcn add shadcn/laravel-starter-kits/<kit> --yes --overwrite`. Then `new` runs, in order:
 
@@ -97,47 +109,49 @@ Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | s
 | `--lang <php\|go\|rust>` | The app's language. Default: php, or the language of the kit given with `--from`. |
 | `--from <path>` | Make the app from a copy of a starter kit on this machine, such as a fork or a copy to work offline, instead of downloading one. |
 | `--no-pages` | Leave the pages off: the API alone. |
-| `--bare` | Create only the folder and its `highlevel/`, and make no app around them. |
+| `--bare` | Create only the folder and its `highlevel/`, and make no app around them: in this folder, the same as `highlevel init`. |
 | `--admin <email>` | The email of the app's first admin, made last (where the policies name no role, a user with none, to sign in as). Left out, it is asked for at a terminal where the policies name roles. |
 
 **From a copy of the kit.** With `--from`, the kit is copied instead of downloaded, without its `node_modules`, `vendor`, `target`, `.git` and `.env`. It is then made as `create-project` would make it: `composer install` and the kit's scripts for PHP, and `.env` from `.env.example` for Go and Rust. A kit of another language than `--lang` is refused before anything is made:
 
 ```console
-$ highlevel new other --lang go --from kits/php-react
-error: kits/php-react holds the php-react kit, a php app, not a go one. Leave out --lang, or give a copy of the go-react kit.
+$ highlevel new --lang go --from ~/kits/php-react
+error: /home/you/kits/php-react holds the php-react kit, a php app, not a go one. Leave out --lang, or give a copy of the go-react kit.
 ```
 
-**Around entries you already have.** Given a folder that holds only a `highlevel/` folder, as `new --bare` and the console's wizard leave it, `new` makes the app around those entries. It sets them aside while the kit is made, puts them back, skips `init`, and applies them. The language is the first of the entries' `targets`. If the kit cannot be made, the entries are put back as they were. A `--lang`, or a kit given with `--from`, in another language than the entries' is refused with the commands that change their target:
+### Around entries you already have
+
+Run in a folder that holds only a `highlevel/` folder, as `highlevel init`, `new --bare` and the console's wizard leave it, `new` makes the app around those entries. It skips `init`, and applies them. The language is the first of the entries' `targets`. A `--lang`, or a kit given with `--from`, in another language than the entries' is refused with the commands that change their target:
 
 ```console
-$ highlevel new api2 --from kits/go-react
-error: kits/go-react holds the go-react kit, a go app, but the entries in ./api2 are generated in php first (`targets` in highlevel/app.json). To make a go app around them, make go their target first, with `highlevel target add go` and `highlevel target remove php` in ./api2; or give a copy of the php-react kit. Nothing was made.
+$ highlevel new --from ~/kits/go-react
+error: /home/you/kits/go-react holds the go-react kit, a go app, but the entries in this folder are generated in php first (`targets` in highlevel/app.json). To make a go app around them, make go their target first, with `highlevel target add go` and `highlevel target remove php` in /home/you/api2; or give a copy of the php-react kit. Nothing was made.
 ```
 
-The folder may also hold the code a first `apply --no-app` wrote there, with no app to run it. `new` knows each file it wrote from `highlevel/state/files.json`, or from the header that says a file is generated, and sets those aside too. Once the kit is made it lets them go, with `highlevel/state/`, which describes them, and the `apply` that follows writes the code again, into the app. A file it did not write, or one changed since it wrote it, stays where it is, and `new` refuses, naming it:
+The folder may also hold the code a first `apply --no-app` wrote there, with no app to run it. `new` knows each file it wrote from `highlevel/state/files.json`, or from the header that says a file is generated, and sets those aside while the kit moves in. Once the kit is in, it lets them go, with `highlevel/state/`, which describes them, and the `apply` that follows writes the code again, into the app. A file it did not write, or one changed since it wrote it, stays where it is, and `new` refuses, naming it:
 
 ```console
-$ highlevel new shop
-error: ./shop holds Highlevel's entries and, beside them, files Highlevel did not write or that were changed since it wrote them:
+$ highlevel new
+error: this folder holds Highlevel's entries and, beside them, files Highlevel did not write or that were changed since it wrote them:
   models/order.go   (changed since Highlevel wrote it)
   notes.txt   (not written by Highlevel)
-`new` makes the app around the entries only where nothing else would be lost. Move these out of ./shop, or delete them, and run `highlevel new shop` again. Nothing was made.
+`new` makes the app around the entries only where nothing else would be lost. Move these out of this folder, or delete them, and run `highlevel new` again. Nothing was made.
 ```
 
 **The first admin.** Where the entries' policies name roles, as entries from the console's wizard may, `new` makes the first admin last, with the app's own [`highlevel:user`](users-and-roles.md#highleveluser), and ends with where to sign in, the email and the password made at random, shown this once. The email is `--admin`'s, or asked for at a terminal before the first step; without one, `new` ends with the command that makes the admin. In Go and Rust, whose pages have no sign-up, an app with no roles ends with the command that makes a user to sign in as. [Users and roles](users-and-roles.md) says how users sign in and are given a role in each language.
 
-**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
+**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
 
 ```console
-$ highlevel new shop --lang go
-error: ./shop was begun as a php app, and `highlevel new` carries on as it was begun, so it cannot take --lang go now. Run `highlevel new shop` to carry on, or remove ./shop to start again. Nothing was changed.
+$ highlevel new --lang go
+error: this folder was begun as a php app, and `highlevel new` carries on as it was begun, so it cannot take --lang go now. Run `highlevel new` to carry on, or to start over, remove everything in this folder but its highlevel/ folder, which holds the entries. Nothing was changed.
 ```
 
-If making the kit itself fails, the folder is removed again. A folder that is there already, and was not left by `new`, is refused with what to do instead:
+If making the kit itself fails, nothing of it is left: a folder `new` made is removed again, and one that was there is as it was. A folder that holds anything else is refused with what to do instead:
 
 ```console
-$ highlevel new shop
-error: ./shop already exists. It is a Highlevel app already: `cd ./shop && highlevel doctor` says what it still needs.
+$ highlevel new
+error: this folder is not empty. It is a Highlevel app already: `highlevel doctor` says what it still needs.
 ```
 
 `new` changes no file of yours beyond what the kit's own commands, the steps above and `apply` write. A step that finds a file other than the kit had it leaves it as it is: a `User.php` already changed, or a database line in `.env` you set. What is left for you, such as a server database's address in `.env`, is listed at the end with the exact line, together with the command that starts the app and its address. `highlevel doctor` lists it again later.
@@ -164,7 +178,7 @@ Adds a `highlevel/` folder to the current folder: the app entry in `app.json` (i
 - `--name <name>`: the app name. Default: the folder name.
 - `--lang <php|go|rust>`: the language to generate. Default: the kit's, or php.
 
-**In an empty folder**, it writes the entries alone, generated in the language `--lang` names, and installs nothing: the app is described, checked and dry-run before it is made. It says how to make the app around the entries when you want to run it: `highlevel new <folder>`, run in the folder above, when the folder holds nothing else; otherwise, copy `highlevel/` into an empty folder first.
+**In an empty folder**, it writes the entries alone, generated in the language `--lang` names, and installs nothing: the app is described, checked and dry-run before it is made. It says how to make the app around the entries when you want to run it: `highlevel new`, in the same folder, when the folder holds nothing else; otherwise, copy `highlevel/` into an empty folder and run it there.
 
 **In an app made from a starter kit**, it finds the kit (php-react, go-react or rust-react) and generates the app in that kit's language.
 
@@ -211,13 +225,13 @@ It begins with this Highlevel's version and the one the project is pinned to (se
 - **Go and Rust**: `.env` and its key, and `DATABASE_URL` for the app's default connection and for each further connection. For Go, also whether `go.mod` lists what the generated code imports (`go mod tidy`).
 - **Everywhere**: Node's packages, the built pages, and whether the database is migrated.
 
-With `--lang` and a language the app is not generated in, it says so, and that `highlevel target add <lang>` adds it, rather than checking an app of that language. It works before the first `apply`, and in a folder without `highlevel/`: in an app, it says to run `highlevel init`; in a folder with no app either, to run `highlevel new <name>`, which makes both in a folder of its own. It exits with 1 while something is still to do. When all it could check is done and some steps are marked `?`, it ends "Everything Highlevel could check is in place" and counts them. Whether the database is migrated is asked of the app itself, by `php artisan migrate:status`, `go run . migrate:status` or `cargo run -- migrate:status`, once the steps it needs are done. Go and Rust build the app before they answer: one that has not answered in a minute, as a first build takes longer, is stopped and marked `?`. `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest. With `--json` the answer holds each language's `items`, each with its `key`, `what`, `state` (`done`, `todo` or `unknown`) and `fix`.
+With `--lang` and a language the app is not generated in, it says so, and that `highlevel target add <lang>` adds it, rather than checking an app of that language. It works before the first `apply`, and in a folder without `highlevel/`: in an app, it says to run `highlevel init`; in a folder with no app either, to run `highlevel new`, which makes both: in this folder when it is empty, and otherwise as `highlevel new <name>`, in a folder of its own. It exits with 1 while something is still to do. When all it could check is done and some steps are marked `?`, it ends "Everything Highlevel could check is in place" and counts them. Whether the database is migrated is asked of the app itself, by `php artisan migrate:status`, `go run . migrate:status` or `cargo run -- migrate:status`, once the steps it needs are done. Go and Rust build the app before they answer: one that has not answered in a minute, as a first build takes longer, is stopped and marked `?`. `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest. With `--json` the answer holds each language's `items`, each with its `key`, `what`, `state` (`done`, `todo` or `unknown`) and `fix`.
 
 The other commands that need a project, such as `status`, `plan` and `check`, say the same where there is none, and exit with 1:
 
 ```console
 $ highlevel status
-error: no highlevel/ folder found here or in any parent folder. This folder holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries. To add them to an app you have, run `highlevel init` in its folder instead.
+error: no highlevel/ folder found here or in any parent folder. This folder holds no app either. Run `highlevel new`: it makes an app from the php-react kit in this folder, with its entries. To add them to an app you have, run `highlevel init` in its folder instead.
 ```
 
 ## `target`

@@ -34,7 +34,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 
 **[Starting](start.md)**
 
-- [`new <name>`](start.md#new): make a new app from its language's starter kit, ready to run.
+- [`new [<name>]`](start.md#new): make the app from its language's starter kit, ready to run: in this folder, or in a new one with a name.
 - [`init`](start.md#init): the `highlevel/` entries, in an empty folder or an app you have.
 - [`doctor`](start.md#doctor): what the app still needs around its generated code.
 - [`target add|remove <lang>`](start.md#target): the languages the app is generated in.

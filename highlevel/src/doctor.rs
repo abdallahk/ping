@@ -200,7 +200,7 @@ pub fn pages_wait(root: &Path, lang: &str) -> Option<String> {
 /// entries when the folder holds nothing else, or else in a folder of its own.
 pub fn make_app(root: &Path, lang: &str) -> String {
     match crate::create::make_around(root, lang) {
-        Some(command) => format!("Run `{command}` in the folder above: it makes the app from the {} kit around these entries.", kit_name(lang)),
+        Some(command) => format!("Run `{command}`: it makes the app from the {} kit around these entries, in this folder.", kit_name(lang)),
         None => crate::create::make_from_copy(root, lang),
     }
 }

@@ -14,19 +14,21 @@ It makes the app first, so that the app runs as you go. To describe an app befor
 
 <!-- test: new -->
 ```console
-$ highlevel new shop
+$ mkdir shop && cd shop
+$ highlevel new
+Making the app in this folder: the starter kit is made in .highlevel-new/, then its files are moved up into the folder.
+
 ==> composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop
 …
-$ cd shop
 ```
 
-`new` makes a Laravel app from the shadcn starter kit (php-react), installs its packages, adds a `highlevel/` folder with an API and the pages turned on, adds Laravel Sanctum for the API's tokens, generates the code, gives the app its key, makes the database and builds the pages. Each step prints its command and that command's output as it runs. It takes a few minutes, most of them Composer and npm.
+`new` makes a Laravel app from the shadcn starter kit (php-react) in the folder it is run in, installs its packages, adds a `highlevel/` folder with an API and the pages turned on, adds Laravel Sanctum for the API's tokens, generates the code, gives the app its key, makes the database and builds the pages. Each step prints its command and that command's output as it runs. It takes a few minutes, most of them Composer and npm.
 
-If a step fails, fix the cause and run `highlevel new shop` again: it carries on from the step that failed.
+If a step fails, fix the cause and run `highlevel new` again: it carries on from the step that failed.
 
-To work offline, or from your own fork of the kit, give a copy of it: `highlevel new shop --from ~/code/laravel-starter-kits/php-react`.
+To work offline, or from your own fork of the kit, give a copy of it: `highlevel new --from ~/code/laravel-starter-kits/php-react`.
 
-**In Go or Rust:** run `highlevel new shop --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It sets the SQLite database in `.env`, in place of the kit's PostgreSQL one, before it runs the migrations. [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
+**In Go or Rust:** run `highlevel new --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It sets the SQLite database in `.env`, in place of the kit's PostgreSQL one, before it runs the migrations. [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
 
 ## 2. Describe the data
 

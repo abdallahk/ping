@@ -31,6 +31,21 @@ fn highlevel(dir: &Path, args: &[&str]) -> Run {
     run_in(dir, args, None)
 }
 
+/// Run as a person does, from inside the folder, with no `-C`.
+fn inside(dir: &Path, args: &[&str], path: Option<&str>) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_highlevel"));
+    command.current_dir(dir).args(args);
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let output = command.output().expect("the binary runs");
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        out: String::from_utf8_lossy(&output.stdout).to_string(),
+        err: String::from_utf8_lossy(&output.stderr).to_string(),
+    }
+}
+
 fn json(run: &Run) -> serde_json::Value {
     serde_json::from_str(&run.out).unwrap_or_else(|e| panic!("not JSON ({e}): {}{}", run.out, run.err))
 }
@@ -80,9 +95,12 @@ fn init_finds_the_kit_and_its_language() {
 
     // An empty folder: PHP, and how to make the app.
     let empty = folder("init-empty");
-    let init = highlevel(&empty, &["init"]);
+    let init = inside(&empty, &["init"], None);
     assert!(init.out.contains("This folder holds no app yet"), "{}", init.out);
-    assert!(init.out.contains("`highlevel new init-empty`, run in the folder above, makes the app from the php-react kit around these entries."), "{}", init.out);
+    assert!(init.out.contains("When you want to run it, `highlevel new` makes the app from the php-react kit around these entries, in this folder."), "{}", init.out);
+    // Started elsewhere, the command names the folder.
+    let elsewhere = highlevel(&empty, &["doctor"]);
+    assert!(elsewhere.out.contains(&format!("Run `highlevel -C {} new`", empty.canonicalize().unwrap().display())), "{}", elsewhere.out);
 }
 
 #[test]
@@ -174,13 +192,13 @@ fn apply_writes_into_an_app_unless_told_otherwise() {
     assert_eq!(refused["ok"], false);
 
     // Told, it writes; and from then on it is the app's code, applied as it changes.
-    let applied = highlevel(&dir, &["apply", "--no-app"]);
+    let applied = inside(&dir, &["apply", "--no-app"], None);
     assert_eq!(applied.code, 0, "{}", applied.err);
-    assert!(applied.out.contains("Next: This folder holds no app") && applied.out.contains("Run `highlevel new no-app` in the folder above"), "{}", applied.out);
+    assert!(applied.out.contains("Next: This folder holds no app") && applied.out.contains("Run `highlevel new`: it makes the app from the php-react kit around these entries, in this folder."), "{}", applied.out);
     // With no app, there is nothing to migrate or build.
     assert!(!applied.out.contains("php artisan migrate"), "{}", applied.out);
     assert_eq!(highlevel(&dir, &["add", "field", "Order", "note:text?"]).code, 0);
-    let again = highlevel(&dir, &["apply"]);
+    let again = inside(&dir, &["apply"], None);
     assert_eq!(again.code, 0, "{}", again.err);
     // The standing step was said once.
     assert!(!again.out.contains("Next: This folder holds no app"), "{}", again.out);
@@ -195,9 +213,9 @@ fn apply_writes_into_an_app_unless_told_otherwise() {
 fn doctor_lists_what_the_app_needs_with_the_line_for_each() {
     // No entries yet: the folder and the toolchain are still looked at.
     let bare = folder("doctor-bare");
-    let said = highlevel(&bare, &["doctor"]);
+    let said = inside(&bare, &["doctor"], None);
     assert_eq!(said.code, 1);
-    assert!(said.out.contains("✗ An app, with Highlevel's entries in highlevel/") && said.out.contains("Run `highlevel new <name>`: it makes ./<name>"), "{}", said.out);
+    assert!(said.out.contains("✗ An app, with Highlevel's entries in highlevel/") && said.out.contains("Run `highlevel new`: it makes an app from the php-react kit in this folder"), "{}", said.out);
     assert!(said.out.contains("run `highlevel init` in its folder instead") && !said.out.contains("A Laravel app in this folder"), "{}", said.out);
 
     // A Laravel app with a token API, a search and a second database.
@@ -314,10 +332,10 @@ fn add_ui_says_when_the_kit_is_not_there() {
     let bare = folder("ui-no-app");
     assert_eq!(highlevel(&bare, &["init"]).code, 0);
     assert_eq!(highlevel(&bare, &["add", "api", "v1"]).code, 0);
-    let added = highlevel(&bare, &["add", "ui"]);
+    let added = inside(&bare, &["add", "ui"], None);
     assert_eq!(added.code, 0, "{}", added.err);
     assert!(added.out.contains("Note: There is no starter kit here (resources/js/app.tsx is missing), and the pages are drawn into one"), "{}", added.out);
-    assert!(added.out.contains("Run `highlevel new ui-no-app` in the folder above: it makes the app from the php-react kit around these entries."), "{}", added.out);
+    assert!(added.out.contains("Run `highlevel new`: it makes the app from the php-react kit around these entries, in this folder."), "{}", added.out);
     assert!(added.out.contains("`highlevel doctor` checks it again."), "{}", added.out);
 
     // The kit, without the UI SDK's components: the command that adds them.
@@ -556,10 +574,10 @@ fn new_makes_the_app_around_a_folder_of_entries() {
     assert_eq!(highlevel(&shop, &["add", "model", "Order", "total:money"]).code, 0);
 
     // Each place that says how to make the app names the command that does it.
-    let doctor = highlevel(&shop, &["doctor"]);
-    assert!(doctor.out.contains("Run `highlevel new shop` in the folder above: it makes the app from the php-react kit around these entries."), "{}", doctor.out);
-    let refused = highlevel(&shop, &["apply"]);
-    assert!(refused.err.contains("Run `highlevel new shop` in the folder above"), "{}", refused.err);
+    let doctor = inside(&shop, &["doctor"], None);
+    assert!(doctor.out.contains("Run `highlevel new`: it makes the app from the php-react kit around these entries, in this folder."), "{}", doctor.out);
+    let refused = inside(&shop, &["apply"], None);
+    assert!(refused.err.contains("Run `highlevel new` to make it from the php-react kit around these entries, in this folder."), "{}", refused.err);
     let other = run_in(&dir, &["new", "shop", "--lang", "go"], Some(&path));
     assert_eq!(other.code, 1);
     assert!(other.err.contains("generated in php first"), "{}", other.err);
@@ -585,9 +603,10 @@ fn new_makes_the_app_around_a_folder_of_entries() {
         .output()
         .unwrap();
     assert_eq!(failed.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("The entries are back in"), "{}", String::from_utf8_lossy(&failed.stderr));
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("is as it was"), "{}", String::from_utf8_lossy(&failed.stderr));
     assert!(shop.join("highlevel/models/Order.json").is_file());
-    assert!(!dir.join(".highlevel-new-shop").exists());
+    assert_eq!(fs::read_dir(&shop).unwrap().count(), 1, "the folder holds its entries alone");
+    assert!(!shop.join(".highlevel-new").exists());
 
     // Made: the kit around the entries, which are applied as they are.
     let made = run_in(&dir, &["new", "shop"], Some(&path));
@@ -597,7 +616,7 @@ fn new_makes_the_app_around_a_folder_of_entries() {
     assert!(shop.join("artisan").is_file() && shop.join("highlevel/models/Order.json").is_file());
     assert!(shop.join("highlevel/ui.json").is_file());
     assert!(fs::read_to_string(shop.join("highlevel/state/schema.json")).unwrap().contains("orders"));
-    assert!(!dir.join(".highlevel-new-shop").exists());
+    assert!(!shop.join(".highlevel-new").exists());
 }
 
 /// The code `apply --no-app` wrote beside the entries does not stand in the
@@ -620,8 +639,8 @@ fn new_makes_the_app_around_code_written_with_no_app() {
     assert_eq!(highlevel(&shop, &["apply", "--no-app"]).code, 0);
     assert!(shop.join("models/order_gen.go").is_file());
     // The way on is still the command the wizard gives.
-    let doctor = highlevel(&shop, &["doctor"]);
-    assert!(doctor.out.contains("Run `highlevel new shop` in the folder above"), "{}", doctor.out);
+    let doctor = inside(&shop, &["doctor"], None);
+    assert!(doctor.out.contains("Run `highlevel new`: "), "{}", doctor.out);
 
     // A file of someone else's, or one changed by hand, is in the way, and named.
     write(&shop, &[("notes.txt", "mine")]);
@@ -638,10 +657,10 @@ fn new_makes_the_app_around_code_written_with_no_app() {
     // Made: the code is let go of with the state that describes it, and written again into the app.
     let made = run_in(&dir, &["new", "shop", "--from", kit.to_str().unwrap()], Some(&path));
     assert_eq!(made.code, 0, "{}{}", made.out, made.err);
-    assert!(made.out.contains("files Highlevel wrote beside them with no app"), "{}", made.out);
+    assert!(made.out.contains("files Highlevel wrote beside the entries with no app are let go of"), "{}", made.out);
     assert!(shop.join("go.mod").is_file() && shop.join("models/order_gen.go").is_file());
     assert!(made.out.contains("Applied for shop (go)") && made.out.contains("create table orders"), "{}", made.out);
-    assert!(!dir.join(".highlevel-new-shop").exists());
+    assert!(!shop.join(".highlevel-new").exists());
     let plan = highlevel(&shop, &["plan"]);
     assert!(plan.out.contains("Nothing to do"), "{}", plan.out);
 
@@ -663,7 +682,74 @@ fn new_makes_the_app_around_code_written_with_no_app() {
     assert_eq!(failed.status.code(), Some(1));
     assert!(other.join("app/Models/Order.php").is_file() && other.join("highlevel/state/files.json").is_file());
     assert!(highlevel(&other, &["plan"]).out.contains("Nothing to do"));
-    assert!(!dir.join(".highlevel-new-other").exists());
+    assert!(!other.join(".highlevel-new").exists());
+}
+
+/// `new` with no name makes the app in the folder it is run in: an empty
+/// one, whose repository is kept, or one of entries alone. A folder of other
+/// files is refused, and one the kit fails to be made for is left as it was.
+#[cfg(unix)]
+#[test]
+fn new_makes_the_app_in_the_folder_it_is_run_in() {
+    let dir = folder("new-here");
+    let bin = fake_bin(&dir, TOOLS);
+    let path = with_path(&bin);
+
+    // The kit cannot be made: nothing of it is left in the folder.
+    let shop = dir.join("shop");
+    write(&shop, &[(".git/HEAD", "ref: refs/heads/main\n")]);
+    let failed = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .current_dir(&shop)
+        .args(["new", "--no-pages"])
+        .env("PATH", &path)
+        .env("FAIL", "composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&failed.stderr);
+    assert_eq!(failed.status.code(), Some(1), "{err}");
+    assert!(err.contains("Nothing was made: this folder is as it was.\nOnce the cause is fixed, run `highlevel new --no-pages` again."), "{err}");
+    assert_eq!(fs::read_dir(&shop).unwrap().count(), 1, "the folder holds its repository alone");
+    assert!(!shop.join(".highlevel-new").exists());
+
+    // A stopped run left the folder it makes the kit in: it goes, and the app is made, with the history kept.
+    write(&shop, &[(".highlevel-new/shop/artisan", "")]);
+    let made = inside(&shop, &["new", "--no-pages"], Some(&path));
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    assert!(made.out.contains("Making the app in this folder: the starter kit is made in .highlevel-new/, then its files are moved up into the folder."), "{}", made.out);
+    assert!(made.out.contains("    (moved into this folder)"), "{}", made.out);
+    assert!(made.out.contains("\nMade the app in ") && !made.out.contains("  cd "), "{}", made.out);
+    assert!(shop.join("artisan").is_file() && shop.join("highlevel/app.json").is_file());
+    assert_eq!(fs::read_to_string(shop.join(".git/HEAD")).unwrap(), "ref: refs/heads/main\n");
+    assert!(!shop.join(".highlevel-new").exists());
+    // Run again, it says what the folder is.
+    let again = inside(&shop, &["new"], Some(&path));
+    assert_eq!(again.code, 1);
+    assert!(again.err.contains("this folder is not empty. It is a Highlevel app already: `highlevel doctor` says what it still needs."), "{}", again.err);
+
+    // A folder of entries alone: the app is made around them, with the model they describe.
+    let entries = dir.join("entries");
+    fs::create_dir_all(&entries).unwrap();
+    assert_eq!(inside(&entries, &["init"], None).code, 0);
+    assert_eq!(inside(&entries, &["add", "model", "Order", "total:money"], None).code, 0);
+    let made = inside(&entries, &["new", "--no-pages"], Some(&path));
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    assert!(made.out.contains("Making the app around the entries in this folder"), "{}", made.out);
+    assert!(made.out.contains("    (moved into this folder, beside the entries)"), "{}", made.out);
+    assert!(entries.join("artisan").is_file() && entries.join("highlevel/models/Order.json").is_file());
+    assert!(fs::read_to_string(entries.join("highlevel/state/schema.json")).unwrap().contains("orders"));
+
+    // Other files: refused, and nothing is touched.
+    let other = dir.join("other");
+    write(&other, &[("README.md", "mine")]);
+    let refused = inside(&other, &["new"], Some(&path));
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.err.contains("this folder is not empty. `highlevel new` makes the app in a folder that is empty, or that holds only Highlevel's entries: make an empty folder for it, and run `highlevel new` in it."),
+        "{}",
+        refused.err
+    );
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+    assert!(!fs::read_to_string(dir.join("calls.log")).unwrap().contains("laravel/react-starter-kit other"));
 }
 
 #[cfg(unix)]

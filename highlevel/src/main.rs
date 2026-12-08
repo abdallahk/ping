@@ -46,7 +46,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init --lang <php|go|rust>`: the entries alone, with no app yet. `highlevel new <folder>`, run in the folder above, makes the app around them; `highlevel new <name>` makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
+    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init --lang <php|go|rust>`: the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -67,11 +67,14 @@ enum Cmd {
     /// with the UI SDK's files over it (`npx shadcn add …/php-react`); Go and Rust
     /// by the Laravel CLI (`laravel new --go`, `--rust`) with theirs. Each step is
     /// printed and run in turn. If one fails, running `new` again carries on from it.
-    /// Given a folder that holds only highlevel/, it makes the app around those entries.
+    /// Without a name, it makes the app in this folder, which may be empty (but
+    /// for .git) or hold only highlevel/: around entries, it makes the app
+    /// around them. The kit is made in .highlevel-new/, inside it, then moved up.
     /// Where their policies name roles, it makes the first admin last
     /// (`highlevel:user`) and says how to sign in, with the password, once.
     New {
-        name: String,
+        /// The app's folder, made in this one; leave it out, or give `.`, to make the app in this folder
+        name: Option<String>,
         /// The app's language: php, go or rust (default: php, or the language of the kit given with --from)
         #[arg(long, value_name = "php|go|rust")]
         lang: Option<String>,
@@ -1268,7 +1271,7 @@ fn run(cli: &Cli) -> u8 {
 
 fn command(cli: &Cli) -> u8 {
     match &cli.command {
-        Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
+        Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name.as_deref(), lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
         Cmd::Init { name, lang } => {
             let root = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
             init(&root, name.as_deref(), lang.as_deref())
@@ -2051,11 +2054,28 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 // ------------------------------------------------------------ new, init
 
-fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool, admin: Option<&str>) -> u8 {
-    let parent = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
-    let root = parent.join(name);
+fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool, admin: Option<&str>) -> u8 {
+    let start = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
         return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
+    }
+    // Without a name, the app is made in this folder, under the name it has.
+    let here = matches!(name, None | Some(".") | Some("./"));
+    let (parent, name) = if here {
+        let Ok(folder) = start.canonicalize() else {
+            return fail(cli, &format!("{} is not a folder.", start.display()));
+        };
+        match (folder.parent(), folder.file_name()) {
+            (Some(parent), Some(folder_name)) => (parent.to_path_buf(), folder_name.to_string_lossy().to_string()),
+            _ => return fail(cli, "an app is not made in the top folder of the disk: make a folder for it, and run `highlevel new` in it."),
+        }
+    } else {
+        (start, name.unwrap_or_default().to_string())
+    };
+    let name = name.as_str();
+    let root = parent.join(name);
+    if bare && here {
+        return init(&root, None, lang);
     }
     if bare {
         if root.exists() {
@@ -2066,7 +2086,7 @@ fn new(cli: &Cli, name: &str, lang: Option<&str>, from: Option<&Path>, pages: bo
         }
         return init(&root, Some(name), lang);
     }
-    let opts = create::Options { parent, name: name.to_string(), lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages, admin: admin.map(String::from) };
+    let opts = create::Options { parent, name: name.to_string(), here, lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages, admin: admin.map(String::from) };
     match create::run(&opts, todo_steps) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),
@@ -2139,7 +2159,7 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
         None => {
             println!("\nThis folder holds no app yet, so the generated code has nothing to run in.");
             match create::make_around(root, target) {
-                Some(command) => println!("`{command}`, run in the folder above, makes the app from the {} kit around these entries.", doctor::kit_name(target)),
+                Some(command) => println!("When you want to run it, `{command}` makes the app from the {} kit around these entries, in this folder.", doctor::kit_name(target)),
                 None => println!("{}", create::make_from_copy(root, target)),
             }
         }
@@ -2208,8 +2228,8 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
                 (
                     format!("An app, with Highlevel's entries in {DIR}/"),
                     format!(
-                        "This folder holds neither. Run `highlevel new <name>{flag}`: it makes ./<name>, an app from the {} kit with its entries. To add them to an app you have, run `highlevel init{flag}` in its folder instead.",
-                        doctor::kit_name(lang)
+                        "This folder holds neither. {} To add them to an app you have, run `highlevel init{flag}` in its folder instead.",
+                        create::start_new(&project.root, &flag, doctor::kit_name(lang))
                     ),
                 )
             } else {
@@ -2810,7 +2830,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
     if first && !no_app && !doctor::has_app(&l.project.root, &lang) {
         let found = doctor::detect(&l.project.root).map(|k| format!(" It holds {}, a {} app.", k.name, k.lang)).unwrap_or_default();
         let make = match create::make_around(&l.project.root, &lang) {
-            Some(command) => format!("Run `{command}` in the folder above to make it from the {} kit around these entries.", doctor::kit_name(&lang)),
+            Some(command) => format!("Run `{command}` to make it from the {} kit around these entries, in this folder.", doctor::kit_name(&lang)),
             None => create::make_from_copy(&l.project.root, &lang),
         };
         let again = target.lang.as_ref().map(|lang| format!(" --lang {lang}")).unwrap_or_default();
@@ -4896,7 +4916,7 @@ fn has_php() -> bool {
     Command::new("php").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
 }
 
-const NO_APP: &str = "This folder is not a Laravel app (there is no `artisan` file), so there is nothing to run. Create one with `highlevel new <name>`.";
+const NO_APP: &str = "This folder is not a Laravel app (there is no `artisan` file), so there is nothing to run.";
 const NO_PHP: &str = "php was not found. Install PHP, or add it to PATH.";
 
 /// Why a command that runs the PHP app cannot run here: no app, or an app in Go or Rust.
@@ -4905,7 +4925,7 @@ fn no_php_app(root: &Path, command: &str, instead: &str) -> String {
         Some(kit) if kit.lang != "php" => {
             format!("`highlevel {command}` runs a PHP app, and this is a {} app ({}). {instead}", kit.lang, kit.name)
         }
-        _ => NO_APP.to_string(),
+        _ => format!("{NO_APP} {}", doctor::make_app(root, "php")),
     }
 }
 

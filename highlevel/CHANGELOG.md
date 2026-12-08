@@ -12,6 +12,10 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
+## Unreleased
+
+- **`highlevel new` makes the app in the folder it is run in.** With no name, in a folder that is empty, but for a `.git` folder, or that holds only Highlevel's entries, as `highlevel init` leaves it. The kit is made in `.highlevel-new/`, inside the folder, and moved up into it, so nothing is written outside the folder, the folder and its repository are never removed, and a kit that cannot be made leaves the folder as it was. What said to run `highlevel new <folder>` in the folder above now says `highlevel new`.
+
 ## 0.1.0 (8 December 2026)
 
 The first release. An app is kept as JSON entries in `highlevel/`, and Highlevel writes it as a Laravel app on the shadcn starter kit, in PHP, Go or Rust, held to one conformance suite in all three.

@@ -540,7 +540,7 @@ Nothing was changed.
 | `--allow-breaking` | Allow API changes that break existing clients: a removed route, field, filter or sort, or a route that guests can no longer call. |
 | `--force` | Overwrite escaped files (generated files edited by hand). |
 | `--verbose`, `-v` | Print the whole plan, file by file, not only the summary. |
-| `--no-app` | Write the code although the folder holds no app of that language. Without it, the first `apply` in a language refuses and says how to make the app. The cost: nothing runs the code until the app is made, and [`highlevel new <folder>`](start.md#new) makes the app around it only while its files are as Highlevel wrote them. |
+| `--no-app` | Write the code although the folder holds no app of that language. Without it, the first `apply` in a language refuses and says how to make the app. The cost: nothing runs the code until the app is made, and [`highlevel new`](start.md#new) makes the app around it only while its files are as Highlevel wrote them. |
 
 **What is left to do.** After writing, `apply` says what is left, in lines that start with `Next:`. Migrating is said each time a change to the schema calls for it. A standing step (a package to install, a line in `.env` or in the User model, the pages to build once they change) is said once, when it first arises; later applies count what is still open and point to [`highlevel doctor`](start.md#doctor). A tip, such as running `highlevel conform` for a Go or Rust app, is said once in the project's life. What has been said is kept in `highlevel/.cache/`.
 

@@ -1595,7 +1595,7 @@ fn an_agent_is_told_what_is_for_the_person_and_sees_a_files_difference() {
     let next: Vec<&str> = r[1]["structuredContent"]["next"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
     assert!(!next.iter().any(|n| n.contains("conform") || n.contains("highlevel.css")), "{next:?}");
     // What only the person can do, the agent is told to ask them to do.
-    assert!(text(&r, 1).contains("This folder holds no app for the generated code to run in. Ask the person to run `highlevel new mcp-go-no-app` in the folder above"), "{}", text(&r, 1));
+    assert!(text(&r, 1).contains("This folder holds no app for the generated code to run in. Ask the person to run `highlevel "), "{}", text(&r, 1));
     assert!(!text(&r, 1).contains("person to ask the person"), "{}", text(&r, 1));
     // `status` says what is pending as the command line does.
     assert!(text(&r, 2).contains("\nPending: nothing. The generated code matches the app's entries."), "{}", text(&r, 2));
@@ -2118,13 +2118,20 @@ fn a_folder_with_no_project_is_pointed_to_new_or_init() {
     for command in ["status", "plan", "check", "apply"] {
         let none = highlevel(&empty, &[command]);
         assert_eq!(none.code, 1, "{command}");
+        let new = format!("Run `highlevel -C {} new`: it makes an app from the php-react kit in that folder, with its entries.", empty.canonicalize().unwrap().display());
         assert!(
-            none.err.contains("has no highlevel/ folder. It holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries.")
-                && none.err.contains("run `highlevel init` in its folder instead."),
+            none.err.contains(&format!("has no highlevel/ folder. It holds no app either. {new}")) && none.err.contains("run `highlevel init` in its folder instead."),
             "{command}: {}",
             none.err
         );
     }
+    // Run in it, the command is plain; a folder that holds other files is pointed to a folder of its own.
+    let here = Command::new(env!("CARGO_BIN_EXE_highlevel")).current_dir(&empty).arg("status").output().unwrap();
+    assert!(String::from_utf8_lossy(&here.stderr).contains("Run `highlevel new`: it makes an app from the php-react kit in this folder, with its entries."), "{}", String::from_utf8_lossy(&here.stderr));
+    fs::write(empty.join("notes.txt"), "").unwrap();
+    let other = highlevel(&empty, &["status"]);
+    assert!(other.err.contains("Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries."), "{}", other.err);
+    fs::remove_file(empty.join("notes.txt")).unwrap();
     // A folder holding an app is pointed to `init`, naming the app.
     fs::write(empty.join("artisan"), "").unwrap();
     let app = highlevel(&empty, &["status"]);

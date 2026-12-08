@@ -268,8 +268,8 @@ fn how_to_start(folder: &Path, it: &str) -> String {
     match crate::doctor::detect(folder) {
         Some(kit) => format!("{it} holds {}: run `highlevel init` in it to add Highlevel's entries to that app.", kit.name),
         None => format!(
-            "{it} holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries. \
-             To add them to an app you have, run `highlevel init` in its folder instead."
+            "{it} holds no app either. {} To add them to an app you have, run `highlevel init` in its folder instead.",
+            crate::create::start_new(folder, "", "php-react")
         ),
     }
 }
@@ -694,7 +694,7 @@ impl Project {
             for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let (path, name) = (entry.path(), entry.file_name());
                 let Ok(kind) = entry.file_type() else { continue };
-                if (dir == self.root && name == DIR) || name == ".DS_Store" {
+                if (dir == self.root && (name == DIR || name == ".git")) || name == ".DS_Store" {
                     continue;
                 }
                 if kind.is_dir() {

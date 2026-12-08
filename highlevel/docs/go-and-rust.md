@@ -24,22 +24,26 @@ Highlevel writes the app from the same entries in three languages: PHP on Larave
 ## Making the app
 
 ```
-highlevel new <name> --lang go|rust [--from <path>] [--no-pages]
+highlevel new [<name>] --lang go|rust [--from <path>] [--no-pages]
 ```
 
 ```console
-$ highlevel new demo --lang go
-error: go apps are made by the Laravel CLI (`laravel new demo --go`), and the Laravel CLI is not installed. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the go-react kit: `highlevel new demo --lang go --from <path>`. Nothing was made.
+$ mkdir demo && cd demo
+$ highlevel new --lang go
+error: go apps are made by the Laravel CLI (`laravel new demo --go`), and the Laravel CLI is not installed. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the go-react kit: `highlevel new --lang go --from <path>`. Nothing was made.
 ```
 
-`new --lang go` makes the app with `laravel new <name> --go`, and `--lang rust` with `laravel new <name> --rust`, as each kit's README makes it. Then it does what it does for PHP (see [starting](start.md#new)): the kit's components, `npm install`, `highlevel init`, the pages, `apply`, the app key, the migrations (`go mod tidy` first for Go) and `npm run build`.
+`new --lang go` makes the app with `laravel new <name> --go`, and `--lang rust` with `laravel new <name> --rust`, as each kit's README makes it, beside the folder, and moves it in. Then it does what it does for PHP (see [starting](start.md#new)): the kit's components, `npm install`, `highlevel init`, the pages, `apply`, the app key, the migrations (`go mod tidy` first for Go) and `npm run build`.
 
 With `--from`, the kit is copied from a folder on this machine, such as a fork or a copy to work offline, and the Laravel installer is not needed. The language is the kit's, so `--lang` can be left out:
 
 ```console
-$ highlevel new shop --from kits/go-react
+$ mkdir shop && cd shop
+$ highlevel new --from ~/kits/go-react
+Making the app in this folder: the starter kit is made in .highlevel-new/, then its files are moved up into the folder.
 
-==> copy kits/go-react
+==> copy /home/you/kits/go-react
+    (moved into this folder)
 
 ==> cp .env.example .env
 
@@ -62,10 +66,9 @@ Application key set.
 …
 ==> npm run build
 …
-Made ./shop from the go-react kit, with its entries in ./shop/highlevel and the pages on, in 19s.
+Made the app in /home/you/shop from the go-react kit, with its entries in /home/you/shop/highlevel and the pages on, in 26s.
 
 To see the app:
-  cd ./shop
   npm run dev         # the app, a queue worker and Vite (or `laravel dev`)
 Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.
 `go run . serve` runs the app alone, with no queue worker or Vite.
@@ -143,7 +146,7 @@ The code of each language is written into an app of that language, so a second l
 $ highlevel target add php
 Added the target php
   highlevel/app.json
-Note: This folder holds the go-react kit, a go app; the php code goes into a php app of its own. Copy highlevel/ into an empty folder, leaving out its state/ folder, and put `php` first in the copy's targets, then run `highlevel new <folder>` in the folder above it: that makes the app from the php-react kit around the entries.
+Note: This folder holds the go-react kit, a go app; the php code goes into a php app of its own. Copy highlevel/ into an empty folder, leaving out its state/ folder, and put `php` first in the copy's targets, then run `highlevel new` in that folder: it makes the app from the php-react kit around the entries.
 Run `highlevel plan` to see what it changes.
 ```
 

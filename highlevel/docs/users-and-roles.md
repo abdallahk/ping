@@ -60,10 +60,10 @@ The three say the same words and exit with the same codes. [`highlevel conform`]
 
 ## Becoming admin
 
-**With `new`.** Where the entries' policies name roles when [`highlevel new`](start.md#new) runs, as when it makes the app around entries from the console's wizard or `new --bare`, it makes the first admin last, and ends with how to sign in:
+**With `new`.** Where the entries' policies name roles when [`highlevel new`](start.md#new) runs, as when it makes the app around entries from the console's wizard or `highlevel init`, it makes the first admin last, and ends with how to sign in:
 
 ```console
-$ highlevel new shop --admin you@example.com
+$ highlevel new --admin you@example.com
 …
 ==> php artisan highlevel:user you@example.com --role=admin
 Made the user you@example.com, with the name you and the role admin.

@@ -138,7 +138,8 @@ fn the_tutorial_runs_as_written() {
             Mark::Skip => {}
             Mark::New => {
                 // `new` downloads the kit; what it leaves in highlevel/ is made here without it.
-                assert!(block.steps[0].command.starts_with("highlevel new shop"), "the first block makes the app named shop");
+                let commands: Vec<&str> = block.steps.iter().map(|s| s.command.as_str()).collect();
+                assert_eq!(commands, ["mkdir shop && cd shop", "highlevel new"], "the first block makes the app in a folder named shop");
                 dir = dir.join("shop");
                 fs::create_dir_all(&dir).unwrap();
                 // The folder stands for the Laravel app `new` makes, as far as Highlevel looks.

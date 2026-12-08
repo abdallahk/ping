@@ -114,9 +114,16 @@ jobs:
 
       # Every step of `new`, from the kit's own source: Composer, the UI's
       # files, npm, the entries, the code, the key, the database, the build.
-      - name: highlevel new shop
-        working-directory: ${{ github.workspace }}/..
-        run: highlevel new shop
+      # It runs as the README starts: the entries first, in a folder with a
+      # repository, then the app made around them in the same folder.
+      - name: highlevel init, then highlevel new in the same folder
+        run: |
+          mkdir -p "$SHOP" && cd "$SHOP"
+          git init -q
+          highlevel init
+          highlevel new
+          test -d .git && test -f artisan && test -f highlevel/app.json
+          test ! -e .highlevel-new
       - name: Nothing is left to do
         working-directory: ${{ env.SHOP }}
         run: highlevel doctor
