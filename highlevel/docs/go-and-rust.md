@@ -80,7 +80,7 @@ The kit's `.env` names a PostgreSQL database, and the app's default connection i
 
 ```console
 $ highlevel init
-Created highlevel/ in .
+Created highlevel/ in this folder
   highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.1
   highlevel/skills/spec.md   the entry reference, for people and agents
   highlevel/.gitignore       keeps highlevel/.cache/ out of version control

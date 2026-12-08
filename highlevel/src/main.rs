@@ -2231,7 +2231,8 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>, database: Option<&s
         }
     }
     let with = if pages { ", its API v1" } else { "" };
-    println!("Created {DIR}/ in {}", root.display());
+    let shown = if root == Path::new(".") { "this folder".to_string() } else { root.display().to_string() };
+    println!("Created {DIR}/ in {shown}");
     println!("  {DIR}/app.json         the app, its targets, connections and primitives{with}, pinned to Highlevel {}", project::shown_minor(project::this_minor()));
     if pages {
         println!("  {DIR}/ui.json          the pages: a list, a form and a record page for each model the API serves");
