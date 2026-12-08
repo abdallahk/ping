@@ -26,6 +26,10 @@ S.dock = {
   // The context the person took off the next message.
   without: null,
   mention: null,
+  // Files for the next message: each as it is sent to the console, then kept there.
+  files: [],
+  // Pictures of the images sent, by the id the console kept them under, to show in the conversation.
+  thumbs: {},
 };
 
 const dockOpen = () => S.dock.open;
@@ -119,8 +123,11 @@ function Prose(text) {
 function agentTurns() {
   const out = [];
   let turn = null;
+  // A change of agent is told at the head of the turn it begins.
+  let switched = null;
   for (const e of S.agent.events) {
-    if (e.kind === 'user') { turn = { user: e, items: [], done: null, changes: null, undone: false }; out.push(turn); continue; }
+    if (e.kind === 'switched') { switched = e; continue; }
+    if (e.kind === 'user') { turn = { user: e, items: [], done: null, changes: null, undone: false, switched }; switched = null; out.push(turn); continue; }
     if (!turn) { turn = { user: null, items: [], done: null, changes: null, undone: false }; out.push(turn); }
     if (e.kind === 'done') turn.done = e;
     else if (e.kind === 'changes') turn.changes = e;
@@ -159,7 +166,6 @@ function Turn(turn, last) {
   for (const e of turn.items) {
     if (e.kind === 'tool') tools.push(ToolRow(e, results[e.id]));
     else if (e.kind === 'text') { flush(); body.push(h('div', { class: 'msg agent' }, Prose(e.text))); }
-    else if (e.kind === 'switched') { flush(); body.push(h('div', { class: 'msg note' }, Icon('ArrowLeftRight'), 'From here on, ' + e.name + ': it starts the conversation anew.')); }
     else if (e.kind === 'start' && e.server !== 'connected') { flush(); body.push(h('div', { class: 'msg note bad' }, Icon('TriangleAlert'), 'Highlevel’s tools did not reach the agent (' + e.server + ').')); }
   }
   flush();
@@ -173,7 +179,9 @@ function Turn(turn, last) {
     body.push(h('div', { class: 'turn-end' }, Icon('Check'), 'Done', took && h('span', {}, took)));
   }
   return h('section', { class: 'turn' },
-    turn.user && h('div', { class: 'msg you' }, turn.user.context && h('span', { class: 'asked-on' }, Icon('AtSign'), turn.user.context), h('div', {}, turn.user.text)),
+    turn.switched && h('div', { class: 'turn-switch' }, Icon('ArrowLeftRight'), 'A new conversation, with ' + turn.switched.name),
+    turn.user && h('div', { class: 'msg you' }, turn.user.context && h('span', { class: 'asked-on' }, Icon('AtSign'), turn.user.context), h('div', {}, turn.user.text),
+      turn.user.attachments && turn.user.attachments.length > 0 && SentFiles(turn.user.attachments)),
     body);
 }
 
@@ -310,6 +318,7 @@ async function newConversation() {
   await api('POST', '/api/agent/reset');
   const a = S.agent;
   a.events = []; a.next = 0; a.running = false; a.partial = '';
+  S.dock.files = []; S.dock.thumbs = {};
   redrawAgent();
   focusComposer();
 }
@@ -489,16 +498,113 @@ function Composer() {
       if (e.key === 'Escape') e.target.blur();
     },
     onblur: () => { setTimeout(() => { S.dock.mention = null; drawMentions(); }, 120); },
+    // A picture pasted, or a file copied, is attached.
+    onpaste: (e) => { const files = e.clipboardData && e.clipboardData.files; if (files && files.length) { e.preventDefault(); attachFiles(files); } },
   }, a.input);
   requestAnimationFrame(() => growBox(box));
+  const rules = attachRules();
+  const picker = h('input', { type: 'file', multiple: true, hidden: true, class: 'attach-input', accept: rules ? rules.kinds.flatMap((k) => k.endings.map((e) => '.' + e)).join(',') : '',
+    onchange: (e) => { attachFiles(e.target.files); e.target.value = ''; } });
   return h('footer', { class: 'dock-foot', 'data-ready': String(ready) },
     h('div', { class: 'mention-slot' }),
     h('div', { class: 'composer' + (ready ? '' : ' off') },
       h('div', { class: 'composer-context' }, ContextChips()),
+      h('div', { class: 'attach-slot' }, AttachChips()),
       box,
       h('div', { class: 'composer-row' },
-        h('span', { class: 'hint' }, h('kbd', {}, '↵'), ' to send', h('kbd', {}, '@'), ' to name a model'),
+        h('span', { class: 'composer-tools' },
+          picker,
+          h('button', { class: 'icon-btn attach-btn', type: 'button', disabled: !ready || !rules, title: attachTitle(), 'aria-label': 'Attach files', onclick: () => picker.click() }, Icon('Paperclip')),
+          h('span', { class: 'hint' }, h('kbd', {}, '↵'), ' to send', h('kbd', {}, '@'), ' to name a model')),
         h('span', { class: 'agent-bar' }, AgentBar()))));
+}
+
+// ---------------------------------------------------------------- files for the agent
+
+/// The kinds of file the agent reads and the most each may weigh, as the console says.
+const attachRules = () => (S.agent.status && S.agent.status.attach) || null;
+
+function sizeWords(bytes) {
+  if (bytes < 1024) return bytes + ' bytes';
+  if (bytes < 1024 * 1024) return Math.ceil(bytes / 1024) + ' KB';
+  const tenths = Math.ceil((bytes * 10) / (1024 * 1024));
+  return (tenths % 10 ? (tenths / 10).toFixed(1) : String(tenths / 10)) + ' MB';
+}
+
+function attachTitle() {
+  const rules = attachRules();
+  if (!rules) return 'Attach files';
+  return 'Attach files: ' + rules.kinds.map((k) => k.label.toLowerCase().replace(/^pdfs$/, 'PDFs') + ' up to ' + sizeWords(k.most)).join(', ') + '. Up to ' + rules.files + ' with a message.';
+}
+
+/// Why a file cannot go with a message, before it is sent: the console checks it again, and what it holds.
+function cannotAttach(file, rules) {
+  const ending = (file.name.match(/\.([^.\/]+)$/) || [])[1];
+  const kind = ending && rules.kinds.find((k) => k.endings.includes(ending.toLowerCase()));
+  if (!kind) return file.name + ' is not a kind of file the agent reads. It reads images (PNG, JPEG, GIF, WebP), PDFs, and text and code.';
+  if (!file.size) return file.name + ' is empty.';
+  if (file.size > kind.most) return file.name + ' is ' + sizeWords(file.size) + '; ' + kind.plural + ' go up to ' + sizeWords(kind.most) + '.';
+  return null;
+}
+
+async function attachFiles(list) {
+  const rules = attachRules();
+  if (!rules || !agentReady()) return;
+  for (const file of [...list]) {
+    const refused = cannotAttach(file, rules);
+    if (refused) { toast(refused, 'bad'); continue; }
+    if (S.dock.files.length >= rules.files) { toast('A message carries up to ' + rules.files + ' files.', 'bad'); break; }
+    const item = { key: Math.random().toString(36).slice(2), name: file.name, size: file.size, state: 'sending', id: null, thumb: null,
+      image: /\.(png|jpe?g|gif|webp)$/i.test(file.name), kind: /\.pdf$/i.test(file.name) ? 'pdf' : null };
+    S.dock.files.push(item);
+    if (item.image) {
+      const reader = new FileReader();
+      reader.onload = () => { item.thumb = reader.result; drawAttachments(); };
+      reader.readAsDataURL(file);
+    }
+    drawAttachments();
+    let sent;
+    try {
+      const response = await fetch((S.base || '') + '/api/agent/attach?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/octet-stream' }, body: file });
+      sent = await response.json();
+    } catch (e) { sent = { ok: false, text: 'The console did not answer.' }; }
+    if (!S.dock.files.includes(item)) continue;
+    if (sent.ok) { item.id = sent.file.id; item.kind = sent.file.kind; item.state = 'ready'; }
+    else { S.dock.files = S.dock.files.filter((f) => f !== item); toast(sent.text || sent.error || (file.name + ' could not be attached.'), 'bad'); }
+    drawAttachments();
+  }
+}
+
+function FileMark(f, thumb) {
+  return thumb ? h('img', { class: 'attach-thumb', src: thumb, alt: '' }) : Icon(f.kind === 'image' || f.image ? 'Image' : f.kind === 'pdf' ? 'FileText' : 'FileCode');
+}
+
+function AttachChips() {
+  return S.dock.files.map((f) => h('span', { class: 'attach-chip ' + f.state, title: f.name + ' · ' + sizeWords(f.size) + (f.state === 'sending' ? ' · attaching…' : '') },
+    f.state === 'sending' ? Icon('LoaderCircle', 'spin') : FileMark(f, f.thumb),
+    h('span', { class: 'attach-name' }, f.name), h('span', { class: 'attach-size' }, sizeWords(f.size)),
+    h('button', { class: 'x', type: 'button', title: 'Take it off', 'aria-label': 'Take ' + f.name + ' off', onclick: () => { S.dock.files = S.dock.files.filter((x) => x !== f); drawAttachments(); } }, Icon('X'))));
+}
+
+function drawAttachments() {
+  const slot = document.querySelector('.attach-slot');
+  if (slot) slot.replaceChildren(...AttachChips());
+}
+
+/// The files that went with a message, in the conversation.
+function SentFiles(files) {
+  return h('div', { class: 'sent-files' }, files.map((f) => h('span', { class: 'attach-chip ready', title: f.name + ' · ' + sizeWords(f.size) },
+    FileMark(f, S.dock.thumbs[f.id]), h('span', { class: 'attach-name' }, f.name), h('span', { class: 'attach-size' }, sizeWords(f.size)))));
+}
+
+/// Files dropped on the dock are attached.
+function dropOnDock(el) {
+  let depth = 0;
+  const carries = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  el.addEventListener('dragenter', (e) => { if (!carries(e)) return; e.preventDefault(); depth++; el.classList.add('dropping'); });
+  el.addEventListener('dragover', (e) => { if (carries(e)) e.preventDefault(); });
+  el.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) el.classList.remove('dropping'); });
+  el.addEventListener('drop', (e) => { if (!carries(e)) return; e.preventDefault(); depth = 0; el.classList.remove('dropping'); attachFiles(e.dataTransfer.files); });
 }
 
 /// Ask the agent from anywhere in the console: the dock opens and it starts.
@@ -516,8 +622,13 @@ async function sendToAgent() {
   if (!prompt || a.running) return;
   if (!agentReady()) { openDock(true); return; }
   const context = agentContext();
-  const sent = await api('POST', '/api/agent/send', { prompt, context: S.dock.without === context ? '' : context, harness: harnessKey() });
+  if (S.dock.files.some((f) => f.state === 'sending')) { toast('The files are still being attached. Send once they are.', 'bad'); return; }
+  const files = S.dock.files.filter((f) => f.state === 'ready');
+  const sent = await api('POST', '/api/agent/send', { prompt, context: S.dock.without === context ? '' : context, harness: harnessKey(), attachments: files.map((f) => f.id) });
   if (!sent.ok) { toast(sent.text || 'The agent could not be started.', 'bad'); return; }
+  for (const f of files) if (f.thumb) S.dock.thumbs[f.id] = f.thumb;
+  S.dock.files = [];
+  drawAttachments();
   a.input = '';
   a.running = true;
   S.dock.without = null;
@@ -570,7 +681,9 @@ function Dock() {
     h('div', { class: 'dock-resize', title: 'Drag to resize', onpointerdown: resizeDock }),
     DockHead(),
     h('div', { class: 'dock-body', 'aria-live': 'polite' }, DockBody()),
-    Composer());
+    Composer(),
+    h('div', { class: 'drop-veil', 'aria-hidden': 'true' }, Icon('Paperclip'), h('strong', {}, 'Drop to attach'), h('span', {}, attachTitle().replace(/^Attach files: /, ''))));
+  dropOnDock(el);
   requestAnimationFrame(() => { const log = el.querySelector('.dock-body'); if (log) log.scrollTop = log.scrollHeight; });
   return el;
 }

@@ -148,6 +148,8 @@ struct Inner {
     login_input: Option<ChildStdin>,
     login_text: String,
     login_ok: Option<bool>,
+    /// The files attached in this conversation, kept outside the project.
+    attached: crate::attach::Attachments,
 }
 
 pub struct Agent {
@@ -435,6 +437,7 @@ impl Agent {
             "running": inner.child.is_some(),
             "conversation": inner.session.is_some() || !inner.events.is_empty(),
             "harness": inner.harness.map(Harness::key),
+            "attach": crate::attach::rules(),
         })
     }
 
@@ -476,7 +479,7 @@ impl Agent {
     /// `context` is what the person is looking at in the console: the agent
     /// is told it, and the conversation shows it beside what was asked. A
     /// conversation is with one agent: asking another starts the next anew.
-    pub fn send(self: &Arc<Self>, prompt: &str, context: &str, harness: Harness) -> Result<(), String> {
+    pub fn send(self: &Arc<Self>, prompt: &str, context: &str, harness: Harness, attachments: &[u64]) -> Result<(), String> {
         let prompt = prompt.trim();
         let context = context.trim();
         if prompt.is_empty() {
@@ -495,7 +498,16 @@ impl Agent {
         let before = files(&self.root);
         let exe = std::env::current_exe().map_err(|e| format!("cannot find highlevel itself: {e}"))?;
         let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        let asked = if context.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n(In Highlevel's console, the person is looking at {context}.)") };
+        let mut asked = if context.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n(In Highlevel's console, the person is looking at {context}.)") };
+        let attached = inner.attached.named(attachments)?;
+        if !attached.is_empty() {
+            asked.push_str("\n\nAttached to this message, to read with your Read tool:");
+            for file in &attached {
+                asked.push_str(&format!("\n- {} ({}, {})", file.path.display(), file.kind, crate::attach::size_words(file.size)));
+            }
+        }
+        let attached: Vec<Value> = attached.iter().map(|file| file.summary()).collect();
+        let kept_in = inner.attached.kept_in().map(Path::to_path_buf);
         let program = harness.program();
         let mut command = Command::new(&program);
         command.current_dir(&self.root).env("PATH", crate::setup::path());
@@ -510,8 +522,16 @@ impl Agent {
                     .args(["--tools", "Read,Glob,Grep,Edit,Write"])
                     // Nobody is at a terminal to be asked: what is not allowed here is refused.
                     .args(["--permission-mode", "dontAsk"])
-                    .args(["--allowedTools", "mcp__highlevel", "Edit(highlevel/native/**)", "Write(highlevel/native/**)"])
                     .args(["--append-system-prompt", GUIDE]);
+                let mut allowed = vec!["mcp__highlevel".to_string(), "Edit(highlevel/native/**)".to_string(), "Write(highlevel/native/**)".to_string()];
+                // The attached files' folder: read, and nothing more.
+                if let Some(folder) = &kept_in {
+                    command.arg("--add-dir").arg(folder);
+                    if cfg!(unix) {
+                        allowed.push(format!("Read(/{}/**)", folder.display()));
+                    }
+                }
+                command.arg("--allowedTools").args(allowed);
                 if let Some(session) = &inner.session {
                     command.args(["--resume", session]);
                 }
@@ -542,7 +562,7 @@ impl Agent {
         inner.finished = false;
         inner.partial.clear();
         let run = inner.run;
-        inner.events.push(json!({ "kind": "user", "text": prompt, "context": if context.is_empty() { Value::Null } else { json!(context) }, "run": run }));
+        inner.events.push(json!({ "kind": "user", "text": prompt, "context": if context.is_empty() { Value::Null } else { json!(context) }, "attachments": attached, "run": run }));
         inner.child = Some(child);
         drop(inner);
 
@@ -642,6 +662,12 @@ impl Agent {
         inner.runs.clear();
         inner.session = None;
         inner.harness = None;
+        inner.attached.clear();
+    }
+
+    /// Keep a file for the agent to read with the next request.
+    pub fn attach(&self, name: &str, bytes: &[u8]) -> Result<Value, String> {
+        self.inner().attached.add(name, bytes)
     }
 
     /// Start Claude Code's own sign-in. It opens the browser itself; what it

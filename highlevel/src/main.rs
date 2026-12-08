@@ -1,6 +1,7 @@
 //! Highlevel: an app described in JSON in, ordinary Laravel code out.
 
 mod app;
+mod attach;
 mod brand;
 mod cadence;
 mod changelog;

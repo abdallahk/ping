@@ -215,7 +215,7 @@ pub fn from_data_url(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-fn percent_decoded(s: &str) -> String {
+pub(crate) fn percent_decoded(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

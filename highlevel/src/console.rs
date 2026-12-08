@@ -43,14 +43,14 @@ const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 77] = [
+const UI_ICONS: [&str; 81] = [
     "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
     "PanelsTopLeft", "AppWindow", "Rocket", "Check", "TriangleAlert", "CircleAlert", "CircleCheck", "Info", "Copy", "ExternalLink", "Layers",
     "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
-    "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight",
+    "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
 ];
 
 fn icons_script() -> String {
@@ -300,7 +300,9 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, Response>> {
             _ => {}
         }
     }
-    if length > MAX_BODY {
+    // A file for the agent may weigh what its kind allows; it is checked once read.
+    let most = if path.ends_with("/api/agent/attach") { crate::attach::MOST_BYTES } else { MAX_BODY };
+    if length > most {
         return Some(Err(Response::refused(413, "The request is too large.")));
     }
     let mut body = vec![0; length];
@@ -675,7 +677,17 @@ impl Server {
                 Response::json(200, &self.agent.events(after))
             }
             ("POST", "/send") if !self.has_project() => done(Err("There is no project here yet. Start one first.".to_string())),
-            ("POST", "/send") => done(crate::agent::Harness::from_key(&text("harness")).and_then(|harness| self.agent.send(&text("prompt"), &text("context"), harness))),
+            ("POST", "/send") => {
+                let attachments: Vec<u64> = body().get("attachments").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+                done(crate::agent::Harness::from_key(&text("harness")).and_then(|harness| self.agent.send(&text("prompt"), &text("context"), harness, &attachments)))
+            }
+            ("POST", "/attach") => {
+                let name = request.query.split('&').find_map(|pair| pair.strip_prefix("name=")).map(crate::brand::percent_decoded).unwrap_or_default();
+                match self.agent.attach(&name, &request.body) {
+                    Ok(file) => Response::json(200, &json!({ "ok": true, "file": file })),
+                    Err(message) => Response::json(200, &json!({ "ok": false, "text": message })),
+                }
+            }
             ("POST", "/undo") => self.undo(body().get("run").and_then(Value::as_u64).unwrap_or(0)),
             ("POST", "/stop") => {
                 self.agent.stop();

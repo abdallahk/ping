@@ -36,7 +36,7 @@ The console's nouns are the entries' own: model, job, action, hook (a job starte
 - [Functions](#functions)
 - [Design](#design) and [Pages](#pages)
 - [Review and apply](#review-and-apply)
-- [The agent panel](#the-agent-panel): [Claude Code](#claude-code), [OpenCode](#opencode) and [change sets](#change-sets)
+- [The agent panel](#the-agent-panel): [Claude Code](#claude-code), [OpenCode](#opencode), [attaching files](#attaching-files) and [change sets](#change-sets)
 - [Sounds, and what the page fetches](#sounds-and-what-the-page-fetches)
 - [Extending the console](#extending-the-console)
 
@@ -321,6 +321,20 @@ For each request the console runs `opencode run --format json --standalone` in t
 | its own server for the run (`--standalone`) | a server started earlier would not read the run's settings |
 
 The brief is the first message of a conversation, as OpenCode takes none of its own. Each tool call is shown as it happens, and each step's cost is added up when the run ends. `HIGHLEVEL_OPENCODE` names another program to run as OpenCode.
+
+### Attaching files
+
+A request can carry files: a screenshot of a page to build, a PDF of a spec, a CSV of the data to model. The paperclip picks them, and they can be dropped on the agent or pasted into the box. Each kind is held to the most it may weigh:
+
+| Kind | Endings | Up to |
+| --- | --- | --- |
+| Images | `png`, `jpg`, `jpeg`, `gif`, `webp` | 5 MB |
+| PDFs | `pdf` | 32 MB |
+| Text and code | `txt`, `md`, `csv`, `json`, `yaml`, `sql`, `php`, `ts`, `tsx`, `rs`, `go` and the like | 1 MB |
+
+Up to 10 go with one message. A file of another kind, or larger than its kind allows, is refused before it is sent, and the console refuses one that does not hold what its name says, such as a `.png` that is no image.
+
+The files are kept outside the project, in a folder under the computer's temporary folder that only you can open, until the conversation ends. The agent is told where they are, and reads them with its own Read tool: Claude Code is let into that folder for reading alone (`--add-dir`, and a Read rule for it), and OpenCode reads it as a folder outside the project. Nothing attached is written into the project, and a new conversation removes the folder.
 
 ### Change sets
 

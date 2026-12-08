@@ -105,6 +105,8 @@ async function main() {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: shots ? 2 : 1 });
   global.failedPage = page;
+  // WALK_SLOW=4 runs the page four times slower, as a busy CI runner may: a check that races shows itself.
+  if (process.env.WALK_SLOW) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.WALK_SLOW) });
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -196,7 +198,8 @@ async function main() {
   await page.waitForSelector('.dock .turn-end, .dock .msg.note.bad', { timeout: 30000 });
   await shot('ws-6-project');
   await page.click('.project-switch');
-  await page.waitForSelector('.project-menu');
+  // The menu opens at once, and reads the work directory's projects as it does.
+  await page.waitForSelector('.project-menu .menu-item:has-text("Yoga Studio")');
   check('the switcher lists the work directory’s projects, by name', (await page.innerText('.project-menu')).includes('Yoga Studio'));
   await page.keyboard.press('Escape');
   await page.goto(ws.url.replace(/\/?$/, '/') + '#/');
@@ -1231,7 +1234,7 @@ async function main() {
   await page.fill('.agent-input', 'Orders need a gift note');
   await page.click('.dock .send');
   await answered('Orders need a gift note');
-  check('changing the agent starts the conversation anew, and says so', (await page.innerText('.dock')).includes('From here on, OpenCode'));
+  check('changing the agent starts the conversation anew, and says so at its head', (await page.innerText('.dock .turn:last-child .turn-switch')).includes('A new conversation, with OpenCode'));
   check('OpenCode is briefed, and changes the app through the operations', (await page.innerText('.dock .turn:last-child')).includes('Briefed.') && entry(shop, 'domains/sales/models/Order.json').fields.some((f) => f.name === 'gift_note' && f.optional));
   check('its tool call and its steps are shown', (await page.locator('.dock .turn:last-child .toolcall.ok').count()) === 1 && (await page.innerText('.dock .turn:last-child .turn-end')).includes('2 steps'));
   await page.fill('.agent-input', 'Thanks');
@@ -1239,6 +1242,35 @@ async function main() {
   await answered('Thanks');
   check('and goes on in the same session, briefed once', (await page.innerText('.dock .turn:last-child')).includes('Still here, in ses_stand_in, without the brief again.'));
   await shot('agent-opencode');
+
+  // Files for the agent: each kind up to the most it may weigh, kept outside the project.
+  await go('settings');
+  await page.click(agentRow('Claude Code') + ' button:has-text("Use it")');
+  await page.waitForSelector('.dock .agent-input:not([disabled])');
+  check('the paperclip says what can be attached, and how large', /images up to 5 MB, PDFs up to 32 MB, text and code up to 1 MB\. Up to 10 with a message\./.test(await page.getAttribute('.attach-btn', 'title')));
+  const attach = (files) => page.setInputFiles('.dock .attach-input', files);
+  const toastSays = async (words) => { await page.waitForSelector('.toast:has-text("' + words + '")'); return true; };
+  await attach([{ name: 'setup.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') }]);
+  check('a kind of file the agent does not read is refused, in words', await toastSays('setup.exe is not a kind of file the agent reads'));
+  await attach([{ name: 'huge.png', mimeType: 'image/png', buffer: Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(5 * 1024 * 1024)]) }]);
+  check('a file over its kind’s limit is refused before it is sent', await toastSays('huge.png is 5.1 MB; images go up to 5 MB.'));
+  await attach([{ name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from('not a picture') }]);
+  check('and one that is not what its name says is refused by the console', await toastSays('photo.png does not hold what its name says'));
+  const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  await attach([{ name: 'brief.md', mimeType: 'text/markdown', buffer: Buffer.from('# Gift wrap\nOrders may be wrapped.\n') }, { name: 'mockup.png', mimeType: 'image/png', buffer: pixel }]);
+  await page.waitForSelector('.attach-slot .attach-chip.ready:has-text("mockup.png") img.attach-thumb');
+  await page.waitForSelector('.attach-slot .attach-chip.ready:has-text("brief.md")');
+  check('the files it reads wait as chips, an image with its picture', (await page.locator('.attach-slot .attach-chip').count()) === 2 && (await page.innerText('.attach-slot')).includes('35 bytes'));
+  await shot('agent-attaching');
+  await page.click('.attach-slot .attach-chip:has-text("mockup.png") .x');
+  check('and one can be taken off', (await page.locator('.attach-slot .attach-chip').count()) === 1);
+  await page.fill('.agent-input', 'What does the brief say?');
+  await page.click('.dock .send');
+  await answered('What does the brief say?');
+  check('the agent reads the file, from a folder it is let into for reading', (await page.innerText('.dock .turn:last-child')).includes('Read it, from a folder I was let into: # Gift wrap'));
+  check('the message shows what went with it, and the composer is clear', (await page.innerText('.dock .turn:last-child .msg.you .sent-files')).includes('brief.md') && (await page.locator('.attach-slot .attach-chip').count()) === 0);
+  check('nothing attached is written into the project', !fs.readdirSync(shop).some((f) => f.includes('brief')) && !fs.existsSync(path.join(shop, 'highlevel', 'brief.md')));
+  await shot('agent-attached');
 
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');
