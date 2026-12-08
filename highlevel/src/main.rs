@@ -256,6 +256,9 @@ enum Cmd {
         /// The API version (default: the only one, or v1)
         #[arg(long)]
         api: Option<String>,
+        /// Print a Postman collection of it in its place: a folder for each model, and signing in kept for every request
+        #[arg(long)]
+        postman: bool,
     },
     /// Take generated files out of Highlevel's hands: a file, an entry's files, or all of them
     Eject {
@@ -1392,7 +1395,7 @@ fn command(cli: &Cli) -> u8 {
         Cmd::Routes => with(cli, |l| routes(cli, l)),
         Cmd::Conform { host, only, lang } => with(cli, |l| conform(cli, l, host.as_deref(), only.as_deref(), lang.as_deref())),
         Cmd::Try { entry, who, data, records, pretend, now } => with(cli, |l| try_cmd(cli, l, entry, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
-        Cmd::Openapi { api } => with(cli, |l| openapi(cli, l, api.as_deref())),
+        Cmd::Openapi { api, postman } => with(cli, |l| openapi(cli, l, api.as_deref(), *postman)),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
@@ -4303,7 +4306,8 @@ fn routes(cli: &Cli, l: &Loaded) -> u8 {
 }
 
 /// The OpenAPI document is the output itself, so it can be piped to a file or a tool.
-fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>) -> u8 {
+/// A Postman collection is made from it, so the two always say the same.
+fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>, postman: bool) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
@@ -4321,7 +4325,9 @@ fn openapi(cli: &Cli, l: &Loaded, version: Option<&str>) -> u8 {
             (None, _) => format!("Say which version with `--api`: {}.", known.join(", ")),
         });
     };
-    match serde_json::to_string_pretty(&gen::openapi::document(&l.app, api)) {
+    let document = gen::openapi::document(&l.app, api);
+    let printed = if postman { gen::postman::collection(&document) } else { document };
+    match serde_json::to_string_pretty(&printed) {
         Ok(text) => {
             println!("{text}");
             OK

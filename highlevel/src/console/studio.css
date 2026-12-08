@@ -108,6 +108,14 @@ kbd { font-family: var(--sans); font-size: 11px; color: var(--ink-3); border: 1p
 .menu-item .lu { color: var(--ink-3); }
 .menu-item.on .lu { color: var(--accent); }
 .menu-note { padding: 8px; color: var(--ink-3); }
+button.menu-item { width: 100%; border: 0; background: none; font: inherit; text-align: left; }
+.menu-words { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.menu-words strong { font-weight: 500; color: var(--ink); }
+.menu-words span { font-size: 12px; color: var(--ink-3); }
+.menu-item:has(.menu-words) { align-items: flex-start; padding: 8px; }
+.menu-item:has(.menu-words) > .lu { margin-top: 2px; }
+.export-wrap { position: relative; }
+.export-menu { left: auto; right: 0; min-width: 300px; }
 .menu-sep { height: 1px; background: var(--line); margin: 5px -5px; }
 
 /* ---------------------------------------------------------------- the bar of sections */

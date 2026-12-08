@@ -3,7 +3,7 @@
 'use strict';
 
 S.models = { filter: '', add: null, zoom: 1 };
-S.api = { filter: '' };
+S.api = { filter: '', exporting: false };
 
 // ---------------------------------------------------------------- the rail
 
@@ -433,12 +433,56 @@ function ApiMain() {
     h('header', { class: 'page-head slim' },
       h('div', { class: 'page-head-main' }, h('h1', {}, 'API'),
         h('p', { class: 'page-sub' }, routes().length ? routes().length + ' endpoints' + (apis.length ? ' in ' + apis.join(', ') : '') + '. Each is checked by its policy, and documented in the OpenAPI file apply writes.' : 'What the app serves to other programs, and to its own pages.')),
-      h('div', { class: 'page-actions' }, q && button([Icon('X'), 'Clear the filter'], () => { S.api.filter = ''; render(); }, 'small'))),
+      h('div', { class: 'page-actions' }, q && button([Icon('X'), 'Clear the filter'], () => { S.api.filter = ''; render(); }, 'small'), routes().length > 0 && ExportMenu(apis))),
     routes().length
       ? h('section', { class: 'card flush' }, RoutesTable(rs, true), !rs.length && h('p', { class: 'card-sub pad' }, 'No endpoint matches “' + S.api.filter + '”.'))
       : h('div', { class: 'page-inner empty-page' }, Icon('Webhook', 'huge'), h('h2', {}, 'No endpoints yet'),
         para('Serve a model in the API from its page, under API: list, show, create, update and delete, as its policy allows.'),
         models().length > 0 && button('Open the models', () => navigate('models'), 'primary')));
+}
+
+// ---------------------------------------------------------------- export
+
+/// The API as a file to take elsewhere: the OpenAPI document apply writes,
+/// or a Postman collection made from it, for each API version.
+function ExportMenu(apis) {
+  const versions = apis.length ? apis : ['v1'];
+  return h('div', { class: 'export-wrap' },
+    button([Icon('Download'), 'Export', Icon('ChevronDown')], (e) => { e.stopPropagation(); S.api.exporting = !S.api.exporting; render(); }, 'small export-btn', { 'aria-haspopup': 'menu', 'aria-expanded': String(S.api.exporting) }),
+    S.api.exporting && h('div', { class: 'menu export-menu', role: 'menu' },
+      versions.map((version) => [
+        versions.length > 1 && h('div', { class: 'menu-head' }, version),
+        h('button', { class: 'menu-item', role: 'menuitem', onclick: () => exportApi(version, 'openapi') },
+          Icon('FileJson'), h('span', { class: 'menu-words' }, h('strong', {}, 'OpenAPI 3.1'), h('span', {}, 'For Swagger, Scalar or a client generator'))),
+        h('button', { class: 'menu-item', role: 'menuitem', onclick: () => exportApi(version, 'postman') },
+          Icon('Braces'), h('span', { class: 'menu-words' }, h('strong', {}, 'Postman collection'), h('span', {}, 'A folder for each model, signed in after login'))),
+      ])));
+}
+
+document.addEventListener('click', (e) => {
+  if (S.api.exporting && !e.target.closest('.export-wrap')) { S.api.exporting = false; render(); }
+});
+
+async function exportApi(version, as) {
+  S.api.exporting = false;
+  render();
+  let text = '';
+  let refused = null;
+  try {
+    const response = await fetch((S.base || '') + '/api/export?api=' + encodeURIComponent(version) + '&as=' + as, { headers: { 'X-Highlevel-Token': TOKEN } });
+    text = await response.text();
+    if (!response.ok) refused = (JSON.parse(text) || {}).error;
+  } catch (e) { refused = 'The console did not answer.'; }
+  if (refused !== null) { toast(refused || 'The API could not be exported.', 'bad'); return; }
+  const app = String(appEntry().name || S.state.folder || 'app').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'app';
+  const file = app + '-' + version + (as === 'postman' ? '.postman_collection.json' : '.openapi.json');
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const link = h('a', { href: url, download: file, hidden: true });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  toast(as === 'postman' ? 'Saved ' + file + '. In Postman, Import it, then set baseUrl to where the app answers.' : 'Saved ' + file + '.');
 }
 
 function RoutesTable(rs, withModel) {

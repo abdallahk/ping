@@ -88,7 +88,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | --- | --- | --- |
 | Home | `g h` | The agent first ("What is this app?"), Make the app until the app is made, what the app holds, its health, and the steps of getting started. |
 | Models | `g m` | Each model as a table of its fields, with tabs for who may do what, its endpoints, its hooks and the screens made from it. **Schema** draws every model and how they relate; a table can be moved, and opens its model when clicked. |
-| API | `g a` | Every endpoint, with its model, what it does and who may call it. |
+| API | `g a` | Every endpoint, with its model, what it does and who may call it. **Export** downloads the API as an OpenAPI 3.1 document or a Postman collection, as [`openapi`](change.md#routes-openapi-registry) prints them. |
 | Storyboard | `g s` | Each model as a lane of frames (see [storyboards](#storyboards)). |
 | Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
 | Functions | `g f` | What a step can call (see [functions](#functions)). |

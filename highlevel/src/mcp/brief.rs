@@ -55,6 +55,10 @@ pub fn shape(tool: &str, input: &Map<String, Value>, mut data: Value) -> Value {
                 more.push("each mail's HTML (its `text` says the same)".into());
             }
         }
+        "openapi" if input.get("postman") == Some(&Value::Bool(true)) => {
+            data = postman(&data);
+            more.push("each request's URL, headers, body and script".into());
+        }
         "openapi" => {
             data = openapi(&data);
             more.push("each operation's parameters, bodies and answers, and the schemas' properties".into());
@@ -206,6 +210,32 @@ fn openapi(doc: &Value) -> Value {
     json!({ "openapi": doc["openapi"], "info": doc["info"], "paths": paths, "schemas": schemas })
 }
 
+/// A Postman collection as its folders and their requests, one a line.
+fn postman(collection: &Value) -> Value {
+    let mut folders = Map::new();
+    for folder in collection["item"].as_array().into_iter().flatten() {
+        let requests: Vec<Value> = folder["item"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|i| json!(format!("{} {}  {}", i["request"]["method"].as_str().unwrap_or(""), i["request"]["url"]["raw"].as_str().unwrap_or(""), i["name"].as_str().unwrap_or(""))))
+            .collect();
+        folders.insert(folder["name"].as_str().unwrap_or("").to_string(), Value::Array(requests));
+    }
+    json!({ "info": collection["info"], "folders": folders, "variable": collection["variable"] })
+}
+
+/// How many requests a Postman collection holds, in how many folders, whether shortened or whole.
+fn postman_counts(data: &Value) -> (usize, usize) {
+    match data["folders"].as_object() {
+        Some(folders) => (folders.values().map(|r| r.as_array().map_or(0, Vec::len)).sum(), folders.len()),
+        None => {
+            let folders = data["item"].as_array().map_or(&[][..], Vec::as_slice);
+            (folders.iter().map(|f| f["item"].as_array().map_or(0, Vec::len)).sum(), folders.len())
+        }
+    }
+}
+
 /// A few lines saying what came back, for the text of a result.
 pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
     let mut lines: Vec<String> = Vec::new();
@@ -304,6 +334,10 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
             }
         }
         "routes" => lines.push(format!("{} routes, one a line: method, path, model, operation, who is allowed.", data["routes"].as_array().map_or(0, Vec::len))),
+        "openapi" if data["info"]["schema"].as_str().is_some_and(|s| s.contains("getpostman.com")) => {
+            let (requests, folders) = postman_counts(data);
+            lines.push(format!("Postman collection {}: {requests} requests in {folders} folders. Import it into Postman; set `baseUrl` to where the app answers.", data["info"]["name"].as_str().unwrap_or_default()));
+        }
         "openapi" => lines.push(format!(
             "OpenAPI {}, {} {}: {} paths, {} schemas.",
             data["openapi"].as_str().unwrap_or_default(),

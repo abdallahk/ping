@@ -1272,6 +1272,27 @@ async function main() {
   check('nothing attached is written into the project', !fs.readdirSync(shop).some((f) => f.includes('brief')) && !fs.existsSync(path.join(shop, 'highlevel', 'brief.md')));
   await shot('agent-attached');
 
+  // The API, as files to take elsewhere: its OpenAPI document, and a Postman collection of it.
+  await go('api');
+  await page.waitForSelector('.api-page .routes-grid tbody tr');
+  check('the API lists every endpoint', (await page.locator('.api-page .routes-grid tbody tr').count()) === (await page.evaluate(() => routes().length)));
+  const exported = async (label) => {
+    await page.click('.export-btn');
+    await page.waitForSelector('.export-menu');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('.export-menu .menu-item:has-text("' + label + '")')]);
+    return { name: download.suggestedFilename(), json: JSON.parse(fs.readFileSync(await download.path(), 'utf8')) };
+  };
+  const openapi = await exported('OpenAPI 3.1');
+  const printed = JSON.parse(require('child_process').execFileSync(bin, ['openapi'], { cwd: shop, env: { ...process.env, HIGHLEVEL_OFFLINE: '1' } }).toString());
+  check('OpenAPI is downloaded as `highlevel openapi` prints it, for the entries as they are now', openapi.name === 'shop-v1.openapi.json' && openapi.json.openapi === '3.1.0' && JSON.stringify(openapi.json) === JSON.stringify(printed) && 'gift_note' in openapi.json.components.schemas.OrderResource.properties);
+  const postman = await exported('Postman collection');
+  const folders = postman.json.item.map((f) => f.name);
+  const signIn = postman.json.item.find((f) => f.name === 'Auth').item.find((r) => r.name === 'Sign in');
+  check('and a Postman collection, a folder for each model', postman.name === 'shop-v1.postman_collection.json' && /collection\/v2\.1\.0/.test(postman.json.info.schema) && folders.includes('Order') && folders.includes('Customer'));
+  check('whose sign-in keeps the token for the other requests', signIn.request.auth.type === 'noauth' && signIn.event[0].script.exec.join('\n').includes("pm.collectionVariables.set('token'") && postman.json.auth.type === 'bearer');
+  check('saying where it went, and what to set', (await page.innerText('.toast')).includes('set baseUrl to where the app answers'));
+  await shot('api-export');
+
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');
   fs.cpSync(path.join(repo, 'examples', 'shop'), live, { recursive: true });

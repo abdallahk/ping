@@ -707,6 +707,32 @@ impl Server {
         }
     }
 
+    /// The API as a file to take elsewhere: its OpenAPI document, or a
+    /// Postman collection made from it. The same as `highlevel openapi`
+    /// prints, `--postman` for the collection.
+    fn export(&self, query: &str) -> Response {
+        let value = |key: &str| query.split('&').find_map(|pair| pair.strip_prefix(&format!("{key}="))).map(crate::brand::percent_decoded).unwrap_or_default();
+        let mut args = vec!["openapi".to_string()];
+        let api = value("api");
+        if !api.is_empty() {
+            args.extend(["--api".to_string(), api]);
+        }
+        match value("as").as_str() {
+            "postman" => args.push("--postman".to_string()),
+            "" | "openapi" => {}
+            other => return Response::refused(400, &format!("`{other}` is not a way the API is exported: openapi or postman.")),
+        }
+        match mcp::run_command(Some(&self.root), &args) {
+            Ok(ran) if ran.ok => Response { status: 200, kind: "application/json; charset=utf-8", body: ran.out.into_bytes() },
+            Ok(ran) => {
+                let said: Value = serde_json::from_str(&ran.out).unwrap_or(Value::Null);
+                let message = said["error"].as_str().or_else(|| said["message"].as_str()).map(str::to_string).unwrap_or_else(|| ran.err.trim().to_string());
+                Response::refused(409, if message.is_empty() { "The API could not be exported." } else { &message })
+            }
+            Err(message) => Response::refused(500, &message),
+        }
+    }
+
     /// "Make the app": start `highlevel new` here, follow it, stop it.
     fn make(&self, request: &Request) -> Response {
         match (request.method.as_str(), &request.path["/api/make".len()..]) {
@@ -810,6 +836,7 @@ impl Server {
             }
             ("GET", "/api/lucide") => self.lucide(&request.query),
             ("GET", path) if path.starts_with("/api/brand/") => self.brand_image(&path["/api/brand/".len()..]),
+            ("GET", "/api/export") => self.export(&request.query),
             ("POST", "/api/write") => self.write(&request.body),
             ("POST", "/api/migrate") => self.migrate_again(),
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),

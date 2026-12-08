@@ -182,7 +182,14 @@ const TOOLS: &[Tool] = &[
         required: &["entry"],
         reads: true,
     },
-    Tool { name: "openapi", about: "The OpenAPI 3.1 document of an API version, as the entries define it now; by default its paths and schema names.", command: &["openapi"], args: &[Arg::Opt("api", "--api", "The API version, such as v1.")], required: &[], reads: true },
+    Tool {
+        name: "openapi",
+        about: "The OpenAPI 3.1 document of an API version, as the entries define it now; by default its paths and schema names.",
+        command: &["openapi"],
+        args: &[Arg::Opt("api", "--api", "The API version, such as v1."), Arg::Flag("postman", "--postman", "A Postman collection of it instead.")],
+        required: &[],
+        reads: true,
+    },
     Tool {
         name: "registry",
         about: "A registry of the app manifest, with the files written from each entry. Without a name, every registry and its size.",

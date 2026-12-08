@@ -813,7 +813,7 @@ With `--json` the answer is `plan`'s, or `apply`'s with `--apply`, with `upgrade
 
 ```
 highlevel routes
-highlevel openapi [--api <version>]
+highlevel openapi [--api <version>] [--postman]
 highlevel registry [<name>]
 ```
 
@@ -830,6 +830,12 @@ POST   /api/v1/customers             Customer create   role:admin or role:staff
 ```
 
 `openapi` prints the OpenAPI 3.1 document of an API version, as the entries define it now. `apply` writes the same document to `openapi/<version>.json`.
+
+With `--postman` it prints a Postman collection (v2.1) made from that document instead, so the two never disagree: a folder for each model, each request with its path, query and body filled in from the document's examples, and a `baseUrl` variable, `http://localhost:8000` until you set it. Requests that need a token use the collection's `token` variable, and the login and registration requests set it from their answer, so in Postman, after **Import**, you sign in once and every request after it is signed in.
+
+```console
+$ highlevel openapi --postman > shop.postman_collection.json
+```
 
 `registry` lists what the app is made of, by kind. Without a name it prints every registry and its size:
 

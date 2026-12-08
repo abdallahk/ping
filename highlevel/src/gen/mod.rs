@@ -7,6 +7,7 @@ pub mod go_front;
 mod go_pages;
 mod go_steps;
 pub mod openapi;
+pub mod postman;
 pub mod pages;
 pub mod php;
 mod php_steps;
