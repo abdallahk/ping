@@ -707,9 +707,11 @@ fn fake_php(dir: &Path) -> (PathBuf, PathBuf) {
     let bin = dir.join("fake-bin");
     let log = dir.join("php.log");
     fs::create_dir_all(&bin).unwrap();
+    // The processes that run until stopped note their pid, which `exec` keeps.
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  serve|queue:listen|schedule:work) echo \"$2 is up\"; exec sleep 60 ;;\nesac\ncase \"$*\" in *Broken*) echo 'RuntimeException: it broke' >&2; exit 1 ;; esac\nexit 0\n",
-        log.display()
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  serve|queue:listen|schedule:work) echo $$ >> '{}'; echo \"$2 is up\"; exec sleep 60 ;;\nesac\ncase \"$*\" in *Broken*) echo 'RuntimeException: it broke' >&2; exit 1 ;; esac\nexit 0\n",
+        log.display(),
+        dir.join("php.pids").display()
     );
     fs::write(bin.join("php"), script).unwrap();
     fs::set_permissions(bin.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -855,9 +857,84 @@ fn dev_runs_the_app_and_applies_changes() {
     assert!(said.contains("models/Coupon.json changed"), "{said}");
     assert!(said.contains("unknown type `words`") || said.contains("words"), "{said}");
     assert!(said.contains("The app runs as it was last applied"), "{said}");
-    let left = Command::new("pgrep").args(["-f", &format!("{}/php", bin.display())]).output();
-    if let Ok(left) = left {
-        assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
+    let left: Vec<String> = started_by_fake_php(&dir).into_iter().filter(|pid| still_running(pid)).collect();
+    assert!(left.is_empty(), "left running: {left:?}");
+}
+
+/// The pids of the processes the fake `php` ran until stopped.
+#[cfg(unix)]
+fn started_by_fake_php(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("php.pids")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// Whether a process is still running: one that has ended and is not yet
+/// reaped by whoever took it over is not.
+#[cfg(unix)]
+fn still_running(pid: &str) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')),
+        Err(_) if Path::new("/proc/self").exists() => false,
+        Err(_) => Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()),
+    }
+}
+
+/// `dev` stops what it started however it ends: asked to by Ctrl-C or a
+/// hang-up, when nobody reads what it prints any more, and on Linux when it
+/// is killed outright. What it starts is in groups of its own, which the
+/// terminal's signals do not reach: stopping them is always `dev`'s to do.
+#[cfg(unix)]
+#[test]
+fn dev_leaves_nothing_running_however_it_ends() {
+    use std::process::Stdio;
+    let mut ways = vec!["HUP", "INT", "nobody reads it"];
+    if cfg!(target_os = "linux") {
+        ways.push("KILL");
+    }
+    for (n, way) in ways.into_iter().enumerate() {
+        let dir = project(&format!("dev-stops-{n}"));
+        write_bodies(&dir);
+        let (bin, log) = fake_php(&dir);
+        fs::write(dir.join("artisan"), "").unwrap();
+        let port = (8140 + n).to_string();
+        let mut dev = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+            .arg("-C")
+            .arg(&dir)
+            .args(["dev", "--port", &port, "--no-console"])
+            .env("PATH", with_path(&bin))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the servers", || started_by_fake_php(&dir).len() == 3);
+        let started = started_by_fake_php(&dir);
+        let signal = if way == "nobody reads it" {
+            // Whoever read what `dev` prints has gone; then it has something to say.
+            drop(dev.stdout.take());
+            assert_eq!(highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]).code, 0);
+            wait_for("the change to be migrated", || fs::read_to_string(&log).unwrap_or_default().matches("artisan migrate --force").count() == 2);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(dev.try_wait().unwrap().is_none(), "dev stopped when nobody read what it printed");
+            "TERM"
+        } else {
+            way
+        };
+        assert!(Command::new("kill").args([&format!("-{signal}"), &dev.id().to_string()]).status().unwrap().success());
+        let mut ended = None;
+        for _ in 0..200 {
+            ended = dev.try_wait().unwrap();
+            if ended.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let Some(status) = ended else {
+            let _ = dev.kill();
+            panic!("{way}: dev did not stop");
+        };
+        if way != "KILL" {
+            assert_eq!(status.code(), Some(0), "{way}: {status}");
+        }
+        wait_for(&format!("what dev started to stop after {way}"), || started.iter().all(|pid| !still_running(pid)));
     }
 }
 

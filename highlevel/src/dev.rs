@@ -100,20 +100,30 @@ impl Paint {
     }
 }
 
+/// One line to the terminal. When nobody reads what `dev` prints any more,
+/// as when the reader of a pipe has gone, the line is let go: `println!`
+/// would panic there, and `dev` would end without stopping what it started.
+fn print(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
 /// One line under a label, as `dev` prints the lines of what it runs.
 pub fn say(label: &str, line: &str) {
-    println!("{}{line}", Paint(std::io::stdout().is_terminal()).label(label));
+    print(&format!("{}{line}", Paint(std::io::stdout().is_terminal()).label(label)));
 }
 
 /// The lines a command printed, kept as they are copied to the terminal.
 type Kept = Arc<Mutex<Vec<String>>>;
 
-/// Copy a stream to the terminal line by line, each line under a label.
+/// Copy a stream to the terminal line by line, each line under a label. It
+/// is read to its end even when nobody reads the terminal, so that what
+/// prints it is never stopped by a pipe with no reader.
 fn relay(stream: impl Read + Send + 'static, prefix: String, kept: Option<Kept>) -> JoinHandle<()> {
     thread::spawn(move || {
         for line in BufReader::new(stream).split(b'\n').map_while(Result::ok) {
             let line = String::from_utf8_lossy(&line).trim_end_matches('\r').to_string();
-            println!("{prefix}{line}");
+            print(&format!("{prefix}{line}"));
             if let Some(kept) = &kept {
                 if let Ok(mut lines) = kept.lock() {
                     lines.push(line);
@@ -129,7 +139,33 @@ struct Running {
     readers: Vec<JoinHandle<()>>,
 }
 
-fn start(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+/// Start one of the processes that run until `dev` stops them: the app, the
+/// queue worker, the scheduler. On Linux the kernel also stops it should
+/// `dev` end without doing so itself, killed outright or aborted, when no
+/// handler and no `Drop` runs. That is tied to the thread that starts it,
+/// which is the one `run` runs on, for as long as `dev` does.
+fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: `getpid` has no memory effects.
+        let parent = unsafe { libc::getpid() };
+        // SAFETY: between fork and exec the closure calls only `prctl` and
+        // `getppid`, which are async-signal-safe, and makes its error
+        // without allocating.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                // `dev` ended before the line above: nobody would stop this process.
+                if libc::getppid() != parent {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
+    }
     start_kept(command, label, paint, None)
 }
 
@@ -183,6 +219,24 @@ pub fn signal(child: &Child, hard: bool) {
     }
 }
 
+/// Whether a process is left in the group made for a child, the child
+/// itself aside once it has been reaped.
+#[cfg(unix)]
+fn group_left(child: &Child) -> bool {
+    let Ok(group) = i32::try_from(child.id()) else { return false };
+    // SAFETY: signal 0 only asks whether the group has a process in it.
+    unsafe { libc::kill(-group, 0) == 0 }
+}
+
+#[cfg(not(unix))]
+fn group_left(_: &Child) -> bool {
+    false
+}
+
+/// Stop each process and all it started: its whole group is asked to end,
+/// then, five seconds on, made to. A group is waited for until no process
+/// is left in it, not only the one `dev` started: a worker `queue:listen`
+/// started may still be finishing a job when the listener has gone.
 fn stop(mut all: Vec<Running>) {
     #[cfg(unix)]
     for running in &all {
@@ -195,17 +249,19 @@ fn stop(mut all: Vec<Running>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     for running in &mut all {
         loop {
-            match running.child.try_wait() {
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-                Ok(None) => {
-                    #[cfg(unix)]
-                    signal(&running.child, true);
-                    let _ = running.child.kill();
-                    let _ = running.child.wait();
-                    break;
-                }
-                _ => break,
+            // Reaped as soon as it ends; its group may outlive it.
+            let ended = !matches!(running.child.try_wait(), Ok(None));
+            if ended && !group_left(&running.child) {
+                break;
             }
+            if Instant::now() >= deadline {
+                #[cfg(unix)]
+                signal(&running.child, true);
+                let _ = running.child.kill();
+                let _ = running.child.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
         }
     }
     // The readers end with the output they copy. They are not waited for: a
@@ -234,7 +290,7 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, appl
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
-            println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            print(&format!("{}cannot start highlevel: {e}", paint.label("apply")));
             ended(false, Some(format!("cannot start highlevel: {e}")));
             return;
         }
@@ -255,11 +311,11 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, appl
         Ok(true) => {}
         Ok(false) => {
             ended(false, None);
-            println!("{}The app runs as it was last applied. Waiting for the next change.", paint.label("apply"));
+            print(&format!("{}The app runs as it was last applied. Waiting for the next change.", paint.label("apply")));
             return;
         }
         Err(e) => {
-            println!("{}cannot start highlevel: {e}", paint.label("apply"));
+            print(&format!("{}cannot start highlevel: {e}", paint.label("apply")));
             ended(false, Some(format!("cannot start highlevel: {e}")));
             return;
         }
@@ -280,12 +336,12 @@ fn migrate(root: &Path, console: Option<&str>, paint: &Paint, applies: &Applies)
         Ok(true) => (true, String::new()),
         Ok(false) => {
             for line in migration_failed(console) {
-                println!("{}{line}", paint.label("db"));
+                print(&format!("{}{line}", paint.label("db")));
             }
             (false, kept.lock().map(|lines| lines.join("\n")).unwrap_or_default())
         }
         Err(e) => {
-            println!("{}cannot start php: {e}", paint.label("db"));
+            print(&format!("{}cannot start php: {e}", paint.label("db")));
             (false, format!("cannot start php: {e}"))
         }
     };
@@ -338,7 +394,13 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
 
     let console_url = console.as_ref().map(|c| c.url.clone());
     let applies: Applies = console.as_ref().map(|c| c.applies());
+    // From here, however `run` ends, what it started is stopped.
+    let mut ours = Started { running: Vec::new(), console: console.clone() };
     apply(root, opts, console_url.as_deref(), &paint, &applies);
+    // Asked to stop during the first apply: the app is not started only to be stopped.
+    if stopping.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let mut seen = snapshot(dir);
 
     let port = opts.port.to_string();
@@ -350,36 +412,33 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
     if opts.schedule {
         wanted.push(("cron", vec!["schedule:work"]));
     }
-    let mut running: Vec<Running> = Vec::new();
     for (label, args) in wanted {
         match start(artisan(root, &args), label, &paint) {
-            Ok(r) => running.push(r),
-            Err(e) => {
-                stop(running);
-                return Err(format!("cannot start `php artisan {}`: {e}. Is PHP installed?", args[0]));
-            }
+            Ok(r) => ours.running.push(r),
+            Err(e) => return Err(format!("cannot start `php artisan {}`: {e}. Is PHP installed?", args[0])),
         }
     }
-    println!("{}App      {app}", paint.label("dev"));
+    print(&format!("{}App      {app}", paint.label("dev")));
     if let Some(console) = &console {
-        println!("{}Console  {}", paint.label("dev"), console.url);
+        print(&format!("{}Console  {}", paint.label("dev"), console.url));
         let console = console.clone();
         thread::spawn(move || console.run());
     }
-    println!("{}Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.", paint.label("dev"));
+    print(&format!("{}Changes under highlevel/ are applied as they are made. Press Ctrl-C to stop.", paint.label("dev")));
     if !opts.verbose {
-        println!("{}Each apply is summed up; `highlevel dev --verbose` lists every file it writes.", paint.label("dev"));
+        print(&format!("{}Each apply is summed up; `highlevel dev --verbose` lists every file it writes.", paint.label("dev")));
     }
 
     let mut failure = None;
     while !stopping.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(250));
-        for r in &mut running {
+        for r in &mut ours.running {
             if let Ok(Some(status)) = r.child.try_wait() {
                 failure = Some(format!("`{}` stopped ({status}); see its output above.", r.label));
             }
         }
-        if failure.is_some() {
+        // Asked to stop while asleep: no apply is begun.
+        if failure.is_some() || stopping.load(Ordering::SeqCst) {
             break;
         }
         let mut now = snapshot(dir);
@@ -397,18 +456,36 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             }
             now = again;
         }
-        println!("{}{} changed", paint.label("dev"), changed(dir, &seen, &now));
+        print(&format!("{}{} changed", paint.label("dev"), changed(dir, &seen, &now)));
         apply(root, opts, console_url.as_deref(), &paint, &applies);
         // Applying may itself write here: a stub for a new native function.
         seen = snapshot(dir);
     }
-    if let Some(console) = &console {
-        console.shutdown();
-    }
-    stop(running);
+    // Everything is stopped before `dev` says how it ended.
+    drop(ours);
     match failure {
         Some(message) => Err(message),
         None => Ok(()),
+    }
+}
+
+/// What `dev` has started, stopped however `run` ends: asked to stop
+/// (Ctrl-C, SIGTERM, a hang-up), a process that stopped by itself, an error,
+/// or a panic that unwinds through it. Each process is in a group of its own,
+/// which the terminal's signals do not reach, so stopping it is always
+/// `dev`'s to do; on Linux the kernel does it too if `dev` is killed outright.
+struct Started {
+    running: Vec<Running>,
+    /// What the console started: an agent at work, a sign-in left open.
+    console: Option<Arc<crate::console::Console>>,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(console) = self.console.take() {
+            console.shutdown();
+        }
+        stop(std::mem::take(&mut self.running));
     }
 }
 

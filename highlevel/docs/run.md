@@ -75,7 +75,7 @@ apply | Applied from the console's Review: 2 files created, 8 updated.
 | `--open` | Open the console in the browser. |
 | `--verbose`, `-v` | List every file each apply writes, not only the summary. |
 
-Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with 1.
+Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with 1. However `dev` ends, it stops what it started, and what those started in turn: on Ctrl-C, a `kill`, a closed terminal, an error, or when nothing reads its output any more (a `| tee` that was stopped). On Linux the app, the queue worker and the scheduler stop even when `dev` itself is killed with `kill -9`.
 
 `dev` runs PHP apps only. In a Go or Rust app, run the kit's `npm run dev` for the app, a queue worker and Vite, with `highlevel console` beside it, and `highlevel apply` after each change:
 
