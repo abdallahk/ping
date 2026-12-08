@@ -43,14 +43,14 @@ const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 76] = [
+const UI_ICONS: [&str; 77] = [
     "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
     "PanelsTopLeft", "AppWindow", "Rocket", "Check", "TriangleAlert", "CircleAlert", "CircleCheck", "Info", "Copy", "ExternalLink", "Layers",
     "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
-    "LayoutGrid", "Blocks", "Volume2", "VolumeX",
+    "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight",
 ];
 
 fn icons_script() -> String {
@@ -675,7 +675,7 @@ impl Server {
                 Response::json(200, &self.agent.events(after))
             }
             ("POST", "/send") if !self.has_project() => done(Err("There is no project here yet. Start one first.".to_string())),
-            ("POST", "/send") => done(self.agent.send(&text("prompt"), &text("context"))),
+            ("POST", "/send") => done(crate::agent::Harness::from_key(&text("harness")).and_then(|harness| self.agent.send(&text("prompt"), &text("context"), harness))),
             ("POST", "/undo") => self.undo(body().get("run").and_then(Value::as_u64).unwrap_or(0)),
             ("POST", "/stop") => {
                 self.agent.stop();
@@ -685,7 +685,7 @@ impl Server {
                 self.agent.reset();
                 done(Ok(()))
             }
-            ("POST", "/login") => done(self.agent.login()),
+            ("POST", "/login") => done(crate::agent::Harness::from_key(&text("harness")).and_then(|harness| self.agent.login(harness))),
             ("POST", "/login/answer") => done(self.agent.login_answer(&text("text"))),
             ("POST", "/login/cancel") => {
                 self.agent.login_cancel();

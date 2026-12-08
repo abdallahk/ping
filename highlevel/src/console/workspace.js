@@ -24,10 +24,10 @@ const DATABASES = [
 ];
 
 const chosenStack = () => localStorage.getItem('highlevel-stack') || 'php';
-/// The agent chosen to build with: claude, cursor, opencode, or no.
+/// The agent chosen to build with: claude, opencode, or no.
 const chosenAgent = () => {
   const v = localStorage.getItem('highlevel-agent');
-  return v === 'no' || v === 'cursor' || v === 'opencode' ? v : 'claude';
+  return v === 'no' || v === 'opencode' ? v : 'claude';
 };
 const withAgent = () => chosenAgent() !== 'no';
 
@@ -289,9 +289,9 @@ function StackStep() {
 
 /// The agents to build with: each one's mark, and the setup stack that installs it.
 const AGENTS = [
-  ['claude', 'Claude Code', 'Signs in with your Claude account. Ready now.', 'agent'],
-  ['cursor', 'Cursor CLI', 'Use the Cursor agent you already have, over the same checked operations.', 'agent-cursor'],
+  ['claude', 'Claude Code', 'Signs in with your Claude account.', 'agent'],
   ['opencode', 'OpenCode', 'Open source, with the model provider you choose.', 'agent-opencode'],
+  ['cursor', 'Cursor CLI', 'Cursor’s command line is becoming Grok Build. It joins when that settles.', 'agent-cursor'],
 ];
 
 /// The agent to build with: optional, and installed with the rest of the stack.

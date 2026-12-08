@@ -344,7 +344,7 @@ function Design() {
   const ui = uiState();
   const d = S.design;
   const dirty = designDirty();
-  return h('main', { class: 'design', 'data-view': 'design' },
+  return h('main', { class: 'design dz-room', 'data-view': 'design' },
     h('header', { class: 'dz-top' },
       h('div', {},
         h('h1', {}, 'Design'),

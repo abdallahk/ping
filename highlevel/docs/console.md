@@ -36,7 +36,7 @@ The console's nouns are the entries' own: model, job, action, hook (a job starte
 - [Functions](#functions)
 - [Design](#design) and [Pages](#pages)
 - [Review and apply](#review-and-apply)
-- [The agent panel](#the-agent-panel), and [its change sets](#change-sets)
+- [The agent panel](#the-agent-panel): [Claude Code](#claude-code), [OpenCode](#opencode) and [change sets](#change-sets)
 - [Sounds, and what the page fetches](#sounds-and-what-the-page-fetches)
 - [Extending the console](#extending-the-console)
 
@@ -59,7 +59,7 @@ Open it in your browser? [Y/n]:
 **The first visit** says what Highlevel is, with an entry and the plan made from it, then asks three things, each once:
 
 1. **The stack**: PHP (Laravel), Go (Laravel for Go) or Rust (Laravel for Rust). The same entries build all three. This is the default for new projects; each project can choose its own.
-2. **An agent**, optional and recommended: Claude Code, or none. The agent works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)). Cursor's and OpenCode's agents are shown, and marked as not offered yet.
+2. **An agent**, optional and recommended: Claude Code, OpenCode, or none. Either works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)). Cursor's is shown and marked as coming: its command line is becoming Grok Build, and joins when that settles.
 3. **The tools** the stack and the agent need, as this computer has them: each with the version found, or the button that installs it. Each installer is the tool's official one, into your home folder, with no administrator password; **What runs** shows the command before it runs, and its output is shown line by line as it comes. Tools are installed one after the other. **Check again** looks for them anew, for one installed in another terminal.
 
 The first visit can be skipped (**Open my projects**), and the tools are at **Tools** in the header at any time.
@@ -286,9 +286,11 @@ Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-
 
 ## The agent panel
 
-The agent is docked at the right of the studio, and the Agent button (⌘J, or Ctrl J) shows and hides it. It is a conversation with a coding agent, which works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is Claude, through Claude Code; an OpenAI agent is planned (see the [changelog](../CHANGELOG.md)).
+The agent is docked at the right of the studio, and the Agent button (⌘J, or Ctrl J) shows and hides it. It is a conversation with a coding agent, which works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is **Claude Code** or **OpenCode**, whichever Settings says is in use; a conversation is with one of them, and changing it starts the next anew.
 
-Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the **Claude Code installed on this computer**, run without its screen:
+Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the one installed on this computer, run without its screen.
+
+### Claude Code
 
 - With a **Claude subscription**: the panel's sign-in button starts Claude Code's own `claude auth login`, which opens the browser. Highlevel shows what it prints, and passes on a code if one has to be pasted. The sign-in is kept by Claude Code.
 - With an **API key**: set `ANTHROPIC_API_KEY` in the terminal before starting Highlevel. The console shows whether one is set, never the key.
@@ -305,6 +307,20 @@ For each request the console runs `claude -p` in the project with:
 Each tool call is shown as it happens, with what it was given and what came back. A conversation carries on from one request to the next until you start a new one. Stop ends the agent where it is; what it already changed stays, and is checked like any other change.
 
 `HIGHLEVEL_CLAUDE` names another program to run as Claude Code, for one installed somewhere unusual. For the tools themselves, see [agents](agents.md).
+
+### OpenCode
+
+OpenCode works with the model provider you choose. It signs in from a terminal: run `opencode auth login` and pick a provider, or start Highlevel with a provider's key set, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Settings shows the providers it is signed in to.
+
+For each request the console runs `opencode run --format json --standalone` in the project, with its settings for that run alone in `OPENCODE_CONFIG_CONTENT`. Nothing is written into the project or into OpenCode's own settings:
+
+| Setting | Why |
+| --- | --- |
+| Highlevel's MCP server, as `highlevel` | the same operations as Claude Code, and as you |
+| no shell, no web fetch or search; edits only under `highlevel/native/` | the same limits as Claude Code's, in OpenCode's permission rules |
+| its own server for the run (`--standalone`) | a server started earlier would not read the run's settings |
+
+The brief is the first message of a conversation, as OpenCode takes none of its own. Each tool call is shown as it happens, and each step's cost is added up when the run ends. `HIGHLEVEL_OPENCODE` names another program to run as OpenCode.
 
 ### Change sets
 

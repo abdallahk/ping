@@ -7,6 +7,7 @@
 //! PATH of every program the console starts: a tool works the moment it is
 //! installed, with no new terminal and no restart.
 
+use crate::agent::Harness;
 use crate::make::Make;
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -27,7 +28,7 @@ pub struct Tool {
     pub link: &'static str,
 }
 
-pub const TOOLS: [Tool; 8] = [
+pub const TOOLS: [Tool; 9] = [
     Tool { key: "php", name: "PHP", about: "runs Laravel apps", need: "8.3", link: "https://www.php.net/downloads" },
     Tool { key: "composer", name: "Composer", about: "installs PHP packages", need: "2", link: "https://getcomposer.org/download/" },
     Tool { key: "node", name: "Node.js", about: "builds the pages", need: "20", link: "https://nodejs.org/en/download" },
@@ -35,15 +36,17 @@ pub const TOOLS: [Tool; 8] = [
     Tool { key: "go", name: "Go", about: "runs Laravel for Go apps", need: "", link: "https://go.dev/dl/" },
     Tool { key: "rust", name: "Rust", about: "runs Laravel for Rust apps", need: "", link: "https://rustup.rs" },
     Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/docs" },
-    Tool { key: "claude", name: "Claude Code", about: "the console's agent", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
+    Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
+    Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
 ];
 
 /// What each kind of app needs: its key, its name, its framework and its tools.
-pub const STACKS: [(&str, &str, &str, &[&str]); 4] = [
+pub const STACKS: [(&str, &str, &str, &[&str]); 5] = [
     ("php", "PHP", "Laravel", &["php", "composer", "node", "pnpm"]),
     ("go", "Go", "Laravel for Go", &["laravel", "go", "node"]),
     ("rust", "Rust", "Laravel for Rust", &["laravel", "rust", "node"]),
     ("agent", "Agent", "Claude Code", &["claude"]),
+    ("agent-opencode", "Agent", "OpenCode", &["opencode"]),
 ];
 
 /// Names a shell command to run in place of a tool's installer: under test,
@@ -81,6 +84,7 @@ fn installed_in() -> Vec<PathBuf> {
         home.join("go/bin"),
         home.join(".cargo/bin"),
         home.join(".laravel/bin"),
+        home.join(".opencode/bin"),
         home.join(".config/composer/vendor/bin"),
         home.join(".composer/vendor/bin"),
     ]);
@@ -120,7 +124,7 @@ fn at_least(have: &str, need: &str) -> bool {
 }
 
 /// What a program prints, if it can be started and ends well within a few seconds.
-fn output(program: &str, args: &[&str], vars: &[(&str, &str)]) -> Option<String> {
+pub(crate) fn output(program: &str, args: &[&str], vars: &[(&str, &str)]) -> Option<String> {
     let mut command = Command::new(program);
     command.args(args).env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     command.current_dir(std::env::temp_dir());
@@ -153,7 +157,6 @@ fn output(program: &str, args: &[&str], vars: &[(&str, &str)]) -> Option<String>
 
 /// The version of a tool found here, or why the one found will not do.
 fn found(key: &str) -> (Option<String>, Option<String>) {
-    let claude = std::env::var(crate::agent::PROGRAM).ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "claude".to_string());
     let word = |text: String, at: usize| text.split_whitespace().nth(at).map(str::to_string);
     let version = match key {
         "php" => output("php", &["-r", "echo PHP_VERSION;"], &[]),
@@ -173,7 +176,8 @@ fn found(key: &str) -> (Option<String>, Option<String>) {
                 None => (None, None),
             };
         }
-        "claude" => output(&claude, &["--version"], &[]).and_then(|t| word(t, 0)),
+        "claude" => output(&Harness::Claude.program(), &["--version"], &[]).and_then(|t| word(t, 0)),
+        "opencode" => output(&Harness::OpenCode.program(), &["--version"], &[]).and_then(|t| t.split_whitespace().last().map(|v| v.trim_start_matches('v').to_string())),
         _ => None,
     };
     (version, None)
@@ -211,6 +215,8 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
         ("laravel", _) => ("curl -fsSL https://laravel.com/install.sh | sh".to_string(), "The Laravel CLI's own installer."),
         ("claude", "windows") => ("irm https://claude.ai/install.ps1 | iex".to_string(), "Claude Code's own installer, in your home folder."),
         ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), "Claude Code's own installer, in your home folder."),
+        ("opencode", "windows") => return None,
+        ("opencode", _) => ("curl -fsSL https://opencode.ai/v2/install | bash".to_string(), "OpenCode's own installer, in your home folder."),
         _ => return None,
     };
     Some(found)

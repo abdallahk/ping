@@ -1,10 +1,23 @@
 // The Highlevel console: the agent, docked beside every section.
 //
-// It is the Claude Code installed on this computer, run with Highlevel's
-// operations as its tools. It is told what is open in the console, what it
+// It is the coding agent chosen, Claude Code or OpenCode, as installed on
+// this computer, run with Highlevel's operations as its tools. It is told what is open in the console, what it
 // writes is shown as it writes it, and each run ends with what it changed:
 // to look over, to apply, or to take back.
 'use strict';
+
+/// The agents the console runs, and how each is installed and signed in.
+const HARNESSES = {
+  claude: { name: 'Claude Code', install: 'curl -fsSL https://claude.ai/install.sh | bash', variable: 'HIGHLEVEL_CLAUDE',
+    about: 'It works with a Claude subscription or an API key.' },
+  opencode: { name: 'OpenCode', install: 'curl -fsSL https://opencode.ai/v2/install | bash', variable: 'HIGHLEVEL_OPENCODE',
+    about: 'It works with the model provider you sign it in to, or with a provider’s API key in the environment.' },
+};
+/// The agent this console runs: the one chosen, of those it can run.
+const harnessKey = () => (HARNESSES[chosenAgent()] ? chosenAgent() : 'claude');
+const harness = () => HARNESSES[harnessKey()];
+/// How the chosen agent stands on this computer, once asked.
+const harnessState = () => (S.agent.status && S.agent.status.agents && S.agent.status.agents[harnessKey()]) || null;
 
 S.agent = { status: null, events: [], next: 0, running: false, login: null, input: '', checking: false, partial: '', code: '' };
 S.dock = {
@@ -76,8 +89,8 @@ function redrawAgent() {
 }
 
 const agentReady = () => {
-  const st = S.agent.status;
-  return !!(st && st.claude && st.claude.installed && st.claude.signed_in && S.state && S.state.project);
+  const st = harnessState();
+  return !!(st && st.installed && st.signed_in && S.state && S.state.project);
 };
 
 // ---------------------------------------------------------------- prose
@@ -146,6 +159,7 @@ function Turn(turn, last) {
   for (const e of turn.items) {
     if (e.kind === 'tool') tools.push(ToolRow(e, results[e.id]));
     else if (e.kind === 'text') { flush(); body.push(h('div', { class: 'msg agent' }, Prose(e.text))); }
+    else if (e.kind === 'switched') { flush(); body.push(h('div', { class: 'msg note' }, Icon('ArrowLeftRight'), 'From here on, ' + e.name + ': it starts the conversation anew.')); }
     else if (e.kind === 'start' && e.server !== 'connected') { flush(); body.push(h('div', { class: 'msg note bad' }, Icon('TriangleAlert'), 'Highlevel’s tools did not reach the agent (' + e.server + ').')); }
   }
   flush();
@@ -279,11 +293,12 @@ DRAWERS['agent-diff'] = (d) => {
 
 function DockHead() {
   const a = S.agent;
-  const claude = a.status && a.status.claude;
-  const sub = !a.status ? (a.checking ? 'Looking for Claude Code…' : 'Not answering')
-    : !claude.installed ? 'Claude Code is not installed'
-      : !claude.signed_in ? 'Not signed in'
-        : a.running ? 'Working on it…' : 'Claude Code' + (claude.method ? ', signed in ' + claude.method : '');
+  const st = harnessState();
+  const name = harness().name;
+  const sub = !st ? (a.checking ? 'Looking for ' + name + '…' : 'Not answering')
+    : !st.installed ? name + ' is not installed'
+      : !st.signed_in ? name + ', not signed in'
+        : a.running ? 'Working on it…' : name + (st.method ? ', signed in ' + st.method : '');
   return h('header', { class: 'dock-head' },
     h('div', { class: 'dock-title' }, h('i', { class: 'spark' + (a.running ? ' working' : '') }), h('div', {}, h('strong', {}, 'Agent'), h('span', {}, sub))),
     h('div', { class: 'dock-tools' },
@@ -314,22 +329,22 @@ function agentIdeas() {
 
 function DockBody() {
   const a = S.agent;
-  const st = a.status;
-  const claude = st && st.claude;
-  if (!st) return [h('div', { class: 'dock-empty' }, para(a.checking ? 'Looking for Claude Code…' : 'The console is not answering.'))];
-  if (!claude.installed) {
+  const st = harnessState();
+  const which = harness();
+  if (!st) return [h('div', { class: 'dock-empty' }, para(a.checking ? 'Looking for ' + which.name + '…' : 'The console is not answering.'))];
+  if (!st.installed) {
     const workspace = S.hub && S.hub.mode === 'workspace';
     return [h('div', { class: 'connect' },
-      h('h4', {}, 'Connect Claude Code'),
-      para('The agent is Claude Code, run on this computer with Highlevel’s operations as its tools. It works with a Claude subscription or an API key.'),
+      h('h4', {}, 'Connect ' + which.name),
+      para('The agent is ' + which.name + ', run on this computer with Highlevel’s operations as its tools. ' + which.about),
       workspace ? para('Install it from Setup, or in a terminal:') : para('Install it in a terminal:'),
-      h('pre', {}, 'curl -fsSL https://claude.ai/install.sh | bash'),
-      para('If it is installed somewhere unusual, start Highlevel with ', code('HIGHLEVEL_CLAUDE'), ' set to its path.'),
+      h('pre', {}, which.install),
+      para('If it is installed somewhere unusual, start Highlevel with ', code(which.variable), ' set to its path. Another agent can be chosen in ', h('a', { href: hashFor('settings') }, 'Settings'), '.'),
       h('div', { class: 'actions' },
         workspace && button('Install it with Setup', () => location.assign('/#/setup/tools'), 'primary'),
         button(a.checking ? 'Checking…' : 'Check again', agentStatus, workspace ? '' : 'primary')))];
   }
-  if (!claude.signed_in) return [LoginCard()];
+  if (!st.signed_in) return [harnessKey() === 'opencode' ? OpenCodeSignIn(st) : LoginCard()];
   const turns = agentTurns();
   if (!turns.length) {
     return [h('div', { class: 'dock-empty' },
@@ -349,7 +364,7 @@ function LoginCard() {
     h('h4', {}, 'Sign in to Claude'),
     para('The agent is the Claude Code installed on this computer. It signs in itself: Highlevel never sees or keeps the sign-in, or any key.'),
     h('div', { class: 'stack' },
-      !login.running && button('Sign in with a Claude subscription', async () => { const r = await api('POST', '/api/agent/login'); if (!r.ok) toast(r.text, 'bad'); await agentPoll(true); }, 'primary'),
+      !login.running && button('Sign in with a Claude subscription', async () => { const r = await api('POST', '/api/agent/login', { harness: 'claude' }); if (!r.ok) toast(r.text, 'bad'); await agentPoll(true); }, 'primary'),
       login.running && [
         para('Claude Code has opened the sign-in page in your browser. If it did not open, use this link:'),
         link && h('a', { class: 'login-link', href: link, target: '_blank', rel: 'noreferrer' }, link),
@@ -362,6 +377,18 @@ function LoginCard() {
     h('h4', {}, 'Or use an API key'),
     para('Set ', code('ANTHROPIC_API_KEY'), ' in the terminal before starting Highlevel, and Claude Code uses it. ', a.status && a.status.api_key ? 'One is set, but Claude Code does not accept it as it is.' : 'None is set now.'),
     h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus)));
+}
+
+/// OpenCode signs in to a provider of its own choosing, in a terminal: its
+/// sign-in picks the provider and asks for a key, which a page cannot answer.
+function OpenCodeSignIn(st) {
+  const a = S.agent;
+  return h('div', { class: 'connect' },
+    h('h4', {}, 'Sign OpenCode in to a model provider'),
+    para('OpenCode is installed (' + (st.version || 'its version unknown') + ') and has no provider yet. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.'),
+    h('pre', {}, 'opencode auth login'),
+    para('Or set a provider’s key, such as ', code('ANTHROPIC_API_KEY'), ' or ', code('OPENAI_API_KEY'), ', in the terminal before starting Highlevel.'),
+    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')));
 }
 
 /// What the console shows, as the agent is told it.
@@ -449,7 +476,7 @@ function Composer() {
   const ready = agentReady();
   const box = h('textarea', {
     class: 'agent-input', rows: '1', disabled: !ready, 'aria-label': 'Ask the agent',
-    placeholder: !ready ? 'Connect Claude Code to ask the agent' : 'Ask for a change, or ask a question…',
+    placeholder: !ready ? 'Connect ' + harness().name + ' to ask the agent' : 'Ask for a change, or ask a question…',
     oninput: (e) => { a.input = e.target.value; growBox(e.target); findMention(e.target); drawMentions(); },
     onkeydown: (e) => {
       const m = S.dock.mention;
@@ -489,7 +516,7 @@ async function sendToAgent() {
   if (!prompt || a.running) return;
   if (!agentReady()) { openDock(true); return; }
   const context = agentContext();
-  const sent = await api('POST', '/api/agent/send', { prompt, context: S.dock.without === context ? '' : context });
+  const sent = await api('POST', '/api/agent/send', { prompt, context: S.dock.without === context ? '' : context, harness: harnessKey() });
   if (!sent.ok) { toast(sent.text || 'The agent could not be started.', 'bad'); return; }
   a.input = '';
   a.running = true;

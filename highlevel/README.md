@@ -74,7 +74,7 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 - **Play**: a dry run of any entry point: what each step did, the answer, and the mail and jobs it would set off.
 - **Functions, Design and Pages**: what a step can call, with the tests of each action; the look of the app's pages; each page, block by block.
 - **Review and apply**: the database, API and file changes, with a tick box for each consent, and what stands in the way when an apply is refused.
-- **Agent**: Claude, through the Claude Code on your computer, using the same operations while the storyboard follows. Highlevel holds no key and no sign-in.
+- **Agent**: Claude Code or OpenCode, as installed on your computer, using the same operations while the storyboard follows. Highlevel holds no key and no sign-in.
 
 ## The entries
 

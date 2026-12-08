@@ -2,11 +2,11 @@
 //! Highlevel's own operations.
 //!
 //! Highlevel does not talk to a model itself and holds no key or sign-in. It
-//! runs the Claude Code that is installed on this computer, without its
-//! screen, and gives it Highlevel's MCP server as its tools. Claude Code is
-//! signed in the way its owner signed it in: a Claude subscription, or an API
-//! key in the environment. Signing in is Claude Code's own `auth login`,
-//! started from the console.
+//! runs a coding agent installed on this computer, without its screen, and
+//! gives it Highlevel's MCP server as its tools: Claude Code or OpenCode,
+//! which the person chooses. Each is signed in the way its owner
+//! signed it in, and signing in is the agent's own, started from the console
+//! where it can be.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,6 +16,59 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Names another program to run as Claude Code: a full path, or a stand-in under test.
 pub const PROGRAM: &str = "HIGHLEVEL_CLAUDE";
+
+/// The coding agents the console can run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Harness {
+    Claude,
+    OpenCode,
+}
+
+impl Harness {
+    pub fn key(self) -> &'static str {
+        match self {
+            Harness::Claude => "claude",
+            Harness::OpenCode => "opencode",
+        }
+    }
+
+    /// The agent a key names; the default, Claude Code, for none.
+    pub fn from_key(key: &str) -> Result<Harness, String> {
+        match key {
+            "" | "claude" => Ok(Harness::Claude),
+            "opencode" => Ok(Harness::OpenCode),
+            "cursor" => Err("Cursor's agent is not offered yet: Cursor's CLI is becoming Grok Build, and its headless output is not documented. Choose Claude Code or OpenCode.".to_string()),
+            other => Err(format!("`{other}` is not an agent the console runs: claude or opencode.")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Claude => "Claude Code",
+            Harness::OpenCode => "OpenCode",
+        }
+    }
+
+    /// The variable that names another program to run as this agent.
+    pub fn variable(self) -> &'static str {
+        match self {
+            Harness::Claude => PROGRAM,
+            Harness::OpenCode => "HIGHLEVEL_OPENCODE",
+        }
+    }
+
+    /// The program to run: the one its variable names, or its own name.
+    pub fn program(self) -> String {
+        std::env::var(self.variable()).ok().filter(|p| !p.is_empty()).unwrap_or_else(|| self.key().to_string())
+    }
+
+    /// Its version, if it is installed here and answers.
+    pub fn version(self) -> Option<String> {
+        let out = Command::new(self.program()).arg("--version").env("PATH", crate::setup::path()).stdin(Stdio::null()).output().ok()?;
+        let said = String::from_utf8_lossy(&out.stdout);
+        out.status.success().then(|| said.lines().next().unwrap_or("").trim().to_string())
+    }
+}
 
 /// What the agent is told about where it is, on top of what Claude Code tells it.
 const GUIDE: &str = "You are working on an app built with Highlevel, from Highlevel's console. \
@@ -83,8 +136,10 @@ struct Inner {
     partial: String,
     /// Each run's files as they were before it, and as it left them, by run.
     runs: std::collections::BTreeMap<u64, (Files, Files)>,
-    /// The conversation so far, as Claude Code names it, to carry on from.
+    /// The conversation so far, as the agent names it, to carry on from.
     session: Option<String>,
+    /// The agent the conversation is with.
+    harness: Option<Harness>,
     child: Option<Child>,
     /// Counts the runs, so that the end of an old one is not taken for the end of this one.
     run: u64,
@@ -102,6 +157,15 @@ pub struct Agent {
 
 fn program() -> String {
     std::env::var(PROGRAM).ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "claude".to_string())
+}
+
+/// One line of an agent's output as the events the console shows, and the
+/// conversation it names, if it names one.
+fn events_for(harness: Harness, line: &str) -> (Vec<Value>, Option<String>) {
+    match harness {
+        Harness::Claude => events_of(line),
+        Harness::OpenCode => opencode_events_of(line),
+    }
 }
 
 /// A group of its own for what the agent starts, so that stopping it stops
@@ -241,6 +305,112 @@ pub fn events_of(line: &str) -> (Vec<Value>, Option<String>) {
     (out, session)
 }
 
+/// One line of `opencode run --format json` as the events the console shows.
+/// Each line names its session. A tool's call and its result come as one
+/// line, once the call is done; a step's cost comes as `cost`, for the run's
+/// end to add up. OpenCode prints no line of its own when the run ends.
+pub fn opencode_events_of(line: &str) -> (Vec<Value>, Option<String>) {
+    let Ok(message) = serde_json::from_str::<Value>(line) else { return (Vec::new(), None) };
+    let session = message.get("sessionID").and_then(Value::as_str).map(str::to_string);
+    let part = message.get("part").unwrap_or(&Value::Null);
+    let mut out = Vec::new();
+    match message.get("type").and_then(Value::as_str) {
+        Some("text") => {
+            let text = part.get("text").and_then(Value::as_str).unwrap_or("");
+            if !text.trim().is_empty() {
+                out.push(json!({ "kind": "text", "text": text }));
+            }
+        }
+        Some("tool_use") => {
+            let name = part.get("tool").and_then(Value::as_str).unwrap_or("");
+            let id = part.get("id").or_else(|| part.get("partID")).cloned().unwrap_or(Value::Null);
+            let state = part.get("state").unwrap_or(&Value::Null);
+            let ok = state.get("status").and_then(Value::as_str) == Some("completed");
+            let said = if ok { state.get("output") } else { state.get("error") };
+            let text = match said {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) if !other.is_null() => other.to_string(),
+                _ => String::new(),
+            };
+            // Highlevel's tools by their own names; OpenCode's as Claude Code names its own.
+            let named = match name.strip_prefix("highlevel_") {
+                Some(ours) => ours.to_string(),
+                None => name.chars().take(1).flat_map(char::to_uppercase).chain(name.chars().skip(1)).collect(),
+            };
+            out.push(json!({
+                "kind": "tool",
+                "id": id,
+                "name": named,
+                "ours": name.starts_with("highlevel_"),
+                "input": state.get("input"),
+            }));
+            out.push(json!({ "kind": "result", "id": id, "ok": ok, "text": clip(&text) }));
+        }
+        Some("step_finish") => out.push(json!({ "kind": "cost", "cost": part.get("cost").and_then(Value::as_f64).unwrap_or(0.0) })),
+        Some("error") => {
+            let text = message.pointer("/error/message").and_then(Value::as_str).unwrap_or("OpenCode stopped with an error.");
+            out.push(json!({ "kind": "done", "ok": false, "text": clip(text) }));
+        }
+        _ => {}
+    }
+    (out, session)
+}
+
+/// How OpenCode is signed in: the providers `opencode auth list` names.
+fn opencode_signed_in(listed: &Value) -> Option<String> {
+    let names: Vec<&str> = listed.as_array()?.iter().filter_map(|i| i.get("name").or_else(|| i.get("id")).and_then(Value::as_str)).collect();
+    (!names.is_empty()).then(|| format!("to {}", names.join(", ")))
+}
+
+/// What OpenCode is told for the console's runs, and for no other: Highlevel's
+/// tools, and Claude Code's limits in OpenCode's words. No shell and no web;
+/// it edits only the bodies of native functions, under highlevel/native/.
+/// The last rule that matches wins, and `*` matches across folders.
+fn opencode_config(exe: &Path, root: &Path) -> Value {
+    let rule = |action: &str, resource: &str, effect: &str| json!({ "action": action, "resource": resource, "effect": effect });
+    json!({
+        "mcp": { "servers": { "highlevel": { "type": "local", "command": [exe, "-C", root, "mcp"] } } },
+        "permissions": [
+            rule("*", "*", "allow"),
+            rule("shell", "*", "deny"),
+            rule("webfetch", "*", "deny"),
+            rule("websearch", "*", "deny"),
+            rule("edit", "*", "deny"),
+            rule("edit", "*highlevel/native/*", "allow"),
+        ],
+    })
+}
+
+/// Whether Claude Code is installed, and how it is signed in.
+fn claude_status() -> Value {
+    let program = program();
+    let Some(version) = Harness::Claude.version() else { return json!({ "installed": false, "program": program }) };
+    let auth = Command::new(&program)
+        .args(["auth", "status", "--json"])
+        .env("PATH", crate::setup::path())
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .unwrap_or(Value::Null);
+    json!({
+        "installed": true,
+        "program": program,
+        "version": version,
+        "signed_in": auth.get("loggedIn").and_then(Value::as_bool).unwrap_or(false),
+        "method": method(&auth),
+    })
+}
+
+/// Whether OpenCode is installed, and the providers it is signed in to.
+fn opencode_status() -> Value {
+    let program = Harness::OpenCode.program();
+    let Some(version) = Harness::OpenCode.version() else { return json!({ "installed": false, "program": program }) };
+    let listed = crate::setup::output(&program, &["auth", "list", "--format", "json"], &[]).and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    let method = opencode_signed_in(&listed);
+    json!({ "installed": true, "program": program, "version": version, "signed_in": method.is_some(), "method": method.unwrap_or_default() })
+}
+
 impl Agent {
     pub fn new(root: &Path) -> Arc<Agent> {
         Arc::new(Agent { root: root.to_path_buf(), inner: Mutex::new(Inner::default()) })
@@ -250,38 +420,21 @@ impl Agent {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Which agents can be connected, and whether Claude Code is installed and signed in.
+    /// Which agents can be connected, and whether each is installed and signed in.
     pub fn status(&self) -> Value {
-        let program = program();
-        let version = Command::new(&program).arg("--version").env("PATH", crate::setup::path()).stdin(Stdio::null()).output();
-        let mut claude = json!({ "installed": false, "program": program });
-        if let Ok(out) = version {
-            if out.status.success() {
-                let auth = Command::new(&program)
-                    .args(["auth", "status", "--json"])
-                    .env("PATH", crate::setup::path())
-                    .stdin(Stdio::null())
-                    .output()
-                    .ok()
-                    .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-                    .unwrap_or(Value::Null);
-                claude = json!({
-                    "installed": true,
-                    "program": program,
-                    "version": String::from_utf8_lossy(&out.stdout).trim(),
-                    "signed_in": auth.get("loggedIn").and_then(Value::as_bool).unwrap_or(false),
-                    "method": method(&auth),
-                });
-            }
-        }
+        let claude = std::thread::spawn(claude_status);
+        let opencode = std::thread::spawn(opencode_status);
+        let claude = claude.join().unwrap_or_else(|_| json!({ "installed": false }));
+        let opencode = opencode.join().unwrap_or_else(|_| json!({ "installed": false }));
         let inner = self.inner();
         json!({
+            "agents": { "claude": claude, "opencode": opencode },
             "claude": claude,
             // Whether a key is set, never the key.
             "api_key": std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|k| !k.is_empty()),
-            "openai": { "available": false },
             "running": inner.child.is_some(),
             "conversation": inner.session.is_some() || !inner.events.is_empty(),
+            "harness": inner.harness.map(Harness::key),
         })
     }
 
@@ -321,8 +474,9 @@ impl Agent {
 
     /// Give the agent something to do. Its answer arrives as events.
     /// `context` is what the person is looking at in the console: the agent
-    /// is told it, and the conversation shows it beside what was asked.
-    pub fn send(self: &Arc<Self>, prompt: &str, context: &str) -> Result<(), String> {
+    /// is told it, and the conversation shows it beside what was asked. A
+    /// conversation is with one agent: asking another starts the next anew.
+    pub fn send(self: &Arc<Self>, prompt: &str, context: &str, harness: Harness) -> Result<(), String> {
         let prompt = prompt.trim();
         let context = context.trim();
         if prompt.is_empty() {
@@ -332,31 +486,54 @@ impl Agent {
         if inner.child.is_some() {
             return Err("The agent is still working. Stop it, or wait for it to finish.".to_string());
         }
+        if inner.harness.is_some_and(|h| h != harness) {
+            inner.session = None;
+            inner.events.push(json!({ "kind": "switched", "name": harness.name() }));
+        }
+        inner.harness = Some(harness);
         // The files as they are before the agent starts, to say what it changed.
         let before = files(&self.root);
         let exe = std::env::current_exe().map_err(|e| format!("cannot find highlevel itself: {e}"))?;
         let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        let servers = json!({ "mcpServers": { "highlevel": { "command": exe, "args": ["-C", root, "mcp"] } } });
-        let mut command = Command::new(program());
-        command
-            .current_dir(&self.root)
-            .env("PATH", crate::setup::path())
-            .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
-            // Highlevel's tools and no other server's.
-            .args(["--strict-mcp-config", "--mcp-config", &servers.to_string()])
-            // Of Claude Code's own tools: reading, and writing files. No shell.
-            .args(["--tools", "Read,Glob,Grep,Edit,Write"])
-            // Nobody is at a terminal to be asked: what is not allowed here is refused.
-            .args(["--permission-mode", "dontAsk"])
-            .args(["--allowedTools", "mcp__highlevel", "Edit(highlevel/native/**)", "Write(highlevel/native/**)"])
-            .args(["--append-system-prompt", GUIDE]);
-        if let Some(session) = &inner.session {
-            command.args(["--resume", session]);
-        }
+        let asked = if context.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n(In Highlevel's console, the person is looking at {context}.)") };
+        let program = harness.program();
+        let mut command = Command::new(&program);
+        command.current_dir(&self.root).env("PATH", crate::setup::path());
+        let asked = match harness {
+            Harness::Claude => {
+                let servers = json!({ "mcpServers": { "highlevel": { "command": exe, "args": ["-C", root, "mcp"] } } });
+                command
+                    .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+                    // Highlevel's tools and no other server's.
+                    .args(["--strict-mcp-config", "--mcp-config", &servers.to_string()])
+                    // Of Claude Code's own tools: reading, and writing files. No shell.
+                    .args(["--tools", "Read,Glob,Grep,Edit,Write"])
+                    // Nobody is at a terminal to be asked: what is not allowed here is refused.
+                    .args(["--permission-mode", "dontAsk"])
+                    .args(["--allowedTools", "mcp__highlevel", "Edit(highlevel/native/**)", "Write(highlevel/native/**)"])
+                    .args(["--append-system-prompt", GUIDE]);
+                if let Some(session) = &inner.session {
+                    command.args(["--resume", session]);
+                }
+                asked
+            }
+            Harness::OpenCode => {
+                // A server of the run's own, which reads the run's settings: a
+                // shared one, started before, would not.
+                command.args(["run", "--format", "json", "--standalone"]).env("OPENCODE_CONFIG_CONTENT", opencode_config(&exe, &root).to_string());
+                match &inner.session {
+                    Some(session) => {
+                        command.args(["--session", session]);
+                        asked
+                    }
+                    // OpenCode takes no brief of its own: the conversation starts with it.
+                    None => format!("{GUIDE}\n\n{asked}"),
+                }
+            }
+        };
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         grouped(&mut command);
-        let mut child = command.spawn().map_err(|e| format!("cannot start `{}`: {e}. Is Claude Code installed?", program()))?;
-        let asked = if context.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n(In Highlevel's console, the person is looking at {context}.)") };
+        let mut child = command.spawn().map_err(|e| format!("cannot start `{program}`: {e}. Is {} installed?", harness.name()))?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(asked.as_bytes());
         }
@@ -379,10 +556,13 @@ impl Agent {
             });
         }
         let agent = self.clone();
+        let started = std::time::Instant::now();
         std::thread::spawn(move || {
+            // What OpenCode's steps cost, and how many there were: it says each, and no total.
+            let (mut cost, mut steps) = (0.0, 0u64);
             if let Some(out) = out {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let (events, session) = events_of(&line);
+                    let (events, session) = events_for(harness, &line);
                     let mut inner = agent.inner();
                     if inner.run != run {
                         return;
@@ -394,6 +574,10 @@ impl Agent {
                     for event in events {
                         match event["kind"].as_str() {
                             Some("delta") => inner.partial.push_str(event["text"].as_str().unwrap_or("")),
+                            Some("cost") => {
+                                cost += event["cost"].as_f64().unwrap_or(0.0);
+                                steps += 1;
+                            }
                             Some(_) => {
                                 // A whole message, or a tool at work: what was being written is in it, or done.
                                 inner.partial.clear();
@@ -418,6 +602,12 @@ impl Agent {
             }
             let status = inner.child.take().and_then(|mut child| child.wait().ok());
             if !inner.finished {
+                let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                if harness == Harness::OpenCode && status.is_some_and(|s| s.success()) {
+                    // OpenCode's run ends with no line of its own: ending well is its answer.
+                    inner.events.push(json!({ "kind": "done", "ok": true, "text": "", "cost": cost, "turns": steps, "ms": ms }));
+                    return;
+                }
                 // Stopped, or ended without saying how.
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 let errors = errors.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
@@ -451,11 +641,16 @@ impl Agent {
         inner.partial.clear();
         inner.runs.clear();
         inner.session = None;
+        inner.harness = None;
     }
 
     /// Start Claude Code's own sign-in. It opens the browser itself; what it
     /// prints, the address to visit included, is shown in the console.
-    pub fn login(self: &Arc<Self>) -> Result<(), String> {
+    /// OpenCode's asks which provider, and the console has no terminal to ask in.
+    pub fn login(self: &Arc<Self>, harness: Harness) -> Result<(), String> {
+        if harness == Harness::OpenCode {
+            return Err("OpenCode signs in from a terminal: run `opencode auth login` and choose a provider, or start Highlevel with a provider's key set, such as ANTHROPIC_API_KEY.".to_string());
+        }
         let mut inner = self.inner();
         if inner.login.is_some() {
             return Ok(());
@@ -558,6 +753,79 @@ mod tests {
 
         assert!(events_of("not json").0.is_empty());
         assert!(events_of(r#"{"type":"stream_event"}"#).0.is_empty());
+    }
+
+    #[test]
+    fn opencode_s_output_becomes_what_the_console_shows() {
+        let (said, session) = opencode_events_of(r#"{"type":"text","timestamp":1,"sessionID":"ses_1","part":{"type":"text","text":"Adding it."}}"#);
+        assert_eq!(session.as_deref(), Some("ses_1"));
+        assert_eq!(said, vec![json!({ "kind": "text", "text": "Adding it." })]);
+
+        let (used, _) = opencode_events_of(
+            r#"{"type":"tool_use","sessionID":"ses_1","part":{"id":"prt_1","tool":"highlevel_add_field","state":{"status":"completed","input":{"model":"Order","field":"note:text"},"output":"Added note."}}}"#,
+        );
+        assert_eq!(used[0]["kind"], "tool");
+        assert_eq!(used[0]["name"], "add_field");
+        assert_eq!(used[0]["ours"], true);
+        assert_eq!(used[0]["input"]["model"], "Order");
+        assert_eq!(used[1], json!({ "kind": "result", "id": "prt_1", "ok": true, "text": "Added note." }));
+
+        // OpenCode's own tools by the names Claude Code gives its own.
+        let (read, _) = opencode_events_of(r#"{"type":"tool_use","part":{"id":"prt_2","tool":"read","state":{"status":"error","input":{"filePath":"x"},"error":"no such file"}}}"#);
+        assert_eq!(read[0]["name"], "Read");
+        assert_eq!(read[0]["ours"], false);
+        assert_eq!(read[1], json!({ "kind": "result", "id": "prt_2", "ok": false, "text": "no such file" }));
+
+        let (step, _) = opencode_events_of(r#"{"type":"step_finish","part":{"cost":0.25,"reason":"stop","tokens":{}}}"#);
+        assert_eq!(step, vec![json!({ "kind": "cost", "cost": 0.25 })]);
+
+        let (failed, _) = opencode_events_of(r#"{"type":"error","error":{"type":"ProviderAuthError","message":"No provider is signed in."}}"#);
+        assert_eq!(failed, vec![json!({ "kind": "done", "ok": false, "text": "No provider is signed in." })]);
+
+        assert!(opencode_events_of(r#"{"type":"step_start","part":{}}"#).0.is_empty());
+        assert!(opencode_events_of(r#"{"type":"text","part":{"text":"  "}}"#).0.is_empty());
+        assert!(opencode_events_of("not json").0.is_empty());
+    }
+
+    #[test]
+    fn opencode_is_held_to_what_claude_code_is_held_to() {
+        let config = opencode_config(Path::new("/bin/highlevel"), Path::new("/work/shop"));
+        assert_eq!(config["mcp"]["servers"]["highlevel"]["command"], json!(["/bin/highlevel", "-C", "/work/shop", "mcp"]));
+        // The last rule that matches is the one that holds, as OpenCode reads them.
+        let effect = |action: &str, resource: &str| {
+            let matches = |pattern: &str| {
+                let parts: Vec<&str> = pattern.split('*').collect();
+                let mut at = 0;
+                parts.iter().enumerate().all(|(i, part)| {
+                    if i == 0 {
+                        at = part.len();
+                        resource.starts_with(part)
+                    } else if i == parts.len() - 1 {
+                        resource.len() >= at + part.len() && resource.ends_with(part)
+                    } else if let Some(found) = resource[at..].find(part) {
+                        at += found + part.len();
+                        true
+                    } else {
+                        false
+                    }
+                })
+            };
+            config["permissions"].as_array().unwrap().iter().filter(|r| (r["action"] == action || r["action"] == "*") && matches(r["resource"].as_str().unwrap())).last().map(|r| r["effect"].clone())
+        };
+        assert_eq!(effect("shell", "rm -rf ."), Some(json!("deny")));
+        assert_eq!(effect("webfetch", "https://example.com"), Some(json!("deny")));
+        assert_eq!(effect("edit", "app/Models/Order.php"), Some(json!("deny")));
+        assert_eq!(effect("edit", "/work/shop/highlevel/native/sales/total.php"), Some(json!("allow")));
+        assert_eq!(effect("read", "app/Models/Order.php"), Some(json!("allow")));
+    }
+
+    #[test]
+    fn a_conversation_is_with_one_of_the_agents_the_console_runs() {
+        assert_eq!(Harness::from_key(""), Ok(Harness::Claude));
+        assert_eq!(Harness::from_key("opencode"), Ok(Harness::OpenCode));
+        assert!(Harness::from_key("cursor").unwrap_err().contains("Grok Build"));
+        assert!(Harness::from_key("gpt").unwrap_err().contains("claude or opencode"));
+        assert_eq!(Harness::OpenCode.name(), "OpenCode");
     }
 
     #[test]

@@ -914,6 +914,10 @@ details.more > summary:hover { color: var(--ink); }
 .dz-turn-on-form { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; margin-top: 10px; }
 .dz-turn-on-form .field { width: 200px; }
 .dz-split { display: grid; grid-template-columns: minmax(400px, 540px) minmax(0, 1fr); gap: 28px; align-items: start; }
+/* The room is what the bar, the rail and the agent leave, not the window's: the previews keep 400px of it. */
+.dz-room { container: design / inline-size; }
+@container design (max-width: 980px) { .dz-split { grid-template-columns: minmax(300px, 1fr) minmax(400px, 1fr); gap: 20px; } }
+@container design (max-width: 740px) { .dz-split { grid-template-columns: minmax(0, 1fr); } .dz-previews { position: static; max-height: none; } }
 .dz-editor { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
 .dz-previews { position: sticky; top: 0; display: flex; flex-direction: column; gap: 16px; min-width: 0; max-height: calc(100vh - 110px); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .dz-mode { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; position: sticky; top: -26px; z-index: 2; background: var(--paper); padding: 8px 0; }
@@ -1101,7 +1105,13 @@ details.more > summary:hover { color: var(--ink); }
 .dz-shadow:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 
 /* The kit's sidebar or header, around a page, from the tokens alone. */
-.sh { display: flex; min-height: 380px; background: var(--t-background); color: var(--t-foreground); }
+.sh { display: flex; min-height: 380px; background: var(--t-background); color: var(--t-foreground); container: shell / inline-size; }
+/* A narrow preview draws the header's tabs as their icons, as the kit's compact header does. */
+@container shell (max-width: 560px) {
+  .sh-head .sh-words { display: none; }
+  .sh-head .sh-tab { padding: 0 6px; }
+}
+@container shell (max-width: 420px) { .sh-head > .sh-iconbtn { display: none; } }
 .sh-ico { width: 14px; height: 14px; flex: none; }
 .sh-brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 0; }
 .sh-brand b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
@@ -1172,11 +1182,13 @@ details.more > summary:hover { color: var(--ink); }
 .sh-top { flex-direction: column; }
 .sh-head { display: flex; align-items: center; gap: 2px; height: calc(48px * var(--d, 1)); flex: none; padding: 0 12px; border-bottom: 1px solid var(--t-sidebar-border); background: var(--t-background); }
 .sh-head .sh-brand { margin-right: 12px; }
-.sh-tabs { display: flex; align-items: stretch; align-self: stretch; gap: 2px; min-width: 0; }
-.sh-tab { position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0; background: none; color: var(--t-foreground); font: inherit; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.sh-tabs { display: flex; flex: 0 1 auto; align-items: stretch; align-self: stretch; gap: 2px; min-width: 0; }
+.sh-tab { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 6px; padding: 0 8px; border: 0; background: none; color: var(--t-foreground); font: inherit; font-weight: 500; text-decoration: none; white-space: nowrap; cursor: pointer; }
+.sh-tab .sh-ico { flex: none; }
+.sh-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sh-tab:hover { color: color-mix(in oklab, var(--t-foreground) 75%, transparent); }
 .sh-tab.on::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--t-foreground); }
-.sh-menu { position: relative; display: flex; }
+.sh-menu { position: relative; display: flex; flex: 0 1 auto; min-width: 0; }
 .sh-chev { width: 12px; height: 12px; opacity: .7; transition: transform .15s; }
 .sh-menu.open .sh-chev { transform: rotate(180deg); }
 .sh-drop { position: absolute; top: calc(100% + 4px); left: 0; z-index: 5; min-width: 180px; display: flex; flex-direction: column; gap: 1px; padding: 4px; border: 1px solid var(--t-border); border-radius: var(--r-lg); background: var(--t-popover); color: var(--t-popover-foreground); box-shadow: var(--t-shadow-md, 0 8px 20px rgba(0, 0, 0, .14)); }

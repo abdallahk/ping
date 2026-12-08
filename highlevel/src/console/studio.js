@@ -468,7 +468,7 @@ function AskHero() {
       h('p', {}, 'The agent uses the same checked operations as this console. Each run is a change set you can review, apply or undo.'))),
     h('div', { class: 'ask-hero-box' + (ready ? '' : ' off') },
       h('textarea', { class: 'hero-input', rows: '2', disabled: !ready, value: S.home.input,
-        placeholder: !ready ? 'Connect Claude Code in the agent panel to start' : models().length ? 'Members can cancel a booking up to 24 hours before.' : 'A booking system for a climbing gym. Members book sessions, staff approve them.',
+        placeholder: !ready ? 'Connect ' + harness().name + ' in the agent panel to start' : models().length ? 'Members can cancel a booking up to 24 hours before.' : 'A booking system for a climbing gym. Members book sessions, staff approve them.',
         oninput: (e) => { S.home.input = e.target.value; },
         onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } }),
       ready ? h('button', { class: 'send', 'aria-label': 'Ask the agent', onclick: send }, Icon('ArrowUp')) : button('Connect', () => openDock(true), 'primary')),
@@ -632,7 +632,7 @@ function SettingsPage() {
   const st = S.state;
   const app = appEntry();
   const lang = LANGS[appLang()] || LANGS.php;
-  const claude = S.agent.status && S.agent.status.claude;
+  const agents = S.agent.status && S.agent.status.agents;
   if (S.settings.tools === null) {
     S.settings.tools = false;
     hubApi('GET', '/api/setup').then((r) => { S.settings.tools = r; if (S.route.section === 'settings') render(); });
@@ -650,7 +650,13 @@ function SettingsPage() {
         row('Highlevel', st.version + (app.highlevel ? ' · the project asks for ' + app.highlevel : ''))),
       h('section', { class: 'card' },
         h('header', { class: 'card-head' }, h('h3', {}, 'Agent')),
-        row('Claude Code', !claude ? 'Checking…' : !claude.installed ? 'Not installed' : claude.version + (claude.signed_in ? ', signed in ' + claude.method : ', not signed in'), button('Open', () => openDock(true)))),
+        Object.entries(HARNESSES).map(([key, info]) => {
+          const st = agents && agents[key];
+          const on = key === harnessKey();
+          return row(info.name, !st ? 'Checking…' : !st.installed ? 'Not installed' : st.version + (st.signed_in ? ', signed in' + (st.method ? ' ' + st.method : '') : ', not signed in'),
+            on ? h('span', { class: 'tag on' }, 'In use') : button('Use it', () => { localStorage.setItem('highlevel-agent', key); render(); agentStatus(); }));
+        }),
+        h('p', { class: 'muted card-note' }, 'The agent runs on this computer with Highlevel’s operations as its tools. A conversation is with one agent: changing it starts the next one anew.')),
       h('section', { class: 'card' },
         h('header', { class: 'card-head' }, h('h3', {}, 'Console')),
         row('Appearance', h('div', { class: 'seg-control' }, THEMES.map(([key, label, icon]) => h('button', { class: key === theme() ? 'on' : '', onclick: () => setTheme(key) }, Icon(icon), label)))),

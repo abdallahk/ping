@@ -529,17 +529,19 @@ function AppShell(opts) {
 
   if (nav.layout === 'header') {
     const open = S.shellOpen && S.shellOpen.startsWith(scope + ':') ? S.shellOpen.slice(scope.length + 1) : null;
-    const tab = (item) => h('a', { href: '#', class: 'sh-tab' + (isOn(item) ? ' on' : ''), onclick: pick(item) }, ShellIcon(item.icon), item.title);
+    // A tab's words give way before anything overlaps: the header's buttons keep their room.
+    const words = (text) => h('span', { class: 'sh-words' }, text);
+    const tab = (item) => h('a', { href: '#', class: 'sh-tab' + (isOn(item) ? ' on' : ''), title: item.title, onclick: pick(item) }, ShellIcon(item.icon), words(item.title));
     return h('div', { class: 'sh sh-top' },
       h('header', { class: 'sh-head' },
         ShellBrand(),
         h('nav', { class: 'sh-tabs' },
-          h('a', { href: '#', class: 'sh-tab', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), 'Dashboard'),
+          h('a', { href: '#', class: 'sh-tab', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), words('Dashboard')),
           // What sits at the foot of the sidebar comes last here.
           [...groups, ...foot].map((g) => (g.label && g.items.length > 1
             ? h('span', { class: 'sh-menu' + (open === g.label ? ' open' : '') },
               h('button', { type: 'button', class: 'sh-tab' + (g.items.some(isOn) ? ' on' : ''), 'aria-expanded': open === g.label ? 'true' : 'false',
-                onclick: (e) => { e.stopPropagation(); S.shellOpen = open === g.label ? null : scope + ':' + g.label; render(); } }, g.icon && ShellIcon(g.icon), g.label, ShellIcon('ChevronDown', 'sh-chev')),
+                onclick: (e) => { e.stopPropagation(); S.shellOpen = open === g.label ? null : scope + ':' + g.label; render(); } }, g.icon && ShellIcon(g.icon), words(g.label), ShellIcon('ChevronDown', 'sh-chev')),
               open === g.label && h('div', { class: 'sh-drop' }, g.items.map((item) => h('a', { href: '#', class: 'sh-drop-link' + (isOn(item) ? ' on' : ''), onclick: pick(item) }, ShellIcon(item.icon), item.title))))
             : g.items.map(tab)))),
         h('span', { class: 'sh-grow' }),

@@ -90,6 +90,9 @@ async function main() {
   // calling Highlevel's tools over MCP, as the real one does.
   const fake = path.join(work, 'claude');
   fs.writeFileSync(fake, fs.readFileSync(path.join(__dirname, 'fake-claude.js'), 'utf8'), { mode: 0o755 });
+  // And one for OpenCode: signed in to a provider, and it calls Highlevel's tools as OpenCode does.
+  const fakeOpenCode = path.join(work, 'opencode');
+  fs.writeFileSync(fakeOpenCode, fs.readFileSync(path.join(__dirname, 'fake-opencode.js'), 'utf8'), { mode: 0o755 });
 
   // Stand-ins for what `highlevel new` runs to make a Go app: the Laravel
   // CLI cannot reach the network, so making the app stops at its first step.
@@ -294,7 +297,7 @@ async function main() {
   await page.keyboard.press('Escape');
 
   console.log('The storyboards of the example app');
-  await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));
+  await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake, HIGHLEVEL_OPENCODE: fakeOpenCode }));
   await page.waitForSelector('.home');
   check('a project opens at its home', (await page.innerText('.home h1')) === 'Shop' && await page.isVisible('.nav-item.on[data-section="home"]'));
   await go('storyboard');
@@ -905,6 +908,10 @@ async function main() {
   check('the light/dark button turns the preview to the other mode', (await page.evaluate(() => S.design.mode)) === other);
   await page.click(`.dz-preview.dz-${other} .sh-toggle`);
   await page.click('.dz-layout:has-text("Header")');
+  check('the header’s tabs give way before they reach its buttons', await page.evaluate(() => [...document.querySelectorAll('.dz-preview .sh-head')].every((head) => {
+    const tabs = [...head.querySelectorAll('.sh-tab')].map((t) => t.getBoundingClientRect().right);
+    return Math.max(...tabs) <= head.querySelector('.sh-buttons').getBoundingClientRect().left + 0.5;
+  })));
   await page.click('.dz-preview.dz-light .sh-menu button');
   check('the header has a menu for a domain of more than one page, opened in one preview only', (await page.locator('.dz-preview.dz-light .sh-drop .sh-drop-link').count()) >= 2 && (await page.locator('.dz-preview.dz-dark .sh-drop').count()) === 0);
   await page.click('#dz-look .dz-option:has-text("Dark mode") .pg-switch');
@@ -1209,6 +1216,29 @@ async function main() {
   await page.waitForSelector('.top-mid .pill.blocked', { state: 'detached' });
   check('which is not refused: the base is ejected, and apply is no longer blocked', base in (entry(shop, 'state/files.json').ejected || {}) &&/Review and apply/.test(await header()));
   await page.click('.drawer .close');
+
+  // The other agent: OpenCode, chosen in Settings, with the same tools and the same limits.
+  await go('settings');
+  const agentRow = (name) => '.settings .set-row:has(.set-label:text-is("' + name + '"))';
+  await page.waitForSelector(agentRow('OpenCode') + ':has-text("signed in to Anthropic")');
+  check('Settings shows each agent, and the one in use', (await page.innerText(agentRow('Claude Code'))).includes('In use') && (await page.innerText(agentRow('OpenCode'))).includes('0.0.0-stand-in'));
+  await page.click(agentRow('OpenCode') + ' button:has-text("Use it")');
+  await page.waitForSelector(agentRow('OpenCode') + ':has-text("In use")');
+  await page.waitForSelector('.dock .agent-input:not([disabled])');
+  check('the dock names the agent it asks', (await page.innerText('.dock-title')).includes('OpenCode, signed in to Anthropic'));
+  // A turn's end, once it is the turn of what was asked.
+  const answered = (asked) => page.waitForSelector('.dock .turn:last-child:has(.msg.you:has-text("' + asked + '")) .turn-end:has-text("Done")', { timeout: 30000 });
+  await page.fill('.agent-input', 'Orders need a gift note');
+  await page.click('.dock .send');
+  await answered('Orders need a gift note');
+  check('changing the agent starts the conversation anew, and says so', (await page.innerText('.dock')).includes('From here on, OpenCode'));
+  check('OpenCode is briefed, and changes the app through the operations', (await page.innerText('.dock .turn:last-child')).includes('Briefed.') && entry(shop, 'domains/sales/models/Order.json').fields.some((f) => f.name === 'gift_note' && f.optional));
+  check('its tool call and its steps are shown', (await page.locator('.dock .turn:last-child .toolcall.ok').count()) === 1 && (await page.innerText('.dock .turn:last-child .turn-end')).includes('2 steps'));
+  await page.fill('.agent-input', 'Thanks');
+  await page.click('.dock .send');
+  await answered('Thanks');
+  check('and goes on in the same session, briefed once', (await page.innerText('.dock .turn:last-child')).includes('Still here, in ses_stand_in, without the brief again.'));
+  await shot('agent-opencode');
 
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');

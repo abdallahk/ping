@@ -5,7 +5,6 @@ What arrived in each version of Highlevel. The commands themselves are described
 ## Planned
 
 - `highlevel deploy <platform>`: deploy the generated app. Until then the command prints a notice and exits with code 2.
-- The agent panel with OpenAI's agent, beside Claude.
 - The pages on the starter kit's Vue and Svelte versions (`"kit": "vue"` is refused with "not generated yet").
 - `hl`, installed as a short name for `highlevel`.
 - Tests of the actions and pages written into Go and Rust apps, as PHP's are. Until then `conform` holds those apps to the dry runs.
@@ -20,6 +19,7 @@ The console becomes the place to start: a work directory of projects, the tools 
 - **The tools, installed from the page.** Each tool the stack and the agent need is shown with the version found or the button that installs it, from the tool's official installer, into your home folder, with no administrator password. The command is shown before it runs and its output line by line as it comes. Settings shows the same for each project.
 - **The studio.** A project opens with a bar of sections down the side (Home, Models, API, Storyboard, Entry points, Functions, Pages, Design, Settings), each with its own address, so back, forward and links work. Models shows each model as a table of its fields with tabs for its access, endpoints, hooks and screens, and **Schema** draws how the models relate. API lists every endpoint with who may call it. ⌘K finds any section, entry, endpoint or command, and sends to the agent what matches nothing; `g` and a letter goes to a section.
 - **The agent at the centre.** The agent is docked beside every section, and Home asks it first. A project's description, given when it is made, is its first request. Each run ends as a change set: the files it changed, each difference, and **Undo this run**, which puts them back as they were.
+- **OpenCode, beside Claude Code.** The agent can be OpenCode, with the model provider you choose: installed from the page, chosen in Settings, and held to the same tools and limits as Claude Code, handed to it for each run and written nowhere. A conversation is with one agent; changing it starts the next anew. See [`docs/console.md`](docs/console.md#opencode).
 - **Sounds, and an offline switch.** A soft click as a button is pressed and a chime when something long is done, made in the page from tones; the speaker in the header turns them off. The header links to Highlevel's repository with its stars, fetched from GitHub at most once an hour, and never with `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1`.
 - **Extending the console.** Sections are registered with `addSection()`, as the console's own are, and the ⌘K palette lists each one registered.
 
