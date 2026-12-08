@@ -1301,7 +1301,7 @@ async function main() {
   await page.waitForSelector('.mod-tile');
   const catalogued = fs.readdirSync(path.join(repo, 'src', 'modules')).length;
   check('Modules shows the whole catalogue, nothing added yet', (await page.locator('.mod-tile').count()) === catalogued && (await page.locator('.mod-tile.added').count()) === 0);
-  await page.fill('#mod-filter', 'checkout');
+  await page.fill('#mod-filter', 'refund');
   await page.waitForFunction(() => document.querySelectorAll('.mod-tile').length === 1);
   check('a word finds a module by what it adds', (await page.getAttribute('.mod-tile', 'data-module')) === 'stripe');
   await page.click('.mod-tile[data-module="stripe"]');
