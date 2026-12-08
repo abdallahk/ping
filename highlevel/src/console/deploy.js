@@ -437,21 +437,29 @@ function DeployShip(local, cloud) {
   const ship = local.ship;
   const conn = (appEntry().connections || {}).default || 'sqlite';
   const set = (key) => (value) => { f[key] = value; };
+  // A Go or Rust app reaches only the databases its build has a driver for.
+  const chosen = ship.databases.find((x) => x.key === f.database) || {};
+  const built = {
+    go: 'Cloud reads it as a Laravel Go app, from `go.mod`: it builds the assets and `./app`, runs it, and, with a database, runs `./app migrate --force` before each deploy goes live.',
+    rust: 'Cloud reads it as a Laravel Rust app, from `Cargo.toml`: it builds the assets and the app with `cargo build --release`, which has 15 minutes, runs it, and, with a database, migrates before each deploy goes live.',
+  }[local.lang];
   return h('section', { class: 'card deploy-ship' },
     h('div', { class: 'deploy-hero' },
       h('span', { class: 'big-state quiet' }, Icon('CloudUpload')),
       h('div', { class: 'grow' },
         h('h2', {}, 'Put it on Laravel Cloud'),
-        h('p', { class: 'muted' }, deployCoded('Cloud makes an application from `' + (git.repository || 'this repository') + '`, with an environment that deploys `' + (git.branch || 'main') + '`, and deploys it once. Its plan, and what it costs, are your Cloud organization’s.')))),
+        h('p', { class: 'muted' }, deployCoded('Cloud makes an application from `' + (git.repository || 'this repository') + '`, with an environment that deploys `' + (git.branch || 'main') + '`, and deploys it once. Its plan, and what it costs, are your Cloud organization’s.')),
+        built && h('p', { class: 'muted deploy-built' }, deployCoded(built)))),
     cloud.others > 0 && h('p', { class: 'deploy-note' }, Icon('Info'), h('span', {}, 'Your Cloud organization has ' + cloud.others + (cloud.others === 1 ? ' application' : ' applications') + '; none deploys ', code(git.repository || 'this repository'), '.')),
     h('div', { class: 'deploy-form' },
       field('Name', input(f.name, set('name'), { id: 'deploy-name', maxlength: '40' }), 'As Cloud lists it'),
       field('Region', select(f.region, ship.regions.map((r) => [r.key, r.label]), set('region'), { id: 'deploy-region' }), 'Near the people who use it'),
-      field('Database', select(f.database, ship.databases.map((x) => [x.key, x.label]), set('database'), { id: 'deploy-database' }),
+      field('Database', select(f.database, ship.databases.map((x) => [x.key, x.label + (x.unusable ? ', not in its build' : '')]), (value) => { f.database = value; render(); }, { id: 'deploy-database' }),
         conn === 'sqlite' ? 'The app uses SQLite here; Cloud serves MySQL or Postgres' : 'As the app uses here')),
+    chosen.unusable && h('p', { class: 'deploy-note warn deploy-unusable' }, Icon('TriangleAlert'), h('span', {}, deployCoded(chosen.unusable))),
     h('div', { class: 'deploy-form-foot' },
       h('span', { class: 'muted' }, 'Runs ', code('cloud ship'), ', then follows the first deploy.'),
-      button([Icon('Rocket'), 'Make it and deploy'], deployShip, 'primary deploy-ship-go', { disabled: d.run.running })));
+      button([Icon('Rocket'), 'Make it and deploy'], deployShip, 'primary deploy-ship-go', { disabled: d.run.running || !!chosen.unusable })));
 }
 
 /// The application, its environment, and where it lives.

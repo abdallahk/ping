@@ -989,6 +989,57 @@ fn deploy_follows_laravel_cloud_and_keeps_each_record() {
     assert_eq!(String::from_utf8_lossy(&porcelain.stdout), "", "the records are left out of git");
 }
 
+/// A Go app on Laravel Cloud: Postgres, as Cloud gives a Laravel Go app and
+/// as its kit builds it, and never a database its build has no driver for,
+/// which is refused, with how to build one, before Cloud is asked anything.
+#[cfg(unix)]
+#[test]
+fn deploy_gives_a_go_app_a_database_its_build_reaches() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node for the stand-in");
+        return;
+    }
+    let dir = project("deploy-go");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/console/fake-cloud.js");
+    let state = dir.join("cloud-state.json");
+    let (fake, state) = (fake.to_str().unwrap().to_string(), state.to_str().unwrap().to_string());
+    let ceiling = dir.parent().unwrap().to_str().unwrap().to_string();
+    let vars = [("HIGHLEVEL_CLOUD", fake.as_str()), ("FAKE_CLOUD_STATE", state.as_str()), ("GIT_CEILING_DIRECTORIES", ceiling.as_str())];
+    let deploy = |args: &[&str]| highlevel_with(&dir, &[&["deploy"][..], args].concat(), &vars);
+    fs::write(dir.join("go.mod"), "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.2.0\n").unwrap();
+    fs::create_dir_all(dir.join("bootstrap")).unwrap();
+    fs::write(dir.join("bootstrap/app.go"), "package bootstrap\n\nimport (\n\t\"go.laravel.com/db/postgres\"\n)\n").unwrap();
+    fs::write(dir.join("bootstrap/highlevel.go"), "package bootstrap\n\nimport (\n\t\"go.laravel.com/db/sqlite\"\n)\n").unwrap();
+    fs::write(dir.join(".gitignore"), "cloud-state.json\n").unwrap();
+    git_in(&dir, &["init", "-q"]);
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-qm", "The shop, in Go"]);
+    git_in(&dir, &["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&dir, &["branch", "-q", "--set-upstream-to=origin/main"]);
+
+    // On SQLite here, it is given Postgres there; its build has no MySQL driver.
+    let status = json(&deploy(&["status", "--json"]));
+    assert!(status["local"]["blocked"].is_null(), "{status}");
+    assert_eq!((status["local"]["lang"].as_str(), status["local"]["ship"]["database"].as_str()), (Some("go"), Some("postgres")), "{status}");
+    let databases = status["local"]["ship"]["databases"].as_array().unwrap();
+    let unusable = |key: &str| databases.iter().find(|d| d["key"] == key).unwrap()["unusable"].clone();
+    assert!(unusable("postgres").is_null() && unusable("none").is_null(), "{status}");
+    assert!(unusable("mysql").as_str().is_some_and(|why| why.starts_with("The app's Go build has no MySQL driver")), "{status}");
+
+    // MySQL is refused before Cloud is asked: signed out as it is, the driver is what is said.
+    let refused = deploy(&["ship", "--database", "mysql"]);
+    assert_eq!(refused.code, 1, "{}{}", refused.out, refused.err);
+    assert!(refused.err.contains("Register `mysql.Driver` among the drivers in `bootstrap/app.go`") && refused.err.contains("Or make it with Postgres instead."), "{}", refused.err);
+    assert!(!refused.out.contains("$ cloud ship"), "{}", refused.out);
+
+    // Signed in, it is made with Postgres, as the status said.
+    fs::write(&state, r#"{ "signedIn": true, "apps": [], "deployments": [] }"#).unwrap();
+    let shipped = deploy(&["ship", "--name", "Shop"]);
+    assert_eq!(shipped.code, 0, "{}{}", shipped.out, shipped.err);
+    assert!(shipped.out.contains("$ cloud ship --name Shop --region us-east-2 --database postgres --json --no-interaction"), "{}", shipped.out);
+}
+
 /// A folder holding a `php` that records how it was called. Servers stay up
 /// until they are stopped; a job fails when its class is named `Broken`.
 #[cfg(unix)]
@@ -3186,7 +3237,7 @@ fn rust_is_written_onto_the_kit_and_declared_in_it() {
     assert!(read("src/app.rs").contains("    crate::highlevel::boot::with_highlevel(Application::configure())\n        .with_migrations(migrations())\n"));
     assert!(read("src/models/user.rs").contains("    pub email: String,\n    pub role: Option<String>,\n"));
     let cargo = read("Cargo.toml");
-    assert!(cargo.contains("[features]\ndefault = [\"database-sqlite\"]\ndatabase-sqlite = [\"laravel-rust/database-sqlite\"]\n"), "{cargo}");
+    assert!(cargo.contains("[features]\ndefault = [\"database-sqlite\", \"database-postgres\"]\ndatabase-sqlite = [\"laravel-rust/database-sqlite\"]\n"), "{cargo}");
     assert!(cargo.contains("mimalloc = \"0.1\"\nminiz_oxide = \"0.9\"\nserde = "), "{cargo}");
 
     // Applied again, nothing in the kit's files changes.

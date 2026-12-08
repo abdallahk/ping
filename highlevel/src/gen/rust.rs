@@ -110,26 +110,100 @@ fn with_module(text: &str, line: &str) -> Option<String> {
 }
 
 /// The `[features]` that choose the database drivers laravel-rust is built
-/// with, SQLite unless said otherwise.
-const FEATURES: &str = "[features]\ndefault = [\"database-sqlite\"]\ndatabase-sqlite = [\"laravel-rust/database-sqlite\"]\ndatabase-postgres = [\"laravel-rust/database-postgres\"]\ndatabase-mysql = [\"laravel-rust/database-mysql\"]\n\n";
+/// with: `{default}` is filled in with those the app is built with.
+const FEATURES: &str = "[features]\ndefault = [{default}]\ndatabase-sqlite = [\"laravel-rust/database-sqlite\"]\ndatabase-postgres = [\"laravel-rust/database-postgres\"]\ndatabase-mysql = [\"laravel-rust/database-mysql\"]\n\n";
+
+/// What `Cargo.toml` says laravel-rust is built with: the features its
+/// dependency names, and the app's default ones, as one text. A database's
+/// driver is built when its feature is in it: `"database-postgres"`.
+pub fn built_with(cargo: &str) -> String {
+    let mut out = String::new();
+    let mut section = String::new();
+    let mut open = false;
+    for line in cargo.lines() {
+        let t = line.trim();
+        if open {
+            out.push_str(t);
+            open = !t.contains(']');
+            continue;
+        }
+        if t.starts_with('[') {
+            section = t.to_string();
+            continue;
+        }
+        let key = t.split('=').next().unwrap_or("").trim();
+        let wanted = (section == "[dependencies]" && key == "laravel-rust")
+            || (section == "[dependencies.laravel-rust]" && key == "features")
+            || (section == "[features]" && key == "default");
+        if wanted {
+            out.push_str(t);
+            open = t.contains('[') && !t.contains(']');
+        }
+    }
+    out
+}
+
+/// The database features the app is built with by default: SQLite's, which
+/// it runs on here, and each server's it may run on, here or on Laravel
+/// Cloud: its connections', and those laravel-rust is built with already, as
+/// the kit's Postgres is. So the app reads each database's rows as that
+/// database gives them.
+fn default_features(cargo: &str, app: &AppManifest) -> Vec<&'static str> {
+    let built = built_with(cargo);
+    let mut out = vec!["database-sqlite"];
+    for (feature, drivers) in [("database-postgres", ["pgsql", "postgres"]), ("database-mysql", ["mysql", "mariadb"])] {
+        if built.contains(&format!("{feature}\"")) || app.connections.values().any(|d| drivers.contains(&d.as_str())) {
+            out.push(feature);
+        }
+    }
+    out
+}
+
+/// A `default = [...]` line of features with these in it too, in the order
+/// it has them and then these; None when it has them all, or is not on one
+/// line.
+fn with_defaults(line: &str, wanted: &[&str]) -> Option<String> {
+    let (key, list) = line.split_once('=')?;
+    let inner = list.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut have: Vec<String> = inner.split(',').map(|f| f.trim().trim_matches('"').to_string()).filter(|f| !f.is_empty()).collect();
+    let missing: Vec<&&str> = wanted.iter().filter(|w| !have.iter().any(|h| h == *w)).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    have.extend(missing.into_iter().map(|w| w.to_string()));
+    let quoted: Vec<String> = have.iter().map(|f| format!("\"{f}\"")).collect();
+    Some(format!("{} = [{}]", key.trim_end(), quoted.join(", ")))
+}
 
 /// The dependencies the bridges add to the kit's: the sheet's ZIP writer.
 const DEPENDENCIES: [&str; 1] = ["miniz_oxide = \"0.9\""];
 
 /// The kit's `Cargo.toml` with the drivers' features and the bridges'
 /// dependencies.
-fn cargo(text: &str) -> Result<Option<String>, String> {
+fn cargo(text: &str, app: &AppManifest) -> Result<Option<String>, String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let mut changed = false;
+    let wanted = default_features(text, app);
     if !lines.iter().any(|l| l.trim() == "[features]") {
         let Some(at) = lines.iter().position(|l| l.trim() == "[dependencies]") else {
             return Err("Add the drivers' features to Cargo.toml by hand: it has no [dependencies].".into());
         };
-        let block: Vec<String> = FEATURES.lines().map(String::from).collect();
+        let listed: Vec<String> = wanted.iter().map(|f| format!("\"{f}\"")).collect();
+        let block: Vec<String> = FEATURES.replace("{default}", &listed.join(", ")).lines().map(String::from).collect();
         lines.splice(at..at, block);
         changed = true;
     } else if !lines.iter().any(|l| l.trim_start().starts_with("database-sqlite")) {
         return Err("Add `database-sqlite = [\"laravel-rust/database-sqlite\"]` to the [features] of Cargo.toml, and make it a default one.".into());
+    } else {
+        // The drivers of a connection added since, or of laravel-rust's own, are built by default too.
+        let start = lines.iter().position(|l| l.trim() == "[features]").unwrap_or(0);
+        let end = (start + 1..lines.len()).find(|&i| lines[i].trim_start().starts_with('[')).unwrap_or(lines.len());
+        if let Some(at) = (start + 1..end).find(|&i| lines[i].split('=').next().is_some_and(|k| k.trim() == "default")) {
+            if let Some(line) = with_defaults(&lines[at], &wanted) {
+                lines[at] = line;
+                changed = true;
+            }
+        }
     }
     for dependency in DEPENDENCIES {
         let name = dependency.split(' ').next().unwrap_or(dependency);
@@ -226,7 +300,7 @@ pub fn wire(project: &dyn crate::kit::Files, app: &AppManifest) -> Result<Vec<cr
             Ok(Some(text.replacen(email, &format!("{email}    pub role: Option<String>,\n"), 1)))
         })?;
     }
-    edit("Cargo.toml", "Built laravel-rust with the app's database drivers, and the bridges with what they need", &cargo)?;
+    edit("Cargo.toml", "Built laravel-rust with the app's database drivers, and the bridges with what they need", &|text| cargo(text, app))?;
     Ok(done)
 }
 
@@ -614,5 +688,24 @@ mod tests {
         assert!(named.contains("async fn batch(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {\n    tx.schema()\n        .create(\"page_views\", |table| {"), "{named}");
         assert!(named.contains("table.big_integer(\"user_id\").unsigned().index();"), "{named}");
         assert!(files[0].content.contains(".alter(\"orders\", |table| {\n            table.drop_column(\"note\");\n        })"), "{}", files[0].content);
+    }
+
+    #[test]
+    fn the_app_is_built_with_each_database_it_may_run_on() {
+        let kit = "[package]\nname = \"shop\"\n\n[dependencies]\nlaravel-rust = { version = \"0.2\", features = [\"database-postgres\", \"redis\", \"sqs\"] }\nminiz_oxide = \"0.9\"\n";
+        let on = |connections: &[(&str, &str)]| AppManifest { connections: connections.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect(), ..Default::default() };
+        // SQLite here, and the kit's Postgres, as Laravel Cloud gives a Laravel Rust app.
+        let made = cargo(kit, &on(&[("default", "sqlite")])).unwrap().unwrap();
+        assert!(made.contains("[features]\ndefault = [\"database-sqlite\", \"database-postgres\"]\ndatabase-sqlite = "), "{made}");
+        assert_eq!(cargo(&made, &on(&[("default", "sqlite")])).unwrap(), None);
+        // A MariaDB connection added since: its driver is built by default too, after those there.
+        let again = cargo(&made, &on(&[("default", "sqlite"), ("legacy", "mariadb")])).unwrap().unwrap();
+        assert!(again.contains("\ndefault = [\"database-sqlite\", \"database-postgres\", \"database-mysql\"]\n"), "{again}");
+        // Features of the user's own stay, and a list across lines is left as it is.
+        assert_eq!(with_defaults("default = [\"database-sqlite\", \"tracing\"]", &["database-sqlite", "database-mysql"]).as_deref(), Some("default = [\"database-sqlite\", \"tracing\", \"database-mysql\"]"));
+        assert_eq!(with_defaults("default = [", &["database-mysql"]), None);
+        // What laravel-rust is built with, whichever way Cargo.toml says it.
+        let table = built_with("[dependencies.laravel-rust]\nversion = \"0.2\"\nfeatures = [\n    \"database-mysql\",\n]\n\n[dev-dependencies]\nsqlx = { features = [\"database-postgres\"] }\n");
+        assert!(table.contains("\"database-mysql\"") && !table.contains("database-postgres"), "{table}");
     }
 }

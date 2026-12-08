@@ -100,6 +100,8 @@ Found the go-react kit here, so the app is generated in go.
 
 Each further connection has its own line, `DB_<NAME>_URL`. A further SQLite connection in Go needs its file (`touch database/<name>.sqlite`); Rust makes the file itself.
 
+Each app is built with the drivers of its connections' databases. Go registers them in its bootstrap, beside the kit's Postgres. Rust builds them by its features: Highlevel keeps the default ones in `Cargo.toml` to SQLite's, each connection's, and that of laravel-rust's own Postgres. On Laravel Cloud, an app on SQLite here gets Postgres (see [Go and Rust apps](deploy.md#go-and-rust-apps)).
+
 ```console
 $ highlevel doctor
 Highlevel 0.1.0; pinned: Highlevel 0.1 (`highlevel` in highlevel/app.json).

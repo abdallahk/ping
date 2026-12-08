@@ -56,9 +56,31 @@ The deployment's record and logs are kept in .highlevel/deployments/depl-0001.js
 | --- | --- |
 | `--name` | The application's name. Default: the folder's. |
 | `--region` | Where it runs: `us-east-2` (the default), `us-east-1`, `ca-central-1`, `eu-central-1`, `eu-west-1`, `eu-west-2`, `eu-west-3`, `me-central-1`, `ap-southeast-1`, `ap-southeast-2` or `ap-northeast-1`. |
-| `--database` | `mysql`, `postgres` or `none`. Default: `postgres` for an app on PostgreSQL, else `mysql`. Cloud has no SQLite. |
+| `--database` | `mysql`, `postgres` or `none`. Default: the one the app runs on, PostgreSQL or MySQL (MariaDB's is MySQL). For an app on SQLite, which Cloud does not serve: MySQL in PHP, Postgres in Go and Rust. |
 
 An app in a folder below the repository's root is deployed from that folder.
+
+## Go and Rust apps
+
+Laravel Cloud runs Laravel Go and Laravel Rust apps as it runs Laravel's, so a Go or Rust app made by Highlevel deploys the same way, from the console or with `highlevel deploy`. Cloud tells which it is from the repository: a Go app's `go.mod` requires `go.laravel.com`, and a Rust app's `Cargo.toml` depends on `laravel-rust`.
+
+| | Go | Rust |
+| --- | --- | --- |
+| Cloud builds it with | `npm ci`, `npm run build`, then `go build`, to `./app` | `npm ci`, `npm run build`, then `cargo build --release`, which has 15 minutes |
+| and runs | `./app` | the binary, named as `name` in `Cargo.toml` |
+| With a database, before each deploy goes live | `./app migrate --force` | the binary's `migrate --force` |
+| It needs | Go 1.27 or later, as `go.mod` says | Rust 1.99 or later, or the toolchain in `rust-toolchain.toml`. Commit `Cargo.lock`, which the first build here makes, so Cloud's cache serves each build |
+
+Errors a Go or Rust app reports are in its logs on Cloud: Cloud's Issues does not gather them yet.
+
+A Go or Rust app is built with the drivers of the databases it may run on, not every one. A Go app has those its bootstrap registers: the kit's Postgres, and those of the app's connections. A Rust app has those laravel-rust is built with, by its own features in `Cargo.toml` and by the app's default ones, which Highlevel keeps to the app's connections' and the kit's Postgres. So an app on SQLite here gets Postgres on Cloud, as Cloud gives a Laravel Go or Rust app. `ship` refuses a database the app's build has no driver for, before Cloud is asked anything, and says how to build one:
+
+```console
+$ highlevel deploy ship --database mysql
+error: The app's Go build has no MySQL driver, so it could not reach a MySQL database on Laravel Cloud. Register `mysql.Driver` among the drivers in `bootstrap/app.go`, with `go.laravel.com/db/mysql` imported, run `go mod tidy`, then commit and push it. Or make it with Postgres instead.
+```
+
+In the console, such a database is marked "not in its build", with the same words.
 
 ## Deploying
 

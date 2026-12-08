@@ -1638,6 +1638,41 @@ async function main() {
     await page.goto('about:blank');
   }
 
+  // A Go app on Laravel Cloud: Postgres, which its build reaches, and never a database it has no driver for.
+  {
+    const gostore = path.join(work, 'gostore');
+    fs.cpSync(path.join(repo, 'examples', 'shop', 'highlevel'), path.join(gostore, 'highlevel'), { recursive: true });
+    fs.mkdirSync(path.join(gostore, 'bootstrap'));
+    fs.writeFileSync(path.join(gostore, 'go.mod'), 'module app\n\ngo 1.27\n\nrequire go.laravel.com v0.2.0\n');
+    fs.writeFileSync(path.join(gostore, 'bootstrap', 'app.go'), 'package bootstrap\n\nimport (\n\t"go.laravel.com/db/postgres"\n)\n');
+    fs.writeFileSync(path.join(gostore, 'bootstrap', 'highlevel.go'), 'package bootstrap\n\nimport (\n\t"go.laravel.com/db/sqlite"\n)\n');
+    fs.writeFileSync(path.join(gostore, '.gitignore'), 'cloud-state.json\n');
+    const git = (...args) => require('child_process').execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: gostore, stdio: 'pipe' });
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'The store, in Go');
+    git('remote', 'add', 'origin', 'git@github.com:acme/gostore.git');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('branch', '-q', '--set-upstream-to=origin/main');
+    const state = path.join(gostore, 'cloud-state.json');
+    fs.writeFileSync(state, JSON.stringify({ signedIn: true, apps: [], deployments: [] }));
+    await page.goto(await consoleIn(gostore, { HIGHLEVEL_CLOUD: path.join(__dirname, 'fake-cloud.js'), FAKE_CLOUD_STATE: state }));
+    await page.waitForSelector('.nav-item[data-section="deploy"]');
+    await go('deploy');
+    await page.waitForSelector('.deploy-ship');
+    check('a Go app is told how Cloud builds, runs and migrates it', /Laravel Go app/.test(await page.innerText('.deploy-built')) && /\.\/app migrate --force/.test(await page.innerText('.deploy-built')));
+    check('and is given Postgres, which its build reaches', (await page.inputValue('#deploy-database')) === 'postgres' && !(await page.isVisible('.deploy-unusable')));
+    check('MySQL is marked as not in its build', /MySQL, not in its build/.test(await page.innerText('#deploy-database')));
+    await page.selectOption('#deploy-database', 'mysql');
+    await page.waitForSelector('.deploy-unusable');
+    check('chosen, it says how to build its driver, and the app cannot be made with it', /Register mysql\.Driver/.test(await page.innerText('.deploy-unusable')) && await page.isDisabled('.deploy-ship-go'));
+    await shot('deploy-10-go-mysql');
+    await page.selectOption('#deploy-database', 'postgres');
+    await page.waitForSelector('.deploy-unusable', { state: 'detached' });
+    check('with Postgres again, it can', !(await page.isDisabled('.deploy-ship-go')));
+    await page.goto('about:blank');
+  }
+
   check('the page logged no errors: ' + errors.join(' | '), errors.length === 0);
   await browser.close();
   fs.rmSync(work, { recursive: true, force: true });

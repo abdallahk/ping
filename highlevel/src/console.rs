@@ -779,6 +779,12 @@ impl Server {
                 if !matches!(what.as_str(), "deploy" | "ship") {
                     return done(Err("That is not something Deployments does.".to_string()));
                 }
+                // A Go or Rust app reaches only the databases its build has a driver for: said before Cloud is asked.
+                if what == "ship" && deploy::DATABASES.iter().any(|(key, _)| *key == text("database")) {
+                    if let Some(why) = deploy::unusable(&deploy::build_of(&self.root), &text("database")) {
+                        return done(Err(why));
+                    }
+                }
                 // Which application is this app's is settled here, as `highlevel deploy` settles it.
                 let remote = deploy::remote(&self.root);
                 if remote["ok"] != true || remote["signed_in"] != true {

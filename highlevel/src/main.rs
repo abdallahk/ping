@@ -5493,6 +5493,13 @@ fn deploy_ship(cli: &Cli, root: &Path, app: bool, name: Option<&str>, region: Op
     if let Some((_, why)) = deploy::blocked(app, &deploy::found(), &git) {
         return fail(cli, &why);
     }
+    let database = database.unwrap_or(deploy::database_for(root));
+    // A Go or Rust app reaches only the databases its build has a driver for: said before Cloud is asked.
+    if deploy::DATABASES.iter().any(|(key, _)| *key == database) {
+        if let Some(why) = deploy::unusable(&deploy::build_of(root), database) {
+            return fail(cli, &why);
+        }
+    }
     let remote = match deploy_remote(root) {
         Ok(remote) => remote,
         Err(why) => return fail(cli, &why),
@@ -5501,7 +5508,7 @@ fn deploy_ship(cli: &Cli, root: &Path, app: bool, name: Option<&str>, region: Op
         return fail(cli, &format!("{} is on Laravel Cloud already, as {named}: `highlevel deploy` deploys it.", git.repository.as_deref().unwrap_or("This repository")));
     }
     let folder = root.canonicalize().ok().and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "app".to_string());
-    let args = match deploy::ship_args(name.unwrap_or(&folder), region.unwrap_or(deploy::REGIONS[0].0), database.unwrap_or(deploy::database_for(root)), &git.prefix) {
+    let args = match deploy::ship_args(name.unwrap_or(&folder), region.unwrap_or(deploy::REGIONS[0].0), database, &git.prefix) {
         Ok(args) => args,
         Err(why) => return fail(cli, &why),
     };

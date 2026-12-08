@@ -203,12 +203,77 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The database a new application gets, from the app's own: MySQL unless it runs on Postgres.
+/// What Laravel Cloud builds: the app's language, and the databases its
+/// build has a driver for. Laravel for PHP has every one; a Go app has the
+/// drivers its bootstrap registers, and a Rust app those its Cargo features
+/// build, as Cloud builds it, with its default features.
+#[derive(Debug, PartialEq)]
+pub struct Build {
+    pub lang: &'static str,
+    pub databases: Vec<&'static str>,
+}
+
+/// The databases, as `cloud ship` names them, with their drivers' names in Go and in Rust's features.
+const DRIVERS: [(&str, &str); 2] = [("postgres", "postgres"), ("mysql", "mysql")];
+
+pub fn build_of(root: &Path) -> Build {
+    let lang = crate::doctor::detect(root).map_or("php", |kit| kit.lang);
+    let databases = match lang {
+        "go" => {
+            let mut text = String::new();
+            for entry in std::fs::read_dir(root.join("bootstrap")).into_iter().flatten().flatten() {
+                if entry.path().extension().is_some_and(|e| e == "go") {
+                    text.push_str(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+                }
+            }
+            DRIVERS.iter().filter(|(_, d)| text.contains(&format!("\"go.laravel.com/db/{d}\""))).map(|(db, _)| *db).collect()
+        }
+        "rust" => {
+            let built = crate::gen::rust::built_with(&std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default());
+            DRIVERS.iter().filter(|(_, d)| built.contains(&format!("database-{d}\""))).map(|(db, _)| *db).collect()
+        }
+        _ => vec!["mysql", "postgres"],
+    };
+    Build { lang, databases }
+}
+
+/// Why the app cannot use this database on Cloud, and how it can; None when it can.
+pub fn unusable(build: &Build, database: &str) -> Option<String> {
+    if database == "none" || build.databases.contains(&database) {
+        return None;
+    }
+    let (name, other, other_name) = if database == "mysql" { ("MySQL", "postgres", "Postgres") } else { ("Postgres", "mysql", "MySQL") };
+    let or = if build.databases.contains(&other) { format!(" Or make it with {other_name} instead.") } else { String::new() };
+    Some(match build.lang {
+        "go" => format!(
+            "The app's Go build has no {name} driver, so it could not reach a {name} database on Laravel Cloud. Register `{database}.Driver` among the drivers in `bootstrap/app.go`, with `go.laravel.com/db/{database}` imported, run `go mod tidy`, then commit and push it.{or}",
+            database = if database == "mysql" { "mysql" } else { "postgres" }
+        ),
+        "rust" => format!(
+            "The app's Rust build has no {name} driver, so it could not reach a {name} database on Laravel Cloud. Add `\"database-{database}\"` to `default` under `[features]` in `Cargo.toml`, then commit and push it.{or}",
+            database = if database == "mysql" { "mysql" } else { "postgres" }
+        ),
+        _ => format!("`{database}` is not a database Laravel Cloud makes: mysql, postgres or none."),
+    })
+}
+
+/// The database a new application gets: the one the app runs on, where it
+/// runs on a server's; else MySQL for PHP, and Postgres for Go and Rust, as
+/// Cloud gives a Laravel Go or Rust app, and as their kits are built with.
+/// One the app's build can reach, if it can reach either.
 pub fn database_for(root: &Path) -> &'static str {
+    let build = build_of(root);
     let app = std::fs::read_to_string(root.join(crate::project::DIR).join("app.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
-    match app.as_ref().and_then(|a| a["connections"]["default"].as_str()) {
+    let wanted = match app.as_ref().and_then(|a| a["connections"]["default"].as_str()) {
         Some("pgsql") => "postgres",
-        _ => "mysql",
+        Some("mysql" | "mariadb") => "mysql",
+        _ if build.lang == "php" => "mysql",
+        _ => "postgres",
+    };
+    if build.databases.contains(&wanted) {
+        wanted
+    } else {
+        build.databases.first().copied().unwrap_or(wanted)
     }
 }
 
@@ -219,10 +284,12 @@ pub fn local(root: &Path, app: bool) -> Value {
     let git = git_state(root);
     let blocked = blocked(app, &cli, &git);
     let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let build = build_of(root);
     json!({
         "target": "laravel-cloud",
         "name": "Laravel Cloud",
         "app": app,
+        "lang": build.lang,
         "cli": { "version": cli.0, "problem": cli.1, "docs": DOCS },
         "git": {
             "repo": git.repo,
@@ -243,7 +310,7 @@ pub fn local(root: &Path, app: bool) -> Value {
             "region": REGIONS[0].0,
             "regions": REGIONS.iter().map(|(key, label)| json!({ "key": key, "label": label })).collect::<Vec<_>>(),
             "database": database_for(root),
-            "databases": DATABASES.iter().map(|(key, label)| json!({ "key": key, "label": label })).collect::<Vec<_>>(),
+            "databases": DATABASES.iter().map(|(key, label)| json!({ "key": key, "label": label, "unusable": unusable(&build, key) })).collect::<Vec<_>>(),
         },
     })
 }
@@ -991,5 +1058,55 @@ mod tests {
         assert_eq!((read["state"].as_str(), read["author"].as_str()), (Some("ok"), Some("Ada")), "{read}");
         std::env::remove_var(STAND_IN);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_go_or_rust_app_is_deployed_with_a_database_its_build_has_a_driver_for() {
+        let dir = std::env::temp_dir().join(format!("highlevel-deploy-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let at = |lang: &str| {
+            let folder = dir.join(lang);
+            std::fs::create_dir_all(folder.join("bootstrap")).unwrap();
+            std::fs::create_dir_all(folder.join(crate::project::DIR)).unwrap();
+            folder
+        };
+        let write = |folder: &Path, path: &str, text: &str| std::fs::write(folder.join(path), text).unwrap();
+
+        // PHP: Laravel has every driver, and an app on SQLite here gets MySQL.
+        let php = at("php");
+        write(&php, "artisan", "<?php\n");
+        assert_eq!(build_of(&php), Build { lang: "php", databases: vec!["mysql", "postgres"] });
+        assert_eq!(database_for(&php), "mysql");
+
+        // Go: the kit's Postgres driver, and SQLite's for the app here; it gets Postgres.
+        let go = at("go");
+        write(&go, "go.mod", "module app\n\ngo 1.27\n\nrequire go.laravel.com v0.2.0\n");
+        write(&go, "bootstrap/app.go", "import (\n\t\"go.laravel.com/db/postgres\"\n)\n");
+        write(&go, "bootstrap/highlevel.go", "import (\n\t\"go.laravel.com/db/sqlite\"\n)\n");
+        assert_eq!(build_of(&go), Build { lang: "go", databases: vec!["postgres"] });
+        assert_eq!(database_for(&go), "postgres");
+        assert_eq!(unusable(&build_of(&go), "postgres"), None);
+        let why = unusable(&build_of(&go), "mysql").unwrap();
+        assert!(why.starts_with("The app's Go build has no MySQL driver") && why.contains("`mysql.Driver`") && why.contains("`go mod tidy`") && why.ends_with("Or make it with Postgres instead."), "{why}");
+        // A MySQL connection registers its driver, and MySQL is the database it gets.
+        write(&go, "highlevel/app.json", r#"{"connections": {"default": "mysql"}}"#);
+        write(&go, "bootstrap/highlevel.go", "import (\n\t\"go.laravel.com/db/mysql\"\n)\n");
+        assert_eq!(build_of(&go).databases, ["postgres", "mysql"]);
+        assert_eq!(database_for(&go), "mysql");
+
+        // Rust: the drivers laravel-rust is built with, by its own features and by the app's default ones.
+        let rust = at("rust");
+        write(&rust, "Cargo.toml", "[package]\nname = \"shop\"\n\n[features]\ndefault = [\"database-sqlite\"]\ndatabase-mysql = [\"laravel-rust/database-mysql\"]\n\n[dependencies]\nlaravel-rust = { version = \"0.2\", features = [\"database-postgres\", \"redis\"] }\n");
+        assert_eq!(build_of(&rust), Build { lang: "rust", databases: vec!["postgres"] });
+        assert_eq!(database_for(&rust), "postgres");
+        let why = unusable(&build_of(&rust), "mysql").unwrap();
+        assert!(why.contains("Add `\"database-mysql\"` to `default` under `[features]` in `Cargo.toml`"), "{why}");
+        write(&rust, "Cargo.toml", "[features]\ndefault = [\"database-sqlite\", \"database-mysql\"]\n\n[dependencies.laravel-rust]\nversion = \"0.2\"\nfeatures = [\n    \"redis\",\n]\n");
+        assert_eq!(build_of(&rust).databases, ["mysql"]);
+        // Without a driver for either, it is told how to build one, and none is always there.
+        let why = unusable(&Build { lang: "rust", databases: vec![] }, "postgres").unwrap();
+        assert!(why.contains("`\"database-postgres\"`") && !why.contains("instead"), "{why}");
+        assert_eq!(unusable(&Build { lang: "go", databases: vec![] }, "none"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
