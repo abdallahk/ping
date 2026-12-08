@@ -2289,6 +2289,9 @@ fn a_token_api_can_be_signed_in_to() {
     assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
     let controller = fs::read_to_string(dir.join("app/Http/Controllers/Api/V1/AuthController.php")).unwrap();
     assert!(controller.contains("public function login") && controller.contains("public function register"));
+    // Signing up sends no email: with the kit's user, Laravel's Registered event
+    // would send one to confirm the address, which Go and Rust apps do not.
+    assert!(!controller.contains("event(new Registered") && !controller.contains("Events\\Registered"), "{controller}");
     let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
     assert!(routes.contains("Route::post('auth/login', [AuthController::class, 'login'])->middleware('throttle:6,1')->name('auth.login');"), "{routes}");
     assert!(routes.contains("Route::get('auth/me', [AuthController::class, 'me'])->middleware('auth:sanctum')->name('auth.me');"), "{routes}");

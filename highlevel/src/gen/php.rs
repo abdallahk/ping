@@ -1348,7 +1348,7 @@ fn auth_controller(app: &AppManifest, api: &ApiInfo) -> GenFile {
     let v = studly(&api.version);
     let role = if app.uses_roles() { ", 'role' => $user->role" } else { "" };
     let register = if api.register {
-        "    public function register(Request $request)\n    {\n        $input = $request->validate([\n            'name' => ['required', 'string', 'max:255'],\n            'email' => ['required', 'string', new Email, 'max:255', 'unique:users,email'],\n            'password' => ['required', 'string', 'confirmed', Password::defaults()],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        $user = User::create([\n            'name' => $input['name'],\n            'email' => $input['email'],\n            'password' => Hash::make($input['password']),\n        ]);\n        event(new Registered($user));\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')], 201);\n    }\n\n"
+        "    public function register(Request $request)\n    {\n        $input = $request->validate([\n            'name' => ['required', 'string', 'max:255'],\n            'email' => ['required', 'string', new Email, 'max:255', 'unique:users,email'],\n            'password' => ['required', 'string', 'confirmed', Password::defaults()],\n            'device_name' => ['sometimes', 'string', 'max:255'],\n        ]);\n\n        // The account is made without Laravel's Registered event: with the\n        // starter kit's user, it would email a link to confirm the address, which\n        // the app sends in no other language. The kit's pages still ask for the\n        // address to be confirmed at the first sign-in.\n        $user = User::create([\n            'name' => $input['name'],\n            'email' => $input['email'],\n            'password' => Hash::make($input['password']),\n        ]);\n\n        return response()->json(['data' => $this->signedIn($user, $input['device_name'] ?? 'api')], 201);\n    }\n\n"
     } else {
         ""
     };
@@ -1361,7 +1361,6 @@ fn auth_controller(app: &AppManifest, api: &ApiInfo) -> GenFile {
         "use Illuminate\\Validation\\ValidationException;",
     ];
     if api.register {
-        uses.push("use Illuminate\\Auth\\Events\\Registered;");
         uses.push("use Illuminate\\Validation\\Rules\\Password;");
     }
     uses.sort();

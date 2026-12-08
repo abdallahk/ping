@@ -639,7 +639,7 @@ An API whose `auth` is `token` has these endpoints, in a generated `AuthControll
 | `GET /api/v1/auth/me` | the token | `{"data": {"id": 1, "name": "…", "email": "…"}}`, and `role` when any policy uses roles |
 | `POST /api/v1/auth/register` | `name`, `email`, `password`, `password_confirmation` | 201 with the same body as `login`. Only with `"register": true` |
 
-The token is sent as `Authorization: Bearer <token>`. `login` and `register` refuse more than 6 attempts a minute from one address. Passwords follow the app's `Password::defaults()`.
+The token is sent as `Authorization: Bearer <token>`. `login` and `register` refuse more than 6 attempts a minute from one address. Passwords follow the app's `Password::defaults()`. `register` sends no email in any language: the starter kit's PHP user asks to confirm its address, and Laravel's `Registered` event would email the link at once, which Go's and Rust's kits have no way to send. The event is not fired, and the kit's pages ask for the address at the first sign-in instead.
 
 Routes are worked out from the controllers: `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `POST`, `PATCH`, `DELETE`. Lists are paginated: `?per_page=50`, at most 100. `highlevel routes` lists them.
 
