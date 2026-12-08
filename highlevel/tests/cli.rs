@@ -1314,7 +1314,7 @@ fn an_agent_starts_from_an_empty_folder() {
 
     // A refusal names the tool's own arguments, not the command line's flags.
     assert_eq!(r[17]["isError"], true);
-    assert!(text(17).contains("Or pass no_app to write the code here all the same.") && !text(17).contains("--"), "{}", text(17));
+    assert!(text(17).contains(r#"Or run `apply {"no_app": true}` to write the code here all the same"#) && !text(17).contains("--"), "{}", text(17));
     // `doctor` answers with what is still to do; that is no failure.
     assert_eq!(r[18]["isError"], false, "{}", r[18]);
     assert!(text(18).starts_with("php: ") && text(18).contains("✗ A Laravel app in this folder"), "{}", text(18));

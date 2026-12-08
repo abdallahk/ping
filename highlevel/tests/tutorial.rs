@@ -141,7 +141,9 @@ fn the_tutorial_runs_as_written() {
                 assert!(block.steps[0].command.starts_with("highlevel new shop"), "the first block makes the app named shop");
                 dir = dir.join("shop");
                 fs::create_dir_all(&dir).unwrap();
-                for command in ["highlevel init", "highlevel add api v1", "highlevel add ui", "highlevel apply --no-app"] {
+                // The folder stands for the Laravel app `new` makes, as far as Highlevel looks.
+                fs::write(dir.join("artisan"), "").unwrap();
+                for command in ["highlevel init", "highlevel add api v1", "highlevel add ui", "highlevel apply"] {
                     let ran = sh(&dir, command);
                     assert_eq!(ran.code, Some(0), "{command}:\n{}", ran.out);
                 }

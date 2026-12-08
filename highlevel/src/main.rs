@@ -136,7 +136,7 @@ enum Cmd {
         /// List every file written, not only how many
         #[arg(long, short)]
         verbose: bool,
-        /// Generate into a folder that holds no app of the language
+        /// Write the code with no app here to run it; `highlevel new` makes the app around it later, while the files are as written
         #[arg(long)]
         no_app: bool,
     },
@@ -2040,6 +2040,12 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
     if let Some(was) = &plan.state_from {
         out["state_from"] = json!(was);
     }
+    // A generated file edited by hand, with the class of yours over it, where the change can go.
+    for file in out["files"].as_array_mut().into_iter().flatten() {
+        if let Some(own) = file["path"].as_str().filter(|_| file["action"] == "conflict").and_then(|path| yours_over(plan, path)) {
+            file["yours"] = json!(own);
+        }
+    }
     out
 }
 
@@ -2318,6 +2324,10 @@ fn tips(plan: &Plan) -> Vec<String> {
 /// The steps a change calls for, in the language it was applied in.
 fn changed_steps(l: &Loaded, plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
+    // Written with no app to run it (`--no-app`): there is nothing to migrate, build or hold to the dry runs.
+    if !doctor::has_app(&l.project.root, &plan.lang) {
+        return out;
+    }
     if plan.lang == "php" && l.app.search_engine() == Some("meilisearch") && l.app.entities.iter().any(|e| !e.searchable.is_empty()) {
         let config_changed = plan.files.iter().any(|f| f.path == "config/highlevel.php" && f.action != Action::Unchanged);
         if config_changed {
@@ -2431,7 +2441,8 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
             Some(command) => format!("Run `{command}` in the folder above to make it from the {} kit around these entries.", doctor::kit_name(&lang)),
             None => create::make_from_copy(&l.project.root, &lang),
         };
-        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} Or pass --no-app to write the code here all the same. Nothing was changed."));
+        let again = target.lang.as_ref().map(|lang| format!(" --lang {lang}")).unwrap_or_default();
+        return fail(cli, &format!("this folder holds no {lang} app for the generated code to run in.{found} {make} Or run `highlevel apply{again} --no-app` to write the code here all the same: nothing runs it until the app is made, and `highlevel new` makes the app around it only while the files are as Highlevel wrote them. Nothing was changed."));
     }
     // Every declared function exists in every language, at least as a stub.
     let new_stubs = match l.project.ensure_stubs(&l.app) {
@@ -4326,7 +4337,7 @@ fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
             },
         },
     };
-    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false };
+    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false, allows: Vec::new() };
     match console::serve(&root, &opts) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),

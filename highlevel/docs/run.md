@@ -37,7 +37,7 @@ Runs a PHP app for development and keeps it in step with the entries. It serves 
 
 Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking`, then `php artisan migrate --force`. Nothing is restarted: the three processes read the code afresh for every request, job and minute.
 
-When the entries are invalid, or a change would lose data, the problem is printed under `apply`. The app keeps running as it was last applied until the next change. A stub, a function not written yet, is allowed here: it fails with "not written yet" when called.
+When the entries are invalid, a change would lose data, or a generated file was edited by hand, the problem is printed under `apply`. The app keeps running as it was last applied until the next change. The console says so too: its header reads "Not applied", with the reason, and its Review offers each way on (see [the console](console.md#review-and-apply)). A stub, a function not written yet, is allowed here: it fails with "not written yet" when called.
 
 A change that loses data waits for consent. A flag cannot reach a running `dev`, so it says where to give it:
 
@@ -47,7 +47,11 @@ apply |   drop column orders.gift
 apply | `highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878/), tick "Drop the tables and columns listed, and the data in them" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.
 ```
 
-The console that `dev` serves knows where the app runs and links to it. A change made there is applied like any other.
+The console that `dev` serves knows where the app runs and links to it. A change made there is applied like any other. An apply made from its Review gives the consents `dev` gives, and is printed here as `dev`'s own are:
+
+```console
+apply | Applied from the console's Review: 2 files created, 8 updated.
+```
 
 | Option | Meaning |
 | --- | --- |

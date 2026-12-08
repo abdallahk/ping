@@ -176,15 +176,16 @@ fn apply_writes_into_an_app_unless_told_otherwise() {
     // Told, it writes; and from then on it is the app's code, applied as it changes.
     let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
-    assert!(applied.out.contains("Next: This folder holds no app"), "{}", applied.out);
-    assert!(applied.out.contains("Next: Run `php artisan migrate`"), "{}", applied.out);
+    assert!(applied.out.contains("Next: This folder holds no app") && applied.out.contains("Run `highlevel new no-app` in the folder above"), "{}", applied.out);
+    // With no app, there is nothing to migrate or build.
+    assert!(!applied.out.contains("php artisan migrate"), "{}", applied.out);
     assert_eq!(highlevel(&dir, &["add", "field", "Order", "note:text?"]).code, 0);
     let again = highlevel(&dir, &["apply"]);
     assert_eq!(again.code, 0, "{}", again.err);
-    // The standing step was said once; the step this change calls for is said again.
+    // The standing step was said once.
     assert!(!again.out.contains("Next: This folder holds no app"), "{}", again.out);
     assert!(again.out.contains("1 step that an earlier apply listed is still to do: `highlevel doctor` lists it"), "{}", again.out);
-    assert!(again.out.contains("Next: Run `php artisan migrate`"), "{}", again.out);
+    assert!(!again.out.contains("php artisan migrate"), "{}", again.out);
     // A machine is told everything each time.
     let told = json(&highlevel(&dir, &["--json", "apply"]));
     assert!(told["next"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("This folder holds no app")), "{told}");
@@ -516,6 +517,72 @@ fn new_makes_the_app_around_a_folder_of_entries() {
     assert!(shop.join("highlevel/ui.json").is_file());
     assert!(fs::read_to_string(shop.join("highlevel/state/schema.json")).unwrap().contains("orders"));
     assert!(!dir.join(".highlevel-new-shop").exists());
+}
+
+/// The code `apply --no-app` wrote beside the entries does not stand in the
+/// way of making the app around them: `new` lets it go and applies afresh.
+/// Anything else beside the entries does, and is named.
+#[cfg(unix)]
+#[test]
+fn new_makes_the_app_around_code_written_with_no_app() {
+    let dir = folder("new-no-app");
+    let bin = fake_bin(&dir, &[TOOLS[1], TOOLS[2], ("go", "")]);
+    let path = with_path(&bin);
+    let kit = dir.join("go-react");
+    write(&kit, GO_KIT);
+    let shop = dir.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    assert_eq!(highlevel(&shop, &["init", "--lang", "go"]).code, 0);
+    assert_eq!(highlevel(&shop, &["add", "model", "Order", "total:money"]).code, 0);
+    let refused = highlevel(&shop, &["apply"]);
+    assert!(refused.err.contains("`highlevel apply --no-app`") && refused.err.contains("only while the files are as Highlevel wrote them"), "{}", refused.err);
+    assert_eq!(highlevel(&shop, &["apply", "--no-app"]).code, 0);
+    assert!(shop.join("models/order_gen.go").is_file());
+    // The way on is still the command the wizard gives.
+    let doctor = highlevel(&shop, &["doctor"]);
+    assert!(doctor.out.contains("Run `highlevel new shop` in the folder above"), "{}", doctor.out);
+
+    // A file of someone else's, or one changed by hand, is in the way, and named.
+    write(&shop, &[("notes.txt", "mine")]);
+    let generated = shop.join("models/order_gen.go");
+    let as_written = fs::read_to_string(&generated).unwrap();
+    fs::write(&generated, format!("{as_written}// mine\n")).unwrap();
+    let blocked = run_in(&dir, &["new", "shop", "--from", kit.to_str().unwrap()], Some(&path));
+    assert_eq!(blocked.code, 1);
+    assert!(blocked.err.contains("notes.txt   (not written by Highlevel)") && blocked.err.contains("models/order_gen.go   (changed since Highlevel wrote it)"), "{}", blocked.err);
+    assert!(shop.join("notes.txt").is_file() && fs::read_to_string(&generated).unwrap().ends_with("// mine\n"));
+    fs::remove_file(shop.join("notes.txt")).unwrap();
+    fs::write(&generated, &as_written).unwrap();
+
+    // Made: the code is let go of with the state that describes it, and written again into the app.
+    let made = run_in(&dir, &["new", "shop", "--from", kit.to_str().unwrap()], Some(&path));
+    assert_eq!(made.code, 0, "{}{}", made.out, made.err);
+    assert!(made.out.contains("files Highlevel wrote beside them with no app"), "{}", made.out);
+    assert!(shop.join("go.mod").is_file() && shop.join("models/order_gen.go").is_file());
+    assert!(made.out.contains("Applied for shop (go)") && made.out.contains("create table orders"), "{}", made.out);
+    assert!(!dir.join(".highlevel-new-shop").exists());
+    let plan = highlevel(&shop, &["plan"]);
+    assert!(plan.out.contains("Nothing to do"), "{}", plan.out);
+
+    // The kit cannot be made: the code is put back beside the entries, as it was.
+    let bin = fake_bin(&dir, TOOLS);
+    let other = dir.join("other");
+    assert_eq!(highlevel(&dir, &["new", "other", "--bare"]).code, 0);
+    assert_eq!(highlevel(&other, &["add", "model", "Order", "total:money"]).code, 0);
+    assert_eq!(highlevel(&other, &["apply", "--no-app"]).code, 0);
+    let mut new = Command::new(env!("CARGO_BIN_EXE_highlevel"));
+    let failed = new
+        .arg("-C")
+        .arg(&dir)
+        .args(["new", "other"])
+        .env("PATH", with_path(&bin))
+        .env("FAIL", "composer create-project --no-interaction --stability=dev laravel/react-starter-kit other")
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(other.join("app/Models/Order.php").is_file() && other.join("highlevel/state/files.json").is_file());
+    assert!(highlevel(&other, &["plan"]).out.contains("Nothing to do"));
+    assert!(!dir.join(".highlevel-new-other").exists());
 }
 
 #[cfg(unix)]

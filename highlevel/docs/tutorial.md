@@ -309,5 +309,5 @@ $ php artisan test tests/Feature/Highlevel
 - It runs every `console` block that follows a `<!-- test: run -->` comment. Each line that starts with `$ ` is a command, run with `sh` (a line that ends with `\` goes on to the next). The lines under it are what the command prints.
 - Each printed line shown here must appear in what the command prints, in the same order. A line `…` stands for lines left out.
 - A command must exit with 0, unless the comment says `exit=1` (or `exit=any`). `lines=1` checks only the first line shown under each command.
-- The `<!-- test: new -->` block is played as `highlevel init`, `highlevel add api v1`, `highlevel add ui` and `highlevel apply --no-app` in a folder named `shop`, which is what `new` leaves in `highlevel/` without the network. A `<!-- test: skip, … -->` block is not run, and says why.
+- The `<!-- test: new -->` block is played as `highlevel init`, `highlevel add api v1`, `highlevel add ui` and `highlevel apply` in a folder named `shop` that holds an empty `artisan` file, standing for the Laravel app: that is what `new` leaves in `highlevel/`, without the network. A `<!-- test: skip, … -->` block is not run, and says why.
 - Every `console` block on the page must have one of these comments, so a command cannot be added here without being tested or said not to be.

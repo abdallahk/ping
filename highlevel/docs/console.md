@@ -194,7 +194,17 @@ One button shows what [`plan`](change.md#plan) shows: the database changes, the 
 
 When the entries have a problem, or the plan cannot be made, the header says what it is and the button says "Cannot apply". The panel lists the reasons and offers nothing to apply.
 
-**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder.
+**Blocked.** When `apply` would refuse what is waiting, the header says "Apply blocked" with the reason in a few words, and the button says "Blocked". Under `dev`, once its apply was refused, the header says "Not applied": never "Applying", and never "No problems". Review says why as the refusal does, what the refusal said under "What it said", and each way on that it names:
+
+| Refused for | Ways on in Review |
+| --- | --- |
+| a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does; "Overwrite it" with what Highlevel writes, as `apply --force` does |
+| a change that loses data, a change that breaks clients, a stub | the tick box for that consent, then Apply |
+| no app here | as below |
+
+Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-stubs`, `--allow-breaking`, and `--allow-destructive` when it was started with it), and the button is "Apply again": what was refused is applied with the next change to the entries, or from here. An apply made from Review is printed in `dev`'s terminal under `apply`, as its own are.
+
+**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them.
 
 **Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
 

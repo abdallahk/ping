@@ -62,6 +62,16 @@ $ highlevel new api2 --from kits/go-react
 error: kits/go-react holds the go-react kit, a go app, but the entries in ./api2 are generated in php first (`targets` in highlevel/app.json). To make a go app around them, make go their target first, with `highlevel target add go` and `highlevel target remove php` in ./api2; or give a copy of the php-react kit. Nothing was made.
 ```
 
+The folder may also hold the code a first `apply --no-app` wrote there, with no app to run it. `new` knows each file it wrote from `highlevel/state/files.json`, or from the header that says a file is generated, and sets those aside too. Once the kit is made it lets them go, with `highlevel/state/`, which describes them, and the `apply` that follows writes the code again, into the app. A file it did not write, or one changed since it wrote it, stays where it is, and `new` refuses, naming it:
+
+```console
+$ highlevel new shop
+error: ./shop holds Highlevel's entries and, beside them, files Highlevel did not write or that were changed since it wrote them:
+  models/order.go   (changed since Highlevel wrote it)
+  notes.txt   (not written by Highlevel)
+`new` makes the app around the entries only where nothing else would be lost. Move these out of ./shop, or delete them, and run `highlevel new shop` again. Nothing was made.
+```
+
 **The first admin.** Where the entries' policies name roles, as entries from the console's wizard may, `new` makes the first admin last, with the app's own [`highlevel:user`](users-and-roles.md#highleveluser), and ends with where to sign in, the email and the password made at random, shown this once. The email is `--admin`'s, or asked for at a terminal before the first step; without one, `new` ends with the command that makes the admin. In Go and Rust, whose pages have no sign-up, an app with no roles ends with the command that makes a user to sign in as. [Users and roles](users-and-roles.md) says how users sign in and are given a role in each language.
 
 **When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new <name>` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:

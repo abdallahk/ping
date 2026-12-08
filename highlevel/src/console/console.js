@@ -77,7 +77,7 @@ const writeFiles = (files) => api('POST', '/api/write', files);
 function problems(result) {
   const found = result && result.data && result.data.diagnostics;
   if (found && found.length) {
-    return found.map((d) => ({ text: d.message, at: [d.file, d.at].filter(Boolean).join(' · '), help: d.help }));
+    return found.map((d) => ({ text: d.message, at: [d.file, d.at].filter(Boolean).join(' · '), help: d.help, code: d.code }));
   }
   const data = (result && result.data) || {};
   // An apply that waits for consent says what it is waiting for.
@@ -95,7 +95,7 @@ function problems(result) {
     return [{ text: 'This folder is not ' + l.an + ' app yet, so apply wrote nothing: the code would have nothing to run in.', help: 'Make the app around the entries with `' + newCommand(appLang(), !!S.state.ui) + '` in the folder above, or tick “Write the code here all the same” in Review.' }];
   }
   if (data.error === 'escaped files') {
-    return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'Move the change into an entry or a native function. `highlevel apply --force` overwrites them.' }];
+    return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'See the difference (`highlevel diff <file>`), then move the change where Highlevel does not write, eject the file, or overwrite it (`highlevel apply --force`): Review offers each.' }];
   }
   const text = data.error || (result && (result.text || result.error)) || 'It did not work, and nothing was changed.';
   return [{ text: String(text).replace(/^error: /, '') }];
@@ -117,6 +117,8 @@ function toast(text, kind) {
 /// redraws the app from the entries as they now are.
 async function act(promise, done) {
   if (S.busy) return false;
+  // What was pressed: a refusal is shown beside it.
+  S.pressed = document.activeElement;
   S.busy = true;
   document.body.classList.add('busy');
   let result;
@@ -143,9 +145,23 @@ async function act(promise, done) {
 }
 
 function showError(list) {
-  const slot = document.querySelector('.error-slot');
+  document.querySelectorAll('.error-slot.near').forEach((el) => el.remove());
+  // Beside the form or the section that was being worked in, when it is in a drawer.
+  const pressed = S.pressed && S.pressed.isConnected ? S.pressed : document.activeElement;
+  const near = list && pressed && pressed.closest ? pressed.closest('.drawer .inline-edit, .drawer .sec') : null;
+  let slot = document.querySelector('.error-slot');
+  if (near) {
+    if (slot) slot.replaceChildren();
+    slot = h('div', { class: 'error-slot near' });
+    near.after(slot);
+  }
+  // Where the field's own form is open, its ticks say what the command line would.
+  const form = near && near.querySelector('.field-form');
+  const shown = (list || []).map((p) => (form && p.code === 'schema' && /(make|keep) it optional/.test(p.help || '')
+    ? { ...p, help: 'Tick “May be empty”' + (/default/.test(p.help) ? ', or give it a value under “Starts as”' : '') + ', then save the field again.' }
+    : p));
   if (slot) {
-    slot.replaceChildren(list ? h('div', { class: 'refused' }, h('p', {}, 'Not done, and nothing was changed:'), Problems(list)) : '');
+    slot.replaceChildren(list ? h('div', { class: 'refused' }, h('p', {}, 'Not done, and nothing was changed:'), Problems(shown)) : '');
     if (list) slot.scrollIntoView({ block: 'nearest' });
   } else if (list) {
     toast(list.map((p) => p.text).join(' '), 'bad');
@@ -314,6 +330,71 @@ function unplanned() {
 const blockers = () => (diagnostics().length ? diagnostics() : unplanned())
   .map((x) => ({ text: x.message, at: [x.file, x.at].filter(Boolean).join(' · '), help: x.help }));
 
+/// The consents `highlevel dev` gives each apply, when the console runs beside it.
+const devAllows = () => (S.state.dev && S.state.dev.allows) || [];
+
+/// The native functions that are still a stub in the app's language.
+const stubbed = () => ((S.state.status && S.state.status.native_functions) || []).filter((n) => n[appLang()] !== 'written').map((n) => n.name);
+
+/// Why `apply` would refuse the plan as it stands, short of the consents
+/// `dev` gives: each reason as its refusal says it, with a few words for the
+/// header and the files or changes it is about. In the order `apply` meets them.
+function refusals() {
+  const st = S.state;
+  const plan = (st.status && st.status.pending) || {};
+  const files = plan.files || [];
+  const allowed = devAllows();
+  const lang = appLang();
+  const l = LANGS[lang] || LANGS.php;
+  const out = [];
+  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  if (!madeHere() && !((st.status && st.status.generated_files) || 0)) {
+    out.push({ kind: 'noapp', short: 'this folder is not ' + l.an + ' app yet', text: 'This folder holds no ' + lang + ' app for the generated code to run in.' });
+  }
+  const stubs = stubbed();
+  if (stubs.length && !allowed.includes('allow_stubs')) {
+    out.push({ kind: 'stubs', short: stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', text: 'These native functions are not written in ' + lang + ' yet: ' + stubs.join(', ') + '.' });
+  }
+  const edited = files.filter((f) => f.action === 'conflict' && /^escaped/.test(f.note || ''));
+  if (edited.length) {
+    out.push({ kind: 'edited', files: edited,
+      short: edited.length === 1 ? 'a generated file was edited by hand' : plural(edited.length, 'generated file was', 'generated files were') + ' edited by hand',
+      text: plural(edited.length, 'file changed by hand stands', 'files changed by hand stand') + ' in the way: ' + edited.map((f) => f.path).join(', ') + '.' });
+  }
+  const other = files.filter((f) => f.action === 'conflict' && !/^escaped/.test(f.note || ''));
+  if (other.length) {
+    out.push({ kind: 'other', files: other,
+      short: other.length === 1 ? 'a file of yours is in the way' : plural(other.length, 'file of yours is', 'files of yours are') + ' in the way',
+      text: other.map((f) => f.path + ': ' + (f.note || 'in the way')).join('; ') + '.' });
+  }
+  const losing = (plan.schema || []).filter((s) => s.destructive);
+  if (losing.length && !allowed.includes('allow_destructive')) {
+    out.push({ kind: 'destructive', short: 'it would lose data, and waits for your consent', text: 'This would lose data: ' + losing.map((s) => s.text).join(', ') + '.' });
+  }
+  const broken = (plan.api || []).filter((s) => s.breaking);
+  if (broken.length && !allowed.includes('allow_breaking')) {
+    out.push({ kind: 'breaking', short: 'it would break clients of the API, and waits for your consent', text: 'This would break clients of the API as it was last applied: ' + broken.map((s) => s.text).join('; ') + '.' });
+  }
+  return out;
+}
+
+/// Whether the changes waiting cannot be applied as things stand, and why.
+/// Under `dev`, what its last apply said; else what `apply` would refuse.
+/// Never while nothing waits, and never while `dev` is applying.
+function blockedNow() {
+  if (!pendingCount() || blockers().length) return null;
+  const why = refusals();
+  const dev = S.state.app && S.state.dev;
+  if (dev && dev.applying) return null;
+  const last = dev && dev.last;
+  if (last && !last.ok && last.rev === S.state.rev) {
+    const said = String(last.text || '').split('\n').find((line) => line.trim()) || 'the apply was refused';
+    // Its first line, short of what says only that it was refused.
+    return { why, last, reason: why.length ? why[0].short : said.replace(/^error: /, '').replace(/^.*nothing was changed: /, '') };
+  }
+  return why.length ? { why, last: null, reason: why[0].short } : null;
+}
+
 // ---------------------------------------------------------------- the frame
 
 function openPanel(type, more, clicked) {
@@ -338,6 +419,8 @@ function TopBar() {
   const stuck = blockers();
   const pending = pendingCount();
   const live = !!st.app;
+  const blocked = blockedNow();
+  const applying = live && !stuck.length && !!(st.dev && st.dev.applying);
   // The first problem itself, so the header says what is wrong and not only that something is.
   const said = stuck.length ? h('span', { class: 'said' }, stuck[0].text) : '';
   return h('header', { class: 'top' },
@@ -348,15 +431,20 @@ function TopBar() {
       stuck.length
         ? h('button', { class: 'pill bad', title: stuck[0].text, onclick: () => openPanel('review') },
           bad ? (bad === 1 ? '1 problem' : bad + ' problems') : 'The plan cannot be made', said)
-        : h('span', { class: 'pill ok' }, 'No problems'),
+        : blocked
+          ? h('button', { class: 'pill bad blocked', title: blocked.reason, onclick: () => openPanel('review') },
+            blocked.last ? 'Not applied' : 'Apply blocked', h('span', { class: 'said' }, blocked.reason))
+          : h('span', { class: 'pill ok' }, 'No problems'),
       live
         ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
         : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
     h('div', { class: 'top-end' },
       stuck.length
         ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Cannot apply')
-        : h('button', { class: 'btn ' + (pending && !live ? 'primary' : ''), onclick: () => openPanel('review') },
-          pending ? (live ? 'Applying ' : 'Review and apply ') : 'Applied', pending ? h('b', { class: 'count' }, pending) : ''),
+        : blocked
+          ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Blocked ', h('b', { class: 'count' }, pending))
+          : h('button', { class: 'btn ' + (pending && !applying ? 'primary' : ''), onclick: () => openPanel('review') },
+            !pending ? 'Applied' : applying ? 'Applying ' : live ? 'Apply ' : 'Review and apply ', pending ? h('b', { class: 'count' }, pending) : ''),
       h('button', { class: 'btn agent-btn' + (S.drawer && S.drawer.type === 'agent' ? ' on' : ''), onclick: () => openPanel('agent') },
         h('i', { class: 'spark' + (S.agent && S.agent.running ? ' working' : '') }), 'Agent')));
 }
@@ -740,7 +828,9 @@ async function poll() {
   if (S.busy || !S.state) return;
   let now;
   try { now = await api('GET', '/api/rev'); } catch (e) { return; }
-  if (S.busy || (now.rev === S.rev && now.project === S.state.project)) return;
+  // `dev` applying, or done applying, is news too.
+  const devSeq = (S.state.dev && S.state.dev.seq) || 0;
+  if (S.busy || (now.rev === S.rev && now.project === S.state.project && (now.dev || 0) === devSeq)) return;
   if (S.wizard && S.wizard.running) return;
   await reload();
   if (S.wizard) return;

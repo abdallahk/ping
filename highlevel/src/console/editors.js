@@ -624,11 +624,16 @@ DRAWERS.review = (d) => {
   const changed = files.filter((f) => f.action !== 'unchanged');
   // The app's own files that apply edits in place, beside what it generates.
   const own = plan.own_files || [];
-  const destructive = (plan.schema || []).some((s) => s.destructive);
-  const breaking = (plan.api || []).some((s) => s.breaking);
-  const stubs = ((st.status && st.status.native_functions) || []).filter((n) => n.php !== 'written').map((n) => n.name);
+  // A consent `dev` gives each apply is not asked for again here.
+  const allowed = devAllows();
+  const destructive = (plan.schema || []).some((s) => s.destructive) && !allowed.includes('allow_destructive');
+  const breaking = (plan.api || []).some((s) => s.breaking) && !allowed.includes('allow_breaking');
+  const stubs = allowed.includes('allow_stubs') ? [] : stubbed();
   d.allow = d.allow || {};
+  d.diffs = d.diffs || {};
   const live = !!st.app;
+  const blocked = blockedNow();
+  const applying = live && !!(st.dev && st.dev.applying);
   // A first apply writes into the app around the entries, and is refused
   // where there is none, unless told to write the code here all the same.
   const noApp = !madeHere() && !((st.status && st.status.generated_files) || 0);
@@ -643,13 +648,25 @@ DRAWERS.review = (d) => {
       rest.length ? h('details', { class: 'more' }, h('summary', {}, 'and ' + rest.length + ' more'), h('ul', { class: 'list changes' }, rest.map(row))) : ''];
   };
   const by = (action) => changed.filter((f) => f.action === action);
+  // The consents ticked here, given with every apply made from here.
+  const ticked = () => Object.fromEntries(Object.entries(d.allow).filter(([, v]) => v));
+  const applyNow = (more) => {
+    let result;
+    return act(tool('apply', { ...ticked(), ...(more || {}) }).then((r) => { result = r; return r; }), () => {
+      d.result = { count: changed.length, next: (result.data && result.data.next) || [], migrated: result.migrated };
+      d.allow = {};
+      d.diffs = {};
+    });
+  };
   return {
     over: live ? 'Running' : 'Review',
-    title: live ? 'Applied as you go' : 'Review and apply',
+    title: live ? (blocked ? 'Not applied' : 'Applied as you go') : 'Review and apply',
     body: [
       bad.length ? sec('Problems', para('Nothing is generated until these are fixed.'), Problems(blockers())) : '',
       stuck.length ? sec('The plan cannot be made', para('Nothing can be applied until this is fixed.'), Problems(blockers())) : '',
-      live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.', changed.length ? ' What is listed below is waiting: usually for your consent.' : ''),
+      live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.',
+        blocked ? '' : applying ? ' A change is being applied now.' : changed.length ? ' What is listed below is not applied yet: Apply applies it.' : ''),
+      blocked ? Blocked(blocked, { live, applyNow, d }) : '',
       made && !bad.length && !changed.length && para('Everything is applied: the code matches the entries.'),
       noApp && !bad.length && changed.length ? sec('No app here yet',
         h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries with ', code(newCommand(appLang(), !!st.ui)), ' in the folder above, or tick below to write the code here all the same.'),
@@ -664,8 +681,9 @@ DRAWERS.review = (d) => {
         para('Apply also edits ' + (own.length === 1 ? 'this file' : 'these ' + own.length + ' files') + ' of yours in place, a few lines each.'),
         h('details', { class: 'more' }, h('summary', {}, 'Show what it changes'),
           h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
-      (destructive || breaking || stubs.length || noApp) && !bad.length && changed.length ? sec('Your consent',
+      (destructive || breaking || stubs.length || noApp) && !bad.length && !stuck.length && changed.length ? sec('Your consent',
         noApp && check('Write the code here all the same, with no app to run it', d.allow.no_app, (v) => { d.allow.no_app = v; }),
+        noApp && h('p', { class: 'hint consent-cost' }, code('highlevel new'), ' still makes the app around the code later, but only while its files are left as Highlevel wrote them.'),
         destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
         stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',
@@ -673,16 +691,67 @@ DRAWERS.review = (d) => {
         (d.result.next || []).length ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
         d.result.migrated && para(d.result.migrated.ok ? 'The database was migrated.' : 'The migration failed: ' + d.result.migrated.text)),
     ],
-    foot: !bad.length && !stuck.length && changed.length ? button('Apply', async () => {
-      const flags = Object.fromEntries(Object.entries(d.allow).filter(([, v]) => v));
-      let result;
-      await act(tool('apply', flags).then((r) => { result = r; return r; }), () => {
-        d.result = { count: changed.length, next: (result.data && result.data.next) || [], migrated: result.migrated };
-        d.allow = {};
-      });
-    }, 'primary') : null,
+    foot: !bad.length && !stuck.length && changed.length ? button(blocked && blocked.last ? 'Apply again' : 'Apply', () => applyNow(), 'primary') : null,
   };
 };
+
+/// Why the changes are not applied, as `apply` said it or would, and each
+/// way on that its refusal names: see the difference, move the change,
+/// eject the file, overwrite it, or give the consent asked for.
+function Blocked(blocked, { live, applyNow, d }) {
+  const { why, last } = blocked;
+  const ways = [];
+  for (const w of why) {
+    if (w.kind === 'edited' || w.kind === 'other') {
+      ways.push(h('li', {}, h('strong', {}, w.text),
+        h('ul', { class: 'list ways' }, w.files.slice(0, 8).map((f) => h('li', {},
+          h('div', { class: 'way-file' }, code(f.path),
+            h('span', { class: 'actions' },
+              w.kind === 'edited' && button(d.diffs[f.path] ? 'Hide the difference' : 'Show the difference', async () => {
+                if (d.diffs[f.path]) { delete d.diffs[f.path]; redrawDrawer(); return; }
+                const r = await tool('diff', { file: f.path });
+                d.diffs[f.path] = r.ok && r.data ? r.data : { error: problems(r)[0].text };
+                redrawDrawer();
+              }, 'small', { title: 'highlevel diff ' + f.path }),
+              button('Eject it', () => {
+                if (!confirm('Eject ' + f.path + '? Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.')) return;
+                // Under `dev` the apply follows at once, as it would have.
+                act(tool('eject', { target: f.path }).then((r) => (r.ok && live ? tool('apply', d.allow) : r)), () => { d.diffs = {}; });
+              }, 'small', { title: 'highlevel eject ' + f.path }))),
+          w.kind === 'edited'
+            ? h('span', { class: 'hint' }, 'Or move the change ', f.yours ? ['into ', code(f.yours), ', the class of yours over it, '] : 'into the entries or a native function, ', 'where Highlevel does not write, and apply again.')
+            : h('span', { class: 'hint' }, f.note || ''),
+          d.diffs[f.path] ? Diff(d.diffs[f.path]) : ''))),
+        h('div', { class: 'actions' }, button(w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', () => {
+          if (!confirm('Overwrite ' + (w.files.length === 1 ? w.files[0].path : w.files.length + ' files') + ' with what Highlevel writes? The changes made by hand are lost.')) return;
+          applyNow({ force: true });
+        }, 'small danger', { title: 'highlevel apply --force' }), h('span', { class: 'hint' }, 'with what Highlevel writes, as ', code('highlevel apply --force'), ' does.'))));
+    } else if (w.kind === 'noapp') {
+      ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, 'Make the app around the entries, as “No app here yet” below says, or tick “Write the code here all the same”, then Apply.')));
+    } else {
+      const tick = { destructive: 'Drop the tables and columns listed', breaking: 'Change the API in ways that break existing clients', stubs: 'Generate although' }[w.kind];
+      ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, 'Tick “' + tick + '…” below, then ' + (last ? 'Apply again.' : 'Apply.'),
+        live && w.kind === 'destructive' ? [' Or restart dev as ', code('highlevel dev --allow-destructive'), ' to allow it as you go.'] : '')));
+    }
+  }
+  return sec(last ? 'The last apply was refused' : 'Apply is blocked',
+    last
+      ? para(last.by === 'console' ? 'The apply made from here was refused' : [code('highlevel dev'), ' tried to apply the change and was refused'], ': nothing was changed, and ', live ? 'the app runs as it was last applied.' : 'the code is as it was last applied.')
+      : para('Apply would be refused, and change nothing, until one of the ways below is taken.'),
+    last && last.text ? h('details', { class: 'more said-by', open: !why.length }, h('summary', {}, 'What it said'), h('pre', { class: 'said-text' }, last.text)) : '',
+    ways.length ? h('ul', { class: 'problems ways-on' }, ways) : para('Apply again once the cause is put right.'));
+}
+
+/// How a file Highlevel writes differs from what it wrote, as `highlevel diff <file>` shows it.
+function Diff(data) {
+  if (data.error) return h('p', { class: 'hint' }, data.error);
+  if (data.same) return h('p', { class: 'hint' }, 'It is as Highlevel writes it.');
+  const kind = (line) => (line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '');
+  return h('pre', { class: 'diff' },
+    h('span', { class: 'del' }, '--- ' + data.path + '   (' + data.compared_with + ')\n'),
+    h('span', { class: 'add' }, '+++ ' + data.path + '   (as it is)\n'),
+    (data.diff || []).map((line) => h('span', { class: kind(line) }, line + '\n')));
+}
 
 // ---------------------------------------------------------------- raw entries
 
