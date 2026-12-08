@@ -237,9 +237,8 @@ impl<'a> Ck<'a> {
             }
         }
         if let Some(icon) = &d.icon {
-            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
-            if !ok {
-                self.err_help("page", file, format!("{label}: icon"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `LayoutDashboard`");
+            if let Some((what, help)) = crate::icons::Names::of(self.src).problem(icon) {
+                self.err_help("page", file, format!("{label}: icon"), what, help);
             }
         }
         if let Some(ranges) = &d.ranges {
@@ -397,6 +396,14 @@ impl<'a> Ck<'a> {
                     self.err("page", file, here, wrong("true or false"));
                 }
             }
+            "icon" => match value.as_str() {
+                None => self.err("page", file, here, wrong("an icon's name")),
+                Some(name) => {
+                    if let Some((what, help)) = crate::icons::Names::of(self.src).problem(name) {
+                        self.err_help("page", file, here, what, help);
+                    }
+                }
+            },
             "choice" => match value.as_str() {
                 Some(v) if prop.values.contains(&v) => {}
                 Some(v) => self.unknown("page", file, here, prop.name, v, prop.values.to_vec()),

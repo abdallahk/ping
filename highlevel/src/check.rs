@@ -979,17 +979,48 @@ impl<'a> Ck<'a> {
                 "start it `light`, or turn dark mode on: `\"dark\": true`",
             );
         }
-        let models = self.model_names();
-        for (model, icon) in &ui.icons {
-            if !models.contains(&model.as_str()) {
-                self.unknown("ui", file, format!("icons.{model}"), "model", model, models.clone());
+        self.icons(file);
+        self.brand(file);
+    }
+
+    /// Each key of `icons` names something the app has, and each icon is
+    /// lucide's or the app's own.
+    fn icons(&mut self, file: &str) {
+        let Some(ui) = &self.src.ui else { return };
+        let named = crate::icons::Named::of(self.src);
+        let names = crate::icons::Names::of(self.src);
+        let mut found = Vec::new();
+        for (key, icon) in &ui.icons {
+            let at = format!("icons.{key}");
+            match crate::icons::Slot::parse(key) {
+                Err(_) => found.push((at.clone(), format!("`{key}` is not something an icon marks"), Some(format!("a key names {}", crate::icons::SLOTS)), None)),
+                Ok(slot) => match named.check(&slot) {
+                    Ok(()) => {}
+                    Err(crate::icons::Miss::Unknown { what, name, options }) => found.push((at.clone(), what, None, Some((name, options)))),
+                    Err(crate::icons::Miss::Not { what, help }) => found.push((at.clone(), what, Some(help), None)),
+                },
             }
-            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
-            if !ok {
-                self.err_help("ui", file, format!("icons.{model}"), format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `Receipt`, `Users`, `Package`");
+            if let Some((what, help)) = names.problem(icon) {
+                found.push((at, what, Some(help), None));
             }
         }
-        self.brand(file);
+        for (name, svg) in &self.src.assets.own {
+            let at = crate::icons::own_path(name);
+            let app = self.src.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+            if let Some(problem) = crate::icons::own_name_problem(name, &names, &app) {
+                found.push((at.clone(), problem, Some(format!("rename the file in {}/", crate::icons::DIR)), None));
+            }
+            if let Some(problem) = crate::icons::own_problem(svg) {
+                found.push((at, problem, Some(format!("bring it in again with `highlevel ui icon --add {name} <file>`")), None));
+            }
+        }
+        for (at, what, help, unknown) in found {
+            match (help, unknown) {
+                (_, Some((name, options))) => self.unknown("ui", file, at, &what, &name, options.iter().map(String::as_str).collect()),
+                (Some(help), None) => self.err_help("ui", file, at, what, help),
+                (None, None) => self.err("ui", file, at, what),
+            }
+        }
     }
 
     /// The brand: one mark, drawn from something there is.
@@ -1012,9 +1043,8 @@ impl<'a> Ck<'a> {
             }
         }
         if let Some(icon) = &brand.icon {
-            let ok = icon.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && icon.chars().all(|c| c.is_ascii_alphanumeric());
-            if !ok {
-                self.err_help("ui", file, "brand.icon", format!("`{icon}` is not the name of a lucide icon"), "icons are named as lucide-react exports them: `ShoppingBag`, `Sparkles`");
+            if let Some((what, help)) = crate::icons::Names::of(self.src).problem(icon) {
+                self.err_help("ui", file, "brand.icon", what, help);
             }
         }
         if brand.image_dark.is_some() && brand.image.is_none() {

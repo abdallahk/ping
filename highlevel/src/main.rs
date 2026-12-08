@@ -15,6 +15,7 @@ mod diag;
 mod doctor;
 mod dry;
 mod gen;
+mod icons;
 mod kit;
 mod logic;
 mod mcp;
@@ -580,14 +581,35 @@ enum UiCmd {
         #[arg(long)]
         shadows: Option<String>,
     },
-    /// The icon a model has in the sidebar: a lucide-react name, such as `Receipt`
+    /// What marks each model, endpoint, value, domain and notification: a lucide icon, or one of the app's own
+    ///
+    /// A slot is a model (`Order`), an endpoint of its own (`Order.pay`), a
+    /// value of an enum (`Order.status=paid`), a domain (`domain:Sales`) or a
+    /// notification (`notification:OrderPaid`). One left out takes an icon
+    /// from the words of its name. Alone, it lists every slot and its icon;
+    /// with a model alone, that model's. `--add` brings an SVG in as an icon
+    /// of the app's own, in highlevel/icons/, named like lucide's.
     Icon {
-        model: String,
-        #[arg(required_unless_present = "reset")]
+        /// The slot: Order, Order.pay, Order.status=paid, domain:Sales, notification:OrderPaid
+        slot: Option<String>,
+        /// The icon: lucide's, by its lucide-react name (Receipt), or one of the app's own
+        #[arg(conflicts_with = "reset")]
         icon: Option<String>,
-        /// Give the model the default icon
-        #[arg(long, conflicts_with = "icon")]
+        /// Give the slot its default icon
+        #[arg(long, requires = "slot")]
         reset: bool,
+        /// Bring an SVG in as an icon of the app's own: --add Ledger ledger.svg
+        #[arg(long, num_args = 1..=2, value_names = ["NAME", "FILE"], conflicts_with_all = ["slot", "reset", "remove"])]
+        add: Option<Vec<String>>,
+        /// The SVG as a data: URL, in place of a file
+        #[arg(long, value_name = "URL", requires = "add")]
+        add_data: Option<String>,
+        /// Take an icon of the app's own out, once nothing is drawn with it
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["slot", "reset"])]
+        remove: Option<String>,
+        /// Read the SVG from standard input, as a JSON object: {"data": "data:…"}
+        #[arg(long, hide = true)]
+        from_stdin: bool,
     },
 }
 
@@ -1140,6 +1162,8 @@ fn writes(command: &Cmd) -> Option<&'static str> {
         Cmd::Console(_) => "console",
         Cmd::Upgrade(args) if args.apply => "upgrade --apply",
         Cmd::Ui(UiCmd::Token { .. }) => "ui token",
+        // Without an icon, a reset, an --add or a --remove, it lists the icons.
+        Cmd::Ui(UiCmd::Icon { icon: None, reset: false, add: None, remove: None, .. }) => return None,
         Cmd::Ui(UiCmd::Icon { .. }) => "ui icon",
         Cmd::Ui(UiCmd::Import { .. }) => "ui import",
         // Without a setting, each of these shows what is set.
@@ -1397,7 +1421,43 @@ fn run(cli: &Cli) -> u8 {
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_appearance(ctx, &args))
         }),
-        Cmd::Ui(UiCmd::Icon { model, icon, reset: _ }) => with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_icon(ctx, model, icon.as_deref()))),
+        Cmd::Ui(UiCmd::Icon { slot, icon, reset, add, add_data, remove, from_stdin }) => with(cli, |l| {
+            if let Some(name) = remove {
+                return edit_cmd(cli, l, "Removed", |ctx| ops::remove_own_icon(ctx, name));
+            }
+            if let Some(add) = add {
+                let name = &add[0];
+                let data = match (add_data, *from_stdin) {
+                    (Some(data), _) => Some(data.clone()),
+                    (None, true) => {
+                        let mut text = String::new();
+                        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                            return fail(cli, &format!("standard input: {e}"));
+                        }
+                        match serde_json::from_str::<Value>(&text) {
+                            Ok(v) if v["data"].is_string() => v["data"].as_str().map(String::from),
+                            _ => return fail(cli, "Standard input holds a JSON object: {\"data\": \"data:image/svg+xml;base64,…\"}."),
+                        }
+                    }
+                    (None, false) => None,
+                };
+                let bytes = match (add.get(1), data) {
+                    (Some(_), Some(_)) => return fail(cli, "Give the SVG as a file or as a data: URL, not both. Nothing was changed."),
+                    (Some(file), None) => std::fs::read(file).map_err(|e| format!("{file}: {e}")),
+                    (None, Some(data)) => brand::from_data_url(&data),
+                    (None, None) => Err(format!("Give the SVG to bring in: `highlevel ui icon --add {name} <file>`, or `--add-data <data: URL>`. Nothing was changed.")),
+                };
+                return match bytes {
+                    Ok(bytes) => edit_cmd(cli, l, "Added", |ctx| ops::add_own_icon(ctx, name, &bytes)),
+                    Err(e) => fail(cli, &e),
+                };
+            }
+            match (slot, icon, *reset) {
+                (Some(slot), Some(icon), _) => edit_cmd(cli, l, "Set", |ctx| ops::set_icon(ctx, slot, Some(icon))),
+                (Some(slot), None, true) => edit_cmd(cli, l, "Set", |ctx| ops::set_icon(ctx, slot, None)),
+                (slot, _, _) => ui_icons(cli, l, slot.as_deref()),
+            }
+        }),
         Cmd::Ui(UiCmd::Import { file, theme, merge }) => with(cli, |l| match theme_input(file.as_deref(), theme.as_deref()) {
             Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
             Err(e) => fail(cli, &e),
@@ -1635,6 +1695,11 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
     println!("Appearance: {}.", ops::appearance_words(&ui.appearance));
     println!("Brand: {}.", ops::brand_words(&ui.brand));
     println!("Shape: {}.", ops::shape_words(&ui.tokens));
+    let all = icons::of(&l.source);
+    let set = all.iter().filter(|(_, i)| i.as_ref().is_some_and(|i| i.set)).count();
+    let bare = all.iter().filter(|(_, i)| i.is_none()).count();
+    let without = if bare == 0 { String::new() } else { format!(", {}", count(bare, "slot without one", "slots without one")) };
+    println!("Icons: {set} set, {} by default{without}; `highlevel ui icon` lists them.", all.len() - set - bare);
     if ui.tokens.is_empty() {
         println!("\nDesign tokens: the kit's own. Set one with `highlevel ui token <name> <value>`.");
         return OK;
@@ -1645,6 +1710,66 @@ fn ui_show(cli: &Cli, l: &Loaded) -> u8 {
             let kit = ui::default_of(mode, name).map(|k| format!("   (kit: {k})")).unwrap_or_default();
             println!("  {mode:<6} {name:<28} {value}{kit}");
         }
+    }
+    OK
+}
+
+/// Every slot and its icon: set, by default, or none; or those of one model,
+/// or one slot.
+fn ui_icons(cli: &Cli, l: &Loaded, only: Option<&str>) -> u8 {
+    if let Err(code) = valid(cli, l) {
+        return code;
+    }
+    if l.source.ui.is_none() {
+        return fail(cli, "The app has no pages of its own. Turn them on with `highlevel add ui`.");
+    }
+    let mut all = icons::of(&l.source);
+    if let Some(key) = only {
+        let named = icons::Named::of(&l.source);
+        let slot = match icons::Slot::parse(key) {
+            Ok(slot) => slot,
+            Err(why) => return fail(cli, &format!("{why}.")),
+        };
+        if let Err(miss) = named.check(&slot) {
+            return fail(cli, &miss.sentence());
+        }
+        all.retain(|(s, _)| match &slot {
+            icons::Slot::Model(m) => s.model() == Some(m.as_str()),
+            _ => *s == slot,
+        });
+    }
+    let own: Vec<&String> = l.source.assets.own.keys().collect();
+    if cli.json {
+        let list: Vec<Value> = all
+            .iter()
+            .map(|(slot, icon)| {
+                json!({
+                    "slot": slot.key(), "kind": slot.kind(),
+                    "icon": icon.as_ref().map(|i| &i.name), "own": icon.as_ref().is_some_and(|i| i.own), "set": icon.as_ref().is_some_and(|i| i.set),
+                })
+            })
+            .collect();
+        let standard: serde_json::Map<String, Value> = icons::STANDARD.iter().map(|(a, i)| (a.to_string(), json!(i))).collect();
+        println!("{}", json!({ "ok": true, "icons": list, "own": own, "standard": standard }));
+        return OK;
+    }
+    let wide = all.iter().map(|(s, _)| s.key().chars().count()).max().unwrap_or(0).max(12);
+    for (slot, icon) in &all {
+        let (name, how) = match icon {
+            Some(i) => (i.name.as_str(), format!("{}{}", if i.set { "set" } else { "default" }, if i.own { ", your own" } else { "" })),
+            None => ("-", "none".to_string()),
+        };
+        println!("  {:<wide$}  {name:<18} {how}", slot.key());
+    }
+    if only.is_none() {
+        let standard: Vec<String> = icons::STANDARD.iter().map(|(a, i)| format!("{a} {i}")).collect();
+        println!("\nThe standard actions are drawn alike on every model: {}.", standard.join(", "));
+        if own.is_empty() {
+            println!("No icons of your own: bring an SVG in with `highlevel ui icon --add <Name> <file>`.");
+        } else {
+            println!("Your own, in {}/: {}.", icons::DIR, own.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        println!("Set one with `highlevel ui icon <slot> <Icon>`; `--reset` gives a slot its default back.");
     }
     OK
 }

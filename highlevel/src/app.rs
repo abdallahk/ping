@@ -283,8 +283,14 @@ pub struct UiInfo {
     pub prefix: Option<String>,
     #[serde(default, skip_serializing_if = "crate::ui::Tokens::is_empty")]
     pub tokens: crate::ui::Tokens,
+    /// Every slot that has an icon, by its key in `ui.json`'s `icons`
+    /// (`Order`, `Order.pay`, `Order.status=paid`, `domain:Sales`,
+    /// `notification:OrderPaid`): the one set for it, or its default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub icons: BTreeMap<String, String>,
+    pub icons: BTreeMap<String, crate::icons::Icon>,
+    /// The app's own icons, `highlevel/icons/*.svg`, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub own_icons: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "crate::ui::Nav::is_default")]
     pub nav: crate::ui::Nav,
     #[serde(default, skip_serializing_if = "crate::ui::Appearance::is_default")]
@@ -294,9 +300,21 @@ pub struct UiInfo {
     /// The images the brand names, as SVG, by file name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub brand_images: BTreeMap<String, String>,
-    /// The lines of the brand's lucide icon, when lucide-react is installed.
+    /// The lines of the brand's lucide icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brand_icon: Option<String>,
+}
+
+impl UiInfo {
+    /// The icon a slot is drawn with, if it has one.
+    pub fn icon(&self, key: &str) -> Option<&crate::icons::Icon> {
+        self.icons.get(key)
+    }
+
+    /// The icon a model is drawn with: always one.
+    pub fn model_icon(&self, model: &str) -> String {
+        self.icon(model).map(|i| i.name.clone()).unwrap_or_else(|| crate::icons::model_default(model).to_string())
+    }
 }
 
 /// The validated input of one write endpoint.
@@ -1157,7 +1175,11 @@ fn build(source: &Source) -> AppManifest {
         api: u.api.clone().or_else(|| apis.first().map(|a| a.version.clone())).unwrap_or_default(),
         prefix: u.prefix.clone().map(|p| p.trim_matches('/').to_string()).filter(|p| !p.is_empty()),
         tokens: u.tokens.clone().trimmed(),
-        icons: u.icons.clone(),
+        icons: crate::icons::resolve(&crate::icons::Named::of(source), &u.icons, &crate::icons::Names::of(source))
+            .into_iter()
+            .filter_map(|(slot, icon)| Some((slot.key(), icon?)))
+            .collect(),
+        own_icons: source.assets.own.clone(),
         nav: u.nav.clone(),
         appearance: u.appearance.clone(),
         brand: u.brand.clone(),

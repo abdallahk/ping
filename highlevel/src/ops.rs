@@ -13,9 +13,10 @@ mod screens;
 mod steps;
 
 pub use page_edit::{add_block, add_page, block, change_block, move_block, remove_block, remove_page, PageArgs, Place};
-pub use screens::{add_ui, appearance_words, brand_words, import_theme, nav_words, remove_ui, set_appearance, set_brand, set_icon, set_nav, set_shape, set_token, shape_words, AppearanceArgs, BrandArgs, NavArgs, ShapeArgs, UiArgs, DENSITIES};
+pub use screens::{add_own_icon, add_ui, appearance_words, brand_words, import_theme, nav_words, remove_own_icon, remove_ui, set_appearance, set_brand, set_icon, set_nav, set_shape, set_token, shape_words, AppearanceArgs, BrandArgs, NavArgs, ShapeArgs, UiArgs, DENSITIES};
 
 use crate::check;
+use crate::icons::{self, Slot};
 use crate::diag::Diagnostic;
 use crate::names::{snake, studly, table_name};
 use std::collections::BTreeMap;
@@ -155,11 +156,21 @@ fn checked(ctx: &Ctx, edit: &Edit) -> Result<crate::app::AppManifest, Failure> {
         files.insert(path.clone(), content.clone());
     }
     let (mut source, mut diags) = source::load(&files);
-    // The brand's images as they would be: those on disk, and those the edit writes.
+    // The brand's images and the app's own icons as they would be: those on
+    // disk, and those the edit writes or takes out.
     source.assets = source::Assets::read(&ctx.project.root, &source);
+    let own = |path: &str| path.strip_prefix(crate::icons::DIR).and_then(|p| p.strip_prefix('/')).and_then(|p| p.strip_suffix(".svg")).map(str::to_string);
     for (path, content) in &edit.other {
         if let Some(name) = path.strip_prefix(crate::brand::DIR).and_then(|p| p.strip_prefix('/')) {
             source.assets.images.insert(name.to_string(), content.clone());
+        }
+        if let Some(name) = own(path) {
+            source.assets.own.insert(name, content.clone());
+        }
+    }
+    for path in &edit.delete {
+        if let Some(name) = own(path) {
+            source.assets.own.remove(&name);
         }
     }
     if source::all_read(&diags) {
@@ -616,7 +627,7 @@ pub fn add_field(ctx: &Ctx, model: &str, arg: &str, reach: Reach) -> Result<Edit
         summary.push_str(&format!(", in {}", and_list(&reached)));
     }
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = notes;
+    edit.notes.extend(notes);
     Ok(edit)
 }
 
@@ -1579,8 +1590,36 @@ impl Docs {
         }
     }
 
+    /// Take out the icons set for what the entries no longer have, and say so.
+    fn keep_icons(&mut self) {
+        let mut entries: Vec<Entry> = Vec::new();
+        for value in self.files.values() {
+            match value {
+                Value::Array(items) => entries.extend(items.iter().filter_map(Value::as_object).cloned()),
+                Value::Object(entry) => entries.push(entry.clone()),
+                _ => {}
+            }
+        }
+        let named = icons::Named::of_entries(entries.iter());
+        let mut gone = Vec::new();
+        self.each(|e| {
+            if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
+                gone = icons::prune(icons, &named);
+                if icons.is_empty() {
+                    e.shift_remove("icons");
+                }
+            }
+        });
+        if !gone.is_empty() {
+            let keys: Vec<String> = gone.iter().map(|k| format!("`{k}`")).collect();
+            let (icon, go, they) = if gone.len() == 1 { ("icon", "goes", "it marks") } else { ("icons", "go", "they mark") };
+            self.edit.notes.push(format!("The {icon} set for {} {go} too: {they} nothing now.", and_list(&keys)));
+        }
+    }
+
     /// The edit that turns the files on disk into these.
     fn finish(mut self, ctx: &Ctx, summary: String) -> Edit {
+        self.keep_icons();
         for path in ctx.files.keys() {
             if !self.files.contains_key(path) {
                 self.edit.delete.push(path.clone());
@@ -1632,9 +1671,6 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
         if let (true, Some(Value::Array(fields))) = (is(e, "model"), e.get_mut("fields")) {
             fields.retain(|f| !(f["type"] == "has_many" && f["model"] == name));
         }
-        if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
-            icons.remove(name);
-        }
         if is(e, "page") {
             pages::remove_model(e, name);
         }
@@ -1644,7 +1680,7 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     docs.forget_terms(&names);
     let summary = listed(&docs.removed);
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, name, None);
+    edit.notes.extend(by_hand(ctx, name, None));
     // What still refers to the model, and is not taken with it, is named
     // with the way to take it out first, not left to the check's words.
     if let Err(Failure::Invalid { diags }) = checked(ctx, &edit) {
@@ -1774,7 +1810,7 @@ pub fn remove_field(ctx: &Ctx, model: &str, field: &str) -> Result<Edit, Failure
     docs.remove(|e| is(e, "page") && e.contains_key("name") && pages::is_empty(e));
     docs.forget_terms(&[format!("{model}.{field}")]);
     let mut edit = docs.finish(ctx, format!("field {model}.{field}"));
-    edit.notes = by_hand(ctx, model, Some(field));
+    edit.notes.extend(by_hand(ctx, model, Some(field)));
     Ok(edit)
 }
 
@@ -2300,6 +2336,8 @@ pub fn change_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> 
     if let (Some(was), Some(map)) = (&old.was, new.as_object_mut()) {
         map.shift_insert(1, "was".to_string(), Value::from(was.as_str()));
     }
+    // The values it keeps, when it is an enum still.
+    let values: Vec<String> = if new["type"] == "enum" { new["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() } else { Vec::new() };
     let file = rewrite(ctx, &m.file, "model", Some(model), |entry| {
         if let Some(Value::Array(fields)) = entry.get_mut("fields") {
             if let Some(slot) = fields.iter_mut().find(|f| f["name"] == name.as_str()) {
@@ -2307,7 +2345,31 @@ pub fn change_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> 
             }
         }
     })?;
-    Ok(Edit { files: vec![file], summary: format!("field {model}.{name}"), ..Edit::default() })
+    let mut edit = Edit { files: vec![file], summary: format!("field {model}.{name}"), ..Edit::default() };
+    // The icons of values it no longer has go with them.
+    if let Some(ui) = &ctx.source.ui {
+        let gone: Vec<String> = ui
+            .icons
+            .keys()
+            .filter(|key| matches!(Slot::parse(key), Ok(Slot::Value(m, f, v)) if m == model && f == name && !values.contains(&v)))
+            .cloned()
+            .collect();
+        if !gone.is_empty() {
+            let ui_file = rewrite(ctx, &ui.file, "ui", None, |entry| {
+                if let Some(Value::Object(icons)) = entry.get_mut("icons") {
+                    icons.retain(|key, _| !gone.contains(key));
+                    if icons.is_empty() {
+                        entry.shift_remove("icons");
+                    }
+                }
+            })?;
+            edit.files.push(ui_file);
+            let keys: Vec<String> = gone.iter().map(|k| format!("`{k}`")).collect();
+            let (icon, go, they) = if gone.len() == 1 { ("icon", "goes", "it marks") } else { ("icons", "go", "they mark") };
+            edit.notes.push(format!("The {icon} set for {} {go} too: {they} a value {model}.{name} no longer has.", and_list(&keys)));
+        }
+    }
+    Ok(edit)
 }
 
 /// Record the old name on an entry, so that the data is renamed with it.
@@ -2420,9 +2482,14 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         if kind == "page" {
             pages::rename_model(e, old, new);
         }
-        // The icon the model has in the sidebar.
+        // The icons of the model, its endpoints and its values.
         if let (true, Some(Value::Object(icons))) = (kind == "ui", e.get_mut("icons")) {
-            *icons = std::mem::take(icons).into_iter().map(|(k, v)| (if k == old { new.to_string() } else { k }, v)).collect();
+            icons::rename_keys(icons, &|slot| match slot {
+                Slot::Model(m) if m == old => Some(Slot::Model(new.into())),
+                Slot::Endpoint(m, e) if m == old => Some(Slot::Endpoint(new.into(), e.clone())),
+                Slot::Value(m, f, v) if m == old => Some(Slot::Value(new.into(), f.clone(), v.clone())),
+                _ => None,
+            });
         }
     });
     docs.rename_terms(&|key| {
@@ -2441,7 +2508,7 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         summary.push_str(&format!(", and {others} {} named after it", if others == 1 { "entry" } else { "entries" }));
     }
     let mut edit = docs.finish(ctx, summary);
-    edit.notes = by_hand(ctx, old, None);
+    edit.notes.extend(by_hand(ctx, old, None));
     Ok(edit)
 }
 
@@ -2510,13 +2577,22 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
             "job" | "action" | "notification" => renamer.entry(source, e),
             "page" => pages::rename_field(source, e, model, old, new),
             "form" if own => pages::form_rename_field(e, old, new),
+            // The icons of its values.
+            "ui" => {
+                if let Some(Value::Object(icons)) = e.get_mut("icons") {
+                    icons::rename_keys(icons, &|slot| match slot {
+                        Slot::Value(m, f, v) if m == model && f == old => Some(Slot::Value(m.clone(), new.into(), v.clone())),
+                        _ => None,
+                    });
+                }
+            }
             _ => {}
         }
     });
     let key = format!("{model}.{old}");
     docs.rename_terms(&|term| (term == key).then(|| format!("{model}.{new}")));
     let mut edit = docs.finish(ctx, format!("field {model}.{old} to {new}"));
-    edit.notes = by_hand(ctx, model, Some(old));
+    edit.notes.extend(by_hand(ctx, model, Some(old)));
     Ok(edit)
 }
 
@@ -2656,6 +2732,10 @@ pub fn rename_notification(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Fail
             set(e, "name", new);
         }
         renamer.entry(ctx.source, e);
+        // Its icon in the bell.
+        if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
+            icons::rename_keys(icons, &|slot| matches!(slot, Slot::Notification(n) if n == old).then(|| Slot::Notification(new.into())));
+        }
     });
     docs.rename_terms(&|key| (key == old).then(|| new.to_string()));
     docs.rename_file(old, new);

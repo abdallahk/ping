@@ -8,7 +8,9 @@
 //! run, or reach outside it.
 //!
 //! Icons are lucide's, read from the app's own `node_modules/lucide-react`,
-//! so the browser's icon is drawn from the same lines as the mark in the page.
+//! so the browser's icon is drawn from the same lines as the mark in the page
+//! (before it is installed, from the version `icons.rs` holds), or the app's
+//! own, from `highlevel/icons/`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -53,6 +55,11 @@ pub fn import(bytes: &[u8]) -> Result<String, String> {
 /// Why an SVG cannot be the brand's, if it cannot. It is served from the
 /// app's own address, so nothing in it may run or load from elsewhere.
 pub fn svg_problem(text: &str) -> Option<String> {
+    svg_problem_of(text, "a mark")
+}
+
+/// Why an SVG cannot be `what` (a mark, an icon), if it cannot.
+pub fn svg_problem_of(text: &str, what: &str) -> Option<String> {
     if text.len() > MAX_BYTES * 2 {
         return Some("the SVG is larger than 2 MB".into());
     }
@@ -63,7 +70,7 @@ pub fn svg_problem(text: &str) -> Option<String> {
     if !lower.contains("http://www.w3.org/2000/svg") {
         return Some("the SVG does not say it is one: its <svg> needs xmlns=\"http://www.w3.org/2000/svg\"".into());
     }
-    for (bad, what) in [
+    for (bad, held) in [
         ("<script", "a script"),
         ("<foreignobject", "HTML inside it (foreignObject)"),
         ("<iframe", "a frame"),
@@ -74,18 +81,18 @@ pub fn svg_problem(text: &str) -> Option<String> {
         ("@import", "a stylesheet it loads"),
     ] {
         if lower.contains(bad) {
-            return Some(format!("the SVG holds {what}; a mark may only be a picture"));
+            return Some(format!("the SVG holds {held}; {what} may only be a picture"));
         }
     }
     if handler(&lower) {
-        return Some("the SVG has an event handler (an on… attribute); a mark may only be a picture".into());
+        return Some(format!("the SVG has an event handler (an on… attribute); {what} may only be a picture"));
     }
     // Links stay inside the file: to its own parts, or to an image it holds.
     for key in ["href=", "url("] {
         for (at, _) in lower.match_indices(key) {
             let rest = lower[at + key.len()..].trim_start_matches(['"', '\'', ' ']);
             if !(rest.starts_with('#') || rest.starts_with("data:image/")) {
-                return Some("the SVG reaches outside itself (a link or url() to another file); a mark must hold everything it shows".into());
+                return Some(format!("the SVG reaches outside itself (a link or url() to another file); {what} must hold everything it shows"));
             }
         }
     }
@@ -267,23 +274,35 @@ fn pascal(kebab: &str) -> String {
         .collect()
 }
 
-/// Every icon the app's lucide-react has, by name, with the file it is in.
-/// None when lucide-react is not installed.
+/// Every icon the app's lucide-react has, by name, with the file it is in:
+/// each name it exports, older names among them (`Home` for `House`), but
+/// not the same icon again as `HomeIcon` or `LucideHome`. None when
+/// lucide-react is not installed.
 pub fn lucide_files(root: &Path) -> Option<BTreeMap<String, PathBuf>> {
     let dir = lucide_dir(root);
-    let entries = fs::read_dir(&dir).ok()?;
     let mut out = BTreeMap::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(stem) = name.strip_suffix(".js") {
-            out.insert(pascal(stem), entry.path());
+    // `export { default as House, default as HouseIcon, default as LucideHouse, … } from './icons/house.js';`
+    let index = fs::read_to_string(dir.parent()?.join("lucide-react.js")).unwrap_or_default();
+    for line in index.lines() {
+        let Some((names, file)) = line.strip_prefix("export {").and_then(|l| l.split_once("} from './icons/")) else { continue };
+        let Some(file) = file.strip_suffix(".js';") else { continue };
+        let names: Vec<&str> = names.split(',').filter_map(|n| n.trim().strip_prefix("default as ")).map(str::trim).collect();
+        for name in &names {
+            let again = name.strip_suffix("Icon").or_else(|| name.strip_prefix("Lucide")).is_some_and(|n| names.contains(&n));
+            if !again && name.chars().all(|c| c.is_ascii_alphanumeric()) {
+                out.insert(name.to_string(), dir.join(format!("{file}.js")));
+            }
+        }
+    }
+    if out.is_empty() {
+        for entry in fs::read_dir(&dir).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Some(stem) = name.strip_suffix(".js").filter(|s| *s != "index") {
+                out.insert(pascal(stem), entry.path());
+            }
         }
     }
     (!out.is_empty()).then_some(out)
-}
-
-pub fn lucide_names(root: &Path) -> Option<Vec<String>> {
-    lucide_files(root).map(|m| m.into_keys().collect())
 }
 
 /// An icon's lines, as SVG elements for a 24 by 24 box drawn with a 2px
@@ -291,19 +310,26 @@ pub fn lucide_names(root: &Path) -> Option<Vec<String>> {
 /// lucide-react does not have it.
 pub fn lucide_icon(root: &Path, name: &str) -> Option<String> {
     let files = lucide_files(root)?;
-    let text = fs::read_to_string(files.get(name)?).ok()?;
-    parse_node(&text)
+    lucide_file(files.get(name)?)
 }
 
 pub fn lucide_icons(root: &Path, names: &[&str]) -> BTreeMap<String, String> {
     let Some(files) = lucide_files(root) else { return BTreeMap::new() };
-    names
-        .iter()
-        .filter_map(|n| {
-            let text = fs::read_to_string(files.get(*n)?).ok()?;
-            Some((n.to_string(), parse_node(&text)?))
-        })
-        .collect()
+    names.iter().filter_map(|n| Some((n.to_string(), lucide_file(files.get(*n)?)?))).collect()
+}
+
+/// The lines in an icon's file; an older name's file only points to the
+/// icon it now names (`export { default } from './house.js';`).
+fn lucide_file(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    if let Some(lines) = parse_node(&text) {
+        return Some(lines);
+    }
+    let target = text.split("export { default } from './").nth(1)?.split('\'').next()?;
+    if !target.ends_with(".js") || target.contains('/') {
+        return None;
+    }
+    parse_node(&fs::read_to_string(path.parent()?.join(target)).ok()?)
 }
 
 /// The elements lucide's icons are drawn with, and what they are given.
@@ -375,17 +401,22 @@ pub enum Face<'a> {
     Letters(&'a str),
     /// A lucide icon's lines.
     Icon(&'a str),
+    /// An icon of the app's own, as `highlevel/icons/` keeps it.
+    Own(&'a str),
 }
 
 /// The browser's icon: the mark on its tile, at 32 by 32, in the light
 /// colours and, where the browser is dark and the app has a dark mode, the
 /// dark ones. `round` is the tile's corner in pixels, as the sidebar has it.
 pub fn favicon(face: &Face, tile: bool, light: &Ink, dark: Option<&Ink>, round: f64) -> String {
+    // An icon of the app's own is drawn in the current colour.
+    let own = matches!(face, Face::Own(_));
     let style = |ink: &Ink| {
+        let mark = if own { format!(".m{{color:{}}}", ink.on) } else { format!(".m{{fill:{on};stroke:{on}}}", on = ink.on) };
         if tile {
-            format!(".t{{fill:{}}}.m{{fill:{on};stroke:{on}}}", ink.tile, on = ink.on)
+            format!(".t{{fill:{}}}{mark}", ink.tile)
         } else {
-            format!(".m{{fill:{on};stroke:{on}}}", on = ink.on)
+            mark
         }
     };
     let mut css = style(light);
@@ -408,6 +439,12 @@ pub fn favicon(face: &Face, tile: bool, light: &Ink, dark: Option<&Ink>, round: 
                 "<g class=\"m\" style=\"fill:none\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" transform=\"translate({at} {at}) scale({})\">{lines}</g>",
                 trim(scale)
             )
+        }
+        Face::Own(svg) => {
+            let (at, size) = if tile { (6, 20) } else { (1, 30) };
+            let parts = crate::icons::own_parts(svg).unwrap_or_else(|| crate::icons::OwnParts { view_box: "0 0 24 24".into(), paint: Vec::new(), body: String::new() });
+            let paint: String = parts.paint.iter().map(|(k, v)| format!(" {k}=\"{}\"", xml(v))).collect();
+            format!("<svg class=\"m\" x=\"{at}\" y=\"{at}\" width=\"{size}\" height=\"{size}\" viewBox=\"{}\"{paint}>{}</svg>", xml(&parts.view_box), parts.body)
         }
     };
     format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><style>{css}</style>{back}{mark}</svg>\n")
@@ -518,6 +555,10 @@ mod tests {
         assert!(svg.contains("@media (prefers-color-scheme:dark){.t{fill:oklch(0.488 0.243 264.376)}"), "{svg}");
         let bare = favicon(&Face::Icon("<path d=\"M1 1\"/>"), false, &light, None, 8.0);
         assert!(!bare.contains("<rect") && bare.contains("scale(1.25)"), "{bare}");
+        let own = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"currentColor\">\n<path d=\"M1 1h14v14z\"/>\n</svg>\n";
+        let svg = favicon(&Face::Own(own), true, &light, None, 8.0);
+        assert!(svg.contains(".m{color:oklch(0.985 0 0)}"), "{svg}");
+        assert!(svg.contains("<svg class=\"m\" x=\"6\" y=\"6\" width=\"20\" height=\"20\" viewBox=\"0 0 16 16\" fill=\"currentColor\"><path d=\"M1 1h14v14z\"/></svg>"), "{svg}");
         assert_eq!(px("0.625rem"), Some(10.0));
     }
 }

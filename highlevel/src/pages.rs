@@ -176,6 +176,7 @@ const SORT: Prop = p("sort", "sort", "The order, by field; a minus sign sorts do
 const LINK: Prop = p("link", "boolean", "Each record links to its page, when it has one and the user may see it.").or("true");
 const WIDGET_PROP: Prop = p("widgets", "widgets", "How a field is asked for, by name: `{\"status\": \"radio\"}`. combobox, select, radio, toggle, switch, checkbox, textarea. A switch for yes or no, a toggle for up to three values, radio buttons for up to six, and a combobox otherwise, by default.");
 const TITLE: Prop = p("title", "text", "A heading above it.");
+const ICON: Prop = p("icon", "icon", "An icon beside its title: lucide's, by name (`Receipt`), or one of the app's own.");
 
 pub const CATALOG: &[Component] = &[
     // Layout.
@@ -205,7 +206,7 @@ pub const CATALOG: &[Component] = &[
         server: false,
         about: "A note set apart from the page, with an icon for its tone.",
         views: &[],
-        props: &[p("tone", "choice", "What kind of note it is.").of(&TONES).or("info"), p("title", "text", "What it says, in a line.").req(), p("body", "template", "More, under it.")],
+        props: &[p("tone", "choice", "What kind of note it is.").of(&TONES).or("info"), p("title", "text", "What it says, in a line.").req(), p("icon", "icon", "An icon in place of its tone's."), p("body", "template", "More, under it.")],
     },
     Component {
         name: "grid",
@@ -221,7 +222,7 @@ pub const CATALOG: &[Component] = &[
         server: false,
         about: "Blocks under a heading of their own, set apart by space.",
         views: &[],
-        props: &[p("title", "text", "The heading.").req(), p("description", "text", "A line under the heading."), p("blocks", "blocks", "What is in it.").req()],
+        props: &[p("title", "text", "The heading.").req(), ICON, p("description", "text", "A line under the heading."), p("blocks", "blocks", "What is in it.").req()],
     },
     Component {
         name: "tabs",
@@ -253,6 +254,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             p("label", "text", "What the number is, in a few words.").req(),
+            ICON,
             MODEL,
             MEASURE,
             WHERE,
@@ -274,6 +276,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE.req(),
+            ICON,
             MODEL,
             p("kind", "choice", "How it is drawn. `share`: one bar split into parts, for a whole of six parts or fewer.").of(&CHARTS).or("bar"),
             p("x", "field", "What it is broken down by: a date field, by day, week or month; or an enum, a yes/no or a relation.").req(),
@@ -294,6 +297,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE,
+            ICON,
             MODEL,
             p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out, a relation by what its record is called."),
             WHERE,
@@ -323,6 +327,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE,
+            ICON,
             MODEL,
             p("show", "field", "The field each line is named by. The model's first text field when left out."),
             p("description", "field", "A second line."),
@@ -343,6 +348,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE,
+            ICON,
             MODEL,
             p("group", "field", "The enum the columns are.").kinds(ENUMS).req(),
             p("card", "fields", "What each card shows. The model's first text field when left out."),
@@ -362,6 +368,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE,
+            ICON,
             MODEL,
             DATE,
             p("show", "field", "The field each entry is named by. The model's first text field when left out."),
@@ -380,6 +387,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             p("label", "text", "What is measured.").req(),
+            ICON,
             MODEL,
             MEASURE,
             p("target", "number", "The number it is measured against.").req(),
@@ -398,7 +406,7 @@ pub const CATALOG: &[Component] = &[
         server: false,
         about: "The record of a record's page, as labels and values.",
         views: &["record"],
-        props: &[TITLE, p("columns", "fields", "The fields it shows. What the API shows when left out, a relation by what its record is called.")],
+        props: &[TITLE, ICON, p("columns", "fields", "The fields it shows. What the API shows when left out, a relation by what its record is called.")],
     },
     Component {
         name: "form",
@@ -408,6 +416,7 @@ pub const CATALOG: &[Component] = &[
         views: &[],
         props: &[
             TITLE,
+            ICON,
             MODEL,
             p("mode", "choice", "`create` a record, or `update` the record of the page.").of(&["create", "update"]),
             p("fields", "fields", "The fields it asks for, from the request, in this order. The model's form, in its order and sections, when left out."),
@@ -424,6 +433,7 @@ pub const CATALOG: &[Component] = &[
         props: &[
             p("endpoint", "endpoint", "The endpoint, by name: `pay`, or `Order.pay` for another model's.").req(),
             TITLE,
+            ICON,
             p("description", "text", "A line under the title."),
             WIDGET_PROP,
             p("submit", "text", "What its button says."),
@@ -1194,6 +1204,10 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
         }
         _ => return None,
     }
+    // The icon beside its title, when it is given one.
+    if component(&kind).is_some_and(|c| c.props.iter().any(|p| p.name == "icon")) {
+        copy(&mut out, b, &["icon"]);
+    }
     Some(Value::Object(out))
 }
 
@@ -1709,7 +1723,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
                 domain: c.domain.clone(),
                 path: view_path(c, view),
                 allow: Vec::new(),
-                icon: if view == "list" { Some(ui.icons.get(&c.entity).cloned().unwrap_or_else(|| "Table2".into())) } else { None },
+                icon: if view == "list" { Some(decl.and_then(|d| d.icon.clone()).unwrap_or_else(|| ui.model_icon(&c.entity))) } else { None },
                 nav: view == "list" && decl.and_then(|d| d.nav).unwrap_or(true),
                 written,
                 range: decl.and_then(|d| d.range.clone()),
@@ -1738,7 +1752,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             domain: d.domain.clone(),
             path,
             allow,
-            icon: Some(d.icon.clone().unwrap_or_else(|| "LayoutGrid".into())),
+            icon: Some(d.icon.clone().unwrap_or_else(|| crate::icons::PAGE.into())),
             nav: d.nav.unwrap_or(true),
             written: true,
             range: d.range.clone(),

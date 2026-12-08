@@ -15,7 +15,7 @@ use crate::diag::{Diagnostic, Span};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 
 /// Source files keyed by their path relative to the project root.
@@ -104,19 +104,25 @@ pub struct Source {
 pub struct Assets {
     /// `highlevel/brand/*.svg`, by file name.
     pub images: BTreeMap<String, String>,
-    /// The brand's lucide icon, as SVG elements, when lucide-react is installed.
+    /// The brand's lucide icon, as SVG elements: from the app's lucide-react
+    /// when it is installed, else from the version Highlevel holds.
     pub icon: Option<String>,
+    /// The names the app's lucide-react exports, once it is installed: then
+    /// they are the names an icon is held to. Read only for an app with pages.
+    pub lucide: Option<BTreeSet<String>>,
+    /// The app's own icons, `highlevel/icons/*.svg`, by name.
+    pub own: BTreeMap<String, String>,
 }
 
 impl Assets {
     /// What the project holds for these entries.
     pub fn read(root: &std::path::Path, source: &Source) -> Assets {
-        let icon = source
-            .ui
-            .as_ref()
-            .and_then(|u| u.decl.brand.icon.clone())
-            .and_then(|name| crate::brand::lucide_icon(root, &name));
-        Assets { images: crate::brand::images(root), icon }
+        let lucide = source.ui.as_ref().and_then(|_| crate::icons::installed(root));
+        let icon = source.ui.as_ref().and_then(|u| u.decl.brand.icon.clone()).and_then(|name| match &lucide {
+            Some(_) => crate::brand::lucide_icon(root, &name),
+            None => crate::icons::lucide_shapes(&name),
+        });
+        Assets { images: crate::brand::images(root), icon, lucide, own: crate::icons::own(root) }
     }
 }
 
@@ -157,7 +163,8 @@ pub struct UiDecl {
     /// Design tokens over the kit's, in the shape of shadcn's `cssVars`.
     #[serde(default)]
     pub tokens: crate::ui::Tokens,
-    /// The icon each model has in the sidebar: a lucide-react name, `Receipt`.
+    /// What marks each model, endpoint, value of an enum, domain and notification:
+    /// `Order`, `Order.pay`, `Order.status=paid`, `domain:Sales`, `notification:OrderPaid`.
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
     /// The navigation: a sidebar or a header, and how it sits.

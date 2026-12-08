@@ -55,10 +55,14 @@ pub fn generate(ui: &UiInfo) -> Vec<GenFile> {
 }
 
 /// Whether the browser's icon is drawn: the brand asks for it, and what it
-/// is drawn from is there (a lucide icon needs lucide-react installed).
+/// is drawn from is there (a lucide icon's lines, or the app's own icon).
 pub fn favicon_ready(ui: &UiInfo) -> bool {
     let b = &ui.brand;
-    b.draws_favicon() && (!matches!(b.mark(), Mark::Icon(_)) || ui.brand_icon.is_some())
+    b.draws_favicon()
+        && match b.mark() {
+            Mark::Icon(icon) => ui.brand_icon.is_some() || ui.own_icons.contains_key(&icon),
+            _ => true,
+        }
 }
 
 /// A string in TypeScript, quoted as the kit's formatter quotes it.
@@ -157,14 +161,20 @@ fn mark(ui: &UiInfo) -> String {
             )
         }
         Mark::Icon(icon) => {
+            // lucide's comes from lucide-react, the app's own from beside the mark.
+            let (lucide, own) = if ui.own_icons.contains_key(&icon) {
+                (String::new(), format!("import {{ {icon} }} from './icons';\n"))
+            } else {
+                (format!("import {{ {icon} }} from 'lucide-react';\n"), String::new())
+            };
             if b.tile {
                 format!(
-                    "{HEADER}import {{ {icon} }} from 'lucide-react';\nimport {{ cn }} from '@/lib/utils';\n\n{ABOUT}export default function AppLogoIcon({{ className }}: {{ className?: string }}) {{\n    return (\n        <span\n            aria-hidden=\"true\"\n{}        >\n            <{icon} className=\"size-[62.5%]\" />\n        </span>\n    );\n}}\n\n{SIZED}",
+                    "{HEADER}{lucide}import {{ cn }} from '@/lib/utils';\n{own}\n{ABOUT}export default function AppLogoIcon({{ className }}: {{ className?: string }}) {{\n    return (\n        <span\n            aria-hidden=\"true\"\n{}        >\n            <{icon} className=\"size-[62.5%]\" />\n        </span>\n    );\n}}\n\n{SIZED}",
                     class_cn(TILE, "sized(className)")
                 )
             } else {
                 format!(
-                    "{HEADER}import {{ {icon} }} from 'lucide-react';\nimport {{ cn }} from '@/lib/utils';\n\n{ABOUT}export default function AppLogoIcon({{ className }}: {{ className?: string }}) {{\n    return (\n        <{icon}\n            aria-hidden=\"true\"\n            className={{cn('shrink-0', unfilled(className))}}\n        />\n    );\n}}\n\n{UNFILLED}"
+                    "{HEADER}{lucide}import {{ cn }} from '@/lib/utils';\n{own}\n{ABOUT}export default function AppLogoIcon({{ className }}: {{ className?: string }}) {{\n    return (\n        <{icon}\n            aria-hidden=\"true\"\n            className={{cn('shrink-0', unfilled(className))}}\n        />\n    );\n}}\n\n{UNFILLED}"
                 )
             }
         }
@@ -237,7 +247,10 @@ fn favicon(ui: &UiInfo) -> Option<String> {
     let round = round(ui);
     Some(match b.mark() {
         Mark::Letters(letters) => brand::favicon(&Face::Letters(&letters), b.tile, &light, dark.as_ref(), round),
-        Mark::Icon(_) => brand::favicon(&Face::Icon(ui.brand_icon.as_deref()?), b.tile, &light, dark.as_ref(), round),
+        Mark::Icon(icon) => match ui.own_icons.get(&icon) {
+            Some(svg) => brand::favicon(&Face::Own(svg), b.tile, &light, dark.as_ref(), round),
+            None => brand::favicon(&Face::Icon(ui.brand_icon.as_deref()?), b.tile, &light, dark.as_ref(), round),
+        },
         Mark::Image { light: l, dark: d } => {
             let light_svg = ui.brand_images.get(&l)?;
             let dark_svg = d.as_ref().and_then(|d| ui.brand_images.get(d)).filter(|_| ui.appearance.dark);

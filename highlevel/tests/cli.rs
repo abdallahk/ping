@@ -3074,6 +3074,145 @@ fn the_shape_is_corners_spacing_and_shadows() {
 }
 
 #[test]
+fn icons_mark_every_slot_and_follow_what_they_mark() {
+    use serde_json::json;
+    let dir = project("icons");
+    write_bodies(&dir);
+    let read = |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_default();
+    let icons = || -> serde_json::Value { serde_json::from_str::<serde_json::Value>(&read("highlevel/ui.json")).unwrap()["icons"].clone() };
+    let listed = |args: &[&str]| -> Vec<serde_json::Value> { json(&highlevel(&dir, &[&["--json", "ui", "icon"][..], args].concat()))["icons"].as_array().unwrap().clone() };
+    let slot = |all: &[serde_json::Value], key: &str| all.iter().find(|s| s["slot"] == key).cloned().unwrap_or_default();
+
+    // Every slot, with the icon set for it or the one the words of its name give.
+    let all = listed(&[]);
+    assert_eq!(slot(&all, "Order"), json!({ "slot": "Order", "kind": "model", "icon": "Receipt", "own": false, "set": true }));
+    assert_eq!(slot(&all, "Product")["icon"], "Package");
+    assert_eq!(slot(&all, "Order.pay"), json!({ "slot": "Order.pay", "kind": "endpoint", "icon": "CreditCard", "own": false, "set": false }));
+    assert_eq!(slot(&all, "Order.ship_paid")["icon"], "Truck");
+    assert_eq!(slot(&all, "Order.status=paid")["icon"], "CircleCheck");
+    assert_eq!(slot(&all, "domain:Sales")["icon"], "BadgeDollarSign");
+    assert_eq!(slot(&all, "notification:OrderPaid")["icon"], "CircleCheck");
+    assert!(listed(&["Order"]).iter().all(|s| s["slot"].as_str().unwrap().starts_with("Order")));
+    let text = highlevel(&dir, &["ui", "icon"]);
+    assert!(text.out.contains("  Order.pay ") && text.out.contains("CreditCard") && text.out.contains("The standard actions are drawn alike on every model: create Plus"), "{}", text.out);
+    assert!(highlevel(&dir, &["ui", "show"]).out.contains("Icons: 4 set, "));
+
+    // A slot that names nothing, a standard action, and an icon lucide does not have are refused, each with the way on.
+    let before = read("highlevel/ui.json");
+    for (args, said) in [
+        (["Order.pya", "Banknote"], "Order has no endpoint `pya`. Did you mean `pay`? Nothing was changed."),
+        (["Order.create", "Plus"], "`create` is a standard action, drawn with Plus on every model so that it reads the same everywhere."),
+        (["Order.status=payd", "Check"], "Order.status has no value `payd`. Did you mean `paid`?"),
+        (["domain:Sale", "Store"], "There is no domain `Sale`. Did you mean `Sales`?"),
+        (["Order.pay", "Reciept"], "There is no icon `Reciept`. Did you mean `Receipt`? Nothing was changed."),
+    ] {
+        let refused = highlevel(&dir, &[&["ui", "icon"][..], &args[..]].concat());
+        assert_ne!(refused.code, 0, "{args:?}");
+        assert!(refused.err.contains(said), "{}", refused.err);
+    }
+    assert_eq!(read("highlevel/ui.json"), before);
+
+    // Set, and back to the default.
+    let set = highlevel(&dir, &["ui", "icon", "Order.pay", "Banknote"]);
+    assert_eq!(set.code, 0, "{}", set.err);
+    assert_eq!(icons()["Order.pay"], "Banknote");
+    let reset = highlevel(&dir, &["ui", "icon", "Order.pay", "--reset"]);
+    assert!(reset.out.contains("Set the icon of Order.pay, back to the default: CreditCard"), "{}", reset.out);
+    assert!(icons().get("Order.pay").is_none());
+
+    // An icon of your own: named apart from lucide's, only a picture, drawn in the text's colour.
+    let svg = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 16%22%3E%3Cpath d=%22M0 0h32v16z%22 fill=%22%23000%22/%3E%3C/svg%3E";
+    let lucides = highlevel(&dir, &["ui", "icon", "--add", "Receipt", "--add-data", svg]);
+    assert!(lucides.err.contains("`Receipt` is lucide's") && lucides.err.contains("`ShopReceipt`"), "{}", lucides.err);
+    let script = highlevel(&dir, &["ui", "icon", "--add", "Bad", "--add-data", "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 1 1%22%3E%3Cscript%3Ealert(1)%3C/script%3E%3C/svg%3E"]);
+    assert!(script.err.contains("holds a script; an icon may only be a picture"), "{}", script.err);
+    let added = highlevel(&dir, &["ui", "icon", "--add", "Ledger", "--add-data", svg]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    assert!(added.out.starts_with("Added the icon Ledger\n  highlevel/icons/Ledger.svg\n"), "{}", added.out);
+    assert_eq!(read("highlevel/icons/Ledger.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 -8 32 32\" fill=\"currentColor\">\n<path d=\"M0 0h32v16z\" fill=\"currentColor\"/>\n</svg>\n");
+    for args in [["Order.status=paid", "Ledger"], ["notification:OrderPaid", "Ledger"]] {
+        assert_eq!(highlevel(&dir, &[&["ui", "icon"][..], &args[..]].concat()).code, 0);
+    }
+    assert_eq!(highlevel(&dir, &["ui", "brand", "--icon", "Ledger"]).code, 0);
+    let shown = json(&highlevel(&dir, &["--json", "ui", "show"]));
+    assert_eq!(shown["ui"]["icons"]["Order.status=paid"], json!({ "name": "Ledger", "own": true, "set": true }));
+    assert_eq!(shown["ui"]["icons"]["Order.pay"], json!({ "name": "CreditCard", "own": false, "set": false }));
+    let held = highlevel(&dir, &["ui", "icon", "--remove", "Ledger"]);
+    assert!(held.err.contains("The icon Ledger is still drawn: `Order.status=paid`, `notification:OrderPaid` and the brand's mark."), "{}", held.err);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
+    let own = read("resources/js/components/highlevel/icons.tsx");
+    assert!(own.contains("export const Ledger = ownIcon(\n    'Ledger',\n    '0 -8 32 32',\n    { fill: 'currentColor' },"), "{own}");
+    assert!(read("resources/js/components/highlevel/brand-mark.tsx").contains("import { Ledger } from './icons';"));
+    assert!(read("public/highlevel/favicon.svg").contains("<svg class=\"m\" x=\"6\" y=\"6\" width=\"20\" height=\"20\" viewBox=\"0 -8 32 32\" fill=\"currentColor\">"));
+    let nav = read("resources/js/components/highlevel/nav.tsx");
+    // Product has no icon set: the word gives it one.
+    assert!(nav.contains("import {\n    ChartLine,\n    LayoutDashboard,\n    Package,\n    Receipt,\n    Users,\n} from 'lucide-react';") && nav.contains("title: 'Products',\n                href: ProductController.index.url(),\n                icon: Package,"), "{nav}");
+
+    // Renamed with what they mark.
+    assert_eq!(highlevel(&dir, &["ui", "icon", "Order.pay", "Banknote"]).code, 0);
+    assert_eq!(highlevel(&dir, &["rename", "model", "Order", "Sale"]).code, 0);
+    assert_eq!(highlevel(&dir, &["rename", "field", "Sale", "status", "state"]).code, 0);
+    assert_eq!(highlevel(&dir, &["rename", "notification", "OrderPaid", "SalePaid"]).code, 0);
+    let now = icons();
+    for key in ["Sale", "Sale.pay", "Sale.state=paid", "notification:SalePaid"] {
+        assert!(now.get(key).is_some(), "{key}: {now}");
+    }
+    assert!(now.get("Order").is_none() && now.get("Order.status=paid").is_none());
+
+    // Taken out with what they mark, and said.
+    let removed = highlevel(&dir, &["remove", "endpoint", "Sale", "pay"]);
+    assert!(removed.out.contains("Note: The icon set for `Sale.pay` goes too: it marks nothing now."), "{}", removed.out);
+    assert!(icons().get("Sale.pay").is_none());
+    assert_eq!(highlevel(&dir, &["add", "field", "Sale", "priority:enum(low,high)=low"]).code, 0);
+    assert_eq!(highlevel(&dir, &["ui", "icon", "Sale.priority=high", "Flame"]).code, 0);
+    let changed = highlevel(&dir, &["change", "field", "Sale", "priority:enum(low,urgent)=low"]);
+    assert!(changed.out.contains("Note: The icon set for `Sale.priority=high` goes too: it marks a value Sale.priority no longer has."), "{}", changed.out);
+    assert_eq!(highlevel(&dir, &["ui", "icon", "Sale.priority=urgent", "Flame"]).code, 0);
+    let gone = highlevel(&dir, &["remove", "field", "Sale", "priority"]);
+    assert!(gone.out.contains("The icon set for `Sale.priority=urgent` goes too"), "{}{}", gone.out, gone.err);
+
+    // The check holds every key to what the app has.
+    let mut entry: serde_json::Value = serde_json::from_str(&read("highlevel/ui.json")).unwrap();
+    entry["icons"]["Sale.state=payd"] = json!("Check");
+    fs::write(dir.join("highlevel/ui.json"), serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+    let checked = highlevel(&dir, &["check"]);
+    assert!(checked.err.contains("unknown value of Sale.state `payd`") && checked.err.contains("did you mean `paid`?"), "{}", checked.err);
+    entry["icons"].as_object_mut().unwrap().remove("Sale.state=payd");
+    fs::write(dir.join("highlevel/ui.json"), serde_json::to_string_pretty(&entry).unwrap()).unwrap();
+
+    // Over MCP, the same.
+    let r = over_mcp(
+        &dir,
+        "2025-06-18",
+        &[
+            ("ui_icon", json!({ "slot": "domain:Sales", "icon": "Store" })),
+            ("ui_icon", json!({ "add": "Stall", "data": svg })),
+            ("ui_icon", json!({})),
+        ],
+    );
+    assert_eq!(r[1]["isError"], false, "{}", r[1]);
+    assert_eq!(r[2]["isError"], false, "{}", r[2]);
+    let listed = r[3]["structuredContent"]["icons"].as_array().unwrap();
+    assert!(listed.iter().any(|s| s["slot"] == "domain:Sales" && s["icon"] == "Store" && s["set"] == true), "{}", r[3]);
+    assert_eq!(icons()["domain:Sales"], "Store");
+    assert!(dir.join("highlevel/icons/Stall.svg").exists());
+
+    // Unused, it goes; the file of them with the last.
+    for key in ["Sale.state=paid", "notification:SalePaid"] {
+        assert_eq!(highlevel(&dir, &["ui", "icon", key, "--reset"]).code, 0);
+    }
+    assert_eq!(highlevel(&dir, &["ui", "brand", "--letters", "S"]).code, 0);
+    for name in ["Ledger", "Stall"] {
+        let out = highlevel(&dir, &["ui", "icon", "--remove", name]);
+        assert_eq!(out.code, 0, "{}", out.err);
+    }
+    assert!(!dir.join("highlevel/icons").exists());
+    // (The renames above, made between two applies, drop a column and change the API.)
+    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--allow-destructive", "--allow-breaking"]).code, 0);
+    assert!(!dir.join("resources/js/components/highlevel/icons.tsx").exists());
+}
+
+#[test]
 fn your_classes_follow_a_rename_and_older_apps_move_in() {
     let dir = project("yours");
     assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);

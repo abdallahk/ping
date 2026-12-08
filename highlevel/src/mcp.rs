@@ -191,7 +191,7 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: true,
     },
-    Tool { name: "functions", about: "Everything a step can call: the standard functions, the app's native ones and its actions, with parameters, what each returns and what it is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only names that start with this, such as `str`.")], required: &[], reads: true },
+    Tool { name: "functions", about: "Everything a step can call: standard functions, native ones and actions, with parameters, what each returns and is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only names that start with this, such as `str`.")], required: &[], reads: true },
     Tool {
         name: "fn_test",
         about: "Play the tests of the app's actions and say which pass: dry runs held to what each expects (result or refusal, records left, notifications sent, jobs started). `untested` names actions with none. Run it after changing an action's steps.",
@@ -405,10 +405,10 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: false,
     },
-    Tool { name: "ui_show", about: "The app's pages (model, path, pages, endpoints, icon) and its design: the tokens it sets, navigation, appearance, brand and shape.", command: &["ui", "show"], args: &[], required: &[], reads: true },
+    Tool { name: "ui_show", about: "The app's pages (model, path, pages, endpoints, icon) and its design: tokens, navigation, appearance, brand, shape and icons.", command: &["ui", "show"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_token",
-        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, primary, primary-foreground, muted, accent, destructive, border, ring, chart-1…5, sidebar, radius, font-sans, …",
+        about: "Set a design token over the kit's, or give it back to the kit. Names are shadcn's, without `--`: background, primary, primary-foreground, border, chart-1…5, sidebar, radius, font-sans, …",
         command: &["ui", "token"],
         args: &[
             Arg::Pos("name", "Such as primary or radius."),
@@ -430,10 +430,17 @@ const TOOLS: &[Tool] = &[
     Tool { name: "ui_export", about: "The design tokens as a shadcn registry item (registry:theme), whole, for `npx shadcn add` in another project.", command: &["ui", "export"], args: &[], required: &[], reads: true },
     Tool {
         name: "ui_icon",
-        about: "A model's icon in the sidebar: a lucide-react name, such as Receipt.",
+        about: "What marks a slot: Order, Order.pay, Order.status=paid, domain:Sales, notification:OrderPaid. None given: lists them.",
         command: &["ui", "icon"],
-        args: &[Arg::Pos("model", ""), Arg::Pos("icon", "In PascalCase. Left out with `reset`."), Arg::Flag("reset", "--reset", "Go back to the default icon.")],
-        required: &["model"],
+        args: &[
+            Arg::Pos("slot", ""),
+            Arg::Pos("icon", "lucide-react's name, or the app's own."),
+            Arg::Flag("reset", "--reset", "Back to its default."),
+            Arg::Opt("add", "--add", "Own icon's name, for `data`."),
+            Arg::Piped("data", "An SVG data: URL."),
+            Arg::Opt("remove", "--remove", "An own icon to take out."),
+        ],
+        required: &[],
         reads: false,
     },
     Tool {
@@ -467,22 +474,22 @@ const TOOLS: &[Tool] = &[
         command: &["ui", "shape"],
         args: &[
             Arg::Opt("radius", "--radius", "A length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
-            Arg::Opt("density", "--density", "compact (0.9), default, comfortable (1.1), or a share of the kit's spacing from 0.75 to 1.25."),
-            Arg::Opt("shadows", "--shadows", "flat (buttons, fields and cards lie flat; menus and dialogs keep theirs), kit (Tailwind's) or raised (softer and wider, darker in dark mode)."),
+            Arg::Opt("density", "--density", "compact (0.9), default, comfortable (1.1), or a share from 0.75 to 1.25."),
+            Arg::Opt("shadows", "--shadows", "flat (cards, fields and buttons lie flat), kit (Tailwind's) or raised (softer, wider)."),
         ],
         required: &[],
         reads: false,
     },
     Tool {
         name: "ui_brand",
-        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser icon. A mark is one or two letters, a lucide icon, or an image (a data: URL of SVG, PNG, JPEG, WebP or GIF, up to 1 MB). Leave out what stays; with nothing given it says what the brand is.",
+        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser icon. A mark is one or two letters, an icon, or an image (a data: URL, up to 1 MB). Leave out what stays; with nothing given it says what the brand is.",
         command: &["ui", "brand"],
         args: &[
             Arg::Opt("name", "--name", "The name beside the mark."),
             Arg::Flag("no_name", "--no-name", "The mark alone, for a logo that holds the name."),
             Arg::Flag("app_name", "--app-name", "The app's own name (APP_NAME) beside the mark again."),
             Arg::Opt("letters", "--letters", "One or two letters: `S`, `Hl`."),
-            Arg::Opt("icon", "--icon", "A lucide-react name: `ShoppingBag`."),
+            Arg::Opt("icon", "--icon", "An icon: `ShoppingBag`."),
             Arg::Piped("image", "A data: URL: `data:image/png;base64,…`."),
             Arg::Piped("image_dark", "An image for dark mode, as a data: URL."),
             Arg::Flag("no_image_dark", "--no-image-dark", "The same image in both modes."),
@@ -494,7 +501,7 @@ const TOOLS: &[Tool] = &[
         required: &[],
         reads: false,
     },
-    Tool { name: "add_term", about: "Say what something means: a docblock or comment in the code, and a description in the OpenAPI document.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
+    Tool { name: "add_term", about: "Say what something means: a docblock or comment in the code, and a description in OpenAPI.", command: &["add", "term"], args: &[Arg::Pos("term", "An entry's name, `Model.field` or `Job.<step number>`."), Arg::Pos("text", "One or two plain sentences.")], required: &["term", "text"], reads: false },
     Tool {
         name: "add_test",
         about: "Add a test to an action, or replace the one of that name; `fn_test` plays it. Give only what matters: missing record fields get plausible values, and only what is given is compared.",
@@ -1279,6 +1286,12 @@ mod tests {
         assert_eq!(argv(tool("ui_brand"), &call).unwrap(), ["ui", "brand", "--letters", "S", "--no-tile", "--from-stdin"]);
         assert_eq!(String::from_utf8(piped(tool("ui_brand"), &call)).unwrap(), r#"{"image":"data:image/svg+xml,x"}"#);
         assert!(piped(tool("ui_brand"), &input(json!({ "letters": "S" }))).is_empty());
+        // An icon of the app's own comes the same way.
+        let call = input(json!({ "add": "Ledger", "data": "data:image/svg+xml,x" }));
+        assert_eq!(argv(tool("ui_icon"), &call).unwrap(), ["ui", "icon", "--add", "Ledger", "--from-stdin"]);
+        assert_eq!(String::from_utf8(piped(tool("ui_icon"), &call)).unwrap(), r#"{"data":"data:image/svg+xml,x"}"#);
+        assert_eq!(argv(tool("ui_icon"), &input(json!({ "slot": "Order.pay", "reset": true }))).unwrap(), ["ui", "icon", "--reset", "Order.pay"]);
+        assert_eq!(argv(tool("ui_icon"), &input(json!({}))).unwrap(), ["ui", "icon"]);
     }
 
     #[test]

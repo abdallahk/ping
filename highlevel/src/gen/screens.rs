@@ -257,7 +257,7 @@ pub fn describe(app: &AppManifest) -> Value {
                 "title": s.many,
                 "pages": pages,
                 "endpoints": s.c.endpoints.iter().map(|e| json!({ "name": e.name, "label": words(&e.name), "on": e.on })).collect::<Vec<_>>(),
-                "icon": ui.icons.get(&s.c.entity).cloned().unwrap_or_else(|| "Table2".into()),
+                "icon": list_icon(app, ui, &s.c.entity),
             })
         })
         .collect();
@@ -279,6 +279,9 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     ];
     if has_bell(app) {
         files.push(GenFile::new("app/Http/Controllers/Web/Highlevel/NotificationsController.php", NOTIFICATIONS_PHP).of("ui", "nav"));
+    }
+    if !ui.own_icons.is_empty() {
+        files.push(own_icons(ui).of("ui", "icons"));
     }
     files.extend(super::brand::generate(ui));
     files.extend(pages::support(app));
@@ -692,7 +695,7 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
         items.push(MenuItem {
             group: group_of(&page.domain),
             title: page.title.clone(),
-            icon: page.icon.clone().unwrap_or_else(|| "LayoutGrid".into()),
+            icon: page.icon.clone().unwrap_or_else(|| crate::icons::PAGE.into()),
             page: page.name.clone(),
             url: crate::pages::url(app, page),
             href: format!("{}.show.url()", place.short()),
@@ -703,7 +706,7 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
         items.push(MenuItem {
             group: group_of(&s.c.domain),
             title: s.many.clone(),
-            icon: ui.icons.get(&s.c.entity).cloned().unwrap_or_else(|| "Table2".into()),
+            icon: list_icon(app, ui, &s.c.entity),
             page: format!("{}.list", s.c.entity),
             url: format!("{base}/{}", s.segment),
             href: format!("{}.index.url()", s.c.name),
@@ -711,6 +714,13 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
         });
     }
     items
+}
+
+/// The icon of a model's table, in the navigation and on its page: the one
+/// its page sets, else the model's.
+fn list_icon(app: &AppManifest, ui: &UiInfo, model: &str) -> String {
+    let name = format!("{model}.list");
+    app.pages.iter().find(|p| p.name == name).and_then(|p| p.icon.clone()).unwrap_or_else(|| ui.model_icon(model))
 }
 
 /// The navigation, for the console: each link with its group, its icon and
@@ -730,11 +740,31 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
         .into_iter()
         .map(|i| (i.group, i.title, i.href, i.icon, i.import.0, i.import.1))
         .collect();
+    // An icon is imported by its name, unless the file has that name for
+    // something else (`Link`): then as `LinkIcon`, which lucide-react exports too.
+    let taken: Vec<&str> = [
+        "Link",
+        "SidebarGroup",
+        "SidebarGroupLabel",
+        "SidebarMenu",
+        "SidebarMenuButton",
+        "SidebarMenuItem",
+        "useCurrentUrl",
+        "NavItem",
+        "NavGroup",
+        "SidebarAppearance",
+        "HighlevelNav",
+        "groups",
+    ]
+    .into_iter()
+    .chain(items.iter().map(|i| i.4.as_str()))
+    .collect();
+    let local = |icon: &str| if taken.contains(&icon) { format!("{icon}Icon") } else { icon.to_string() };
     let mut groups: Vec<Value> = Vec::new();
     for (label, title, href, icon, _, _) in &items {
         // Without groups, every page is in one list with no heading.
         let label = if ui.nav.groups { label.as_str() } else { "" };
-        let item = json!({ "title": title, "href": raw(href), "icon": raw(icon) });
+        let item = json!({ "title": title, "href": raw(href), "icon": raw(&local(icon)) });
         match groups.iter_mut().find(|g| g["label"] == json!(label)) {
             Some(group) => group["items"].as_array_mut().into_iter().for_each(|list| list.push(item.clone())),
             None => groups.push(json!({ "label": label, "items": [item] })),
@@ -746,19 +776,63 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
     let mut defaults: Vec<(String, String)> = items.iter().map(|i| (i.4.clone(), i.5.clone())).collect();
     defaults.sort_by(|a, b| a.1.cmp(&b.1));
     defaults.dedup();
+    let (own, lucide): (Vec<String>, Vec<String>) = icons.into_iter().partition(|i| ui.own_icons.contains_key(i));
     let mut lines: Vec<String> = vec!["import { Link } from '@inertiajs/react';".into()];
-    if !icons.is_empty() {
-        let names: Vec<&str> = icons.iter().map(String::as_str).collect();
+    if !lucide.is_empty() {
+        let names: Vec<String> = lucide.iter().map(|i| local(i)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         lines.push(import(&names, "lucide-react", false));
     }
+    let own = if own.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = own.iter().map(|i| if local(i) == *i { i.clone() } else { format!("{i} as {}", local(i)) }).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        format!("{}\n", import(&names, "./icons", false))
+    };
     lines.extend(defaults.iter().map(|(name, from)| format!("import {name} from '{from}';")));
     let heading = if ui.nav.groups { "a group for each domain" } else { "in one list" };
     let content = format!(
-        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\nimport {{ SidebarAppearance }} from './appearance';\n\nexport type NavGroup = {{ label: string; items: NavItem[] }};\n\n/** The app's own pages, {heading}. */\nexport {groups}\n\n/** The app's own pages in the kit's sidebar, after its own links. */\nexport function HighlevelNav() {{\n    const {{ isCurrentOrParentUrl }} = useCurrentUrl();\n\n    return (\n        <>\n            {{groups.map((group) => (\n                <SidebarGroup key={{group.label}} className=\"px-2 py-0\">\n                    {{group.label && (\n                        <SidebarGroupLabel>{{group.label}}</SidebarGroupLabel>\n                    )}}\n                    <SidebarMenu>\n                        {{group.items.map((item) => (\n                            <SidebarMenuItem key={{item.title}}>\n                                <SidebarMenuButton\n                                    isActive={{isCurrentOrParentUrl(item.href)}}\n                                    tooltip={{{{ children: item.title }}}}\n                                    render={{<Link href={{item.href}} prefetch />}}\n                                >\n                                    {{item.icon && <item.icon />}}\n                                    <span>{{item.title}}</span>\n                                </SidebarMenuButton>\n                            </SidebarMenuItem>\n                        ))}}\n                    </SidebarMenu>\n                </SidebarGroup>\n            ))}}\n            <SidebarAppearance />\n        </>\n    );\n}}\n",
+        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\nimport {{ SidebarAppearance }} from './appearance';\n{own}\nexport type NavGroup = {{ label: string; items: NavItem[] }};\n\n/** The app's own pages, {heading}. */\nexport {groups}\n\n/** The app's own pages in the kit's sidebar, after its own links. */\nexport function HighlevelNav() {{\n    const {{ isCurrentOrParentUrl }} = useCurrentUrl();\n\n    return (\n        <>\n            {{groups.map((group) => (\n                <SidebarGroup key={{group.label}} className=\"px-2 py-0\">\n                    {{group.label && (\n                        <SidebarGroupLabel>{{group.label}}</SidebarGroupLabel>\n                    )}}\n                    <SidebarMenu>\n                        {{group.items.map((item) => (\n                            <SidebarMenuItem key={{item.title}}>\n                                <SidebarMenuButton\n                                    isActive={{isCurrentOrParentUrl(item.href)}}\n                                    tooltip={{{{ children: item.title }}}}\n                                    render={{<Link href={{item.href}} prefetch />}}\n                                >\n                                    {{item.icon && <item.icon />}}\n                                    <span>{{item.title}}</span>\n                                </SidebarMenuButton>\n                            </SidebarMenuItem>\n                        ))}}\n                    </SidebarMenu>\n                </SidebarGroup>\n            ))}}\n            <SidebarAppearance />\n        </>\n    );\n}}\n",
         imports = lines.join("\n"),
         groups = constant("groups", "NavGroup[]", &Value::Array(groups)),
     );
     GenFile::new("resources/js/components/highlevel/nav.tsx", content)
+}
+
+/// Where the app's own icons are drawn from, beside the navigation and the mark.
+pub const OWN_ICONS: &str = "resources/js/components/highlevel/icons.tsx";
+
+const OWN_ICON: &str = "/**\n * An icon of the app's own, from highlevel/icons/: drawn as lucide's are, at\n * their size and in the colour of the text around it, and taking their props.\n */\nfunction ownIcon(\n    name: string,\n    viewBox: string,\n    paint: SVGProps<SVGSVGElement>,\n    body: string,\n): LucideIcon {\n    const Icon = forwardRef<SVGSVGElement, Omit<LucideProps, 'ref'>>(\n        (\n            {\n                className,\n                size = 24,\n                color,\n                strokeWidth,\n                absoluteStrokeWidth,\n                children,\n                ...rest\n            },\n            ref,\n        ) => (\n            <svg\n                ref={ref}\n                xmlns=\"http://www.w3.org/2000/svg\"\n                width={size}\n                height={size}\n                viewBox={viewBox}\n                {...paint}\n                color={color}\n                strokeWidth={\n                    absoluteStrokeWidth && strokeWidth !== undefined\n                        ? (Number(strokeWidth) * 24) / Number(size)\n                        : (strokeWidth ?? paint.strokeWidth)\n                }\n                {...rest}\n                className={cn('lucide', className)}\n            >\n                <g dangerouslySetInnerHTML={{ __html: body }} />\n                {children}\n            </svg>\n        ),\n    );\n    Icon.displayName = name;\n\n    return Icon;\n}\n";
+
+/// The app's own icons as components, each taking the place of a lucide icon
+/// wherever one is drawn.
+fn own_icons(ui: &UiInfo) -> GenFile {
+    let mut out = format!(
+        "{TS_HEADER}import type {{ LucideIcon, LucideProps }} from 'lucide-react';\nimport {{ forwardRef }} from 'react';\nimport type {{ SVGProps }} from 'react';\nimport {{ cn }} from '@/lib/utils';\n\n{OWN_ICON}"
+    );
+    for (name, svg) in &ui.own_icons {
+        let Some(parts) = crate::icons::own_parts(svg) else { continue };
+        let paint: Vec<String> = parts
+            .paint
+            .iter()
+            .map(|(key, value)| {
+                let mut words = key.split('-');
+                let first = words.next().unwrap_or_default().to_string();
+                let prop = words.fold(first, |prop, w| prop + &w[..1].to_uppercase() + &w[1..]);
+                format!("{prop}: {}", ts(value))
+            })
+            .collect();
+        let paint = if paint.is_empty() { "{}".to_string() } else { format!("{{ {} }}", paint.join(", ")) };
+        let body: String = parts.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        out.push_str(&format!(
+            "\n/** highlevel/icons/{name}.svg */\nexport const {name} = ownIcon(\n    {},\n    {},\n    {paint},\n    {},\n);\n",
+            ts(name),
+            ts(&parts.view_box),
+            ts(&body)
+        ));
+    }
+    GenFile::new(OWN_ICONS, out)
 }
 
 /// Light and dark, for the kit's own files that `apply` wires to them: its

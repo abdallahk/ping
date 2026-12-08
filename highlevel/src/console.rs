@@ -591,8 +591,9 @@ impl Server {
         }
     }
 
-    /// lucide-react's icons, as the app has it installed: every name, or the
-    /// lines of those asked for (`?names=ShoppingBag,Sparkles`).
+    /// lucide-react's icons, as the app has it installed, else as Highlevel
+    /// holds them: every name, with the names of the app's own icons beside
+    /// them, or the lines of those asked for (`?names=ShoppingBag,Sparkles`).
     fn lucide(&self, query: &str) -> Response {
         let asked: Vec<String> = query
             .split('&')
@@ -601,11 +602,21 @@ impl Server {
             .filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric()))
             .take(200)
             .collect();
+        let installed = crate::icons::installed(&self.root);
         if asked.is_empty() {
-            return Response::json(200, &json!({ "names": crate::brand::lucide_names(&self.root) }));
+            let names: Vec<String> = match installed {
+                Some(names) => names.into_iter().collect(),
+                None => crate::icons::lucide_names().map(String::from).collect(),
+            };
+            let own: Vec<String> = crate::icons::own(&self.root).into_keys().collect();
+            return Response::json(200, &json!({ "names": names, "own": own }));
         }
         let names: Vec<&str> = asked.iter().map(String::as_str).collect();
-        Response::json(200, &json!({ "icons": crate::brand::lucide_icons(&self.root, &names) }))
+        let icons: std::collections::BTreeMap<String, String> = match installed {
+            Some(_) => crate::brand::lucide_icons(&self.root, &names),
+            None => names.iter().filter_map(|n| Some((n.to_string(), crate::icons::lucide_shapes(n)?))).collect(),
+        };
+        Response::json(200, &json!({ "icons": icons }))
     }
 
     /// An image of the brand's, as SVG text, to be drawn in the previews.

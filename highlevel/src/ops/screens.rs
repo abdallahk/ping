@@ -1,6 +1,7 @@
 //! Operations on the screens: turning them on and off, and their design tokens.
 
-use super::{create, rewrite, usage, Ctx, Edit, Failure};
+use super::{capitalised, create, rewrite, usage, Ctx, Edit, Failure};
+use crate::icons::{Named, Names, Slot};
 use crate::project::DIR;
 use crate::ui::{self, Tokens, MODES};
 use serde_json::{json, Map, Value};
@@ -153,29 +154,131 @@ pub fn import_theme(ctx: &Ctx, theme: &Value, merge: bool) -> Result<Edit, Failu
     })
 }
 
-/// The icon a model has in the sidebar, or the default one (`icon` none).
-pub fn set_icon(ctx: &Ctx, model: &str, icon: Option<&str>) -> Result<Edit, Failure> {
-    if ctx.source.model(model).is_none() {
-        return usage(format!("There is no model `{model}`."));
-    }
+/// The icon of a slot (`Order`, `Order.pay`, `Order.status=paid`,
+/// `domain:Sales`, `notification:OrderPaid`), or its default (`icon` none).
+pub fn set_icon(ctx: &Ctx, key: &str, icon: Option<&str>) -> Result<Edit, Failure> {
     let path = entry_file(ctx)?;
+    let slot = Slot::parse(key).map_err(|why| Failure::Usage(format!("{}. Nothing was changed.", capitalised(&why))))?;
+    let named = Named::of(ctx.source);
+    if let Err(miss) = named.check(&slot) {
+        return usage(format!("{} Nothing was changed.", miss.sentence()));
+    }
+    let names = Names::of(ctx.source);
+    if let Some(refusal) = icon.and_then(|icon| names.refusal(icon)) {
+        return usage(refusal);
+    }
+    let key = slot.key();
+    let mut set = ctx.source.ui.as_ref().map(|u| u.icons.clone()).unwrap_or_default();
+    match icon {
+        Some(icon) => drop(set.insert(key.clone(), icon.to_string())),
+        None => drop(set.remove(&key)),
+    }
     let file = rewrite(ctx, &path, "ui", None, |entry| {
         let icons = entry.entry("icons").or_insert_with(|| json!({}));
         if let Value::Object(icons) = icons {
             match icon {
-                Some(icon) => drop(icons.insert(model.to_string(), json!(icon))),
-                None => drop(icons.shift_remove(model)),
+                Some(icon) => drop(icons.insert(key.clone(), json!(icon))),
+                None => drop(icons.shift_remove(&key)),
             }
             if icons.is_empty() {
                 entry.shift_remove("icons");
             }
         }
     })?;
-    let summary = match icon {
-        Some(icon) => format!("the icon of {model}: {icon}"),
-        None => format!("the icon of {model}, back to the default"),
+    let resolved = crate::icons::resolve(&named, &set, &names);
+    let now = |slot: &Slot| resolved.iter().find(|(s, _)| s == slot).and_then(|(_, icon)| icon.clone());
+    let summary = match (icon, now(&slot)) {
+        (Some(icon), _) => format!("the icon of {key}: {icon}"),
+        (None, Some(default)) => format!("the icon of {key}, back to the default: {}", default.name),
+        (None, None) => format!("the icon of {key}, back to none"),
     };
-    Ok(Edit { files: vec![file], summary, ..Edit::default() })
+    // The values of an enum have their defaults all together, or none of them.
+    let mut notes = Vec::new();
+    if let Slot::Value(model, field, _) = &slot {
+        // The values that have no icon, set or from their names, hold the others' defaults back.
+        let has = |icon: &str| names.lucide(icon);
+        let bare: Vec<String> = resolved
+            .iter()
+            .filter_map(|(s, icon)| match s {
+                Slot::Value(m, f, v) if m == model && f == field && icon.is_none() && crate::icons::from_words(v, false, &has).is_none() => Some(format!("`{}`", s.key())),
+                _ => None,
+            })
+            .collect();
+        if !bare.is_empty() && set.keys().any(|k| k.starts_with(&format!("{model}.{field}="))) {
+            let (it, has_none) = if bare.len() == 1 { ("it", "has no icon") } else { ("each", "have no icons") };
+            notes.push(format!(
+                "{} {has_none}, set or from {}, so the values of {model}.{field} show only the icons set for them. Give {it} one with `highlevel ui icon <slot> <Icon>`.",
+                super::and_list(&bare),
+                if bare.len() == 1 { "its name" } else { "their names" }
+            ));
+        }
+    }
+    Ok(Edit { files: vec![file], summary, notes, ..Edit::default() })
+}
+
+/// One of the app's own icons, brought in from an SVG as
+/// `highlevel/icons/<name>.svg`: it takes the place of one of that name.
+pub fn add_own_icon(ctx: &Ctx, name: &str, bytes: &[u8]) -> Result<Edit, Failure> {
+    entry_file(ctx)?;
+    let names = Names::of(ctx.source);
+    let app = ctx.source.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+    if let Some(problem) = crate::icons::own_name_problem(name, &names, &app) {
+        return usage(format!("{}. Nothing was changed.", capitalised(&problem)));
+    }
+    let svg = crate::icons::import_own(name, bytes).map_err(|e| Failure::Usage(format!("The SVG cannot be an icon: {e}. Nothing was changed.")))?;
+    let path = crate::icons::own_path(name);
+    let again = if names.own(name) { ", in place of the one there was" } else { "" };
+    Ok(Edit { other: vec![(path, svg)], summary: format!("the icon {name}{again}"), ..Edit::default() })
+}
+
+/// Take one of the app's own icons out, unless something is drawn with it.
+pub fn remove_own_icon(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
+    entry_file(ctx)?;
+    if !ctx.source.assets.own.contains_key(name) {
+        let near = crate::check::suggest(name, ctx.source.assets.own.keys().map(String::as_str)).map(|s| format!(" {}", capitalised(&s))).unwrap_or_default();
+        return usage(format!("There is no icon of your own named `{name}` in {}/.{near} Nothing was changed.", crate::icons::DIR));
+    }
+    let users = own_icon_users(ctx, name);
+    if !users.is_empty() {
+        return usage(format!(
+            "The icon {name} is still drawn: {}. Give them other icons first, then remove it. Nothing was changed.",
+            super::and_list(&users)
+        ));
+    }
+    let path = crate::icons::own_path(name);
+    Ok(Edit { delete: vec![path], summary: format!("the icon {name}"), ..Edit::default() })
+}
+
+/// Where an icon is named: the slots set to it, pages, blocks and the brand.
+fn own_icon_users(ctx: &Ctx, name: &str) -> Vec<String> {
+    let mut users = Vec::new();
+    if let Some(ui) = &ctx.source.ui {
+        users.extend(ui.icons.iter().filter(|(_, icon)| *icon == name).map(|(key, _)| format!("`{key}`")));
+        if ui.brand.icon.as_deref() == Some(name) {
+            users.push("the brand's mark".into());
+        }
+    }
+    for page in &ctx.source.pages {
+        let label = page.name.clone().or_else(|| Some(format!("{}.{}", page.resource.clone()?, page.view.clone()?))).unwrap_or_default();
+        if page.icon.as_deref() == Some(name) {
+            users.push(format!("the page {label}"));
+        }
+        let mut blocks = 0;
+        let mut stack: Vec<&Value> = page.blocks.iter().collect();
+        while let Some(b) = stack.pop() {
+            if b.get("icon").and_then(Value::as_str) == Some(name) {
+                blocks += 1;
+            }
+            stack.extend(b.get("blocks").and_then(Value::as_array).into_iter().flatten());
+            for tab in b.get("tabs").and_then(Value::as_array).into_iter().flatten() {
+                stack.extend(tab.get("blocks").and_then(Value::as_array).into_iter().flatten());
+            }
+        }
+        if blocks > 0 {
+            users.push(format!("{} on the page {label}", if blocks == 1 { "a block".to_string() } else { format!("{blocks} blocks") }));
+        }
+    }
+    users
 }
 
 /// Put a group of settings back in the entry, after `prefix`, or leave it out
@@ -368,7 +471,7 @@ pub fn brand_words(brand: &ui::Brand) -> String {
     let mut out = match &mark {
         ui::Mark::Kit => "the kit's mark".to_string(),
         ui::Mark::Letters(l) => format!("the letters “{l}”"),
-        ui::Mark::Icon(i) => format!("the lucide icon {i}"),
+        ui::Mark::Icon(i) => format!("the icon {i}"),
         ui::Mark::Image { light, dark: None } => format!("the image {light}"),
         ui::Mark::Image { light, dark: Some(dark) } => format!("the image {light} ({dark} in dark mode)"),
     };
@@ -401,12 +504,9 @@ pub fn set_brand(ctx: &Ctx, args: &BrandArgs) -> Result<Edit, Failure> {
         }
     }
     if let Some(icon) = &args.icon {
-        // Checked against lucide-react itself when it is installed.
-        if let Some(names) = crate::brand::lucide_names(&ctx.project.root) {
-            if !names.iter().any(|n| n == icon) {
-                let hint = crate::check::suggest(icon, names.iter().map(String::as_str)).map(|s| format!(" ({s})")).unwrap_or_default();
-                return usage(format!("lucide-react has no icon `{icon}`{hint}. Icons are named as it exports them: `ShoppingBag`, `Sparkles`."));
-            }
+        // lucide's, as the app's lucide-react has them once it is installed, or the app's own.
+        if let Some(refusal) = crate::icons::Names::of(ctx.source).refusal(icon) {
+            return usage(refusal);
         }
     }
     if let Some(name) = args.name.as_ref().and_then(Option::as_deref) {
