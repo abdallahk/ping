@@ -7,7 +7,8 @@ The app's own web pages, drawn on top of the [shadcn Laravel starter kit](https:
 - [`page data`](#page-data): a dry run of a page, and the tests `apply` writes from it.
 - [`change block`](#change-block): set a block's props, or move it.
 - [Design tokens](#design-tokens): `ui show`, `ui token`, `ui import`, `ui export`.
-- [Navigation, light and dark, shape, brand](#navigation-light-and-dark-shape-brand): `ui nav`, `ui appearance`, `ui shape`, `ui brand`, `ui icon`.
+- [Navigation, light and dark, shape, brand](#navigation-light-and-dark-shape-brand): `ui nav`, `ui appearance`, `ui shape`, `ui brand`.
+- [Icons](#icons): `ui icon`; what marks a model, an endpoint, a value, a domain and a notification; icons of your own.
 - [What `apply` changes in the kit](#what-apply-changes-in-the-kit).
 
 ## Turning the pages on
@@ -303,7 +304,7 @@ Bare HSL channels, as older shadcn themes give them (`222.2 47.4% 11.2%`), are w
 
 | Command | Does |
 | --- | --- |
-| `ui show` | the pages (model, path, which pages, which endpoints, the icon), the navigation and its links as `apply` writes them, the modes, and every token: the value, the kit's, and whether the app sets it |
+| `ui show` | the pages (model, path, which pages, which endpoints, the icon), the navigation and its links as `apply` writes them, the modes, how many slots have an icon set or by default, and every token: the value, the kit's, and whether the app sets it |
 | `ui token <name> <value> [--mode light\|dark\|theme]` | sets a token over the kit's. A value the kit already has is left out |
 | `ui token <name> --reset [--mode …]` | gives a token back to the kit |
 | `ui import <file\|-> [--merge]`, `ui import --theme '<json>'` | brings in a theme: a registry item (`{"type": "registry:theme", "cssVars": {…}}`) or its `cssVars`. It takes the place of the tokens there are, or with `--merge` is laid over them |
@@ -317,7 +318,6 @@ highlevel ui appearance [--dark|--no-dark] [--default system|light|dark] [--togg
 highlevel ui shape [--radius 0.5rem|8px] [--density compact|default|comfortable|0.75–1.25] [--shadows flat|kit|raised]
 highlevel ui brand [--letters S | --icon ShoppingBag | --image <file> | --kit-mark] [--image-dark <file> | --no-image-dark]
                    [--name <text> | --no-name | --app-name] [--tile|--no-tile] [--favicon|--no-favicon] [--reset]
-highlevel ui icon <Model> <Icon> | --reset
 ```
 
 ```console
@@ -364,9 +364,53 @@ Set the brand: the letters “S” on a tile, beside “Shop”; the browser's i
 Run `highlevel plan` to see what it changes.
 ```
 
-An image (SVG, PNG, JPEG, WebP or GIF, at most 1 MB) is brought into `highlevel/brand/` as SVG. `--image-data` and `--image-dark-data` take it as a `data:` URL instead of a file. An SVG that could run or load anything is refused, and so is an icon lucide-react does not have, once it is installed.
+An image (SVG, PNG, JPEG, WebP or GIF, at most 1 MB) is brought into `highlevel/brand/` as SVG. `--image-data` and `--image-dark-data` take it as a `data:` URL instead of a file. An SVG that could run or load anything is refused, and so is an icon that is neither lucide's nor one of the app's own ([below](#icons)). `--icon` takes either.
 
-**Icons.** `ui icon <Model> <Icon>` sets the model's icon in the navigation, by its [lucide](https://lucide.dev) name; `--reset` gives it back.
+## Icons
+
+```
+highlevel ui icon [--json]                     every slot, with its icon and where it comes from
+highlevel ui icon <slot> <Icon>                sets the icon of a slot
+highlevel ui icon <slot> --reset               gives it back its default
+highlevel ui icon --add <Name> <file.svg>      an icon of your own (or --add <Name> --add-data <data: URL>)
+highlevel ui icon --remove <Name>
+```
+
+An icon is [lucide](https://lucide.dev)'s, by its lucide-react name (`Receipt`), or one of the app's own. What it marks is a slot, the key of the `icons` object in `highlevel/ui.json`:
+
+| Slot | Key | Marks |
+| --- | --- | --- |
+| a model | `Order` | the model in the navigation, its pages' headers and their empty states |
+| an endpoint | `Order.pay` | its button |
+| a value of an enum | `Order.status=paid` | its badge, its filter and its option in a select |
+| a domain | `domain:Sales` | the domain's heading in the navigation |
+| a notification | `notification:OrderPaid` | its line under the bell |
+
+```console
+$ highlevel ui icon Order.status=paid BadgeCheck
+Set the icon of Order.status=paid: BadgeCheck
+  highlevel/ui.json
+Run `highlevel plan` to see what it changes.
+$ highlevel ui icon Order.create Plus
+error: `create` is a standard action, drawn with Plus on every model so that it reads the same everywhere. Order's own endpoints take icons: pay, ship. Nothing was changed.
+```
+
+The standard actions take no key: `create` is `Plus`, `edit` `Pencil`, `delete` `Trash2`, `export` `Download` and `import` `Upload` on every model, so that a button means one thing wherever it is. A page keeps its own `icon` (a model's list page's takes the place of the model's in the navigation), and so do the blocks with a title: `section`, `stat`, `progress`, `chart`, `table`, `list`, `timeline`, `kanban`, `details`, `form` and `action` take one beside their title, and `callout` one in place of its tone's.
+
+This version draws a model's icon in the navigation, and any icon as the brand's mark. The other slots, and the blocks' icons, are checked and kept now, and a later version draws them from what is set now.
+
+**Defaults.** A slot with no icon set takes one from the words of its name, in a table of about 650 of them: `OrderItem` is `order` and `item`, `ship_paid` is `ship` and `paid`, each looked up in the singular and as its verb (`shipped` is `ship`, `Truck`). A model is matched by its last word first, as it is named for what it is; an endpoint by its first, as it is named for what it does. A model the table has no word for is `Table2`, and a notification `Bell`; an endpoint, a domain or a value with no word has none. The values of an enum take their defaults all together or not at all: when one of them has no icon, from its name or set, none takes a default, so that no badge has an icon its neighbour lacks. An icon set always wins, and `--reset` goes back to the default. `ui icon` alone lists every slot, `set` or `default`, and `ui show` counts them.
+
+**Names are checked before `npm install`.** Highlevel carries the names lucide-react 0.475.0 exports, its older names too, and the shapes of its icons, so that a name is checked, and the browser's icon drawn, before the app has its packages. Once lucide-react is installed, its names are the ones that count. An icon that is not there is refused with the name it may have been: ``There is no icon `Recipt`. Did you mean `Receipt`?`` Lucide's icons are under the ISC licence, which Highlevel carries beside them.
+
+**Icons of your own** are SVG files in `highlevel/icons/`, one to an icon, named as lucide names its own (`Ledger.svg` is `Ledger`). They share one set of names with lucide's, so a name lucide has is refused, with one it has not: ``error: `Receipt` is lucide's: an icon of your own takes a name lucide does not have, so that each name is one icon, such as `ShopReceipt`.`` `--add <Name> <file>` brings one in, and `--add-data` takes it as a `data:` URL. It is checked as the brand's image is (nothing in it may run or load), and may not hold a `<style>` or a picture or be more than 64 KB. It is kept in a square box, the drawing in its middle, and what was black or had no colour is drawn in the colour of the text around it; other colours stay. An icon of your own goes wherever one of lucide's does: in a slot, as a page's or a block's `icon`, or as the brand's mark. `apply` writes them as components in `resources/js/components/highlevel/icons.tsx`, drawn at lucide's size and taking its props. `--remove` takes one out, unless something still draws it:
+
+```console
+$ highlevel ui icon --remove Ledger
+error: The icon Ledger is still drawn: `Order` and the brand's mark. Give them other icons first, then remove it. Nothing was changed.
+```
+
+**Keys stay true.** `check` refuses a key that names nothing, with what it may have meant (``unknown model `Ordr` … did you mean `Order`?``), a standard action, a field without a value, and an icon that is not there. Renaming a model, a field or a notification renames its keys. Removing what a key marks (a model, an endpoint, a field, a value an enum no longer has, a domain or a notification) takes the key out too, and says so: ``The icon set for `Order.pay` goes too: it marks nothing now.``
 
 ## What `apply` changes in the kit
 

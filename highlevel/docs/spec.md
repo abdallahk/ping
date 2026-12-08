@@ -30,6 +30,7 @@ highlevel/
   app.json                                the app entry
   glossary.json                           what things mean
   ui.json                                 the app's own pages and their design tokens
+  icons/Ledger.svg                        icons of the app's own, beside lucide's
   pages/Overview.json                     pages of their own, made of blocks
   schedules.json                          a list of schedule entries
   services/send_receipt.json              native function declarations
@@ -782,7 +783,7 @@ It follows its entry. A model renamed takes your class along, changed as you cha
     "light": { "primary": "oklch(0.546 0.245 262.881)", "radius": "0.5rem" },
     "dark": { "primary": "oklch(0.707 0.165 254.624)" }
   },
-  "icons": { "Order": "Receipt" }
+  "icons": { "Order": "Receipt", "Order.pay": "CreditCard", "Order.status=paid": "BadgeCheck", "domain:Sales": "Store", "notification:OrderPaid": "BellRing" }
 }
 ```
 
@@ -797,7 +798,7 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `nav` | the kit's sidebar | how the pages are listed (below) |
 | `appearance` | light, dark and system | which modes the app has (below) |
 | `brand` | the kit's logo | the app's mark, its name beside it, and the browser's icon (below) |
-| `icons` | a default | the icon of a model in the navigation, by its lucide-react name |
+| `icons` | from the names | what marks each slot (below) |
 
 `nav` holds what differs from the kit's sidebar:
 
@@ -821,7 +822,7 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | Key | Meaning |
 | --- | --- |
 | `letters` | one or two letters, without spaces (`S`, `Nw`), in the app's type |
-| `icon` | a lucide icon, by its lucide-react name (`ShoppingBag`) |
+| `icon` | an icon: lucide's, by its lucide-react name (`ShoppingBag`), or one of the app's own |
 | `image` | an image in `highlevel/brand/`, kept as SVG (`mark.svg`). `highlevel ui brand --image` brings one in: an SVG as it is, a PNG, JPEG, WebP or GIF wrapped in one, at most 1 MB. An SVG may not run anything or load anything from elsewhere: no scripts, event handlers, foreign objects, or links other than to itself and to `data:image/` |
 | `image_dark` | the image in dark mode, when the light one would not show on a dark sidebar |
 
@@ -831,7 +832,19 @@ With none of them, the kit's own mark. Beside it:
 | --- | --- | --- |
 | `name` | the app's name (`APP_NAME`) | the name beside the mark; `""` for the mark alone, as for a logo that holds the name. `highlevel add ui` sets it to the name in `app.json`, in words (`Shop`), as `APP_NAME` is `Laravel` in a new app |
 | `tile` | `true` | the mark on a tile of the brand colour (`sidebar-primary`), rounded as the `radius` token says, as the kit draws its own; `false` for the mark alone |
-| `favicon` | `true` | the browser's icon drawn from the mark, in light and dark as the visitor's system is, in place of the kit's three icons. A lucide icon is drawn into it once lucide-react is installed (`npm install`) |
+| `favicon` | `true` | the browser's icon drawn from the mark, in light and dark as the visitor's system is, in place of the kit's three icons |
+
+`icons` gives an icon to what it marks, a slot, by the slot's key. An icon is lucide's, by its lucide-react name, or one of the app's own: `highlevel/icons/Ledger.svg` is `Ledger`, named as lucide names its icons, and never with a name lucide has. Lucide's names are those of lucide-react 0.475.0, which Highlevel carries, until lucide-react is installed: then its own.
+
+| Key | Slot | Marks |
+| --- | --- | --- |
+| `Order` | a model | the model in the navigation, its pages' headers and their empty states |
+| `Order.pay` | an endpoint of the model's own | its button |
+| `Order.status=paid` | a value of an enum | its badge, its filter and its option in a select |
+| `domain:Sales` | a domain | its heading in the navigation |
+| `notification:OrderPaid` | a notification | its line under the bell |
+
+A slot left out takes an icon from the words of its name, when a word is one Highlevel knows: a model from its last word, an endpoint from its first (`ship_paid` is a `Truck`). A model with no such word is `Table2`, a notification `Bell`. The values of an enum take theirs together or not at all: if one has none, from its name or set, the others take none from their names. The standard actions (`create`, `edit`, `delete`, `export`, `import`) take no key: each is drawn with one icon on every model. Keys that name nothing are refused; renaming a model, a field or a notification renames its keys, and removing what a key marks takes the key out. Today the navigation draws a model's icon; the other slots are drawn in a later version.
 
 Tokens are named as shadcn/ui names its CSS variables, without the `--`: `background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive` (each with a `-foreground`), `border`, `input`, `ring`, `chart-1` to `chart-5`, `radius`, `sidebar`, `sidebar-primary`, `sidebar-accent`, `sidebar-border`, `sidebar-ring` (and their `-foreground`), `font-sans`, `font-serif`, `font-mono`, `spacing` (Tailwind's step, 0.25rem, that `p-4`, `gap-4` and `h-9` are counted in) and Tailwind's shadows, `shadow-2xs` to `shadow-2xl`. A shadow set in any mode is given to Tailwind as its token (`@theme inline`), so it follows light and dark; `highlevel ui shape` sets the radius, the spacing and the shadows together. A value is any CSS value without `;`, `{`, `}`, `<`, `>`, `\` or a line break. Keep only what differs from the kit: `highlevel ui show` lists the kit's values. The `tokens` object is the `cssVars` of a shadcn `registry:theme` item, so a theme made for shadcn can be put here as it is (`highlevel ui import`).
 
@@ -873,7 +886,7 @@ A page made of blocks, drawn when `ui` is on. One of its own has a `name`; a mod
 | `resource`, `view` | | a model's page instead: `list`, `create` or `record`. Without an entry, it has its default blocks; with one, the blocks given |
 | `title` | the name in words | the page's title; on a record's page `{field}` reads the record: `Order {number}`, or `{name}` alone for a record with a name, the breadcrumb above saying what it is |
 | `path` | the name in kebab case | where a page of its own is, under the `ui` prefix. A model's page is where its controller is |
-| `icon` | | its icon in the sidebar, a lucide-react name. A model's page takes one only on its list |
+| `icon` | | its icon in the sidebar: lucide's, by its lucide-react name, or one of the app's own. A model's page takes one only on its list, in place of the model's |
 | `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. A model's page follows the model's policy |
 | `nav` | `true` | whether a page of its own is in the sidebar |
 | `range` | none | a range control above the blocks, starting here: `7d`, `30d`, `90d`, `12m`, `all`, or any of `ranges` |
@@ -887,7 +900,7 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | --- | --- |
 | `header` | `title`, `description`, `buttons`: `create`, `delete`, an endpoint by name (`pay`, or `Order.pay` for another model's), or a link `{"label": "Help", "to": "/help"}`. A button the user may not use is not shown |
 | `text` | **`body`**; a blank line starts a paragraph, `{field}` reads the record |
-| `callout` | **`title`**, `body`, `tone`: `info`, `success`, `warning`, `danger` |
+| `callout` | **`title`**, `body`, `tone`: `info`, `success`, `warning`, `danger`, `icon` (in place of its tone's) |
 | `grid` | **`blocks`**, `columns` (1–4, default 2) |
 | `section` | **`title`**, `description`, **`blocks`** |
 | `tabs` | **`tabs`**: `[{"label": "Open", "blocks": […]}]` |
@@ -904,7 +917,7 @@ Each block is `{"type": …, "id"?: …, "span"?: 1–4, …props}`. Its `id` na
 | `form` | `title`, `model`, `mode` (`create`, or `update` the page's record), `fields` (those it asks for, in its order; the model's [form](#form) when left out), `widgets`, `submit` |
 | `action` | **`endpoint`**, `title`, `description`, `widgets`, `submit` |
 
-`model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `poll` (`10s`, `30s`, `1m`, `5m`) reads a block again that often while the page is in view, and as soon as it is seen again after a read was due. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`.
+`model` is the page's own on a model's page, and needed elsewhere. Fields are named as the model has them, or through a relation: `customer.name`. `where` is written as a step's, and `$record` is the record of a record's page: `{"order": "$record"}`. `range: "page"` follows the page's control. `poll` (`10s`, `30s`, `1m`, `5m`) reads a block again that often while the page is in view, and as soon as it is seen again after a read was due. `widgets` say how a field is asked for: `{"status": "radio"}`; one of `combobox`, `select`, `radio`, `toggle`, `switch`, `checkbox`, `textarea`. `icon` goes beside the title (or label) of `section`, `stat`, `progress`, `chart`, `table`, `list`, `timeline`, `kanban`, `details`, `form` and `action`: lucide's, by name, or one of the app's own. It is checked now and drawn in a later version.
 
 ### Ranges
 
