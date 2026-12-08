@@ -8,6 +8,8 @@ The page is written for PHP. Go and Rust take the same entries and the same comm
 
 This page is a test as well: `cargo test --test tutorial` runs its commands in a temporary folder and checks what they print. How it reads the page is at the end.
 
+It makes the app first, so that the app runs as you go. To describe an app before making it, with nothing installed but Highlevel, start with `highlevel console` or `highlevel init` in an empty folder instead: see [two ways to start](start.md#two-ways-to-start).
+
 ## 1. Make the app
 
 <!-- test: new -->

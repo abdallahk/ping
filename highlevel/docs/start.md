@@ -1,11 +1,48 @@
 # Starting an app: `new`, `init`, `doctor`, `target`
 
-These commands make the app the code is generated into, add Highlevel to an app, and say what the app still needs. For a walk through all of it, see the [tutorial](tutorial.md). For Go and Rust, see [the same app in Go or Rust](go-and-rust.md).
+These commands start the entries, make the app the code is generated into, add Highlevel to an app, and say what the app still needs. For a walk through all of it, see the [tutorial](tutorial.md). For Go and Rust, see [the same app in Go or Rust](go-and-rust.md).
 
+- [Two ways to start](#two-ways-to-start): the entries first, or the app first.
 - [`highlevel new`](#new): a new app from its language's starter kit.
-- [`highlevel init`](#init): add a `highlevel/` folder to an app you have.
+- [`highlevel init`](#init): the `highlevel/` entries, in an empty folder or an app you have.
 - [`highlevel doctor`](#doctor): what the app still needs around its generated code.
 - [`highlevel target`](#target): the languages the app is generated in.
+
+## Two ways to start
+
+**The entries first.** In an empty folder, describe the app before making it. `highlevel console` opens as a wizard that asks the language first (PHP, Go or Rust), then the services, the API, the models, their policies and the pages. From the terminal, `highlevel init --lang <php|go|rust>` writes the entries, and `highlevel add …` changes them. Nothing else is installed yet: no PHP, Go or Rust, no packages. Dry runs (`highlevel try`) play the app's requests, jobs and actions in memory before any code exists.
+
+```console
+$ mkdir shop && cd shop
+$ highlevel init --lang go
+$ highlevel add model Order total:money 'status:enum(draft,paid)=draft'
+$ highlevel add policy Order list,show,create,update=authenticated delete=role:admin
+$ highlevel add resource Order
+$ highlevel try POST /api/v1/orders --data '{"total": "12.50"}'
+201 POST /api/v1/orders   as Ada Lovelace (admin)
+  with {"total":"12.50"}
+
+  ✓ Signed in
+      Ada Lovelace (admin) is signed in
+  ✓ Allowed
+      as a signed-in user
+  ✓ Checks what is sent
+      total fit
+  ✓ Stores the new order
+      Order #4 is stored
+  ✓ Answers
+      201 Order #4
+…
+A dry run: nothing was written, sent or queued.
+```
+
+When you want to run the app, `highlevel new <folder>`, run in the folder above, makes it from the language's starter kit around the entries (see [around entries you already have](#new)):
+
+```console
+$ cd .. && highlevel new shop
+```
+
+**The app first.** `highlevel new <name>` makes the app at once from the starter kit, ready to run, with its entries and its pages: `--lang go` or `--lang rust` for Go or Rust, PHP otherwise. This needs the language's tools from the start. In an app you already made from a starter kit, `highlevel init` adds the entries to it.
 
 ## `new`
 
@@ -122,12 +159,16 @@ Found the php-react kit here, so the app is generated in php.
 …
 ```
 
-Adds a `highlevel/` folder to the app in the current folder: the app entry in `app.json` (its name, targets, database connections and primitives, the infrastructure services it uses, such as the queue, mail and storage), the entry reference in `skills/spec.md`, and a `.gitignore` that keeps `highlevel/.cache/` out of version control. It finds the kit in the folder (php-react, go-react or rust-react) and generates the app in that kit's language. It ends with the commands to run next.
+Adds a `highlevel/` folder to the current folder: the app entry in `app.json` (its name, targets, database connections and primitives, the infrastructure services it uses, such as the queue, mail and storage), the entry reference in `skills/spec.md`, and a `.gitignore` that keeps `highlevel/.cache/` out of version control. It ends with the commands to run next.
 
 - `--name <name>`: the app name. Default: the folder name.
 - `--lang <php|go|rust>`: the language to generate. Default: the kit's, or php.
 
-In a folder with no app, it says how to make one around the entries: `highlevel new <folder>`, run in the folder above, when the folder holds nothing else; otherwise, copy `highlevel/` into an empty folder first. In a folder that already has `highlevel/app.json`, it refuses.
+**In an empty folder**, it writes the entries alone, generated in the language `--lang` names, and installs nothing: the app is described, checked and dry-run before it is made. It says how to make the app around the entries when you want to run it: `highlevel new <folder>`, run in the folder above, when the folder holds nothing else; otherwise, copy `highlevel/` into an empty folder first.
+
+**In an app made from a starter kit**, it finds the kit (php-react, go-react or rust-react) and generates the app in that kit's language.
+
+In a folder that already has `highlevel/app.json`, it refuses.
 
 ## `doctor`
 

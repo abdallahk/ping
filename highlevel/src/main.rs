@@ -46,7 +46,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start with `highlevel new <name>` for a new app, or `highlevel init` inside an app made from a starter kit; then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
+    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init --lang <php|go|rust>`: the entries alone, with no app yet. `highlevel new <folder>`, run in the folder above, makes the app around them; `highlevel new <name>` makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -88,7 +88,7 @@ enum Cmd {
         #[arg(long, value_name = "EMAIL", conflicts_with = "bare")]
         admin: Option<String>,
     },
-    /// Add a highlevel/ folder to the app in this folder
+    /// Start Highlevel in this folder: its highlevel/ entries, in an app made from a starter kit or with no app yet
     Init {
         /// App name (default: the folder name)
         #[arg(long)]
