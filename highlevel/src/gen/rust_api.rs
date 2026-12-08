@@ -1655,13 +1655,13 @@ fn boot(app: &AppManifest) -> GenFile {
             ("crate::models", &holders),
             ("super::files", &forget),
             ("super::notices", &set(["keep_site"])),
-            ("super::web", &set(["MethodNotAllowed", "answer_errors"])),
+            ("super::web", &set(["ErrorPages", "MethodNotAllowed", "answer_errors"])),
         ],
     );
     let content = format!(
-        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|config, env| {{\n            // The app's address as `APP_URL` gives it, which its emails print as it is.\n            keep_site(config, env);\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n{events}        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n        }})\n}}\n{connect_fn}",
+        "{HEADER}{}\n{imports}\n{}pub fn with_highlevel(builder: ApplicationBuilder) -> ApplicationBuilder {{\n    builder\n        .with_config(|config, env| {{\n            // The app's address as `APP_URL` gives it, which its emails print as it is.\n            keep_site(config, env);\n{connects}            for connection in config.database.connections.values_mut() {{\n                connection.time_precision = 0;\n            }}\n        }})\n{events}        .with_errors(|errors, config| answer_errors(errors, config.app.debug))\n{routes}        .with_middleware(|middleware, _| {{\n            middleware.append(MethodNotAllowed);\n            // An error the app answers in JSON is Laravel's error page to a browser.\n            middleware.append(ErrorPages);\n        }})\n}}\n{connect_fn}",
         comment("What the app's entries add to the starter kit's application. The kit's `configure()` passes its builder through `with_highlevel`.", "", "//! "),
-        comment("The kit's application with what the entries add: the named connections, every connection keeping moments to the second as the app does in every language, the routes of the APIs, and the answers Laravel PHP gives to what goes wrong, a method a route does not take among them.", "", "/// "),
+        comment("The kit's application with what the entries add: the named connections, every connection keeping moments to the second as the app does in every language, the routes of the APIs, and the answers Laravel PHP gives to what goes wrong, a method a route does not take among them, and its error page to a browser.", "", "/// "),
     );
     GenFile::new("src/highlevel/boot.rs", content)
 }

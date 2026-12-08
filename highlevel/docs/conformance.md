@@ -54,8 +54,12 @@ Every page is played as `page data` plays it:
 - a guest is let in nowhere;
 - each user is let in or refused, the page and each of its blocks;
 - a page that opens draws its component and its record, asked for as the browser asks once the app is loaded;
+- a page refused is Laravel's error page (403, `This action is unauthorized.`); the first page refused is also loaded in full, as a browser loads an address typed in, and asked for as JSON, which gets Laravel's message;
+- a record's page for a record that is not there is Laravel's error page (404, `Not Found`), and asked for as JSON names the model: `No query results for model [Order] 999`;
 - each block reads what the dry run reads, or nothing where the user may not see it;
 - each table is read each way its page tests read it.
+
+An error page fits when it is HTML with the title and the words of Laravel's (`Forbidden`, `403 This action is unauthorized.`), whatever its markup. An address no route has is asked for as JSON once, and must be answered as Laravel names it: `The route nowhere could not be found.` To a browser, each kit draws it with its own error page, so that is not held.
 
 Each table's actions, exports and imports are played too:
 

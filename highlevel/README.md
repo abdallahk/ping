@@ -31,7 +31,7 @@ highlevel --version
 
 ## Three languages
 
-Each app is generated in one language at a time, on that language's [shadcn Laravel starter kit](https://github.com/shadcn/laravel-starter-kits). The entries, the API's answers and the pages are the same in all three, and [`highlevel conform`](docs/conformance.md) holds each app to the same 544 cases.
+Each app is generated in one language at a time, on that language's [shadcn Laravel starter kit](https://github.com/shadcn/laravel-starter-kits). The entries, the API's answers and the pages are the same in all three, and [`highlevel conform`](docs/conformance.md) holds each app to the same 555 cases.
 
 | Language | Framework and kit | What you need |
 | --- | --- | --- |

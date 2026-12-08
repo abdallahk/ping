@@ -94,7 +94,7 @@ pub use self::values::{
     moment_from, object, stamp, text, text_or_nil,
 };
 pub use self::web::{
-    Database, FailedError, KeepForm, MethodNotAllowed, MissingError, Throttle, answer, answer_errors, broken, data,
-    fail, failed, failure, forbidden, has_connection, list_url, message, missing, not_found, on, page_asked, path_id,
-    path_key, plain, refuse, sent, unauthenticated,
+    Database, ErrorPages, FailedError, KeepForm, MethodNotAllowed, MissingError, Throttle, answer, answer_errors,
+    answers_json, broken, data, error_page, fail, failed, failure, forbidden, has_connection, list_url, message,
+    missing, not_found, on, page_asked, path_id, path_key, plain, refuse, sent, unauthenticated,
 };

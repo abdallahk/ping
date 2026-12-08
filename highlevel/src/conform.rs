@@ -74,9 +74,17 @@ pub enum By {
     Token,
     /// Signed in, as a page and its blocks are asked for.
     Web,
-    /// Signed in, and asked for as the browser asks for a page once the app is loaded.
+    /// Signed in, and asked for as the browser asks for a page once the app
+    /// is loaded: an Inertia visit, which takes HTML or Inertia's JSON.
     Page,
+    /// Signed in, and loaded in full, as the browser loads an address typed in.
+    Browser,
 }
+
+/// What a browser accepts for a page it loads in full: `Accept`.
+const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+/// What Inertia accepts for a visit.
+const INERTIA: &str = "text/html, application/xhtml+xml";
 
 /// What the body must be.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +95,25 @@ pub enum Want {
     Empty,
     /// Anything: only the status is held.
     Any,
+    /// Laravel's error page, as it renders one to a browser: HTML with this
+    /// title, whose body says this (`403 This action is unauthorized.`).
+    Page { title: String, says: String },
 }
+
+impl Want {
+    /// Laravel's page for what a policy refuses (errors::403), which says why.
+    fn refused_page() -> Want {
+        Want::Page { title: "Forbidden".into(), says: format!("403 {REFUSED}") }
+    }
+
+    /// Laravel's page for what is not there (errors::404), whatever it was.
+    fn missing_page() -> Want {
+        Want::Page { title: "Not Found".into(), says: "404 Not Found".into() }
+    }
+}
+
+/// Laravel's words for what a policy refuses.
+const REFUSED: &str = "This action is unauthorized.";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum From {
@@ -321,7 +347,10 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         then: None,
     };
     let unauthenticated = || Want::Body(json!({"message": "Unauthenticated."}));
+    let refused = || Want::Body(json!({"message": REFUSED}));
     let mut out = Vec::new();
+    // The first page refused to someone is also loaded in full, and asked for as JSON.
+    let mut refused_whole = false;
     for page in &app.pages {
         let Ok(first) = read(&page.name, None) else { continue };
         let Some(url) = first["url"].as_str().map(str::to_string) else { continue };
@@ -331,17 +360,25 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         for block in &blocks {
             out.push(get(format!("page {}, block {block}, as a guest", page.name), &format!("{url}/data/{block}"), None, By::Web, 401, unauthenticated()));
         }
+        let mut opener: Option<(u64, String)> = None;
         for user in first["scenario"]["users"].as_array().into_iter().flatten() {
             let (Some(id), Some(name)) = (user["id"].as_u64(), user["name"].as_str()) else { continue };
             let seen = read(&page.name, Some(id.to_string())).unwrap_or(Value::Null);
             let label = |what: &str| format!("page {}{what} as {name}", page.name);
+            // Refused: Laravel's error page to the browser, and its words to a block, which asks for JSON.
             if seen["opens"] != true {
-                out.push(get(label(""), &url, Some(id), By::Page, 403, Want::Any));
+                out.push(get(label(""), &url, Some(id), By::Page, 403, Want::refused_page()));
+                if !refused_whole {
+                    out.push(get(label(", loaded in full,"), &url, Some(id), By::Browser, 403, Want::refused_page()));
+                    out.push(get(label(", asked for as JSON,"), &url, Some(id), By::Web, 403, refused()));
+                    refused_whole = true;
+                }
                 for block in &blocks {
-                    out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 403, Want::Any));
+                    out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 403, refused()));
                 }
                 continue;
             }
+            opener.get_or_insert((id, name.to_string()));
             let mut drawn = json!({"component": component});
             if !seen["record"].is_null() {
                 drawn["props"]["record"] = seen["record"].clone();
@@ -354,6 +391,15 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
                 let want = if read.get("hidden").is_some() { Want::Empty } else { Want::Body(read["data"].clone()) };
                 out.push(get(label(&format!(", block {block},")), &format!("{url}/data/{block}"), Some(id), By::Web, 200, want));
             }
+        }
+        // A record that is not there, by the first user the page opens to: Laravel's error page
+        // to the browser, which says only that it is not there, and the record named in JSON.
+        if let (Some(model), Some((id, name))) = (page.record(), &opener) {
+            let missing = crate::pages::url(app, page).replace("{record}", "999");
+            let label = |what: &str| format!("page {} for a record that is not there{what}, as {name}", page.name);
+            out.push(get(label(""), &missing, Some(*id), By::Page, 404, Want::missing_page()));
+            let named = json!({"message": format!("No query results for model [{model}] 999")});
+            out.push(get(label(", asked for as JSON"), &missing, Some(*id), By::Web, 404, Want::Body(named)));
         }
         // Each table, read each way it can be, by the first user it is shown to.
         for b in page.server_blocks().into_iter().filter(|b| b["type"] == "table") {
@@ -378,8 +424,17 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
             }
         }
     }
+    // An address no route has, asked for as JSON, which Laravel names. To a
+    // browser, each kit answers it with its own error page.
+    if !out.is_empty() {
+        let said = json!({"message": format!("The route {} could not be found.", NOWHERE.trim_start_matches('/'))});
+        out.push(get("an address no route has, asked for as JSON".into(), NOWHERE, None, By::Web, 404, Want::Body(said)));
+    }
     out
 }
+
+/// An address no app has a route for.
+const NOWHERE: &str = "/nowhere";
 
 /// What each table does beyond reading, asked by the first user it is shown
 /// to: each of its actions on rows chosen, one on every row that matches, a
@@ -1139,8 +1194,10 @@ impl Host {
         if let Some(user) = &user {
             headers.push(("X-Highlevel-As", user));
         }
-        if case.by == By::Page {
-            headers.extend([("X-Inertia", "true"), ("X-Inertia-Version", self.version.as_str()), ("X-Requested-With", "XMLHttpRequest")]);
+        match case.by {
+            By::Page => headers.extend([("Accept", INERTIA), ("X-Inertia", "true"), ("X-Inertia-Version", self.version.as_str()), ("X-Requested-With", "XMLHttpRequest")]),
+            By::Browser => headers.push(("Accept", BROWSER)),
+            By::Token | By::Web => {}
         }
         if let Some(form) = &case.form {
             let (kind, body) = multipart(form);
@@ -1186,6 +1243,35 @@ pub fn multipart(form: &[(String, Part)]) -> (String, Vec<u8>) {
 }
 
 /// The name a file is downloaded as, from its `Content-Disposition`.
+/// What an HTML page is titled and what its body says, as a person reads
+/// them: without the markup, each run of spaces one space, the entities read.
+fn page_words(page: &str) -> (String, String) {
+    let between = |from: &str, to: &str| {
+        let start = page.find(from).map(|at| at + from.len())?;
+        page[start..].find(to).map(|end| &page[start..start + end])
+    };
+    let read = |html: &str| {
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in html.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' if in_tag => {
+                    in_tag = false;
+                    text.push(' ');
+                }
+                _ if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#039;", "'").replace("&amp;", "&")
+    };
+    let title = between("<title>", "</title>").map(read).unwrap_or_default();
+    let body = between("<body", "</body>").and_then(|body| body.find('>').map(|at| &body[at + 1..])).map(read).unwrap_or_default();
+    (title, body)
+}
+
 fn download_name(disposition: &str) -> Option<String> {
     disposition.split(';').map(str::trim).find_map(|part| part.strip_prefix("filename=")).map(|name| name.trim_matches('"').to_string())
 }
@@ -1283,6 +1369,20 @@ fn held(app: &AppManifest, host: &Host, case: &Case) -> Result<Vec<String>, Stri
                     Want::Body(want) => difference(want, &got, "", &mut problems),
                     Want::Empty if !(got.is_null() || empty(&got)) => problems.push(format!("it read {} where the block was to be hidden", short(&got))),
                     Want::Empty | Want::Any => {}
+                    Want::Page { title, says } => {
+                        let kind = answer.header("content-type").unwrap_or_default();
+                        if !kind.to_lowercase().starts_with("text/html") {
+                            problems.push(format!("it sent {kind:?} where an error page was expected: {}", short(&got)));
+                        } else {
+                            let (named, read) = page_words(&String::from_utf8_lossy(&answer.body));
+                            if named != *title {
+                                problems.push(format!("the error page is titled {named:?} where {title:?} was expected"));
+                            }
+                            if read != *says {
+                                problems.push(format!("the error page says {read:?} where {says:?} was expected"));
+                            }
+                        }
+                    }
                 }
                 // A file: of its kind, and called what it is called.
                 if let Some((kind, name)) = &case.file {
@@ -1665,11 +1765,15 @@ impl Answer {
     }
 }
 
-/// Send one request to `host:port` and read the whole answer.
+/// Send one request to `host:port` and read the whole answer. It accepts
+/// JSON, unless the headers say what it accepts.
 pub fn send(address: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Answer, String> {
     let mut stream = TcpStream::connect(address).map_err(|e| format!("{address} cannot be reached: {e}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(60))).ok();
-    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nAccept: application/json\r\n");
+    let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n");
+    if !headers.iter().any(|(key, _)| key.eq_ignore_ascii_case("Accept")) {
+        request.push_str("Accept: application/json\r\n");
+    }
     for (key, value) in headers {
         request.push_str(&format!("{key}: {value}\r\n"));
     }
@@ -1836,6 +1940,23 @@ mod tests {
         assert!(matches!(&read.body, Want::Body(data) if data["total"].is_u64()));
         // A block the user may not see reads nothing.
         assert_eq!(named("page Overview, block visits, as Grace Hopper (staff)").body, Want::Empty);
+        // A page refused is Laravel's error page to an Inertia visit and to a browser loading it in
+        // full, and its words to a caller that asks for JSON; once, for the first page refused.
+        let refused = named("page PageView.list as Grace Hopper (staff)");
+        assert_eq!((refused.by, refused.status, &refused.body), (By::Page, 403, &Want::refused_page()));
+        let whole = named("page PageView.list, loaded in full, as Grace Hopper (staff)");
+        assert_eq!((whole.by, whole.status, &whole.body), (By::Browser, 403, &Want::refused_page()));
+        let asked = named("page PageView.list, asked for as JSON, as Grace Hopper (staff)");
+        assert_eq!((asked.by, &asked.body), (By::Web, &Want::Body(json!({"message": "This action is unauthorized."}))));
+        assert_eq!(pages.iter().filter(|c| c.by == By::Browser).count(), 1);
+        // A record that is not there: the page that says so, and the record named in JSON.
+        let missing = named("page Order.record for a record that is not there, as Ada Lovelace (admin)");
+        assert_eq!((missing.path.as_str(), missing.by, missing.status, &missing.body), ("/orders/999", By::Page, 404, &Want::missing_page()));
+        let named_missing = named("page Order.record for a record that is not there, asked for as JSON, as Ada Lovelace (admin)");
+        assert_eq!((named_missing.by, &named_missing.body), (By::Web, &Want::Body(json!({"message": "No query results for model [Order] 999"}))));
+        let nowhere = named("an address no route has, asked for as JSON");
+        assert_eq!((nowhere.path.as_str(), nowhere.who, nowhere.status), ("/nowhere", None, 404));
+        assert_eq!(nowhere.body, Want::Body(json!({"message": "The route nowhere could not be found."})));
 
         // A table is read each way it can be, and each filter and search narrows its rows without emptying them.
         let total = |name: &str| match &named(name).body {
@@ -2208,5 +2329,13 @@ mod tests {
         assert_eq!(tail("one\ntwo\nthree\n", 2), "two\nthree");
         assert_eq!(tail("one", 5), "one");
         assert_eq!(tail("", 3), "");
+    }
+
+    /// An error page is read for its title and its words, whatever its markup.
+    #[test]
+    fn an_error_page_is_read_as_a_person_reads_it() {
+        let page = include_str!("gen/kit/error_page.html").replace("{title}", "Forbidden").replace("{code}", "403").replace("{message}", "Ada&#039;s &lt;order&gt; &amp; more");
+        assert_eq!(page_words(&page), ("Forbidden".to_string(), "403 Ada's <order> & more".to_string()));
+        assert_eq!(page_words("<p>No page</p>"), (String::new(), String::new()));
     }
 }

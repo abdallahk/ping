@@ -384,6 +384,33 @@ func TestAFailAnswersWithItsStatus(t *testing.T) {
 	}
 }
 
+func TestAnErrorPageIsLaravels(t *testing.T) {
+	refused, _ := ErrorPage(403, "This action is unauthorized.")
+	for _, line := range []string{
+		"<!DOCTYPE html>\n<html lang=\"en\">\n",
+		"        <title>Forbidden</title>\n",
+		"                        403                    </h1>\n",
+		"                        This action is unauthorized.                    </div>\n",
+	} {
+		if !strings.Contains(refused, line) {
+			t.Errorf("the page has no %q: %s", line, refused)
+		}
+	}
+	// A 404 says only that it is not there; a 403 says why, written as e() writes it.
+	if missing, _ := ErrorPage(404, "No query results for model [Order] 5"); !strings.Contains(missing, "<title>Not Found</title>") || strings.Contains(missing, "Order") {
+		t.Errorf("the missing page is %s", missing)
+	}
+	if said, _ := ErrorPage(403, `<Ada's> & "Grace"`); !strings.Contains(said, "&lt;Ada&#039;s&gt; &amp; &quot;Grace&quot;") {
+		t.Errorf("the page says %s", said)
+	}
+	if bare, _ := ErrorPage(403, ""); !strings.Contains(bare, "                        Forbidden                    </div>") {
+		t.Errorf("the bare page is %s", bare)
+	}
+	if _, ok := ErrorPage(409, "Order A-1 is not a draft."); ok {
+		t.Error("a status Laravel has no page for has a page")
+	}
+}
+
 func TestAScheduleIsDueOnTheClockOfItsZone(t *testing.T) {
 	london, _ := time.LoadLocation("Europe/London")
 	due := func(expression string, at time.Time) bool {
