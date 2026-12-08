@@ -553,6 +553,7 @@ const TOOLS: &[Tool] = &[
             Arg::Json("leaves", "--leaves", "The records as left, by model, each found by its id."),
             Arg::Repeated("tells", "--tells", "The notifications it sends, in order; [\"none\"] for none."),
             Arg::Repeated("starts", "--starts", "The jobs it starts, in order; [\"none\"] for none."),
+            Arg::Steps("sends", "--sends", "The requests it sends with http.send, in order, each {\"method\", \"url\", \"headers\"?, \"body\"?}; only the headers and body fields written are compared. [\"none\"] for none. `pretend` stands in for the replies: {\"http.send\": [{\"status\": 201, \"json\": {…}}, …]}, answered in turn."),
         ],
         required: &["action", "name"],
         reads: false,

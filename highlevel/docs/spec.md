@@ -539,7 +539,7 @@ A number of any kind fits where a `decimal` is asked for; an `integer` must be a
 
 **Secrets.** `secret.get` reads a secret by its name, which is written as it is (`"STRIPE_SECRET"`, in capitals) and not worked out in a step. The app reads it from its `.env`; `apply` lists in `.env.example` every name the steps read, and `doctor` says which ones `.env` leaves empty. A dry run, the PHP tests made from the action tests and `conform` stand `<STRIPE_SECRET>` in for it.
 
-A dry run, the PHP tests and `conform` send no request: `http.send` answers with `{"status": 200, "ok": true, "body": "", "json": null}`, or with the reply a test gives it in `pretend`: `{"http.send": {"status": 402, "ok": false, "body": "", "json": {"error": {"message": "Your card was declined."}}}}`. Under `conform`, the app's own host gives every request it sends that same empty `200`, in each language.
+A dry run, the PHP tests and `conform` send no request: `http.send` answers with `{"status": 200, "ok": true, "body": "", "json": null}`, or with the reply a test gives it in `pretend`: `{"http.send": {"status": 402, "json": {"error": {"message": "Your card was declined."}}}}`. `ok`, `body` and `json` follow from what is given. A list of replies answers the requests in turn. A test says what was sent with `expect.sends`, and stands in for a secret with `{"secret.get": {"STRIPE_SECRET": "sk_test_1"}}`; see [tests](run.md#fn-test). Under `conform`, the app's own host gives every request it sends that same empty `200`, in each language.
 
 ### Native functions: the `service` entry
 

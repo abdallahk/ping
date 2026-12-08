@@ -277,8 +277,9 @@ function expectText(t) {
       parts.push('leaves ' + lower(model) + ' #' + row.id + (fields ? ' with ' + fields : ' in place'));
     }
   }
-  if (e.tells) parts.push(e.tells.length ? 'sends ' + e.tells.join(', ') : 'sends nothing');
+  if (e.tells) parts.push(e.tells.length ? 'tells ' + e.tells.join(', ') : 'tells nobody');
   if (e.starts) parts.push(e.starts.length ? 'starts ' + e.starts.join(', ') : 'starts nothing');
+  if (e.sends) parts.push(e.sends.length ? 'sends ' + e.sends.map((r) => String(r.method).toUpperCase() + ' ' + r.url).join(', ') : 'sends no request');
   return parts.length ? parts.join(' · ') : 'only that it works';
 }
 
@@ -291,7 +292,7 @@ function testForm(a, t) {
     records: t && t.records ? pretty(t.records) : '', pretend: t && t.pretend ? pretty(t.pretend) : '',
     expect: e.fails != null ? 'fails' : e.returns !== undefined ? 'returns' : 'works',
     returns: e.returns === undefined ? '' : asText(e.returns), fails: e.fails || '', status: e.status ? String(e.status) : '',
-    leaves: e.records ? pretty(e.records) : '', tells: listText(e.tells), starts: listText(e.starts), tried: null,
+    leaves: e.records ? pretty(e.records) : '', tells: listText(e.tells), starts: listText(e.starts), sends: e.sends ? pretty(e.sends) : '', tried: null,
   };
 }
 
@@ -305,7 +306,7 @@ function testArgs(a, f) {
     if (value !== undefined) given[p.name] = value;
   }
   if (Object.keys(given).length) args.given = given;
-  for (const [key, label] of [['records', 'The records it starts from'], ['pretend', 'What the native functions return'], ['leaves', 'The records as they are left']]) {
+  for (const [key, label] of [['records', 'The records it starts from'], ['pretend', 'The stand-ins'], ['leaves', 'The records as they are left']]) {
     if (!f[key].trim()) continue;
     try {
       const value = JSON.parse(f[key]);
@@ -329,6 +330,14 @@ function testArgs(a, f) {
   for (const key of ['tells', 'starts']) {
     const names = f[key].split(',').map((x) => x.trim()).filter(Boolean);
     if (names.length) args[key] = names;
+  }
+  if (f.sends.trim()) {
+    let sends;
+    try { sends = JSON.parse(f.sends); } catch (e) { return { error: 'The requests it sends are not JSON: ' + e.message }; }
+    if (!Array.isArray(sends) || sends.some((r) => !r || typeof r !== 'object' || Array.isArray(r) || !r.method || !r.url)) {
+      return { error: 'The requests it sends are a JSON list, each with its method and url: [{"method": "POST", "url": "https://…"}].' };
+    }
+    args.sends = sends.length ? sends : ['none'];
   }
   return { args };
 }
@@ -363,6 +372,14 @@ function expectTried(f, result) {
   f.leaves = Object.keys(leaves).length ? pretty(leaves) : '';
   f.tells = listText((fx.told || []).filter((t) => t.state !== 'dropped').map((t) => t.notification));
   f.starts = listText((fx.jobs || []).filter((j) => j.state !== 'dropped').map((j) => j.job));
+  // Of the requests, where each went and what it carried; the replies are stand-ins either way.
+  const sent = (fx.other || []).filter((o) => o.request).map(({ request: r }) => {
+    const one = { method: r.method, url: r.url };
+    if (r.headers && typeof r.headers === 'object' && Object.keys(r.headers).length) one.headers = r.headers;
+    if (r.body != null && r.body !== '') one.body = r.body;
+    return one;
+  });
+  f.sends = sent.length ? pretty(sent) : '';
 }
 
 function TestList(d, ref) {
@@ -422,7 +439,7 @@ function TestForm(d, a) {
     field('The records it starts from', area('records', 4, pretty({ [firstModel]: [{ id: 1 }] })),
       'By model, as JSON. Say only the fields that matter; the rest are filled in. Left empty, three sample records of each model.'),
     h('details', { class: 'more', open: !!(f.pretend || f.as || f.now), }, h('summary', {}, 'More: stand-ins, who, when'),
-      field('What the native functions return', area('pretend', 2, '{"prune_drafts": 4}'), 'By name. A native function is not run in a test.'),
+      field('The stand-ins', area('pretend', 2, '{"prune_drafts": 4}'), 'By function, as JSON: what a native function returns, the reply to a request ({"http.send": {"status": 201, "json": {…}}}, or a list answered in turn), and the secrets ({"secret.get": {"STRIPE_SECRET": "sk_test_1"}}). Nothing is run or sent in a test.'),
       h('div', { class: 'row2' },
         field('Called by', input(f.as, (v) => { f.as = v; }, { placeholder: 'nobody', 'data-test-field': 'as' }), 'guest, a user’s id, or a role.'),
         field('Played at', input(f.now, (v) => { f.now = v; }, { placeholder: 'now', 'data-test-field': 'now' }), '2026-03-14 09:30'))),
@@ -439,8 +456,9 @@ function TestForm(d, a) {
         field('Status', input(f.status, (v) => { f.status = v; }, { placeholder: 'any', inputmode: 'numeric', 'data-test-field': 'status' }))),
       field('The records as they are left', area('leaves', 3, pretty({ [firstModel]: [{ id: 1, status: 'paid' }] })), 'Optional. Each is found by its id, and only the fields written are compared.'),
       h('div', { class: 'row2' },
-        field('It sends', input(f.tells, (v) => { f.tells = v; }, { placeholder: 'not checked', 'data-test-field': 'tells' }), 'Notifications, in order. “none” for nothing.'),
-        field('It starts', input(f.starts, (v) => { f.starts = v; }, { placeholder: 'not checked', 'data-test-field': 'starts' }), 'Jobs, in order. “none” for nothing.'))),
+        field('It tells', input(f.tells, (v) => { f.tells = v; }, { placeholder: 'not checked', 'data-test-field': 'tells' }), 'Notifications, in order. “none” for nothing.'),
+        field('It starts', input(f.starts, (v) => { f.starts = v; }, { placeholder: 'not checked', 'data-test-field': 'starts' }), 'Jobs, in order. “none” for nothing.')),
+      field('The requests it sends', area('sends', 3, '[{"method": "POST", "url": "https://api.example.com/things", "body": {"name": "…"}}]'), 'Optional. In order, as JSON: each one’s method and url, and of its headers and body only what is written. [] for none.')),
     h('div', { class: 'actions' }, button(f.was ? 'Save the test' : 'Add the test', save, 'primary', { 'data-test-save': '' }), button('Cancel', () => { d.test = null; showError(null); redrawDrawer(); })));
 }
 

@@ -414,7 +414,8 @@ function Effects(result) {
       bad && h('span', { class: 'fx-note bad' }, (j.state === 'failed' ? 'fails: ' : '') + (j.message || j.state) + (j.retries ? ' It would be tried ' + j.retries + ' times.' : ''))));
   }
   for (const l of fx.logs || []) rows.push(li('log', false, h('b', {}, 'Logs '), h('span', { class: 'muted' }, l.level + ' '), '“' + l.message + '”'));
-  for (const o of fx.other || []) rows.push(li('other', false, h('b', {}, 'Calls '), h('span', { class: 'mono' }, o.function + '(' + (o.args || []).map(asText).join(', ') + ')'), o.native && h('span', { class: 'fx-note' }, 'written by hand: not run here')));
+  for (const o of (fx.other || []).filter((x) => x.request)) rows.push(li('other', false, h('b', {}, 'Sends '), h('span', { class: 'mono' }, o.request.method + ' ' + o.request.url), h('span', { class: 'fx-note' }, 'not sent: a reply is stood in for')));
+  for (const o of (fx.other || []).filter((x) => !x.request)) rows.push(li('other', false, h('b', {}, 'Calls '), h('span', { class: 'mono' }, o.function + '(' + (o.args || []).map(asText).join(', ') + ')'), o.native && h('span', { class: 'fx-note' }, 'written by hand: not run here')));
   return rows.length ? h('ul', { class: 'fxs' }, rows) : para('Nothing is written, sent or started.');
 }
 

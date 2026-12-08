@@ -27,6 +27,7 @@ mod values;
 mod world;
 
 pub use fns::{call, played, render_call, render_tests, sample_records, test, TEST_MOMENT};
+pub use values::http_reply;
 
 /// A value as a query carries it: text, a yes or no as 1 or 0, and lists and
 /// maps of the same.

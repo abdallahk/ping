@@ -57,7 +57,7 @@ In a folder with no project, every tool says to call `init`.
 | `try` | `try`, with `entry` as one text (`"POST /api/v1/orders/1/pay"`), `as`, `now`, and `data`, `records` and `pretend` as objects. It only reads. An agent can check what it built before anything is applied |
 | `fn_test` | `fn test`, with the `name` of one action or none for all. It only reads. A failing test is an error result that says what happened in place of what was expected |
 | `fn_call` | `fn call`, with the function's `name`, its `args` in order or `data` by name, and `as`, `records`, `pretend`, `now`. It only reads |
-| `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts` |
+| `add_test` | `add test`, with `given`, `records`, `pretend` and `leaves` as objects, and `returns`, `fails`, `status`, `tells`, `starts`, and `sends` as a list of request objects |
 | `apply` | `apply`, with `allow_destructive`, `allow_breaking`, `allow_stubs`, `no_app` and `lang`. A refusal says in full what stands in the way and the ways on, in `help` |
 | `eject` | `eject`, with a `target` (a file, or an entry such as `models/Order`), or `all` with `yes`. Its description steers an agent to the classes that are yours and the `custom` block first, and to `all` only when the person asked to leave |
 | `format` | `format` |

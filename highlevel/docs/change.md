@@ -109,7 +109,7 @@ Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `
 | `add ui` | the app's own pages, or a change to their kit, API or path | `--kit react`, `--api v1`, `--prefix admin` (`/` for none) |
 | `add page <Name>` | a page of its own, with a header to start from | `--title`, `--path`, `--icon Name` (lucide), `--range 7d\|30d\|90d\|12m\|all`, `--allow <who>` (repeat), `--no-nav`, `--domain Name` |
 | `add block <Page> <block…>` | a block on a page: its type and `prop=value` pairs (`chart model=Order x=created_at`), or its JSON. It is given an id from its title, label or type. A model's page (`Order.list`) is written out from its default blocks first | `--into <id>` (a grid, a section, or a tabs block with `--tab <label>`), `--before <id>` |
-| `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`. What is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing) |
+| `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`. What is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing), `--sends <json>` for each request it sends, in order (`none` for none) |
 
 Pages and blocks are described in [Pages](pages.md); tests of actions in [Running and trying](run.md#fn-test).
 

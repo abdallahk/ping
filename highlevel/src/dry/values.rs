@@ -703,6 +703,22 @@ pub fn json_text(value: &Value) -> String {
     serde_json::to_string(&whole_numbers(value.clone())).unwrap_or_default().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
 }
 
+/// A reply stood in for a request, as the app reads one: `{status, ok,
+/// body, json}`. A body given as text is sent as it is and its JSON read
+/// from it; given as a value, or left out for `json`, it is that value's
+/// JSON. `ok` is a 2xx status, whatever is said of it. Nothing given is a
+/// reply that went well, with nothing in it.
+pub fn http_reply(given: Option<&Value>) -> Value {
+    let status = given.and_then(|g| g.get("status")).and_then(Value::as_u64).unwrap_or(200);
+    let body = match given.and_then(|g| g.get("body")) {
+        Some(Value::String(text)) if !text.is_empty() => text.clone(),
+        Some(value) if !value.is_null() && !value.is_string() => json_text(value),
+        _ => given.and_then(|g| g.get("json")).filter(|json| !json.is_null()).map(json_text).unwrap_or_default(),
+    };
+    let json = serde_json::from_str::<Value>(&body).unwrap_or(Value::Null);
+    serde_json::json!({ "status": status, "ok": (200..300).contains(&status), "body": body, "json": json })
+}
+
 /// A number with nothing after its point, as `json_encode` writes it: `5`,
 /// not `5.0`.
 fn whole_numbers(value: Value) -> Value {
@@ -764,5 +780,13 @@ mod library_tests {
         let value = json!({"data": [{"id": "cus_1"}, {"id": "cus_2"}]});
         assert_eq!(data_get(&value, "data.1.id"), json!("cus_2"));
         assert_eq!(data_get(&value, "data.9.id"), Value::Null);
+    }
+
+    #[test]
+    fn a_reply_stood_in_for_is_whole_from_what_is_given_of_it() {
+        assert_eq!(http_reply(None), json!({"status": 200, "ok": true, "body": "", "json": null}));
+        assert_eq!(http_reply(Some(&json!({"status": 404, "json": {"id": 7}}))), json!({"status": 404, "ok": false, "body": "{\"id\":7}", "json": {"id": 7}}));
+        assert_eq!(http_reply(Some(&json!({"body": "[1,2]"}))), json!({"status": 200, "ok": true, "body": "[1,2]", "json": [1, 2]}));
+        assert_eq!(http_reply(Some(&json!({"status": 201, "body": "made"}))), json!({"status": 201, "ok": true, "body": "made", "json": null}));
     }
 }

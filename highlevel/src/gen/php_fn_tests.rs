@@ -231,10 +231,12 @@ fn action_base(app: &AppManifest) -> GenFile {
         "Closure",
         "Highlevel\\Failed",
         "Illuminate\\Database\\Eloquent\\Model",
+        "Illuminate\\Http\\Client\\Request",
         "Illuminate\\Notifications\\Events\\NotificationSending",
         "Illuminate\\Queue\\Events\\JobProcessing",
         "Illuminate\\Support\\Facades\\Cache",
         "Illuminate\\Support\\Facades\\Event",
+        "Illuminate\\Support\\Facades\\Http",
         "Illuminate\\Support\\Facades\\Queue",
         "Illuminate\\Support\\Facades\\Storage",
         "Illuminate\\Support\\Str",
@@ -420,6 +422,44 @@ abstract class ActionTestCase extends DryRunTestCase
     protected function assertStarted(array $names): void
     {{
         $this->assertSame($names, $this->started, 'It started other jobs.');
+    }}
+
+    /**
+     * The requests sent to other servers, in order: each to its method and
+     * address, with the headers named, and the body whole when it is a text
+     * or the fields named of it when it is not.
+     *
+     * @param  list<array<string, mixed>>  $want
+     */
+    protected function assertSends(array $want): void
+    {{
+        $sent = Http::recorded()->map(fn (array $pair) => $pair[0])->values()->all();
+        $requests = fn (int $n): string => $n === 1 ? '1 request' : "{{$n}} requests";
+        $this->check(count($sent) === count($want), 'It sent '.$requests(count($sent)).', where '.$requests(count($want)).' '.(count($want) === 1 ? 'was' : 'were').' expected.');
+        foreach ($want as $at => $request) {{
+            $n = $at + 1;
+            /** @var Request $got */
+            $got = $sent[$at];
+            $url = $got->url();
+            $method = strtoupper((string) $request['method']);
+            $this->check(
+                $got->method() === $method && ($url === $request['url'] || rawurldecode($url) === rawurldecode((string) $request['url'])),
+                "Request {{$n}} went to {{$got->method()}} {{$url}}, where {{$method}} {{$request['url']}} was expected.",
+            );
+            foreach ($request['headers'] ?? [] as $name => $value) {{
+                $value = is_string($value) ? $value : (string) json_encode($value);
+                $had = $got->header((string) $name)[0] ?? null;
+                $this->check($had === $value, "Request {{$n}} had {{$name}} ".($had === null ? 'not set' : "“{{$had}}”").", where “{{$value}}” was expected.");
+            }}
+            if (array_key_exists('body', $request)) {{
+                if (is_string($request['body'])) {{
+                    $this->check($got->body() === $request['body'], "Request {{$n}} sent {{$got->body()}}, where {{$request['body']}} was expected.");
+                }} else {{
+                    $data = $got->data();
+                    $this->check($this->fits($request['body'], $data), "Request {{$n}} sent ".$this->shown($data).', where '.$this->shown($request['body']).' was expected.');
+                }}
+            }}
+        }}
     }}
 }}
 "#
@@ -621,14 +661,36 @@ fn case_php(app: &AppManifest, action: &ActionInfo, case: &TestCase, method: &st
             };
             body.push_str(&format!("        Native::pretend({}, {given});\n", q(function)));
         } else if function == "secret.get" {
-            // Every secret, as the dry run stood each in.
-            let secrets: Vec<String> = app.secrets().iter().map(|name| format!("{} => {}", q(name), q(&format!("<{name}>")))).collect();
+            // Every secret, as the dry run stood each in: the value the test gives it, or its name.
+            let given = case.pretend.as_ref().and_then(|p| p.get("secret.get")).and_then(Value::as_object);
+            let secrets: Vec<String> = app
+                .secrets()
+                .iter()
+                .map(|name| {
+                    let value = given.and_then(|g| g.get(name)).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("<{name}>"));
+                    format!("{} => {}", q(name), q(&value))
+                })
+                .collect();
             body.push_str(&format!("        config(['highlevel.secrets' => [{}]]);\n", secrets.join(", ")));
         } else if function == "http.send" {
-            // The reply the dry run stood in: its body, and its status when it is not 200.
-            let text = q(value["body"].as_str().unwrap_or_default());
-            let status = value["status"].as_u64().unwrap_or(200);
-            http.push(("SEND".into(), if status == 200 { text } else { format!("{text}, {status}") }));
+            // The replies the dry run stood in, in order, the last for any after it.
+            let reply = |given: Option<&Value>| {
+                let reply = crate::dry::http_reply(given);
+                let text = q(reply["body"].as_str().unwrap_or_default());
+                match reply["status"].as_u64().unwrap_or(200) {
+                    200 => text,
+                    status => format!("{text}, {status}"),
+                }
+            };
+            let fake = match case.pretend.as_ref().and_then(|p| p.get("http.send")) {
+                Some(Value::Array(replies)) if replies.len() > 1 => {
+                    let pushed: String = replies.iter().map(|r| format!("->push({})", reply(Some(r)))).collect();
+                    format!("Http::sequence(){pushed}->whenEmpty(Http::response({}))", reply(replies.last()))
+                }
+                Some(Value::Array(replies)) => format!("Http::response({})", reply(replies.first())),
+                given => format!("Http::response({})", reply(given)),
+            };
+            http.push(("SEND".into(), fake));
         } else if let Some(method) = function.strip_prefix("http.") {
             let text = match &value {
                 Value::String(s) => q(s),
@@ -641,13 +703,13 @@ fn case_php(app: &AppManifest, action: &ActionInfo, case: &TestCase, method: &st
     // One answer for every request, or one for each way of asking.
     match http.as_slice() {
         [] => {}
-        [(_, text)] => {
-            uses.insert("Illuminate\\Support\\Facades\\Http".into());
-            body.push_str(&format!("        Http::fake(['*' => Http::response({text})]);\n"));
-        }
-        // A request sent with http.send may be of any method: its reply answers every one.
+        // A request sent with http.send may be of any method: its replies answer every one.
         sent if sent.iter().any(|(method, _)| method == "SEND") => {
-            let text = sent.iter().find(|(method, _)| method == "SEND").map(|(_, text)| text.as_str()).unwrap_or_default();
+            let fake = sent.iter().find(|(method, _)| method == "SEND").map(|(_, fake)| fake.as_str()).unwrap_or_default();
+            uses.insert("Illuminate\\Support\\Facades\\Http".into());
+            body.push_str(&format!("        Http::fake(['*' => {fake}]);\n"));
+        }
+        [(_, text)] => {
             uses.insert("Illuminate\\Support\\Facades\\Http".into());
             body.push_str(&format!("        Http::fake(['*' => Http::response({text})]);\n"));
         }
@@ -700,6 +762,9 @@ fn case_php(app: &AppManifest, action: &ActionInfo, case: &TestCase, method: &st
     }
     if let Some(names) = &expect.starts {
         body.push_str(&format!("        $this->assertStarted({});\n", literal(&Value::from(names.clone()))));
+    }
+    if let Some(sends) = &expect.sends {
+        body.push_str(&format!("        $this->assertSends({});\n", literal(&serde_json::to_value(sends).unwrap_or_default())));
     }
     format!("{doc}    public function {method}(): void\n    {{\n{body}    }}\n")
 }

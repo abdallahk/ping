@@ -236,7 +236,7 @@ fn create(ctx: &Ctx, path: String, entry: Value) -> Result<(String, String), Fai
 }
 
 /// Change one entry where it is written, leaving the rest of its file alone.
-fn rewrite(
+pub(crate) fn rewrite(
     ctx: &Ctx,
     file: &str,
     kind: &str,
@@ -2253,6 +2253,8 @@ pub struct TestArgs<'a> {
     pub leaves: Option<&'a str>,
     pub tells: &'a [String],
     pub starts: &'a [String],
+    /// The requests it sends, in order, each a JSON object: `none` for none.
+    pub sends: &'a [String],
 }
 
 /// Add a test to an action: what it is given, and what is expected of it.
@@ -2314,6 +2316,27 @@ pub fn add_test(ctx: &Ctx, args: &TestArgs) -> Result<Edit, Failure> {
     }
     if let Some(starts) = names(args.starts) {
         expect.insert("starts".into(), starts);
+    }
+    match args.sends {
+        [] => {}
+        [only] if only == "none" => {
+            expect.insert("sends".into(), json!([]));
+        }
+        list => {
+            let mut sends = Vec::new();
+            for (n, text) in list.iter().enumerate() {
+                let value = match serde_json::from_str::<Value>(text) {
+                    Ok(value) if value.is_object() => value,
+                    Ok(_) => return usage(format!("--sends {} is a JSON object: {{\"method\": \"POST\", \"url\": \"https://…\"}}.", n + 1)),
+                    Err(e) => return usage(format!("--sends {} is not JSON: {e}", n + 1)),
+                };
+                if let Err(e) = serde_json::from_value::<crate::app::Sent>(value.clone()) {
+                    return usage(format!("--sends {} is not a request: {e}. It has a `method` and a `url`, and may have `headers` and a `body`.", n + 1));
+                }
+                sends.push(value);
+            }
+            expect.insert("sends".into(), Value::Array(sends));
+        }
     }
     if !expect.is_empty() {
         test.insert("expect".into(), Value::Object(expect));

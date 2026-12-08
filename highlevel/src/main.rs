@@ -1187,6 +1187,9 @@ enum Add {
         /// A job it starts, in order. `none` when it must start nothing
         #[arg(long, value_name = "JOB")]
         starts: Vec<String>,
+        /// A request it sends with http.send, in order: {"method": "POST", "url": "…", "headers": {…}, "body": {…}}. Only the headers and body fields written are compared. `none` when it must send nothing
+        #[arg(long, value_name = "JSON")]
+        sends: Vec<String>,
     },
 }
 
@@ -3958,7 +3961,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             Ok(b) => ops::add_block(ctx, page, b, &ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref(), last: false }),
             Err(message) => Err(ops::Failure::Usage(message)),
         },
-        Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts } => ops::add_test(
+        Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts, sends } => ops::add_test(
             ctx,
             &ops::TestArgs {
                 action,
@@ -3974,6 +3977,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
                 leaves: leaves.as_deref(),
                 tells,
                 starts,
+                sends,
             },
         ),
     }

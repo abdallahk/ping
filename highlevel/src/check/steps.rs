@@ -11,6 +11,9 @@ use crate::stdlib;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
+/// The methods a request is sent with.
+const HTTP_METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
 /// The type of a value while steps are checked.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Ty {
@@ -997,7 +1000,7 @@ impl<'a> Ck<'a> {
                 self.err_help("test", file, format!("{at}.expect.status"), "`status` goes with `fails`", "add the message it refuses with: \"fails\": \"…\"");
             }
             if expect.returns.is_some() && returns.is_none() {
-                self.err_help("test", file, format!("{at}.expect.returns"), format!("`{action}` gives nothing back"), "expect `records`, `tells` or `starts`, or give the action a `returns`");
+                self.err_help("test", file, format!("{at}.expect.returns"), format!("`{action}` gives nothing back"), "expect `records`, `tells`, `starts` or `sends`, or give the action a `returns`");
             }
             // Of a record that is given back, the fields that are expected are fields it has.
             if let (Some(decl), Some(expected)) = (returns.and_then(|ty| self.src.model(&ty.kind)), &expect.returns) {
@@ -1050,6 +1053,36 @@ impl<'a> Ck<'a> {
             for name in expect.starts.iter().flatten() {
                 if self.src.job(name).is_none() {
                     self.unknown("test", file, format!("{at}.expect.starts"), "job", name, self.src.jobs.iter().map(|j| j.name.as_str()).collect());
+                }
+            }
+            for (n, sent) in expect.sends.iter().flatten().enumerate() {
+                if !HTTP_METHODS.iter().any(|m| m.eq_ignore_ascii_case(&sent.method)) {
+                    self.err_help("test", file, format!("{at}.expect.sends.{n}.method"), format!("`{}` is not a method a request is sent with", sent.method), HTTP_METHODS.join(", "));
+                }
+                if sent.url.trim().is_empty() {
+                    self.err_help("test", file, format!("{at}.expect.sends.{n}.url"), "a request is sent to an address", "\"url\": \"https://api.example.com/things\"");
+                }
+            }
+            // What is stood in for: the replies to the requests it sends, and the secrets it reads.
+            if let Some(replies) = test.pretend.as_ref().and_then(|p| p.get("http.send")) {
+                let replies: Vec<&Value> = match replies {
+                    Value::Array(list) => list.iter().collect(),
+                    one => vec![one],
+                };
+                for reply in replies {
+                    let fine = reply.as_object().is_some_and(|reply| {
+                        reply.keys().all(|key| matches!(key.as_str(), "status" | "body" | "json"))
+                            && reply.get("status").is_none_or(|status| status.as_u64().is_some_and(|s| (100..600).contains(&s)))
+                    });
+                    if !fine {
+                        self.err_help("test", file, format!("{at}.pretend.http.send"), "a reply stood in for is an object of its `status`, `body` or `json`, or a list of them answered in turn", "{\"status\": 201, \"json\": {\"id\": \"ch_1\"}}");
+                        break;
+                    }
+                }
+            }
+            if let Some(secrets) = test.pretend.as_ref().and_then(|p| p.get("secret.get")) {
+                if !secrets.as_object().is_some_and(|secrets| secrets.values().all(Value::is_string)) {
+                    self.err_help("test", file, format!("{at}.pretend.secret.get"), "the secrets stood in for are an object of their texts, by name", "{\"STRIPE_SECRET\": \"sk_test_1\"}");
                 }
             }
         }

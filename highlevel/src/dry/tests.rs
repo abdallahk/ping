@@ -548,3 +548,84 @@ fn a_letter_is_written_byte_for_byte_as_laravel_writes_it() {
     // A line as `MailMessage::line` keeps it.
     assert_eq!(kept_line("  two\n  lines\r\nand\rmore  "), "two lines and more");
 }
+
+/// The shop with an action that speaks to another server, and the tests it is held to.
+fn shop_that_sends(tests: Value) -> AppManifest {
+    let project = Project::locate(Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+    let (mut source, diags) = crate::source::load(&project.sources().unwrap());
+    assert!(diags.is_empty(), "{diags:?}");
+    source.app.as_mut().unwrap().decl.primitives.insert("http".into(), "laravel".into());
+    let action = json!({
+        "name": "TellWarehouse",
+        "domain": "Sales",
+        "params": [{"name": "order", "type": "Order"}],
+        "returns": {"type": "text"},
+        "steps": [
+            {"call": "secret.get", "args": ["WAREHOUSE_TOKEN"], "as": "token"},
+            {"call": "http.send", "args": ["POST", "https://warehouse.test/orders", {"Authorization": {"text": "Bearer {token}"}}, {"number": "$order.number"}], "as": "first"},
+            {"call": "http.send", "args": ["get", {"call": "str.join", "args": ["https://warehouse.test/orders/", "$order.number"]}, {}, null], "as": "second"},
+            {"call": "json.encode", "args": [{"first": "$first.status", "second": "$second.status", "ok": "$second.ok", "id": "$second.json.id"}], "as": "told"},
+            {"return": "$told"}
+        ],
+        "tests": tests,
+    });
+    source.actions.push(crate::source::Entry { file: "highlevel/actions/TellWarehouse.json".into(), decl: serde_json::from_value(action).unwrap() });
+    crate::app::from_source(&source).unwrap()
+}
+
+fn problems_of(result: &Value, test: &str) -> Vec<String> {
+    let tests = result["functions"][0]["tests"].as_array().unwrap();
+    let found = tests.iter().find(|t| t["name"] == test).unwrap();
+    found["problems"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_test_says_what_an_action_sent_and_stands_in_for_the_replies() {
+    let sample = sample_records(&shop());
+    let order = sample["Order"].as_array().unwrap().iter().find(|r| r["id"] == 1).unwrap();
+    let number = order["number"].as_str().unwrap().to_string();
+    let app = shop_that_sends(json!([
+        {
+            "name": "sends the order, then asks after it",
+            "given": {"order": 1},
+            "expect": {
+                "returns": "{\"first\":200,\"second\":200,\"ok\":true,\"id\":null}",
+                "sends": [
+                    {"method": "POST", "url": "https://warehouse.test/orders", "headers": {"authorization": "Bearer <WAREHOUSE_TOKEN>"}, "body": {"number": number}},
+                    {"method": "GET", "url": format!("https://warehouse.test/orders/{number}")}
+                ]
+            }
+        },
+        {
+            "name": "each request is answered in turn, and the last answer again",
+            "given": {"order": 1},
+            "pretend": {"http.send": [{"status": 503}, {"status": 201, "json": {"id": 7}}], "secret.get": {"WAREHOUSE_TOKEN": "t0k"}},
+            "expect": {
+                "returns": "{\"first\":503,\"second\":201,\"ok\":true,\"id\":7}",
+                "sends": [{"method": "post", "url": "https://warehouse.test/orders", "headers": {"Authorization": "Bearer t0k"}}, {"method": "GET", "url": format!("https://warehouse.test/orders/{number}")}]
+            }
+        },
+        {
+            "name": "what was not sent is named",
+            "given": {"order": 1},
+            "expect": {
+                "sends": [
+                    {"method": "PUT", "url": "https://warehouse.test/orders", "headers": {"Authorization": "Bearer other", "X-Shop": "1"}, "body": "{}"}
+                ]
+            }
+        }
+    ]));
+    let result = test(&app, Some("TellWarehouse")).unwrap();
+    assert!(problems_of(&result, "sends the order, then asks after it").is_empty(), "{result:#}");
+    assert!(problems_of(&result, "each request is answered in turn, and the last answer again").is_empty(), "{result:#}");
+    assert_eq!(
+        problems_of(&result, "what was not sent is named"),
+        vec![
+            "it sent 2 requests, where 1 request was expected".to_string(),
+            "request 1 went to POST https://warehouse.test/orders, where PUT https://warehouse.test/orders was expected".to_string(),
+            "request 1 had Authorization “Bearer <WAREHOUSE_TOKEN>”, where “Bearer other” was expected".to_string(),
+            "request 1 had X-Shop not set, where “1” was expected".to_string(),
+            format!("request 1 sent {{\"number\":\"{number}\"}}, where {{}} was expected"),
+        ]
+    );
+}

@@ -253,10 +253,13 @@ A test lives in the action's entry, under `tests`:
 | `given` | The arguments by name. A record is its id. |
 | `records` | The records to start from, by model, in place of the sample ones. Say only the fields that matter: a field left out takes its default, or a plausible value where one has to be there. |
 | `pretend`, `as`, `now` | As for `try`: what a native function returns (the mock), who calls, the moment. A test that names no moment is played at 2026-01-15 09:00, so that it plays the same way every time. |
+| `pretend."http.send"` | The reply to each request the action sends: an object of its `status`, `body` or `json`, or a list of them answered in turn, the last one again once the list runs out. Left out, every request is answered with an empty `200`. |
+| `pretend."secret.get"` | The secrets the action reads, by name: `{"STRIPE_SECRET": "sk_test_1"}`. A secret left out reads as its stand-in, `<STRIPE_SECRET>`. |
 | `expect.returns` | What it gives back. Of a record, only the fields written are compared; a number is a number however it is written (`50.5`, `"50.50"`). |
 | `expect.fails`, `expect.status` | The message it refuses with, exactly, and optionally the status. Without `fails`, a refusal fails the test. |
 | `expect.records` | The records as they are left, by model. Each is found by its `id`, and only the fields written are compared. After a refusal this shows that the writes were undone. |
 | `expect.tells`, `expect.starts` | The notifications it sends and the jobs it starts, in order. An empty list means none. |
+| `expect.sends` | The requests it sends with `http.send`, in order, each with its `method` and `url`, and optionally `headers` and `body`. Only the headers written are compared, by name in any case. A body written as text is compared whole; one written as an object, by the fields written. An empty list means none. |
 
 **Records that point to others.** The records a test gives are held together as the database's foreign keys would hold them. A given record that points to one that is not there is refused (`OrderItem #1 points to Order #9, which is not among the records`). A sample record that points to one the test left out goes, with those that point to it. Relations across connections have no key and are left as they are.
 
@@ -273,7 +276,8 @@ php artisan test tests/Feature/Highlevel/Actions
 Each starts from the records its dry run starts from, at the same moment, signed in as the same user, and calls the action with the same arguments. What the dry run stood in for is mocked the same way:
 
 - a native function gives back what it was taken to give back;
-- every HTTP request is answered with the text pretended for it;
+- every HTTP request is answered with the reply pretended for it, in turn, and what was sent is held to `expect.sends`;
+- each secret reads as the text pretended for it, or as its stand-in;
 - the cache and the default disk give back what they were pretended to hold, and writing to them does what it does;
 - new ids and random letters are made as the dry run makes them.
 

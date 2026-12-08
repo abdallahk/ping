@@ -160,6 +160,8 @@ $call('POST', "/api/v1/orders/{$draft}/pay", null, $admin, 200);
 $call('POST', "/api/v1/orders/{$draft}/pay", null, $admin, 409);
 $call('POST', "/api/v1/orders/{$draft}/add-item", ['description' => 'Late', 'quantity' => 1, 'unit_price' => 1], $admin, 409);
 $call('POST', '/api/v1/orders/999999/pay', null, $admin, 404);
+$call('GET', "/api/v1/orders/{$draft}/receipt", null, $guest, 403);
+$call('GET', "/api/v1/orders/{$draft}/receipt", null, $admin, 200);
 $call('GET', '/api/v1/orders/revenue', null, $guest, 403);
 $call('GET', '/api/v1/orders/revenue?since=2020-01-01', null, $admin, 200);
 $call('GET', '/api/v1/orders/revenue?since=soon', null, $admin, 422);

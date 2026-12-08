@@ -685,16 +685,25 @@ impl<'a> Run<'a> {
             "hash.sha256" => V::text(sha256_hex(&text(0))),
             "hash.hmac_sha256" => V::text(hmac_sha256_hex(&text(0), &text(1))),
             "secret.get" => {
-                let made = format!("<{}>", text(0));
+                // A test may give a secret a value of its own; otherwise its name stands in for it.
+                let secret = text(0);
+                let made = self.pretend.get(name).and_then(|given| given.get(&secret)).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("<{secret}>"));
                 self.note_stand_in(name, Some(&json!(made)), "A dry run never reads a secret: it stands its name in for it.");
                 V::text(made)
             }
             "http.send" => {
                 let args = shown(self);
-                self.other.push(json!({ "function": name, "args": args, "at": at }));
-                let reply = TypeInfo { kind: "any".to_string(), optional: false, list: false };
-                let fallback = json!({ "status": 200, "ok": true, "body": "", "json": null });
-                self.stand_in(name, Some(&reply), fallback, "A dry run reaches no other server: it stands in a reply that went well, with nothing in it.")
+                let request = json!({ "method": text(0).to_uppercase(), "url": text(1), "headers": plain(&arg(2)), "body": plain(&arg(3)) });
+                // The replies a test gives answer the requests in order, the last any after it.
+                let sent = self.other.iter().filter(|o| o["function"] == name).count();
+                let given = match self.pretend.get(name) {
+                    Some(Value::Array(replies)) => replies.get(sent).or(replies.last()).cloned(),
+                    other => other.cloned(),
+                };
+                self.other.push(json!({ "function": name, "args": args, "at": at, "request": request }));
+                let reply = http_reply(given.as_ref());
+                self.note_stand_in(name, Some(&reply), "A dry run reaches no other server: it stands in a reply that went well, with nothing in it.");
+                V::J(reply)
             }
             "cache.get" | "http.get" | "http.post" | "storage.get" | "storage.exists" => {
                 let args = shown(self);

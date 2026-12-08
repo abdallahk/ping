@@ -623,6 +623,25 @@ pub struct Expect {
     /// The jobs it starts, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<Vec<String>>,
+    /// The requests it sends with `http.send`, in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Vec<Sent>>,
+}
+
+/// A request a test expects an action to send to another server.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Sent {
+    /// `GET`, `POST` and so on, in any case.
+    pub method: String,
+    /// The address, whole.
+    pub url: String,
+    /// The headers that matter, by name in any case: each must be there with this value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Map<String, Value>>,
+    /// The body: a text as it is sent, or the fields that matter of an object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]

@@ -177,6 +177,55 @@ fn compare(expect: &Expect, result: &Value) -> Vec<String> {
             problems.push(format!("it started {}, where {} was expected", listed(&got), listed(want)));
         }
     }
+    if let Some(want) = &expect.sends {
+        let got: Vec<&Value> = result["effects"]["other"].as_array().into_iter().flatten().filter(|o| o["function"] == "http.send").map(|o| &o["request"]).collect();
+        problems.extend(sent_problems(want, &got));
+    }
+    problems
+}
+
+fn requests(n: usize) -> String {
+    if n == 1 { "1 request".to_string() } else { format!("{n} requests") }
+}
+
+/// A header's value or a body as the test and the request write it: a text as it is.
+fn as_written(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => super::values::json_text(other),
+    }
+}
+
+/// What the requests sent with `http.send` are not, of what a test expects of them.
+fn sent_problems(want: &[crate::app::Sent], got: &[&Value]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if want.len() != got.len() {
+        problems.push(format!("it sent {}, where {} {} expected", requests(got.len()), requests(want.len()), if want.len() == 1 { "was" } else { "were" }));
+    }
+    for (at, (want, got)) in want.iter().zip(got).enumerate() {
+        let n = at + 1;
+        let (method, url) = (got["method"].as_str().unwrap_or_default(), got["url"].as_str().unwrap_or_default());
+        if !want.method.eq_ignore_ascii_case(method) || want.url != url {
+            problems.push(format!("request {n} went to {method} {url}, where {} {} was expected", want.method.to_uppercase(), want.url));
+        }
+        for (name, value) in want.headers.iter().flatten() {
+            let had = got["headers"].as_object().and_then(|headers| headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))).map(|(_, v)| as_written(v));
+            if had.as_deref() != Some(as_written(value).as_str()) {
+                problems.push(format!("request {n} had {name} {}, where {} was expected", had.map(|v| format!("“{v}”")).unwrap_or_else(|| "not set".into()), written(value)));
+            }
+        }
+        if let Some(body) = &want.body {
+            let sent = &got["body"];
+            let fit = match (body, sent) {
+                (Value::String(w), Value::String(g)) => w == g,
+                (Value::String(_), _) | (_, Value::String(_)) => false,
+                _ => fits(body, sent),
+            };
+            if !fit {
+                problems.push(format!("request {n} sent {}, where {} was expected", as_written(sent), as_written(body)));
+            }
+        }
+    }
     problems
 }
 
