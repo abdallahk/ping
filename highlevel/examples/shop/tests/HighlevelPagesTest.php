@@ -115,7 +115,7 @@ class HighlevelPagesTest extends TestCase
         $this->assertSame('alan@example.org', $first['customer']['email']);
         $this->assertSame('Alan Turing', $first['customer']['name']);
         $this->assertSame(route('highlevel.orders.show', $this->orders['A-5']), $first['_url']);
-        $this->assertSame(['pay' => true, 'add_item' => true, 'delete' => true, 'update' => true], $first['_can']);
+        $this->assertSame(['pay' => true, 'add_item' => true, 'receipt' => true, 'delete' => true, 'update' => true], $first['_can']);
     }
 
     public function test_a_table_is_searched_filtered_and_narrowed_to_a_view(): void
