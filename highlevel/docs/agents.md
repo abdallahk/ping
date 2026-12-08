@@ -21,7 +21,7 @@ Here a client starts the server and calls one tool (the lines are trimmed):
 ```console
 $ highlevel mcp
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",…}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",…,"serverInfo":{"name":"highlevel","title":"Highlevel","version":"0.6.0"},"instructions":"Highlevel keeps an app as JSON entries in the project's highlevel/ folder and writes ordinary Laravel code from them.\n1. Change the app only through its entries: …"}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",…,"serverInfo":{"name":"highlevel","title":"Highlevel","version":"0.1.0"},"instructions":"Highlevel keeps an app as JSON entries in the project's highlevel/ folder and writes ordinary Laravel code from them.\n1. Change the app only through its entries: …"}}
 → {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_field","arguments":{"model":"Order","field":"gift:boolean=false"}}}
 ← {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"Added field Order.gift, in OrderResource, both requests and the Order.list table: highlevel/domains/sales/models/Order.json, …"}],"structuredContent":{"ok":true,"files":[…],"deleted":[],"added":"field Order.gift, in OrderResource, both requests and the Order.list table","notes":[]},"isError":false}}
 ```

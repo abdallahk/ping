@@ -78,7 +78,7 @@ The kit's `.env` names a PostgreSQL database, and the app's default connection i
 ```console
 $ highlevel init
 Created highlevel/ in .
-  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.6
+  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.1
   highlevel/skills/spec.md   the entry reference, for people and agents
   highlevel/.gitignore       keeps highlevel/.cache/ out of version control
 
@@ -99,7 +99,7 @@ Each further connection has its own line, `DB_<NAME>_URL`. A further SQLite conn
 
 ```console
 $ highlevel doctor
-Highlevel 0.6.0; pinned: Highlevel 0.6 (`highlevel` in highlevel/app.json).
+Highlevel 0.1.0; pinned: Highlevel 0.1 (`highlevel` in highlevel/app.json).
 
 shop (go)
   ✓ A Laravel for Go app in this folder: the go-react kit
@@ -176,7 +176,7 @@ Building the app's conformance host (cargo test --no-run --test highlevel); a fi
 - an error the app answers, such as a page refused (403) or a record that is not there (404): Laravel's error page to a browser, byte for byte, and Laravel's message in JSON to the API and to a caller that asks for JSON;
 - what runs in the background: jobs on the queue, notifications by mail and kept for the bell, events, listeners and observers after the transaction commits, commands, and schedules on the clock of their time zone.
 
-Where a framework lacks something or does it differently, Highlevel writes a bridge into the app: a small library on the framework's own API that gives Laravel PHP's answers. Where no bridge can, the feature is narrowed in every language alike. The full map, feature by feature, is in [Go and Rust (0.6.0)](v0.6.md).
+Where a framework lacks something or does it differently, Highlevel writes a bridge into the app: a small library on the framework's own API that gives Laravel PHP's answers. Where no bridge can, the feature is narrowed in every language alike.
 
 **What differs:**
 

@@ -93,4 +93,3 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 - [The same app in Go or Rust](go-and-rust.md).
 - [The entry reference](spec.md): every kind of entry, step and function.
 - [Glossary](glossary.md): the words these docs use, with the standard term beside each.
-- [Go and Rust (0.6.0)](v0.6.md): how each feature is carried to Go and Rust.

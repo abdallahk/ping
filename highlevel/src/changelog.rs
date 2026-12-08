@@ -10,9 +10,9 @@ const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 /// A version's section of the changelog.
 #[derive(Debug, Serialize)]
 pub struct Section {
-    /// As its heading gives it: `0.6.0`, `0.4`.
+    /// As its heading gives it: `0.2.0`, `0.1`.
     pub version: String,
-    /// The whole heading: `0.6.0 (7 December 2026)`.
+    /// The whole heading: `0.1.0 (8 December 2026)`.
     pub heading: String,
     /// What the version was about, in the words under its heading.
     pub about: String,
@@ -37,7 +37,8 @@ pub struct Item {
 
 /// The sections of the versions after `from`, up to and including `to`,
 /// newest first, as the changelog lists them. A version with no section of
-/// its own (there was no 0.5) is fine; one that is not a version is refused.
+/// its own (a patch release with no notes) is fine; one that is not a version
+/// is refused.
 pub fn between(from: &str, to: &str) -> Result<Vec<Section>, String> {
     between_in(CHANGELOG, from, to)
 }
@@ -221,7 +222,7 @@ Go and Rust. Held to one suite.
 
     #[test]
     fn the_changelog_in_the_binary_has_this_version() {
-        let all = between("0.1.0", VERSION).unwrap();
+        let all = between("0.0.0", VERSION).unwrap();
         assert!(all.iter().any(|s| s.version == VERSION), "CHANGELOG.md has no section for {VERSION}");
         assert!(all.iter().all(|s| !s.items.is_empty() && s.items.iter().all(|i| !i.headline.is_empty())));
         // No headline is a bare name, such as `status` or "The docs".
@@ -229,11 +230,11 @@ Go and Rust. Held to one suite.
         let headlines: Vec<&str> = this.items.iter().map(|i| i.headline.as_str()).collect();
         assert!(headlines.iter().all(|h| !(h.starts_with('`') && h.ends_with('`') && h.matches('`').count() == 2) && *h != "The docs"), "{headlines:#?}");
         assert!(headlines.contains(&"Go and Rust"), "{headlines:#?}");
-        for begun in ["`highlevel conform`: the dry runs played", "`status` reports each language: ", "The docs are split by task"] {
+        for begun in ["`highlevel conform` plays the dry runs", "`highlevel new` makes the app", "The docs are split by task"] {
             assert!(headlines.iter().any(|h| h.starts_with(begun)), "{begun}: {headlines:#?}");
         }
-        // No 0.5 was released: from it, this version's notes; from this version, none.
-        assert!(versions(&between("0.5.0", VERSION).unwrap()).contains(&VERSION));
+        // From a version with no notes of its own, this version's notes; from this version, none.
+        assert!(versions(&between("0.0.9", VERSION).unwrap()).contains(&VERSION));
         assert!(between(VERSION, VERSION).unwrap().is_empty());
     }
 }

@@ -1065,9 +1065,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// A starter kit's own files: under HIGHLEVEL_KITS, a checkout of
-    /// shadcn/laravel-starter-kits, or where they are kept on the machine these tests were written on.
+    /// shadcn/laravel-starter-kits, or in one beside this repository. A test
+    /// that finds none checks what it can without them.
     fn kit_dir(kit: &str) -> String {
-        let root = std::env::var("HIGHLEVEL_KITS").unwrap_or_else(|_| "/home/user/shadcn/laravel-starter-kits".to_string());
+        let root = std::env::var("HIGHLEVEL_KITS").unwrap_or_else(|_| "../laravel-starter-kits".to_string());
         format!("{root}/{kit}")
     }
 

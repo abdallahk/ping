@@ -1,6 +1,6 @@
 # Developing Highlevel
 
-Highlevel is one Rust crate, in this folder. Build it with `cargo build`; the binary is `target/debug/highlevel`. The console's files and the kit files it writes into apps are compiled into the binary, so build again after changing them.
+Highlevel is one Rust crate. Build it with `cargo build`; the binary is `target/debug/highlevel`. The console's files and the kit files it writes into apps are compiled into the binary, so build again after changing them.
 
 The source is not run through `rustfmt`: keep to the style of the lines around a change.
 
@@ -10,7 +10,7 @@ The source is not run through `rustfmt`: keep to the style of the lines around a
 cargo test
 ```
 
-A few unit tests read the starter kits' own files: clone [shadcn/laravel-starter-kits](https://github.com/shadcn/laravel-starter-kits) and set `HIGHLEVEL_KITS` to the clone.
+A few unit tests also read the starter kits' own files, where they find them: clone [shadcn/laravel-starter-kits](https://github.com/shadcn/laravel-starter-kits) beside this repository, or set `HIGHLEVEL_KITS` to the clone.
 
 The unit tests cover the source reader, the checker, every kind of step, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the dry run, the MCP tool table, the console's guard on its API and the reading of an agent's output.
 
@@ -51,8 +51,8 @@ To do the same by hand, apply the example inside a Laravel app, as `run.sh` does
 ```
 composer create-project laravel/laravel shop && cd shop
 php artisan install:api          # Sanctum; then add HasApiTokens to App\Models\User
-cp -r <this repository>/highlevel/examples/shop/highlevel .
-cp <this repository>/highlevel/examples/shop/tests/Highlevel*Test.php tests/Feature/
+cp -r <this repository>/examples/shop/highlevel .
+cp <this repository>/examples/shop/tests/Highlevel*Test.php tests/Feature/
 highlevel apply
 highlevel doctor                 # lists the steps above and below, and checks them
 touch database/analytics.sqlite  # the second connection's database
@@ -67,7 +67,7 @@ Then run `php artisan test --filter=HighlevelTest`. While `phpunit.xml` keeps th
 
 ## Continuous integration
 
-`.github/workflows/ci.yml`, at the root of the repository, runs on every push and pull request:
+`.github/workflows/ci.yml` runs on every push and pull request:
 
 - **Build and test**: `cargo build --all-targets` with warnings as errors, then `cargo test`;
 - **The console in a browser**: `tests/console/walk.js`, with Playwright's Chromium;
@@ -75,4 +75,4 @@ Then run `php artisan test --filter=HighlevelTest`. While `phpunit.xml` keeps th
 
 ## Releases
 
-`.github/workflows/release.yml` builds the binaries and publishes them on a tag that names the version in `Cargo.toml`: for version 0.7.0, push the tag `v0.7.0`. A tag that names another version is refused before anything is built. The release's notes are that version's section of the changelog, so write it first.
+`.github/workflows/release.yml` builds the binaries and publishes them on a tag that names the version in `Cargo.toml`: for version 0.2.0, push the tag `v0.2.0`. A tag that names another version is refused before anything is built. The release's notes are that version's section of the changelog, so write it first.

@@ -20,18 +20,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// newer Highlevel that keeps the format records the same number, so this
 /// one still reads its state; a state in a newer format is refused.
 pub const STATE_FORMAT: u64 = 1;
-/// The first version that wrote the state in format 1. Versions before it
-/// recorded no format: a state without one is format 0 when an older
-/// version wrote it, which the next apply rewrites in this version's
-/// format, and format 1 otherwise.
-const FORMAT_1_SINCE: &str = "0.6.0";
 pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
 /// The app entry, which holds the pin.
 const APP: &str = "highlevel/app.json";
 /// The key of the app entry that pins the project to a minor version of
-/// Highlevel: `"highlevel": "0.6"`. It is in the entries, not the state, so
+/// Highlevel: `"highlevel": "0.1"`. It is in the entries, not the state, so
 /// it goes where the project goes, and the team works with one Highlevel.
 pub const PIN: &str = "highlevel";
 /// Folders under `highlevel/` that hold something other than source entries.
@@ -448,10 +443,9 @@ impl Project {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(None) };
         let Some(written) = value["tool_version"].as_str() else { return Ok(None) };
         let format = match value.get("state_format") {
-            None => match version(written) {
-                Some(was) if was < version(FORMAT_1_SINCE).unwrap_or_default() => 0,
-                _ => 1,
-            },
+            // A state that records no format is older than formats: the next
+            // apply rewrites it in this version's.
+            None => 0,
             // A format this version has no number for is newer than it.
             Some(format) => format.as_u64().unwrap_or(u64::MAX),
         };
@@ -1215,7 +1209,7 @@ fn app_entry_mut(value: &mut serde_json::Value) -> Option<&mut serde_json::Map<S
     }
 }
 
-/// A pin as written: `0.6` is (0, 6). Anything else, a patch version
+/// A pin as written: `0.1` is (0, 1). Anything else, a patch version
 /// among it, is not one.
 pub fn minor(text: &str) -> Option<(u64, u64)> {
     let (major, minor) = text.split_once('.')?;
@@ -1230,7 +1224,7 @@ pub fn this_minor() -> (u64, u64) {
     (major, minor)
 }
 
-/// A minor version as a pin writes it: `0.6`.
+/// A minor version as a pin writes it: `0.1`.
 pub fn shown_minor((major, minor): (u64, u64)) -> String {
     format!("{major}.{minor}")
 }
@@ -1240,7 +1234,7 @@ pub fn pinned_line() -> String {
     format!("Pinned this project to Highlevel {} (`{PIN}` in {APP}).", shown_minor(this_minor()))
 }
 
-/// A version as numbers to compare: `0.6.0` is (0, 6, 0). A pre-release
+/// A version as numbers to compare: `0.1.0` is (0, 1, 0). A pre-release
 /// counts as its release. Not a version: `None`.
 pub fn version(text: &str) -> Option<(u64, u64, u64)> {
     let core = text.trim().trim_start_matches('v').split(['-', '+']).next()?;
@@ -1289,7 +1283,7 @@ mod header_tests {
 
     #[test]
     fn a_state_in_a_newer_format_is_refused_and_a_newer_highlevels_is_read_but_not_written() {
-        assert_eq!(version("0.6.0"), Some((0, 6, 0)));
+        assert_eq!(version("0.1.0"), Some((0, 1, 0)));
         assert_eq!(version("0.7"), Some((0, 7, 0)));
         assert_eq!(version("1.0.0-beta.2"), Some((1, 0, 0)));
         assert_eq!(version("next"), None);
@@ -1329,19 +1323,19 @@ mod header_tests {
         );
         assert!(project.hold().unwrap().unwrap().refusal(Some("apply")).contains(", so `highlevel apply` is left to Highlevel 99.0.0 or later."));
         assert_eq!(project.hold().unwrap().unwrap().warning(), format!("{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 99.0.0 or later."));
-        // No format recorded: from 0.6.0 on, that is format 1.
+        // No format recorded: older than formats, which the next apply rewrites; but newer.
         written("99.1.0", None);
-        assert_eq!(project.writer(), Ok(writer("99.1.0", 1)));
+        assert_eq!(project.writer(), Ok(writer("99.1.0", 0)));
         assert!(project.writable().is_err());
         written("a later one", None);
         assert!(project.writer().unwrap().unwrap().newer() && project.writable().is_err());
 
-        // This version, and older ones; one before 0.6.0 wrote the format the next apply rewrites.
+        // This version, and an older one that recorded no format, which the next apply rewrites.
         written(VERSION, Some("1"));
         assert_eq!((project.state_version(), project.writable()), (Ok(None), Ok(())));
-        written("0.3.0", None);
-        assert_eq!(project.writer(), Ok(writer("0.3.0", 0)));
-        assert_eq!(project.state_version(), Ok(Some("0.3.0".to_string())));
+        written("0.0.9", None);
+        assert_eq!(project.writer(), Ok(writer("0.0.9", 0)));
+        assert_eq!(project.state_version(), Ok(Some("0.0.9".to_string())));
         let older = project.writer().unwrap().unwrap();
         assert!(older.older() && older.older_format() && !older.newer() && project.writable().is_ok());
         assert_eq!(project.manifest().map(|m| m.state_format), Ok(0));
@@ -1370,15 +1364,15 @@ mod header_tests {
         assert_eq!((project.pin(), project.writable()), (Some(Ok(this_minor())), Ok(())));
 
         // An older one: read, and written to only by the upgrade that moves it.
-        app("\n  \"highlevel\": \"0.5\",");
+        app("\n  \"highlevel\": \"0.0\",");
         let hold = project.hold().unwrap().unwrap();
-        assert_eq!(hold, Hold::Pin((0, 5)));
+        assert_eq!(hold, Hold::Pin((0, 0)));
         assert!(hold.moved_by_upgrade());
         assert_eq!(
             hold.warning(),
-            format!("this project is pinned to Highlevel 0.5 (`highlevel` in highlevel/app.json), and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 0.5 until `highlevel upgrade --apply` moves the pin to {this}.")
+            format!("this project is pinned to Highlevel 0.0 (`highlevel` in highlevel/app.json), and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 0.0 until `highlevel upgrade --apply` moves the pin to {this}.")
         );
-        assert!(hold.refusal(Some("add")).contains(", so `highlevel add` is left to Highlevel 0.5. Run `highlevel upgrade` to see what"), "{}", hold.refusal(Some("add")));
+        assert!(hold.refusal(Some("add")).contains(", so `highlevel add` is left to Highlevel 0.0. Run `highlevel upgrade` to see what"), "{}", hold.refusal(Some("add")));
         assert_eq!(project.writable(), Err(hold.refusal(None)));
         project.set_pin().unwrap();
         assert_eq!(project.pin(), Some(Ok(this_minor())));
@@ -1398,10 +1392,10 @@ mod header_tests {
         );
 
         // One that is not a version holds nothing: `check` refuses it. In a list of entries, the app's is read.
-        app("\n  \"highlevel\": 0.6,");
-        assert_eq!((project.pin(), project.hold()), (Some(Err("0.6".to_string())), Ok(None)));
-        std::fs::write(dir.join("highlevel/app.json"), "[{\"kind\": \"term\", \"name\": \"x\"}, {\"kind\": \"app\", \"name\": \"shop\", \"highlevel\": \"0.5\"}]").unwrap();
-        assert_eq!(project.pin(), Some(Ok((0, 5))));
+        app("\n  \"highlevel\": 0.1,");
+        assert_eq!((project.pin(), project.hold()), (Some(Err("0.1".to_string())), Ok(None)));
+        std::fs::write(dir.join("highlevel/app.json"), "[{\"kind\": \"term\", \"name\": \"x\"}, {\"kind\": \"app\", \"name\": \"shop\", \"highlevel\": \"0.0\"}]").unwrap();
+        assert_eq!(project.pin(), Some(Ok((0, 0))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

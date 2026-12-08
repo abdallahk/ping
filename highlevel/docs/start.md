@@ -114,7 +114,7 @@ highlevel init [--name <name>] [--lang php|go|rust]
 ```console
 $ highlevel init
 Created highlevel/ in .
-  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.6
+  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.1
   highlevel/skills/spec.md   the entry reference, for people and agents
   highlevel/.gitignore       keeps highlevel/.cache/ out of version control
 
@@ -139,7 +139,7 @@ Says what the app still needs around its generated code, per language, and chang
 
 ```console
 $ highlevel doctor
-Highlevel 0.6.0; pinned: Highlevel 0.6 (`highlevel` in highlevel/app.json).
+Highlevel 0.1.0; pinned: Highlevel 0.1 (`highlevel` in highlevel/app.json).
 
 shop (php)
   ✓ A Laravel app in this folder: the php-react kit

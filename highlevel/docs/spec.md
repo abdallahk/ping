@@ -78,7 +78,7 @@ highlevel/
 {
   "kind": "app",
   "name": "shop",
-  "highlevel": "0.6",
+  "highlevel": "0.1",
   "targets": ["php"],
   "timezone": "UTC",
   "connections": {"default": "sqlite", "analytics": "pgsql"},
@@ -89,7 +89,7 @@ highlevel/
 }
 ```
 
-- `highlevel` pins the project to a minor version of Highlevel, as a string: `"0.6"`. Any Highlevel 0.6 works on it; another one reads it but does not write to it. `highlevel new` and `highlevel init` write it, the first command that writes to a project without one adds it, and only `highlevel upgrade --apply` moves it. Leave it as it is.
+- `highlevel` pins the project to a minor version of Highlevel, as a string: `"0.1"`. Any Highlevel 0.1 works on it; another one reads it but does not write to it. `highlevel new` and `highlevel init` write it, the first command that writes to a project without one adds it, and only `highlevel upgrade --apply` moves it. Leave it as it is.
 - `targets` lists the languages the app is generated in: `php`, `go`, `rust`. The first is the one `highlevel apply` writes when no `--lang` is given. Each language's code is written into an app of that language, made from its own starter kit (php-react, go-react, rust-react).
 - `connections` are the databases, by name, each with its driver: `sqlite`, `mysql`, `mariadb`, `pgsql`, `sqlsrv`. `default` is Laravel's own default connection, set in `.env`. Any other name is a second connection that is open at the same time. Its settings are generated into `config/highlevel.php` and read from `DB_<NAME>_*` variables in `.env`. No secret is written to a file.
 - `primitives` are the infrastructure services the app uses, each with a provider name: `queue`, `scheduler`, `cache`, `storage`, `mail`, `auth`, `realtime`, `http`, `search`. A job that runs async needs `queue`. A schedule needs `scheduler`. A standard function such as `mail.send` needs its primitive. A searchable model needs `search`, whose provider is the engine: `database`, `collection` or `meilisearch`.

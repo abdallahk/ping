@@ -1867,12 +1867,12 @@ fn state_is_checked_and_can_be_rebuilt() {
     assert_eq!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap(), entries);
 
     // An older one is read, and the apply that rewrites it says so, once.
-    let older = ours.replace(&version, "\"tool_version\": \"0.3.0\"").replace("\n  \"state_format\": 1,", "");
+    let older = ours.replace(&version, "\"tool_version\": \"0.0.9\"").replace("\n  \"state_format\": 1,", "");
     fs::write(&files, &older).unwrap();
     let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
     let note = format!(
-        "Note: shop was last applied with Highlevel 0.3.0: this apply also wrote what Highlevel {this} writes differently from the same entries, \
+        "Note: shop was last applied with Highlevel 0.0.9: this apply also wrote what Highlevel {this} writes differently from the same entries, \
          and rewrote highlevel/state in this version's format. Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.\n"
     );
     assert!(applied.out.contains(&note), "{}", applied.out);
@@ -1931,10 +1931,10 @@ fn a_project_is_pinned_to_a_minor_version_of_highlevel() {
     assert_eq!(json(&highlevel(&dir, &["doctor", "--json"]))["pin"], minor);
 
     // Pinned to an older Highlevel: read after a warning line, and written to only by `upgrade --apply`, which moves the pin.
-    let older = pinned.replace(&pin, "  \"highlevel\": \"0.5\",\n");
+    let older = pinned.replace(&pin, "  \"highlevel\": \"0.0\",\n");
     fs::write(&entry, &older).unwrap();
     let warning = format!(
-        "warning: this project is pinned to Highlevel 0.5 {at}, and this is Highlevel {this}: this one reads it, and leaves writing to Highlevel 0.5 until `highlevel upgrade --apply` moves the pin to {minor}.\n"
+        "warning: this project is pinned to Highlevel 0.0 {at}, and this is Highlevel {this}: this one reads it, and leaves writing to Highlevel 0.0 until `highlevel upgrade --apply` moves the pin to {minor}.\n"
     );
     for args in [&["status"][..], &["plan"], &["check"], &["doctor"], &["upgrade"]] {
         let read = highlevel(&dir, args);
@@ -1944,9 +1944,9 @@ fn a_project_is_pinned_to_a_minor_version_of_highlevel() {
         let refused = highlevel(&dir, args);
         assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
         let said = format!(
-            "error: this project is pinned to Highlevel 0.5 {at}, and this is Highlevel {this}: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, \
-             so `highlevel {command}` is left to Highlevel 0.5. Run `highlevel upgrade` to see what Highlevel {this} writes differently, then `highlevel upgrade --apply` to write it and move the pin to {minor}; \
-             or work on this project with Highlevel 0.5: a release's binary, or built from its source, as README.md's Install says. {reads}\n"
+            "error: this project is pinned to Highlevel 0.0 {at}, and this is Highlevel {this}: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, \
+             so `highlevel {command}` is left to Highlevel 0.0. Run `highlevel upgrade` to see what Highlevel {this} writes differently, then `highlevel upgrade --apply` to write it and move the pin to {minor}; \
+             or work on this project with Highlevel 0.0: a release's binary, or built from its source, as README.md's Install says. {reads}\n"
         );
         assert_eq!(refused.err, said, "{args:?}");
     }
@@ -1956,30 +1956,30 @@ fn a_project_is_pinned_to_a_minor_version_of_highlevel() {
     assert_eq!(shown.code, 0, "{}", shown.err);
     assert_eq!(
         shown.out,
-        format!("Nothing to upgrade in the code: shop was last applied with Highlevel {this}, this version. The project is pinned to Highlevel 0.5 {at}: run `highlevel upgrade --apply` to pin it to Highlevel {minor}.\n")
+        format!("Nothing to upgrade in the code: shop was last applied with Highlevel {this}, this version. The project is pinned to Highlevel 0.0 {at}: run `highlevel upgrade --apply` to pin it to Highlevel {minor}.\n")
     );
     let moved = highlevel(&dir, &["upgrade", "--apply"]);
     assert_eq!((moved.code, moved.err.as_str()), (0, ""));
-    assert_eq!(moved.out, format!("Pinned this project to Highlevel {minor}, from 0.5 {at}.\n"));
+    assert_eq!(moved.out, format!("Pinned this project to Highlevel {minor}, from 0.0 {at}.\n"));
     assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
     // Beside an older state, the pin moves with it.
     let files = dir.join("highlevel/state/files.json");
     let state = fs::read_to_string(&files).unwrap();
-    fs::write(&files, state.replace(&format!("\"tool_version\": \"{this}\""), "\"tool_version\": \"0.5.2\"")).unwrap();
+    fs::write(&files, state.replace(&format!("\"tool_version\": \"{this}\""), "\"tool_version\": \"0.0.2\"")).unwrap();
     fs::write(&entry, &older).unwrap();
     let shown = highlevel(&dir, &["upgrade"]);
     assert!(
         shown.out.ends_with(&format!(
-            "Run `highlevel upgrade --apply` to record Highlevel {this} in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.5 to {minor}.\n"
+            "Run `highlevel upgrade --apply` to record Highlevel {this} in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.0 to {minor}.\n"
         )),
         "{}",
         shown.out
     );
     let upgrade = json(&highlevel(&dir, &["--json", "upgrade"]))["upgrade"].clone();
-    assert_eq!((upgrade["from"].as_str(), upgrade["pin"].clone()), (Some("0.5.2"), serde_json::json!({ "from": "0.5", "to": minor })));
+    assert_eq!((upgrade["from"].as_str(), upgrade["pin"].clone()), (Some("0.0.2"), serde_json::json!({ "from": "0.0", "to": minor })));
     let moved = highlevel(&dir, &["upgrade", "--apply"]);
     assert_eq!(moved.code, 0, "{}", moved.err);
-    assert!(moved.out.contains(&format!("Upgraded shop from Highlevel 0.5.2 to {this}.\nPinned this project to Highlevel {minor}, from 0.5 {at}.\n")), "{}", moved.out);
+    assert!(moved.out.contains(&format!("Upgraded shop from Highlevel 0.0.2 to {this}.\nPinned this project to Highlevel {minor}, from 0.0 {at}.\n")), "{}", moved.out);
     assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
     assert_eq!(fs::read_to_string(&files).unwrap(), state);
 
@@ -2027,7 +2027,7 @@ fn a_project_is_pinned_to_a_minor_version_of_highlevel() {
     // A pin that is not a minor version is refused by `check`, which says what it should be.
     for (value, said) in [
         ("\"zero\"", "`zero` is not a minor version of Highlevel".to_string()),
-        ("0.6", "`0.6` is not a string: the minor version of Highlevel is written in quotes".to_string()),
+        ("0.1", "`0.1` is not a string: the minor version of Highlevel is written in quotes".to_string()),
     ] {
         fs::write(&entry, pinned.replace(&pin, &format!("  \"highlevel\": {value},\n"))).unwrap();
         let checked = json(&highlevel(&dir, &["--json", "check"]));
@@ -2132,7 +2132,7 @@ fn a_folder_with_no_project_is_pointed_to_new_or_init() {
     let _ = fs::remove_dir_all(&empty);
 }
 
-/// A project as Highlevel 0.5.0 left it: that version in files.json, with
+/// A project as Highlevel 0.0.9 left it: that version in files.json, with
 /// no state format, and a
 /// generated file written differently with its hash recorded to match, so
 /// that it is what that version wrote, not a hand edit.
@@ -2140,10 +2140,10 @@ fn as_an_older_highlevel_left_it(dir: &Path, path: &str) {
     use sha2::{Digest, Sha256};
     let files = dir.join("highlevel/state/files.json");
     let mut state: serde_json::Value = serde_json::from_str(&fs::read_to_string(&files).unwrap()).unwrap();
-    state["tool_version"] = "0.5.0".into();
-    // 0.5.0 recorded no state format.
+    state["tool_version"] = "0.0.9".into();
+    // 0.0.9 recorded no state format.
     state.as_object_mut().unwrap().remove("state_format");
-    let written = fs::read_to_string(dir.join(path)).unwrap().replacen("{\n", "{\n    // as Highlevel 0.5.0 wrote it\n", 1);
+    let written = fs::read_to_string(dir.join(path)).unwrap().replacen("{\n", "{\n    // as Highlevel 0.0.9 wrote it\n", 1);
     fs::write(dir.join(path), &written).unwrap();
     state["files"][path]["hash"] = Sha256::digest(written.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>().into();
     fs::write(&files, serde_json::to_string_pretty(&state).unwrap() + "\n").unwrap();
@@ -2170,7 +2170,7 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     let current = highlevel(&dir, &["upgrade", "--apply"]);
     assert_eq!((current.code, current.out), (0, format!("Nothing to upgrade: shop was last applied with Highlevel {version}, this version.\n")));
 
-    // Highlevel 0.5.0 wrote the model's base differently. That is not a hand edit.
+    // Highlevel 0.0.9 wrote the model's base differently. That is not a hand edit.
     let model = "app/Highlevel/Generated/Domains/Sales/Models/Order.php";
     as_an_older_highlevel_left_it(&dir, model);
     let files = dir.join("highlevel/state/files.json");
@@ -2181,37 +2181,37 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     let shown = highlevel(&dir, &["upgrade"]);
     assert_eq!(shown.code, 0, "{}", shown.err);
     let out = &shown.out;
-    assert!(out.starts_with(&format!("shop was last applied with Highlevel 0.5.0, and this is Highlevel {version}.\n\nWhat arrived after Highlevel 0.5.0:\n")), "{out}");
+    assert!(out.starts_with(&format!("shop was last applied with Highlevel 0.0.9, and this is Highlevel {version}.\n\nWhat arrived after Highlevel 0.0.9:\n")), "{out}");
     // A headline is a bold lead written as a title, or else the whole first sentence: never a bare name.
-    assert!(out.contains("\n  0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.\n    - Go and Rust\n    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP\n"), "{out}");
-    assert!(out.contains("\n    - `highlevel upgrade` moves a project to a newer Highlevel, with what that changes shown first: ") && out.contains("\n  (`highlevel upgrade --verbose` gives each in full.)\n"), "{out}");
+    assert!(out.contains("\n  0.1.0 (8 December 2026): The first release.\n    - The entries and the command line\n    - `highlevel new` makes the app from its language's starter kit\n    - Go and Rust\n    - `highlevel conform` plays the dry runs against the running app\n"), "{out}");
+    assert!(out.contains("\n    - Versions\n") && out.contains("\n  (`highlevel upgrade --verbose` gives each in full.)\n"), "{out}");
     assert!(!out.contains("\n    - `highlevel upgrade`\n") && !out.contains("\n    - `status`\n"), "{out}");
-    assert!(!out.contains("555 cases") && !out.contains("\n  0.4") && !out.contains("Planned"), "{out}");
+    assert!(!out.contains("555 cases") && !out.contains("Planned"), "{out}");
     let plan = format!(
         "\nWhat Highlevel {version} writes differently from the same entries:\n\nPlan for shop (php)\n\n  ~ {model}\n\n0 to create, 1 to update, 0 to delete, "
     );
     assert!(out.contains(&plan), "{out}");
-    assert!(out.contains(&format!("\nNote: highlevel/state was written by Highlevel 0.5.0; applying rewrites it in the format of Highlevel {version}.\n")), "{out}");
+    assert!(out.contains(&format!("\nNote: highlevel/state was written by Highlevel 0.0.9; applying rewrites it in the format of Highlevel {version}.\n")), "{out}");
     assert!(out.ends_with(&format!("\nRun `highlevel upgrade --apply` to write it and record Highlevel {version} in highlevel/state/files.json.\n")), "{out}");
     let verbose = highlevel(&dir, &["upgrade", "--verbose"]).out;
-    assert!(verbose.contains("\n    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP. 555 cases;"), "{verbose}");
+    assert!(verbose.contains("\n    - `highlevel conform` plays the dry runs against the running app. In any of the three languages, over HTTP: 555 cases,"), "{verbose}");
     assert!(!verbose.contains("gives each in full"), "{verbose}");
     // `plan` says what its plan holds, and names `upgrade`.
     let planned = highlevel(&dir, &["plan"]).out;
     let note = format!(
-        "\nNote: shop was last applied with Highlevel 0.5.0, so this plan holds what Highlevel {version} writes differently from the same entries, beside any changes to them; \
+        "\nNote: shop was last applied with Highlevel 0.0.9, so this plan holds what Highlevel {version} writes differently from the same entries, beside any changes to them; \
          applying rewrites highlevel/state in this version's format. To see what Highlevel {version} writes differently on its own first, run `highlevel upgrade`.\n"
     );
     assert!(planned.ends_with(&note), "{planned}");
-    assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["applied_with"].as_str(), Some("0.5.0"));
+    assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["applied_with"].as_str(), Some("0.0.9"));
     // In JSON, the plan as `plan` gives it, and the upgrade beside it.
     let answer = json(&highlevel(&dir, &["--json", "upgrade"]));
-    assert_eq!((answer["summary"]["update"].as_u64(), answer["files"][0]["path"].as_str(), answer["state_from"].as_str()), (Some(1), Some(model), Some("0.5.0")));
-    assert_eq!(answer["applied_with"].as_str(), Some("0.5.0"));
+    assert_eq!((answer["summary"]["update"].as_u64(), answer["files"][0]["path"].as_str(), answer["state_from"].as_str()), (Some(1), Some(model), Some("0.0.9")));
+    assert_eq!(answer["applied_with"].as_str(), Some("0.0.9"));
     let upgrade = &answer["upgrade"];
-    assert_eq!((upgrade["from"].as_str(), upgrade["to"].as_str(), upgrade["needed"].as_bool()), (Some("0.5.0"), Some(version), Some(true)));
-    assert_eq!((upgrade["changelog"][0]["version"].as_str(), upgrade["changelog"][0]["items"][0]["headline"].as_str()), (Some("0.6.0"), Some("Go and Rust")));
-    assert!(upgrade["changelog"][0]["items"][1]["text"].as_str().unwrap().contains("555 cases"), "{upgrade}");
+    assert_eq!((upgrade["from"].as_str(), upgrade["to"].as_str(), upgrade["needed"].as_bool()), (Some("0.0.9"), Some(version), Some(true)));
+    assert_eq!((upgrade["changelog"][0]["version"].as_str(), upgrade["changelog"][0]["items"][0]["headline"].as_str()), (Some("0.1.0"), Some("The entries and the command line")));
+    assert!(upgrade["changelog"][0]["items"][3]["text"].as_str().unwrap().contains("555 cases"), "{upgrade}");
     assert_eq!(upgrade["entries_changed"], serde_json::json!([]));
     // None of it changed anything.
     assert_eq!((fs::read_to_string(dir.join(model)).unwrap(), fs::read_to_string(&files).unwrap()), (older.clone(), state.clone()));
@@ -2228,13 +2228,13 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
          To go on, one of:\n  \
          - set the changes aside (with `git stash`, say), upgrade, then bring them back and apply them;\n  \
          - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`;\n  \
-         - if Highlevel 0.5.0, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel {version} writes differently, alone.\n\
+         - if Highlevel 0.0.9, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel {version} writes differently, alone.\n\
          Nothing was changed.\n"
     );
     assert_eq!(refused.err, said);
     assert_eq!((fs::read_to_string(dir.join(model)).unwrap(), fs::read_to_string(&files).unwrap()), (older.clone(), state.clone()));
     let refused = json(&highlevel(&dir, &["--json", "upgrade"]));
-    assert_eq!((refused["ok"].as_bool(), refused["upgrade"]["from"].as_str()), (Some(false), Some("0.5.0")));
+    assert_eq!((refused["ok"].as_bool(), refused["upgrade"]["from"].as_str()), (Some(false), Some("0.0.9")));
     assert_eq!(refused["upgrade"]["entries_changed"][3], serde_json::json!({ "change": "changed", "registry": "glossary", "name": "Order.total" }));
     assert_eq!(refused["help"].as_str(), Some(said.trim_end()));
     // Asked for, both are planned together, and said so.
@@ -2255,16 +2255,16 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     // Its ways on are upgrade's own command, which takes the same flags.
     assert!(stopped.err.contains("`highlevel upgrade --apply --force`") && !stopped.err.contains("`highlevel apply --"), "{}", stopped.err);
     let stopped = json(&highlevel(&dir, &["--json", "upgrade", "--apply"]));
-    assert_eq!((stopped["error"].as_str(), stopped["upgrade"]["from"].as_str()), (Some("escaped files"), Some("0.5.0")));
+    assert_eq!((stopped["error"].as_str(), stopped["upgrade"]["from"].as_str()), (Some("escaped files"), Some("0.0.9")));
     assert!(stopped["help"].as_str().unwrap().contains("`highlevel upgrade --apply --force`"), "{stopped}");
     assert_eq!((fs::read_to_string(dir.join(model)).unwrap(), fs::read_to_string(&files).unwrap()), (older.clone(), state.clone()));
     let applied = highlevel(&dir, &["upgrade", "--apply", "--force"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
     assert!(applied.out.starts_with("Applied for shop (php): 2 files updated, "), "{}", applied.out);
-    assert!(applied.out.contains(&format!("\nUpgraded shop from Highlevel 0.5.0 to {version}, and rewrote highlevel/state in this version's format.\n")), "{}", applied.out);
+    assert!(applied.out.contains(&format!("\nUpgraded shop from Highlevel 0.0.9 to {version}, and rewrote highlevel/state in this version's format.\n")), "{}", applied.out);
     assert!(!applied.out.contains("--verbose"), "{}", applied.out);
     // What this version writes, and this version recorded.
-    assert!(!fs::read_to_string(dir.join(model)).unwrap().contains("0.5.0"));
+    assert!(!fs::read_to_string(dir.join(model)).unwrap().contains("0.0.9"));
     assert_ne!(fs::read_to_string(dir.join(routes)).unwrap(), edited);
     assert!(fs::read_to_string(&files).unwrap().contains(&format!("\"tool_version\": \"{version}\"")));
     assert!(highlevel(&dir, &["upgrade"]).out.starts_with("Nothing to upgrade"));

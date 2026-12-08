@@ -14,12 +14,12 @@ highlevel dev         # the app, its queue worker, its scheduler and the console
 
 ## Install
 
-**A prebuilt binary.** Each release on GitHub carries Highlevel for Linux (x86_64 and arm64, linked statically, so it runs on any distribution), macOS (Intel and Apple silicon) and Windows, each archive with its SHA-256 sum. Download the archive for your system from the repository's Releases page, check it, and put `highlevel` on your `PATH`:
+**A prebuilt binary.** Each release on GitHub carries Highlevel for Linux (x86_64 and arm64, linked statically, so it runs on any distribution), macOS (Intel and Apple silicon) and Windows, each archive with its SHA-256 sum. Download the archive for your system from the [Releases page](https://github.com/hlorg/highlevel/releases), check it, and put `highlevel` on your `PATH`:
 
 ```
-sha256sum -c highlevel-v0.6.0-x86_64-unknown-linux-musl.tar.gz.sha256    # on macOS: shasum -a 256 -c
-tar -xzf highlevel-v0.6.0-x86_64-unknown-linux-musl.tar.gz
-cp highlevel-v0.6.0-x86_64-unknown-linux-musl/highlevel ~/.local/bin/
+sha256sum -c highlevel-v0.1.0-x86_64-unknown-linux-musl.tar.gz.sha256    # on macOS: shasum -a 256 -c
+tar -xzf highlevel-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+cp highlevel-v0.1.0-x86_64-unknown-linux-musl/highlevel ~/.local/bin/
 highlevel --version
 ```
 
@@ -28,8 +28,8 @@ The binaries are not signed. On macOS, a binary downloaded in a browser is held 
 **From source**, with a recent stable Rust and Cargo (it is built and tested with Rust 1.97):
 
 ```
-git clone <this repository>
-cd <this repository>/highlevel
+git clone https://github.com/hlorg/highlevel
+cd highlevel
 cargo build --release
 cp target/release/highlevel ~/.local/bin/
 highlevel --version

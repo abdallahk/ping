@@ -3202,10 +3202,6 @@ fn print_arrived(from: &str, arrived: &[changelog::Section], verbose: bool) {
             println!("    - {}", if verbose { &item.text } else { &item.headline });
         }
     }
-    // The changelog's own note: those milestones were one binary that reported 0.3.0.
-    if project::version(from) == Some((0, 3, 0)) {
-        println!("  (Highlevel 0.1 to 0.4 all reported 0.3.0, so some of this may have been there already.)");
-    }
     if !verbose {
         println!("  (`highlevel upgrade --verbose` gives each in full.)");
     }

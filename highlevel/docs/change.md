@@ -380,9 +380,9 @@ highlevel status
 
 ```console
 $ highlevel status
-shop (Highlevel 0.6.0)
+shop (Highlevel 0.1.0)
   folder     /home/ada/shop
-  pinned     Highlevel 0.6 (`highlevel` in highlevel/app.json)
+  pinned     Highlevel 0.1 (`highlevel` in highlevel/app.json)
   app        1 model, 1 API controller, 0 jobs, 0 schedules, 0 native functions
   targets    php
   generated  59 files (5 of them yours once written)
@@ -701,23 +701,19 @@ It exits with 1 if the state cannot be trusted. `--repair` rebuilds `schema.json
 highlevel upgrade [--apply] [--with-entries] [--allow-destructive] [--allow-breaking] [--allow-stubs] [--force] [--verbose]
 ```
 
+Here, a later Highlevel, 0.2.0, in a project that Highlevel 0.1.0 applied and is pinned to:
+
 ```console
 $ highlevel upgrade
-shop was last applied with Highlevel 0.3.0, and this is Highlevel 0.6.0.
+warning: this project is pinned to Highlevel 0.1 (`highlevel` in highlevel/app.json), and this is Highlevel 0.2.0: this one reads it, and leaves writing to Highlevel 0.1 until `highlevel upgrade --apply` moves the pin to 0.2.
+shop was last applied with Highlevel 0.1.0, and this is Highlevel 0.2.0.
 
-What arrived after Highlevel 0.3.0:
-  0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.
-    - Go and Rust
-    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP
-    - Error pages in Go and Rust
-    …
-  0.4: The app's own pages, on the shadcn Laravel starter kit (php-react).
-    - A list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies: `highlevel add ui`
-    …
-  (Highlevel 0.1 to 0.4 all reported 0.3.0, so some of this may have been there already.)
+What arrived after Highlevel 0.1.0:
+  0.2.0 (…): …
+    - …
   (`highlevel upgrade --verbose` gives each in full.)
 
-What Highlevel 0.6.0 writes differently from the same entries:
+What Highlevel 0.2.0 writes differently from the same entries:
 
 Plan for shop (php)
 
@@ -725,9 +721,7 @@ Plan for shop (php)
 
 0 to create, 1 to update, 0 to delete, 163 unchanged.
 
-Note: highlevel/state was written by Highlevel 0.3.0; applying rewrites it in the format of Highlevel 0.6.0.
-
-Run `highlevel upgrade --apply` to write it and record Highlevel 0.6.0 in highlevel/state/files.json.
+Run `highlevel upgrade --apply` to write it, record Highlevel 0.2.0 in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.1 to 0.2.
 ```
 
 Moves the project to this version of Highlevel as a step of its own, with what that changes shown first. It reads which Highlevel last wrote the project's state from `files.json` (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)), and shows:
@@ -741,28 +735,28 @@ It changes nothing. `--apply` writes the plan as `apply` does, under the same co
 ```console
 $ highlevel upgrade --apply
 Applied for shop (php): 1 file updated, 163 unchanged.
-Upgraded shop from Highlevel 0.3.0 to 0.6.0, and rewrote highlevel/state in this version's format.
-Pinned this project to Highlevel 0.6 (`highlevel` in highlevel/app.json).
+Upgraded shop from Highlevel 0.1.0 to 0.2.0.
+Pinned this project to Highlevel 0.2, from 0.1 (`highlevel` in highlevel/app.json).
 ```
 
 A plain `apply` records this version too, but shows nothing first, and writes whatever else has changed in the entries with it; `plan` and `apply` point to `upgrade` when they meet a project an older Highlevel applied (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)). In a project pinned to an older Highlevel, only `upgrade --apply` writes.
 
-**The pin.** Each project is pinned to a minor version of Highlevel, as `"highlevel": "0.6"` in `highlevel/app.json`, and only that minor version writes to it: 0.6.0, 0.6.1 and every other 0.6. So a project stays on the Highlevel it was made with until you move it, and two people on one project generate the same code. `new` and `init` write the pin. A project made before there were pins is pinned by the first command that writes to it, once that command has written, with a line that says so (on standard error beside an answer in JSON):
+**The pin.** Each project is pinned to a minor version of Highlevel, as `"highlevel": "0.1"` in `highlevel/app.json`, and only that minor version writes to it: 0.1.0, 0.1.1 and every other 0.1. So a project stays on the Highlevel it was made with until you move it, and two people on one project generate the same code. `new` and `init` write the pin. A project without one, such as one whose `app.json` was written by hand, is pinned by the first command that writes to it, once that command has written, with a line that says so (on standard error beside an answer in JSON):
 
 ```console
 $ highlevel apply
 …
-Pinned this project to Highlevel 0.6 (`highlevel` in highlevel/app.json).
+Pinned this project to Highlevel 0.1 (`highlevel` in highlevel/app.json).
 ```
 
-Another minor version of Highlevel reads the project but does not write to it. Commands that only read run after a warning line; commands that write are refused, naming both versions and the ways on, and change nothing. MCP tools and the console are told the same. Here, Highlevel 0.6.0 in a project pinned to 0.5:
+Another minor version of Highlevel reads the project but does not write to it. Commands that only read run after a warning line; commands that write are refused, naming both versions and the ways on, and change nothing. MCP tools and the console are told the same. Here, Highlevel 0.2.0 in a project pinned to 0.1:
 
 ```console
 $ highlevel status
-warning: this project is pinned to Highlevel 0.5 (`highlevel` in highlevel/app.json), and this is Highlevel 0.6.0: this one reads it, and leaves writing to Highlevel 0.5 until `highlevel upgrade --apply` moves the pin to 0.6.
+warning: this project is pinned to Highlevel 0.1 (`highlevel` in highlevel/app.json), and this is Highlevel 0.2.0: this one reads it, and leaves writing to Highlevel 0.1 until `highlevel upgrade --apply` moves the pin to 0.2.
 …
 $ highlevel add field Order note:text?
-error: this project is pinned to Highlevel 0.5 (`highlevel` in highlevel/app.json), and this is Highlevel 0.6.0: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, so `highlevel add` is left to Highlevel 0.5. Run `highlevel upgrade` to see what Highlevel 0.6.0 writes differently, then `highlevel upgrade --apply` to write it and move the pin to 0.6; or work on this project with Highlevel 0.5: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
+error: this project is pinned to Highlevel 0.1 (`highlevel` in highlevel/app.json), and this is Highlevel 0.2.0: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, so `highlevel add` is left to Highlevel 0.1. Run `highlevel upgrade` to see what Highlevel 0.2.0 writes differently, then `highlevel upgrade --apply` to write it and move the pin to 0.2; or work on this project with Highlevel 0.1: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
 ```
 
 `upgrade` says that it would move the pin, and `upgrade --apply` moves it, with the rest, and says so:
@@ -770,27 +764,27 @@ error: this project is pinned to Highlevel 0.5 (`highlevel` in highlevel/app.jso
 ```console
 $ highlevel upgrade
 …
-Run `highlevel upgrade --apply` to write it, record Highlevel 0.6.0 in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.5 to 0.6.
+Run `highlevel upgrade --apply` to write it, record Highlevel 0.2.0 in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.1 to 0.2.
 $ highlevel upgrade --apply
 Applied for shop (php): 1 file updated, 163 unchanged.
-Upgraded shop from Highlevel 0.5.2 to 0.6.0.
-Pinned this project to Highlevel 0.6, from 0.5 (`highlevel` in highlevel/app.json).
+Upgraded shop from Highlevel 0.1.2 to 0.2.0.
+Pinned this project to Highlevel 0.2, from 0.1 (`highlevel` in highlevel/app.json).
 ```
 
 Where the code has nothing to upgrade, as when this version applied it last, `upgrade` says so and that `--apply` moves the pin, and `--apply` moves it alone. In a project pinned to a newer Highlevel than this one, every command that writes is refused, `upgrade --apply` too, and says to use that version or later:
 
 ```console
 $ highlevel apply
-error: this project is pinned to Highlevel 0.7 (`highlevel` in highlevel/app.json), and this is Highlevel 0.6.0: an older Highlevel does not write to a project pinned to a newer one, so `highlevel apply` is left to Highlevel 0.7 or later. Install Highlevel 0.7: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
+error: this project is pinned to Highlevel 0.3 (`highlevel` in highlevel/app.json), and this is Highlevel 0.2.0: an older Highlevel does not write to a project pinned to a newer one, so `highlevel apply` is left to Highlevel 0.3 or later. Install Highlevel 0.3: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
 ```
 
-`status` and `doctor` show the pin, and `check` refuses one that is not a minor version written as a string, such as `"zero"` or `0.6`.
+`status` and `doctor` show the pin, and `check` refuses one that is not a minor version written as a string, such as `"zero"` or `0.1`.
 
 **Only Highlevel's own changes.** So that the plan holds what the new version writes differently and nothing else, `upgrade` compares the entries with the app as last applied, as [`diff`](#diff) does. When they have changed since, the two would be mixed in one plan, so it refuses, naming the entries that changed, with the ways on:
 
 ```console
 $ highlevel upgrade
-error: 4 entries changed since the last apply stand in the way: the plan would mix their changes with what Highlevel 0.6.0 writes differently.
+error: 4 entries changed since the last apply stand in the way: the plan would mix their changes with what Highlevel 0.2.0 writes differently.
   ~ pages/Customer.record  (blocks)
   ~ pages/Order.create  (blocks)
   ~ pages/Order.record  (blocks)
@@ -798,7 +792,7 @@ error: 4 entries changed since the last apply stand in the way: the plan would m
 To go on, one of:
   - set the changes aside (with `git stash`, say), upgrade, then bring them back and apply them;
   - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`;
-  - if Highlevel 0.3.0, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel 0.6.0 writes differently, alone.
+  - if Highlevel 0.1.0, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel 0.2.0 writes differently, alone.
 Nothing was changed.
 ```
 
@@ -885,33 +879,33 @@ With `--json` each entry is given exactly as `app.json` holds it.
 
 All of it belongs in version control. Everything in `state/` is written by the tool; a hand edit there is flagged like any other escaped file.
 
-**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`, and the format the state is in, as `state_format`. The format is a number of its own, not a version: it goes up only when the state changes in a way an older Highlevel could not read. Most new versions keep the format, so a project another person applied with a newer Highlevel can still be read with yours. A state written before 0.6.0 records no format; it is read as format 0, and 0.6.0 writes format 1. Beside the state, the entries pin the project to a minor version of Highlevel, and no other minor version writes to it (see [the pin](#upgrade)).
+**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`, and the format the state is in, as `state_format`. The format is a number of its own, not a version: it goes up only when the state changes in a way an older Highlevel could not read. Most new versions keep the format, so a project another person applied with a newer Highlevel can still be read with yours. A state that records no format is read as format 0, which the next apply rewrites in this version's format, format 1. Beside the state, the entries pin the project to a minor version of Highlevel, and no other minor version writes to it (see [the pin](#upgrade)).
 
 A state in a format newer than this Highlevel reads is refused by every command, which names both versions and how to get the newer one, and writes nothing:
 
 ```console
-error: highlevel/state was written by Highlevel 0.8.0 in state format 2, and this is Highlevel 0.6.0, which reads state format 1 and older: it cannot tell what that state holds. Use Highlevel 0.8.0 or later in this project. Install Highlevel 0.8.0: a release's binary, or built from its source, as README.md's Install says. Nothing was changed.
+error: highlevel/state was written by Highlevel 0.3.0 in state format 2, and this is Highlevel 0.1.0, which reads state format 1 and older: it cannot tell what that state holds. Use Highlevel 0.3.0 or later in this project. Install Highlevel 0.3.0: a release's binary, or built from its source, as README.md's Install says. Nothing was changed.
 ```
 
 A state a newer Highlevel wrote in a format this one reads is read, not written. Commands that only read, such as `check`, `status`, `doctor`, `plan`, `diff`, `routes`, `openapi`, `try`, `fn test` and `page data`, run after a warning line. Commands that write, to the entries or to the app, such as `apply`, `add`, `change`, `remove`, `rename`, `write`, `eject`, `upgrade --apply`, `state --repair`, `dev` and the console, are refused: what an older Highlevel writes would go over what the newer one wrote.
 
 ```console
 $ highlevel status
-warning: highlevel/state was written by Highlevel 0.6.1, and this is Highlevel 0.6.0: this one reads it, and leaves writing to Highlevel 0.6.1 or later.
+warning: highlevel/state was written by Highlevel 0.1.1, and this is Highlevel 0.1.0: this one reads it, and leaves writing to Highlevel 0.1.1 or later.
 …
 $ highlevel add field Order note:text?
-error: highlevel/state was written by Highlevel 0.6.1, and this is Highlevel 0.6.0: an older Highlevel does not write over what a newer one wrote, so `highlevel add` is left to Highlevel 0.6.1 or later. Install Highlevel 0.6.1: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
+error: highlevel/state was written by Highlevel 0.1.1, and this is Highlevel 0.1.0: an older Highlevel does not write over what a newer one wrote, so `highlevel add` is left to Highlevel 0.1.1 or later. Install Highlevel 0.1.1: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
 ```
 
-A state an older Highlevel wrote is read as it is. `plan` says that its plan holds what this version writes differently beside any changes to the entries, and names [`highlevel upgrade`](#upgrade), which shows that on its own first. `apply` still works; the one apply that moves the project says what it did, once:
+A state an older Highlevel wrote is read as it is. `plan` says that its plan holds what this version writes differently beside any changes to the entries, and names [`highlevel upgrade`](#upgrade), which shows that on its own first. In a project with no pin, `apply` still works; the one apply that moves the project says what it did, once:
 
 ```console
 $ highlevel plan
 …
-Note: shop was last applied with Highlevel 0.3.0, so this plan holds what Highlevel 0.6.0 writes differently from the same entries, beside any changes to them; applying rewrites highlevel/state in this version's format. To see what Highlevel 0.6.0 writes differently on its own first, run `highlevel upgrade`.
+Note: shop was last applied with Highlevel 0.1.0, so this plan holds what Highlevel 0.2.0 writes differently from the same entries, beside any changes to them. To see what Highlevel 0.2.0 writes differently on its own first, run `highlevel upgrade`.
 $ highlevel apply
 …
-Note: shop was last applied with Highlevel 0.3.0: this apply also wrote what Highlevel 0.6.0 writes differently from the same entries, and rewrote highlevel/state in this version's format. Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.
+Note: shop was last applied with Highlevel 0.1.0: this apply also wrote what Highlevel 0.2.0 writes differently from the same entries. Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.
 ```
 
 With `--json`, `plan` gives the older version as `applied_with`, and `state_from` where the state is in an older format.
