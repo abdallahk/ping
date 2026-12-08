@@ -16,7 +16,7 @@ php artisan migrate  Laravel applies the schema changes
 
 - [`add`](#add): a model, a field, a policy, a resource, a job, an action, a page and the rest.
 - [`change`](#change): a field's definition, in place.
-- [`rename`](#rename): a model, a field, a job, an action, a notification or a native function, everywhere it is named.
+- [`rename`](#rename): a model, a field, a job, an action, a notification, a native function, an endpoint, a value of an enum or a domain, everywhere it is named.
 - [`remove`](#remove): something, with what exists only for it.
 - [`write`](#write): an entry file as given, if the app is valid with it.
 - [`format`](#format): every entry file in the standard layout.
@@ -194,7 +194,7 @@ Changed field Order.note
 ## `rename`
 
 ```
-highlevel rename <model|field|job|action|notification|native> <old…> <new>
+highlevel rename <model|field|job|action|notification|native|endpoint|value|domain> <old…> <new>
 ```
 
 ```console
@@ -218,8 +218,27 @@ Renames something everywhere it is named, and keeps its data.
 | `rename action <Old> <New>` | the steps that call it, the endpoints that serve it, and glossary terms |
 | `rename notification <Old> <New>` | the `notify` steps that send it, and its glossary term |
 | `rename native <old> <new>` | every step that calls it, the glossary, and its bodies in `highlevel/native/` |
+| `rename endpoint <Model> <old> <new>` | the controllers that serve it, in every API version; its rule in the model's policy; the header buttons, `action` blocks and table `actions` of pages that run it, as `pay` or as `Order.pay`; and its icon, `Order.pay` |
+| `rename value <Model> <field> <old> <new>` | the field's `values` and `default`. In the steps of jobs, actions and notifications, at any depth: `where`, `set` and `in` on the field, and an `is.equal` that compares the field with it. In the tests of actions, the records given and expected and what is returned. In forms, the `when` of a field shown on it; in pages, a block's `where` and a table's `views`; and its icon, `Order.status=paid`. A kanban's columns are the field's values, and follow |
+| `rename domain <Old> <New>` | every entry's `domain`, the folder `highlevel/domains/<old>/`, its icon `domain:Sales` and its group in the navigation. The generated code moves to the new domain's folders: `apply` deletes the old files, and carries over the files of yours you changed |
 
 A renamed model or field records its old name as `"was"`. At the next `apply` the table or column is renamed, with its rows, its indexes and its foreign keys, instead of being dropped and created. Renamed again before the `apply`, or renamed after its model was, it keeps the name it was last applied with; renamed back to that name, it has no `"was"`. A field's name is part of the API, and so are a model's routes, so `apply` asks for `--allow-breaking`.
+
+A renamed value records the value its rows hold under `"values_was"` on the field, new to old: `"values_was": {"settled": "paid"}`. At the next `apply` a data migration gives every row that holds the old value the new one, and `plan` lists it with the schema changes:
+
+```console
+$ highlevel rename value Order status paid settled
+…
+$ highlevel plan
+…
+Schema, batch 3 (`php artisan migrate` runs it):
+  rename value orders.status paid to settled
+
+API:
+  Order.status: value `paid` is now `settled`  ← breaks existing clients
+```
+
+No row loses its value, so it needs no `--allow-destructive`; in PHP, the migration's `down` gives the rows the old value back. Renamed again before the `apply`, the value keeps the one its rows hold (`{"closed": "paid"}`); renamed back to it, it has no `"values_was"`. A value is part of the API, and so is an endpoint's address, so `apply` asks for `--allow-breaking` for both. A renamed domain changes no table and no route.
 
 Hand-written code that names what was renamed is pointed out, not rewritten; see [`remove`](#remove).
 

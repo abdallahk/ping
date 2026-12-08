@@ -50,6 +50,22 @@ function withStorage(files) {
 }
 const commaList = (v) => (Array.isArray(v) ? v : String(v || '').split(',')).map((x) => String(x).trim()).filter(Boolean);
 
+/// A field as the form writes it again, with what a rename recorded on the
+/// one on disk: the name it was applied with, and the values its rows hold
+/// until the next apply, those it still has.
+function kept(before, next) {
+  const out = {};
+  for (const [key, value] of Object.entries(next)) {
+    out[key] = value;
+    if (key === 'name' && before.was) out.was = before.was;
+    if (key === 'values' && before.values_was) {
+      const still = Object.entries(before.values_was).filter(([now]) => value.includes(now));
+      if (still.length) out.values_was = Object.fromEntries(still);
+    }
+  }
+  return out;
+}
+
 /// A field as it is written in an entry: only the keys its type takes, in the usual order.
 function tidy(f) {
   const out = { name: (f.name || '').trim(), type: f.type };
@@ -144,7 +160,7 @@ DRAWERS.entity = (d) => {
       if (steps.length > 1) await reload();
       const now = named('model', d.model);
       const entry = copy(now.entry);
-      entry.fields = (entry.fields || []).map((f) => (f.name === next.name ? next : f));
+      entry.fields = (entry.fields || []).map((f) => (f.name === next.name ? kept(f, next) : f));
       const files = {};
       files[now.file] = fileWith(now, entry);
       if (isFile(next)) withStorage(files);
@@ -153,8 +169,34 @@ DRAWERS.entity = (d) => {
     return act(sequence(steps), () => { d.edit = null; d.draft = null; });
   };
 
+  // A value of an enum renamed: the operation that renames it everywhere, its records with it.
+  const saved = d.edit && d.edit !== '+' ? fs.find((f) => f.name === d.edit) : null;
+  const valueRename = () => {
+    if (!saved || saved.type !== 'enum' || !(saved.values || []).length) return null;
+    // What the select shows, read again when the button is pressed: choosing does not redraw.
+    const chosen = () => (saved.values.includes(d.valueFrom) ? d.valueFrom : saved.values[0]);
+    return h('div', { class: 'field', 'data-rename-value': '' },
+      h('span', { class: 'field-label' }, 'Rename a value'),
+      h('div', { class: 'inline' },
+        select(chosen(), saved.values, (v) => { d.valueFrom = v; }),
+        input(d.valueTo || '', (v) => { d.valueTo = v.trim(); }, { placeholder: 'settled', 'aria-label': 'Its new name' }),
+        button('Rename value', () => {
+          const from = chosen();
+          const to = d.valueTo;
+          if (!to || to === from) return;
+          act(tool('rename', { what: 'value', names: [d.model, d.edit, from, to] }), () => {
+            const now = (named('model', d.model).entry.fields || []).find((f) => f.name === d.edit);
+            if (now) d.draft = copy(now);
+            d.valueFrom = to;
+            d.valueTo = undefined;
+          });
+        })),
+      h('span', { class: 'hint' }, 'The steps, pages and forms that name it follow, and its records hold the new name after the next apply.'));
+  };
+
   const editor = () => h('div', { class: 'inline-edit' },
     FieldForm(d.draft, redraw),
+    valueRename(),
     d.edit === '+' && exposed && d.draft.type !== 'has_many' && h('div', { class: 'checks' },
       check('Show it in the table', d.show, (v) => { d.show = v; }),
       check('Ask for it in the forms', d.ask, (v) => { d.ask = v; })),

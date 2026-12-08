@@ -66,13 +66,13 @@ After the wizard, every model is a lane of seven frames, each what is made from 
 
 | Frame | Shows | Changes |
 | --- | --- | --- |
-| Model | its fields, types, rules and relations | add, change, rename and remove fields; what it means; search; rename or remove the model |
+| Model | its fields, types, rules and relations | add, change, rename and remove fields; rename a value of an enum; what it means; search; rename or remove the model |
 | Table | the list its resource draws: columns, filters, sorting, search, sample rows, the endpoint behind it | columns and their order, filters, sorts, which operations are in the API; adding its resource (`add resource`) when it has none |
 | New form | the inputs of its create request | which inputs, in which order |
 | Edit form | the inputs of its update request | the same |
 | Policy | who may list, show, create, update and delete | add and remove: anyone, signed-in users, a role, its owner |
 | Hooks | the jobs started when a record is created, updated or deleted: each hook an event and a listener | add and remove |
-| Endpoints | what can be done with a record beyond the usual five: a button for each endpoint, the action it runs and who may | add and remove endpoints; start a new action for the model |
+| Endpoints | what can be done with a record beyond the usual five: a button for each endpoint, the action it runs and who may | add, rename and remove endpoints; start a new action for the model |
 
 The frames are drawn from the entries: a column is a resource field, and an input is a request field with the control its type calls for. The pages are generated from the same entries.
 

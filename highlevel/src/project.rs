@@ -731,14 +731,15 @@ impl Project {
         if let Err(e) = self.verify_state() {
             return vec![in_state("schema.json", e)];
         }
-        if let Err(e) = self.app() {
-            return vec![in_state("app.json", e)];
-        }
+        let applied = match self.app() {
+            Ok(applied) => applied,
+            Err(e) => return vec![in_state("app.json", e)],
+        };
         let state = match self.state() {
             Ok(state) => state,
             Err(e) => return vec![in_state("schema.json", e)],
         };
-        match schema::diff(&state, &schema::from_app(app), app.uses_roles(), &schema::renames(app)) {
+        match schema::diff(&state, &schema::from_app(app), app.uses_roles(), &schema::renames(app, &applied)) {
             Ok(_) => Vec::new(),
             Err(problems) => problems.iter().map(|p| schema_diagnostic(source, app, p, before)).collect(),
         }
@@ -761,8 +762,9 @@ impl Project {
         // Nothing is planned on top of a state that does not add up.
         self.verify_state().map_err(|e| vec![e])?;
         let state = self.state().map_err(|e| vec![e])?;
+        let applied = self.app().map_err(|e| vec![e])?;
         let schema = schema::from_app(app);
-        let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app))
+        let changes = schema::diff(&state, &schema, app.uses_roles(), &schema::renames(app, &applied))
             .map_err(|problems| problems.into_iter().map(|p| p.message).collect::<Vec<_>>())?;
 
         let mut next = State { schema, batch: state.batch, users_role: state.users_role };
@@ -785,7 +787,8 @@ impl Project {
         let mut generated = generate(app, lang, &batches);
         generated.extend(record);
         // The state itself: the whole app and its schema, as data.
-        let api_changes = app::api_changes(&self.app().map_err(|e| vec![e])?.routes, &app.routes);
+        let mut api_changes = app::api_changes(&applied.routes, &app.routes);
+        api_changes.extend(app::value_changes(&applied, app));
         generated.push(GenFile::new(format!("{STATE}/app.json"), app.to_json().map_err(|e| vec![e])?));
         generated.push(GenFile::new(format!("{STATE}/schema.json"), to_json(&next).map_err(|e| vec![e])?));
 
@@ -943,6 +946,24 @@ impl Project {
                 carried.insert(file.path.clone(), (old, content));
                 break;
             }
+            // A renamed domain takes the class to its folder and namespace.
+            let Some((domain, tail)) = file.path.strip_prefix("app/Domains/").and_then(|rest| rest.split_once('/')) else { continue };
+            if carried.contains_key(&file.path) {
+                continue;
+            }
+            let moved: Vec<(&String, &str)> = manifest
+                .files
+                .iter()
+                .filter(|(_, managed)| managed.owned)
+                .filter_map(|(path, _)| {
+                    let (was, rest) = path.strip_prefix("app/Domains/")?.split_once('/')?;
+                    (rest == tail && was != domain && !generated.iter().any(|g| &g.path == path)).then_some((path, was))
+                })
+                .collect();
+            let [(old, was)] = moved[..] else { continue };
+            let Some(disk) = self.read(old).filter(|disk| manifest.files.get(old).is_some_and(|m| hash(disk) != m.hash)) else { continue };
+            let content = disk.replace(&format!("\\Domains\\{was}\\"), &format!("\\Domains\\{domain}\\"));
+            carried.insert(file.path.clone(), (old.clone(), content));
         }
         carried
     }
@@ -997,6 +1018,14 @@ impl Project {
                     let path = self.root.join(&file.path);
                     fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                     manifest.files.remove(&file.path);
+                    // A folder left empty goes too: a renamed domain's, say.
+                    let mut dir = path.parent();
+                    while let Some(d) = dir.filter(|d| d.starts_with(&self.root) && *d != self.root) {
+                        if fs::remove_dir(d).is_err() {
+                            break;
+                        }
+                        dir = d.parent();
+                    }
                 }
                 _ => {}
             }

@@ -698,7 +698,7 @@ mod tests {
             }
         }
         use crate::schema;
-        let changes = schema::diff(&schema::State::default(), &schema::from_app(&app), app.uses_roles(), &schema::renames(&app)).unwrap();
+        let changes = schema::diff(&schema::State::default(), &schema::from_app(&app), app.uses_roles(), &schema::renames(&app, &Default::default())).unwrap();
         let migrations = crate::gen::php::migrations(&changes, 1);
         assert!(migrations.len() > 1);
         for file in migrations {

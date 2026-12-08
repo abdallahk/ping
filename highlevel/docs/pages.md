@@ -414,7 +414,7 @@ $ highlevel ui icon --remove Ledger
 error: The icon Ledger is still drawn: `Order` and the brand's mark. Give them other icons first, then remove it. Nothing was changed.
 ```
 
-**Keys stay true.** `check` refuses a key that names nothing, with what it may have meant (``unknown model `Ordr` … did you mean `Order`?``), a standard action, a field without a value, and an icon that is not there. Renaming a model, a field or a notification renames its keys. Removing what a key marks (a model, an endpoint, a field, a value an enum no longer has, a domain or a notification) takes the key out too, and says so: ``The icon set for `Order.pay` goes too: it marks nothing now.``
+**Keys stay true.** `check` refuses a key that names nothing, with what it may have meant (``unknown model `Ordr` … did you mean `Order`?``), a standard action, a field without a value, and an icon that is not there. Renaming a model, a field, a notification, an endpoint, a value or a domain renames its keys. Removing what a key marks (a model, an endpoint, a field, a value an enum no longer has, a domain or a notification) takes the key out too, and says so: ``The icon set for `Order.pay` goes too: it marks nothing now.``
 
 ## What `apply` changes in the kit
 

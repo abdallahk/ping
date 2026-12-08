@@ -730,6 +730,12 @@ enum Rename {
     Action { old: String, new: String },
     /// Rename a notification and the steps that send it
     Notification { old: String, new: String },
+    /// Rename a model's endpoint, with its rule, its buttons and its icon
+    Endpoint { model: String, old: String, new: String },
+    /// Rename a value of an enum wherever it is named. Its rows take the new name
+    Value { model: String, field: String, old: String, new: String },
+    /// Rename a domain, with its entries' folder and its icon
+    Domain { old: String, new: String },
 }
 
 #[derive(Subcommand)]
@@ -1275,6 +1281,9 @@ fn run(cli: &Cli) -> u8 {
                 Rename::Native { old, new } => ops::rename_native(ctx, old, new),
                 Rename::Action { old, new } => ops::rename_action(ctx, old, new),
                 Rename::Notification { old, new } => ops::rename_notification(ctx, old, new),
+                Rename::Endpoint { model, old, new } => ops::rename_endpoint(ctx, model, old, new),
+                Rename::Value { model, field, old, new } => ops::rename_value(ctx, model, field, old, new),
+                Rename::Domain { old, new } => ops::rename_domain(ctx, old, new),
             })
         }),
         Cmd::Change(Change::Field { model, field }) => {

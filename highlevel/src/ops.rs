@@ -2338,6 +2338,14 @@ pub fn change_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> 
     }
     // The values it keeps, when it is an enum still.
     let values: Vec<String> = if new["type"] == "enum" { new["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() } else { Vec::new() };
+    // So do the renames of the values it keeps, for their rows.
+    let renamed: Map<String, Value> = old.values_was.iter().filter(|(value, _)| values.contains(value)).map(|(value, was)| (value.clone(), Value::from(was.as_str()))).collect();
+    if let (false, Some(map)) = (renamed.is_empty(), new.as_object_mut()) {
+        if !map.contains_key("values_was") {
+            let at = map.keys().position(|k| k == "values").map_or(map.len(), |i| i + 1);
+            map.shift_insert(at, "values_was".to_string(), Value::Object(renamed));
+        }
+    }
     let file = rewrite(ctx, &m.file, "model", Some(model), |entry| {
         if let Some(Value::Array(fields)) = entry.get_mut("fields") {
             if let Some(slot) = fields.iter_mut().find(|f| f["name"] == name.as_str()) {
@@ -2758,6 +2766,235 @@ pub fn rename_notification(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Fail
     docs.rename_terms(&|key| (key == old).then(|| new.to_string()));
     docs.rename_file(old, new);
     Ok(docs.finish(ctx, format!("notification {old} to {new}")))
+}
+
+/// A refusal for a name there is none of, with the nearest one there is.
+fn unknown<'a>(refusal: String, name: &str, options: impl Iterator<Item = &'a str>) -> Failure {
+    match check::suggest(name, options) {
+        Some(near) => Failure::Usage(format!("{refusal} {}", capitalised(&near))),
+        None => Failure::Usage(refusal),
+    }
+}
+
+fn model_of<'a>(ctx: &'a Ctx, model: &str) -> Result<&'a source::Entry<source::ModelDecl>, Failure> {
+    ctx.source.model(model).ok_or_else(|| unknown(format!("There is no model `{model}`."), model, ctx.source.models.iter().map(|m| m.name.as_str())))
+}
+
+/// Rename an endpoint of a model's own, in every API that serves it: its
+/// policy rule, the pages that run it and its icon follow.
+pub fn rename_endpoint(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit, Failure> {
+    model_of(ctx, model)?;
+    let served: Vec<&str> = ctx.source.controllers.iter().filter(|c| c.entity == model).flat_map(|c| c.endpoints.iter().map(|e| e.name.as_str())).collect();
+    if !served.contains(&old) {
+        return Err(unknown(format!("`{model}` has no endpoint `{old}`."), old, served.iter().copied()));
+    }
+    let lower = new.chars().next().is_some_and(|c| c.is_ascii_lowercase()) && new.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !lower {
+        return usage(format!("`{new}` is not an endpoint name. Write it in lower case with underscores: `mark_shipped`."));
+    }
+    if check::OPERATIONS.contains(&new) {
+        return usage(format!("`{new}` is one of the usual operations. Give the endpoint another name."));
+    }
+    if served.contains(&new) {
+        return usage(format!("`{model}` already has an endpoint `{new}`."));
+    }
+    // Clients called it at its old address when it was applied.
+    let applied = ctx.project.app().is_ok_and(|app| app.routes.iter().any(|r| r.entity == model && r.operation == old));
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| match text(e, "kind") {
+        "controller" if text(e, "model") == model => {
+            for endpoint in e.get_mut("endpoints").and_then(Value::as_array_mut).into_iter().flatten() {
+                if endpoint["name"] == old {
+                    endpoint["name"] = Value::from(new);
+                }
+            }
+        }
+        // Its rule, in its place among the others.
+        "policy" if text(e, "model") == model => {
+            if let Some(Value::Object(rules)) = e.get_mut("rules") {
+                *rules = std::mem::take(rules).into_iter().map(|(op, who)| (if op == old { new.to_string() } else { op }, who)).collect();
+            }
+        }
+        "page" => pages::rename_endpoint(e, model, old, new),
+        "ui" => {
+            if let Some(Value::Object(icons)) = e.get_mut("icons") {
+                icons::rename_keys(icons, &|slot| match slot {
+                    Slot::Endpoint(m, e) if m == model && e == old => Some(Slot::Endpoint(m.clone(), new.into())),
+                    _ => None,
+                });
+            }
+        }
+        _ => {}
+    });
+    let mut edit = docs.finish(ctx, format!("endpoint {model}.{old} to {new}"));
+    if applied {
+        edit.notes.push(format!("An endpoint's address is part of the API: `{old}` moves to `{new}`, so `apply` asks for `--allow-breaking`."));
+    }
+    Ok(edit)
+}
+
+/// A field as last applied, under the names it had then: its values.
+fn applied_values(ctx: &Ctx, m: &source::ModelDecl, f: &source::FieldDecl) -> Option<Vec<String>> {
+    let app = ctx.project.app().ok()?;
+    let tables = [Some(table_name(&m.name)), m.was.as_deref().map(table_name)];
+    let entity = tables.iter().flatten().find_map(|t| app.entities.iter().find(|e| &e.table == t))?;
+    let columns = [f.column(), f.was.clone()];
+    let field = columns.iter().flatten().find_map(|c| entity.fields.iter().find(|a| a.column.as_ref() == Some(c)))?;
+    Some(field.values.clone())
+}
+
+/// Hand-written code that names a value of an enum in quotes, and the field.
+fn by_hand_value(ctx: &Ctx, model: &str, field: &str, value: &str) -> Vec<String> {
+    let names = |code: &str| (code.contains(&format!("'{value}'")) || code.contains(&format!("\"{value}\""))) && mentions(code, field, true);
+    let dir = ctx.project.dir().join("native");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| names(&code)))
+                .map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy()))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let mut notes: Vec<String> = files.into_iter().map(|file| format!("{file} is written by hand and names `{value}`; change it there yourself.")).collect();
+    let ejected = ctx.project.manifest().map(|m| m.ejected.into_keys().collect::<Vec<_>>()).unwrap_or_default();
+    for path in ejected {
+        if ctx.project.read(&path).is_some_and(|code| names(&code) && mentions(&code, model, false)) {
+            notes.push(format!("{path} is ejected and names `{value}`: Highlevel no longer writes it, so this change does not reach it; change it there yourself."));
+        }
+    }
+    notes
+}
+
+/// Rename a value of an enum, wherever it is named. The rows that hold it
+/// take the new name at the next apply.
+pub fn rename_value(ctx: &Ctx, model: &str, field: &str, old: &str, new: &str) -> Result<Edit, Failure> {
+    let m = model_of(ctx, model)?;
+    let Some(f) = m.field(field) else {
+        return Err(unknown(format!("`{model}` has no field `{field}`."), field, m.fields.iter().map(|f| f.name.as_str())));
+    };
+    if f.kind != "enum" {
+        return usage(format!("`{model}.{field}` is not an enum: only an enum's values are renamed."));
+    }
+    if !f.values.iter().any(|v| v == old) {
+        return Err(unknown(format!("`{model}.{field}` has no value `{old}`."), old, f.values.iter().map(String::as_str)));
+    }
+    if new.is_empty() || new.trim() != new || new.starts_with('$') {
+        return usage(format!("`{new}` cannot be a value: write it without spaces around it, and not starting with `$`."));
+    }
+    if f.values.iter().any(|v| v == new) {
+        return usage(format!("`{model}.{field}` already has a value `{new}`."));
+    }
+    // The value the rows hold, as last applied: an earlier rename's, else this one.
+    let applied = applied_values(ctx, m, f).unwrap_or_default();
+    let pending = f.values_was.get(old).filter(|was| applied.contains(was));
+    let was = pending.cloned().or_else(|| applied.contains(&old.to_string()).then(|| old.to_string())).filter(|was| was != new);
+    // Rows still to be given another value's new name hold this one.
+    if let Some((other, _)) = f.values_was.iter().find(|(other, was)| *was == new && *other != old && applied.contains(was)) {
+        return usage(format!(
+            "The rows hold `{new}` until the next apply makes them `{other}`. Apply first, then rename `{old}` to `{new}`."
+        ));
+    }
+    let source = ctx.source;
+    let renamer = steps::Rename { value: Some((model, field, old, new)), ..steps::Rename::default() };
+    let mut docs = Docs::load(ctx)?;
+    docs.each(|e| match text(e, "kind") {
+        "model" if text(e, "name") == model => {
+            for item in e.get_mut("fields").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+                if text(item, "name") != field {
+                    continue;
+                }
+                if let Some(values) = item.get_mut("values") {
+                    steps::literal(values, old, new);
+                }
+                if let Some(default) = item.get_mut("default") {
+                    steps::literal(default, old, new);
+                }
+                // What the rows hold, by the value's new name.
+                let mut map = item.shift_remove("values_was").and_then(|v| v.as_object().cloned()).unwrap_or_default();
+                map.shift_remove(old);
+                if let Some(was) = &was {
+                    map.insert(new.to_string(), Value::from(was.as_str()));
+                }
+                if !map.is_empty() {
+                    let at = item.keys().position(|k| k == "values").map_or(item.len(), |i| i + 1);
+                    item.shift_insert(at, "values_was".to_string(), Value::Object(map));
+                }
+            }
+        }
+        "job" | "action" | "notification" => renamer.entry(source, e),
+        "page" => pages::rename_value(source, e, model, field, old, new),
+        "form" if text(e, "model") == model => pages::form_rename_value(e, field, old, new),
+        "ui" => {
+            if let Some(Value::Object(icons)) = e.get_mut("icons") {
+                icons::rename_keys(icons, &|slot| match slot {
+                    Slot::Value(m, f, v) if m == model && f == field && v == old => Some(Slot::Value(m.clone(), f.clone(), new.into())),
+                    _ => None,
+                });
+            }
+        }
+        _ => {}
+    });
+    let mut edit = docs.finish(ctx, format!("value {model}.{field} {old} to {new}"));
+    if let Some(was) = &was {
+        let api = if ctx.source.controllers.iter().any(|c| c.entity == model) { " A value is part of the API, so `apply` asks for `--allow-breaking`." } else { "" };
+        edit.notes.push(format!("The rows that hold `{was}` hold `{new}` after the next apply.{api}"));
+    }
+    edit.notes.extend(by_hand_value(ctx, model, field, old));
+    Ok(edit)
+}
+
+/// Rename a domain: every entry in it, its folder of entries and its icon.
+/// The PHP classes move to its new namespace at the next apply.
+pub fn rename_domain(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
+    let mut docs = Docs::load(ctx)?;
+    let mut domains: Vec<String> = Vec::new();
+    docs.each(|e| {
+        let d = text(e, "domain");
+        if !d.is_empty() && !domains.iter().any(|x| x == d) {
+            domains.push(d.to_string());
+        }
+    });
+    if !domains.iter().any(|d| d == old) {
+        return Err(unknown(format!("There is no domain `{old}`."), old, domains.iter().map(String::as_str)));
+    }
+    if !(new.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && new.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return usage(format!("`{new}` is not a domain name. A domain is one capitalised word: `Sales`, `CustomerCare`."));
+    }
+    if domains.iter().any(|d| d == new) {
+        return usage(format!("There is already a domain `{new}`."));
+    }
+    docs.each(|e| {
+        if text(e, "domain") == old {
+            set(e, "domain", new);
+        }
+        if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
+            icons::rename_keys(icons, &|slot| matches!(slot, Slot::Domain(d) if d == old).then(|| Slot::Domain(new.into())));
+        }
+    });
+    // Its folder of entries follows it.
+    let (from, to) = (format!("{DIR}/domains/{}/", snake(old)), format!("{DIR}/domains/{}/", snake(new)));
+    let moved: Vec<String> = docs.files.keys().filter(|p| p.starts_with(&from)).cloned().collect();
+    for path in moved {
+        let now = format!("{to}{}", &path[from.len()..]);
+        if !docs.files.contains_key(&now) {
+            if let Some(value) = docs.files.remove(&path) {
+                docs.files.insert(now, value);
+            }
+        }
+    }
+    let mut edit = docs.finish(ctx, format!("domain {old} to {new}"));
+    // Code written by hand that names its PHP namespace.
+    let namespace = format!("App\\Domains\\{old}\\");
+    let dir = ctx.project.dir().join("native");
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| entries.flatten().filter(|e| std::fs::read_to_string(e.path()).is_ok_and(|code| code.contains(&namespace))).map(|e| format!("{DIR}/native/{}", e.file_name().to_string_lossy())).collect())
+        .unwrap_or_default();
+    files.sort();
+    let shown = namespace.trim_end_matches('\\');
+    edit.notes.extend(files.into_iter().map(|file| format!("{file} is written by hand and names `{shown}`; change it there yourself.")));
+    Ok(edit)
 }
 
 #[cfg(test)]

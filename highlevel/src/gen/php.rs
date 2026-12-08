@@ -2015,6 +2015,12 @@ fn rename_table(t: &Table, to: &str) -> (Vec<String>, Option<String>) {
     (steps, (!fks.is_empty()).then(|| alter(&t.connection, to, &fks)))
 }
 
+/// The rows that hold a value of an enum take its new name.
+fn rename_value(connection: &Option<String>, table: &str, column: &str, from: &str, to: &str) -> String {
+    let name = q(column);
+    format!("        {}table({})->where({name}, {})->update([{name} => {}]);\n", db(connection), q(table), q(from), q(to))
+}
+
 /// Change a column in place. Rows with no value get the default before the
 /// column stops accepting none.
 fn change_column(connection: &Option<String>, table: &str, from: &Column, to: &Column) -> Vec<String> {
@@ -2142,6 +2148,10 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
                 let renamed = Column { name: to.clone(), ..c.clone() };
                 let (steps, key) = rename_column(connection, table, &renamed, &c.name);
                 down.push(steps.into_iter().chain(key).collect::<Vec<_>>().join("\n"));
+            }
+            Change::RenameValue { table, connection, column, from, to } => {
+                up.push(rename_value(connection, table, column, from, to));
+                down.push(rename_value(connection, table, column, to, from));
             }
             Change::ChangeColumn { table, connection, from, to } => {
                 up.extend(change_column(connection, table, from, to));

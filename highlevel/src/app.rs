@@ -410,6 +410,10 @@ pub struct FieldInfo {
     pub target: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub values: Vec<String>,
+    /// Values of the enum renamed since the last apply, new to old, so
+    /// that the rows that hold an old one are given the new one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub values_was: BTreeMap<String, String>,
     pub optional: bool,
     pub unique: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -940,6 +944,7 @@ fn build(source: &Source) -> AppManifest {
                     column: f.column(),
                     target: f.model.clone(),
                     values: f.values.clone(),
+                    values_was: f.values_was.clone(),
                     optional: f.optional,
                     unique: f.unique,
                     min: f.min.as_ref().map(|n| n.to_string()),
@@ -1450,6 +1455,22 @@ pub struct ApiChange {
     pub text: String,
     /// A client written against the applied API would stop working.
     pub breaking: bool,
+}
+
+/// The values of an enum renamed since the last apply, of a model in an API:
+/// a client that sends or looks for the old value no longer finds it.
+pub fn value_changes(old: &AppManifest, new: &AppManifest) -> Vec<ApiChange> {
+    let renames = crate::schema::renames(new, old);
+    let mut out = Vec::new();
+    for e in new.entities.iter().filter(|e| new.routes.iter().any(|r| r.entity == e.name)) {
+        for f in &e.fields {
+            let Some(column) = &f.column else { continue };
+            for (from, to) in renames.values.get(&(e.table.clone(), column.clone())).into_iter().flatten() {
+                out.push(ApiChange { text: format!("{}.{}: value `{from}` is now `{to}`", e.name, f.name), breaking: true });
+            }
+        }
+    }
+    out
 }
 
 pub fn api_changes(old: &[Route], new: &[Route]) -> Vec<ApiChange> {

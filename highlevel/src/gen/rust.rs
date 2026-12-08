@@ -378,6 +378,17 @@ fn rename_table(t: &Table, to: &str) -> Vec<String> {
     steps
 }
 
+/// The rows that hold a value of an enum take its new name.
+fn rename_value(table: &str, column: &str, from: &str, to: &str) -> String {
+    let name = lit(column);
+    format!(
+        "    db::table({})\n        .filter(col({name}).eq({}))\n        .update(values! {{ {name}: {} }})\n        .await?;\n",
+        lit(table),
+        lit(from),
+        lit(to)
+    )
+}
+
 fn change_column(table: &str, from: &Column, to: &Column) -> Vec<String> {
     let name = lit(&to.name);
     let mut steps = Vec::new();
@@ -467,6 +478,7 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
             ),
             Change::RenameTable { table, to } => up.extend(rename_table(table, to)),
             Change::RenameColumn { table, column: c, to, .. } => up.extend(rename_column(table, c, to)),
+            Change::RenameValue { table, column, from, to, .. } => up.push(rename_value(table, column, from, to)),
             Change::ChangeColumn { table, from, to, .. } => up.extend(change_column(table, from, to)),
             Change::CreateTable { .. } => {}
             Change::AddColumn { table, column: c, .. } => {
@@ -489,6 +501,8 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     up.extend(keys);
     let body = up.join("\n");
     let uses_db = body.contains("db::table(");
+    // A batch that only renames values changes rows, and makes no use of the transaction.
+    let tx = if body.contains("tx.") { "tx" } else { "_tx" };
     let name = migration_name(batch, connection);
     let content = match connection {
         // The port runs a migration on the default connection, in a
@@ -497,12 +511,12 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
         // connection given no database of its own is the test database
         // (`boot.rs`), so the batch runs on the migration's transaction.
         Some(c) => format!(
-            "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse laravel::db::{{self, AnyTransaction{}}};\n\n/// Batch {batch} of the app's schema. It runs on the `{c}` connection, in a\n/// transaction of its own; while the app runs its tests, on the test\n/// database, unless the connection is given one of its own.\npub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n    if !crate::highlevel::has_connection({name}) {{\n        return batch(tx).await;\n    }}\n    let connection = db::connection({name})?;\n    connection.transaction(async |tx| batch(tx).await).await\n}}\n\nasync fn batch(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
+            "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\nuse laravel::db::{{self, AnyTransaction{}}};\n\n/// Batch {batch} of the app's schema. It runs on the `{c}` connection, in a\n/// transaction of its own; while the app runs its tests, on the test\n/// database, unless the connection is given one of its own.\npub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n    if !crate::highlevel::has_connection({name}) {{\n        return batch(tx).await;\n    }}\n    let connection = db::connection({name})?;\n    connection.transaction(async |tx| batch(tx).await).await\n}}\n\nasync fn batch({tx}: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
             if uses_db { ", col, values" } else { "" },
             name = lit(c),
         ),
         None => format!(
-            "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\n{}\n/// Batch {batch} of the app's schema.\npub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
+            "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\n{}\n/// Batch {batch} of the app's schema.\npub async fn migrate({tx}: &mut AnyTransaction<'_>) -> laravel::Result<()> {{\n{body}\n    Ok(())\n}}\n",
             if uses_db { "use laravel::db::{self, AnyTransaction, col, values};\n" } else { "use laravel::db::AnyTransaction;\n" },
         ),
     };
@@ -577,6 +591,15 @@ mod tests {
         assert!(text.contains("use laravel::db::{self, AnyTransaction, col, values};"), "{text}");
         assert!(text.contains("    db::table(\"orders\")\n        .filter(col(\"status\").is_null())\n        .update(values! { \"status\": \"draft\" })\n        .await?;\n"), "{text}");
         assert!(text.contains("table.string(\"status\").default(\"draft\").change();"), "{text}");
+    }
+
+    #[test]
+    fn a_renamed_value_changes_the_rows() {
+        let rename = Change::RenameValue { table: "orders".into(), connection: None, column: "status".into(), from: "paid".into(), to: "settled".into() };
+        let text = &migrations(&[rename], 2)[0].content;
+        assert!(text.contains("use laravel::db::{self, AnyTransaction, col, values};"), "{text}");
+        assert!(text.contains("pub async fn migrate(_tx: &mut AnyTransaction<'_>)"), "{text}");
+        assert!(text.contains("    db::table(\"orders\")\n        .filter(col(\"status\").eq(\"paid\"))\n        .update(values! { \"status\": \"settled\" })\n        .await?;\n"), "{text}");
     }
 
     #[test]
