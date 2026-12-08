@@ -300,7 +300,7 @@ pub const CATALOG: &[Component] = &[
             TITLE,
             ICON,
             MODEL,
-            p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out, a relation by what its record is called."),
+            p("columns", "columns", "The fields it shows: a name, or an object that says how: `{\"field\": \"total\", \"summary\": \"sum\"}`. `customer.email` reaches into a relation. What the API shows when left out, a relation by what its record is called. A relation shown so links to its record's page."),
             WHERE,
             p("views", "views", "Tabs above the rows, each a `where` of its own, with how many records each holds: `[{\"label\": \"Paid\", \"where\": {\"status\": \"paid\"}}]`. A tab for all of them comes first."),
             SORT,
@@ -407,7 +407,7 @@ pub const CATALOG: &[Component] = &[
         server: false,
         about: "The record of a record's page, as labels and values.",
         views: &["record"],
-        props: &[TITLE, ICON, p("columns", "fields", "The fields it shows. What the API shows when left out, a relation by what its record is called.")],
+        props: &[TITLE, ICON, p("columns", "fields", "The fields it shows. What the API shows when left out, a relation by what its record is called. A relation shown so links to its record's page.")],
     },
     Component {
         name: "form",
@@ -816,7 +816,21 @@ fn column(app: &AppManifest, model: &str, path: &str) -> Value {
     if let Some(icons) = value_icons_at(app, model, path) {
         col["icons"] = icons;
     }
+    if let Some(relation) = linked(app, model, &key) {
+        col["link"] = json!(relation);
+    }
     col
+}
+
+/// The relation a column shows by what its record is called, when that
+/// record has a page: `customer` for `customer.name`. The column links to
+/// the page, where the user may open it.
+pub fn linked(app: &AppManifest, model: &str, key: &str) -> Option<String> {
+    let (relation, shown) = key.split_once('.')?;
+    let f = app.entity(model)?.field(relation).filter(|f| f.kind == "belongs_to")?;
+    let target = f.target.as_deref()?;
+    let called = label_column(app, target).unwrap_or_else(|| "id".into());
+    (shown == called && has_record_page(app, target)).then(|| relation.to_string())
 }
 
 // --------------------------------------------------------------- icons
@@ -1977,6 +1991,8 @@ mod tests {
         let owner = &orders["columns"][2];
         assert_eq!((owner["label"].as_str(), owner["kind"].as_str()), (Some("Owner"), Some("text")));
         assert_eq!(orders["columns"][3]["as"], json!("icon"));
+        // A user has no page of its own, so the owner is not linked.
+        assert_eq!(owner.get("link"), None);
         // A download keeps the id the API gives, picked at first as the column is shown.
         assert_eq!(keys(&orders["export"]), ["number", "total", "owner.id", "gift"]);
         assert_eq!(orders["export"][2]["label"], json!("Owner id"));
@@ -1986,6 +2002,11 @@ mod tests {
         // A column that is named is shown, and downloaded, as it is named.
         let records = block(&pages, "Order.list", "records");
         assert_eq!(keys(&records["columns"]), ["number", "status", "customer.name", "total", "note", "created_at"]);
+        // The customer, shown by name, links to the customer's page; no other column links anywhere.
+        let links: Vec<&Value> = records["columns"].as_array().unwrap().iter().map(|c| &c["link"]).collect();
+        assert_eq!(links, [&Value::Null, &Value::Null, &json!("customer"), &Value::Null, &Value::Null, &Value::Null]);
+        assert_eq!(linked(&app, "Order", "customer.email"), None);
+        assert_eq!(linked(&app, "Order", "customer.name"), Some("customer".to_string()));
         assert_eq!(keys(&records["export"])[..4], ["number", "customer.email", "status", "customer.name"]);
 
         // Where the API shows the relation otherwise, its id is left out.

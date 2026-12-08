@@ -389,16 +389,22 @@ impl<'a> Gen<'a> {
     /// block shows of them, reaching into the records they point to, keyed
     /// as Laravel's `data_set` nests a dotted path.
     fn rows_func(&mut self, name: &str, model: &str, paths: &[String], with_id: bool) -> String {
-        self.records_func(name, model, paths, with_id, false)
+        self.records_func(name, model, paths, with_id, false, &[])
+    }
+
+    /// The same, with the page of each record they point to by `links` (a
+    /// relation, and the model it points to), where the user may open it.
+    fn linked_rows_func(&mut self, name: &str, model: &str, paths: &[String], links: &[(String, String)]) -> String {
+        self.records_func(name, model, paths, true, false, links)
     }
 
     /// The function that gives a downloaded file's cells: each path's value
     /// as the record holds it, by the path, for the file to write as its kind says.
     fn cells_func(&mut self, name: &str, model: &str, paths: &[String]) -> String {
-        self.records_func(name, model, paths, false, true)
+        self.records_func(name, model, paths, false, true, &[])
     }
 
-    fn records_func(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool) -> String {
+    fn records_func(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool, links: &[(String, String)]) -> String {
         if self.written.contains(name) {
             return name.to_string();
         }
@@ -489,6 +495,27 @@ impl<'a> Gen<'a> {
                 tree.push((path.clone(), Node::Leaf(value)));
             }
         }
+        // The page of each record a row points to that it shows by name, where
+        // the user may open it: the records are the ones loaded above.
+        let mut for_user = false;
+        if !links.is_empty() && !raw {
+            let mut list: Vec<(String, String)> = Vec::new();
+            for (relation, target) in links {
+                let value = match loaded.iter().find(|l| l.head == *relation && !l.many) {
+                    Some(l) => {
+                        let key = if l.optional { format!("highlevel.KeyOf(record.{})", go_name(&l.column)) } else { format!("record.{}", go_name(&l.column)) };
+                        let allows = may(app, target, "show", "user, related");
+                        for_user |= allows.contains("user");
+                        let route = quote(&pages::show_route(target));
+                        // On lines of its own, as gofmt lays out a function this long.
+                        format!("highlevel.Of({}[{key}], func(related *{}) any {{\n\t\t\t\t\treturn highlevel.Link(ctx, {allows}, {route}, \"record\", related.ID)\n\t\t\t\t}})", go::relation_var(l), model_type(target))
+                    }
+                    None => "nil".to_string(),
+                };
+                list.push((relation.clone(), value));
+            }
+            tree.push(("_links".into(), Node::Branch(list)));
+        }
         for (key, node) in &tree {
             match node {
                 Node::Leaf(value) => row.push_str(&format!("\t\t\t{},\n", entry(key, value))),
@@ -507,8 +534,9 @@ impl<'a> Gen<'a> {
             (true, _) => format!("{name} shows {what} by their key."),
             _ => format!("{name} shows {what} as rows: {}.", said.join(", ")),
         };
+        let user = if for_user { "\tuser := models.CurrentUser(ctx)\n" } else { "" };
         let text = format!(
-            "\n{}func {name}({ctx} context.Context, records []{}) ([]highlevel.Ordered, error) {{\n{loads}\tout := make([]highlevel.Ordered, 0, len(records))\n\tfor _, record := range records {{\n\t\tout = append(out, highlevel.Ordered{{\n{row}\t\t}})\n\t}}\n\treturn out, nil\n}}\n",
+            "\n{}func {name}({ctx} context.Context, records []{}) ([]highlevel.Ordered, error) {{\n{loads}{user}\tout := make([]highlevel.Ordered, 0, len(records))\n\tfor _, record := range records {{\n\t\tout = append(out, highlevel.Ordered{{\n{row}\t\t}})\n\t}}\n\treturn out, nil\n}}\n",
             go::comment(&about, ""),
             model_type(model)
         );
@@ -590,13 +618,13 @@ impl<'a> Gen<'a> {
                         columns.push(k.to_string());
                     }
                 }
-                let rows = self.rows_func(&format!("{name}Rows"), &model, &columns, true);
+                let rows = self.linked_rows_func(&format!("{name}Rows"), &model, &columns, &pages::row_links(app, &model, b));
                 shown = format!("\tshown := {}\n", self.shown(b, &model, &rows, &[], None, 1));
                 (format!("{what}: the latest {many}."), format!("highlevel.RowsOf(r, query, {}, shown)", number(&b["limit"])))
             }
             "kanban" => {
                 let columns = keys(b.get("card"));
-                let rows = self.rows_func(&format!("{name}Rows"), &model, &columns, true);
+                let rows = self.linked_rows_func(&format!("{name}Rows"), &model, &columns, &pages::row_links(app, &model, b));
                 shown = format!("\tshown := {}\n", self.shown(b, &model, &rows, &[], None, 1));
                 let movable = if b["movable"] == json!(true) {
                     let go = format!("return {}", may(app, &model, "update", "user, record"));
@@ -816,7 +844,7 @@ impl<'a> Gen<'a> {
             let values = self.rows_func(&format!("{name}Values"), &model, &columns, false);
             (format!("highlevel.{}.update", table_name(&model)), values)
         });
-        let rows = self.rows_func(&format!("{name}Rows"), &model, &table_paths(b), true);
+        let rows = self.linked_rows_func(&format!("{name}Rows"), &model, &table_paths(b), &pages::row_links(app, &model, b));
         let shown = self.shown(b, &model, &rows, &can, edit, 2);
 
         let mut spec = vec![format!("ID: {}", quote(id))];
@@ -1106,7 +1134,7 @@ impl<'a> Gen<'a> {
         let mut props = Vec::new();
         let mut shown_record = String::new();
         if let Some(m) = &record {
-            let rows = self.rows_func(&format!("{}Rows", own(place, "record")), m, &record_columns(page), true);
+            let rows = self.linked_rows_func(&format!("{}Rows", own(place, "record")), m, &record_columns(page), &pages::record_links(app, page));
             shown_record = format!("\tshown, err := highlevel.One(r, *record, {rows})\n\tif err != nil {{\n\t\treturn highlevel.Broken(r, err)\n\t}}\n");
             props.push("\t\t\"record\": shown,\n".to_string());
         }

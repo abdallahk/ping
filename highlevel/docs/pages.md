@@ -42,7 +42,7 @@ Each model with a controller in the API gets three pages in the kit's navigation
 
 | Page | What it is |
 | --- | --- |
-| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages. A relation the resource shows by its id (`customer.id`) is shown by what its record is called, as its picker names it, and a yes or no as a tick |
+| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages. A relation the resource shows by its id (`customer.id`) is shown by what its record is called, as its picker names it, linked to that record's page where the user may open it, and a yes or no as a tick |
 | `/orders/create` (`Order.create`) | a header and the form of the create request, with the control each type calls for; a relation is a picker that searches the records it can point to |
 | `/orders/{id}` (`Order.record`) | a header with the record's endpoints as buttons (a dialog when they take input) and delete; the form of the update request beside the record's details; a table for each list of records that belong to it |
 
@@ -99,6 +99,8 @@ The data components:
 - `kanban`: a column for each value of an enum. A card moves between columns when the user may update the record.
 
 **What a data block reads.** It reads the records of its `model` (on a model's own page, that model) that meet its `where`, written as a step's: `{"status": {"in": ["paid", "shipped"]}}`. On a record's page, `$record` is that record. Its `range` (`7d`, `30d`, `90d`, `12m`, `all`, and the others `components` lists) is over its `date` field; `page` follows the control above a page that has a `range`. Fields are named as the model has them, or through a relation: `customer.name`.
+
+**A relation links to its record.** A column, a line or a detail that shows a `belongs_to` relation by what its record is called (`customer.name`, or `customer` alone) links to that record's page, when its model has one and the user may open it, as the policy's `view` says (`show` in the policy's entry). Each row is sent with `_links`, a link or nothing for each relation so shown: `{"customer": "/customers/7"}`. The policy is asked on the records the rows already load, so it costs no query of its own, and a link the user could not follow is never sent. A download keeps the id.
 
 **Server components.** Every block that reads records is read on the server, under the model's policy. In PHP it is a method of its page's web controller: the records it is about, as an Eloquent query, given to `App\Highlevel\Blocks`. A block the user may not list is not drawn. The page paints at once with its blocks' links and forms, and what they read comes after, as a deferred prop.
 

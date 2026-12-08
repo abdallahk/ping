@@ -648,6 +648,33 @@ pub type Loading<'a> = Pin<Box<dyn Future<Output = laravel::Result<Vec<Value>>> 
 /// block shows of it, reaching into the records it points to.
 pub type Rows<M> = for<'a> fn(&'a [M]) -> Loading<'a>;
 
+/// A function that shows records as rows for the user: as `Rows`, with the
+/// page of each record they point to, where the user may open it.
+pub type RowsFor<M, U> = for<'a> fn(&'a [M], Option<&'a U>) -> Loading<'a>;
+
+/// What shows records as rows: a function of them, or of them and the user.
+trait Reads<M>: Send + Sync {
+    fn read<'r>(&'r self, records: &'r [M]) -> Loading<'r>;
+}
+
+impl<M> Reads<M> for Rows<M> {
+    fn read<'r>(&'r self, records: &'r [M]) -> Loading<'r> {
+        self(records)
+    }
+}
+
+/// A function that shows records as rows for the user, and the user.
+struct ForUser<'a, M, U> {
+    rows: RowsFor<M, U>,
+    user: Option<&'a U>,
+}
+
+impl<M, U: Sync> Reads<M> for ForUser<'_, M, U> {
+    fn read<'r>(&'r self, records: &'r [M]) -> Loading<'r> {
+        (self.rows)(records, self.user)
+    }
+}
+
 /// Rows being read, as a function that shows records gives them back:
 /// `loading(async move { …; Ok(rows) })`.
 pub fn loading<'a>(rows: impl Future<Output = laravel::Result<Vec<Value>>> + Send + 'a) -> Loading<'a> {
@@ -668,7 +695,7 @@ type Allows<'a, M> = Box<dyn Fn(&M) -> bool + Send + Sync + 'a>;
 /// How a block shows its records: each as a row, the address of its page,
 /// and what else the user may do with it.
 pub struct Shown<'a, M> {
-    rows: Rows<M>,
+    rows: Box<dyn Reads<M> + 'a>,
     link: Option<(&'static str, Allows<'a, M>)>,
     can: Vec<(&'static str, Allows<'a, M>)>,
     edit: Option<(&'static str, Allows<'a, M>, Rows<M>)>,
@@ -678,7 +705,18 @@ impl<'a, M: Row> Shown<'a, M> {
     /// Records shown as rows, linking nowhere.
     pub fn new(rows: Rows<M>) -> Self {
         Self {
-            rows,
+            rows: Box::new(rows),
+            link: None,
+            can: Vec::new(),
+            edit: None,
+        }
+    }
+
+    /// Records shown as rows for the user, who is given to `rows`: they link
+    /// to the records they point to that the user may open.
+    pub fn for_user<U: Sync + 'a>(rows: RowsFor<M, U>, user: Option<&'a U>) -> Self {
+        Self {
+            rows: Box::new(ForUser { rows, user }),
             link: None,
             can: Vec::new(),
             edit: None,
@@ -728,7 +766,7 @@ impl<'a, M: Row> Shown<'a, M> {
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let rows = (self.rows)(records).await?;
+        let rows = self.rows.read(records).await?;
         let values = match &self.edit {
             Some((_, _, values)) => values(records).await?,
             None => Vec::new(),
@@ -773,6 +811,17 @@ impl<'a, M: Row> Shown<'a, M> {
 /// Fails when the records it points to can't be read.
 pub async fn one<M: Row>(record: &M, rows: Rows<M>) -> laravel::Result<Value> {
     let shown = Shown::new(rows).rows(std::slice::from_ref(record)).await?;
+    Ok(shown.into_iter().next().unwrap_or(Value::Null))
+}
+
+/// A record as a page shows it to the user, with no address of its own:
+/// linked to the records it points to that the user may open.
+///
+/// # Errors
+///
+/// Fails when the records it points to can't be read.
+pub async fn one_for<M: Row, U: Sync>(record: &M, rows: RowsFor<M, U>, user: Option<&U>) -> laravel::Result<Value> {
+    let shown = Shown::for_user(rows, user).rows(std::slice::from_ref(record)).await?;
     Ok(shown.into_iter().next().unwrap_or(Value::Null))
 }
 

@@ -1353,6 +1353,9 @@ details.more > summary:hover { color: var(--ink); }
 
 .pv-muted { color: var(--t-muted-foreground); }
 .pv-ink { color: var(--t-foreground); }
+/* A record a row points to, linked to its page as the kit links it: underlined faintly, fully on hover. */
+.pv-link { color: inherit; border-radius: 2px; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 30%, transparent); text-underline-offset: 4px; transition: text-decoration-color .15s; }
+.pv-link:hover { text-decoration-color: currentColor; }
 .pv-num { font-variant-numeric: tabular-nums; }
 .pv-none { color: var(--t-muted-foreground); }
 .pv-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

@@ -397,7 +397,7 @@ final class Blocks
         }
 
         return [
-            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route'], $spec['abilities'], $spec['edit'] ?? null), $page->items()),
+            'rows' => array_map(fn (Model $record) => self::row($record, $spec['columns'], $spec['route'], $spec['abilities'], $spec['edit'] ?? null, $spec['links'] ?? []), $page->items()),
             'total' => $page->total(),
             'page' => $page->currentPage(),
             'last_page' => $page->lastPage(),
@@ -1059,13 +1059,14 @@ final class Blocks
      *
      * @param  list<string>  $columns
      * @param  list<string>  $with
+     * @param  array<string, string>  $links  Each relation whose record a line links to, and the route of its page.
      * @return array{rows: list<array<string, mixed>>}
      */
-    public static function rows(Builder $query, array $columns, array $with, int $limit, ?string $route): array
+    public static function rows(Builder $query, array $columns, array $with, int $limit, ?string $route, array $links = []): array
     {
         $records = $query->with($with)->limit($limit)->get();
 
-        return ['rows' => $records->map(fn (Model $record) => self::row($record, $columns, $route))->all()];
+        return ['rows' => $records->map(fn (Model $record) => self::row($record, $columns, $route, links: $links))->all()];
     }
 
     /**
@@ -1075,9 +1076,10 @@ final class Blocks
      * @param  list<string>  $values
      * @param  list<string>  $columns
      * @param  list<string>  $with
+     * @param  array<string, string>  $links  Each relation whose record a card links to, and the route of its page.
      * @return array{lanes: list<array{value: string, count: int, rows: list<array<string, mixed>>}>}
      */
-    public static function board(Builder $query, string $column, array $values, array $columns, array $with, int $limit, ?string $route, bool $movable): array
+    public static function board(Builder $query, string $column, array $values, array $columns, array $with, int $limit, ?string $route, bool $movable, array $links = []): array
     {
         $lanes = [];
         foreach ($values as $value) {
@@ -1085,7 +1087,7 @@ final class Blocks
             $lanes[] = [
                 'value' => $value,
                 'count' => (clone $lane)->count(),
-                'rows' => $lane->with($with)->limit($limit)->get()->map(fn (Model $record) => self::row($record, $columns, $route) + [
+                'rows' => $lane->with($with)->limit($limit)->get()->map(fn (Model $record) => self::row($record, $columns, $route, links: $links) + [
                     '_move' => $movable && Gate::allows('update', $record),
                 ])->all(),
             ];
@@ -1096,19 +1098,24 @@ final class Blocks
 
     /**
      * A record as a block shows it: its key, the fields it shows (reaching
-     * into relations), the address of its page when the user may open it,
+     * into relations), the page of each record it points to that it shows by
+     * name, the address of its own page, each where the user may open it,
      * and what else the user may do to it.
      *
      * @param  list<string>  $columns
      * @param  array<string, string>  $abilities  What the table can do, and the policy's name for each.
      * @param  array{route: string, columns: list<string>}|null  $edit  Where a dialog sends the row's changes, and what it starts with.
+     * @param  array<string, string>  $links  Each relation whose record it links to, and the route of its page.
      * @return array<string, mixed>
      */
-    public static function row(Model $record, array $columns, ?string $route, array $abilities = [], ?array $edit = null): array
+    public static function row(Model $record, array $columns, ?string $route, array $abilities = [], ?array $edit = null, array $links = []): array
     {
         $row = ['id' => $record->getKey()];
         foreach ($columns as $path) {
             data_set($row, $path, self::shown($record, $path));
+        }
+        if ($links !== []) {
+            $row['_links'] = self::links($record, $links);
         }
         $row['_url'] = $route !== null && Gate::allows('view', $record) ? route($route, $record) : null;
         if ($abilities !== []) {
@@ -1120,6 +1127,26 @@ final class Blocks
         }
 
         return $row;
+    }
+
+    /**
+     * The page of each record a record points to, by the relation, where the
+     * user may open it, as its policy's `view` says; nothing where it points
+     * to none. The records were loaded with the rows, so this asks nothing
+     * more of the database.
+     *
+     * @param  array<string, string>  $links  Each relation, and the route of its records' pages.
+     * @return array<string, string|null>
+     */
+    private static function links(Model $record, array $links): array
+    {
+        $out = [];
+        foreach ($links as $relation => $route) {
+            $related = $record->getRelationValue($relation);
+            $out[$relation] = $related instanceof Model && Gate::allows('view', $related) ? route($route, $related) : null;
+        }
+
+        return $out;
     }
 
     /**

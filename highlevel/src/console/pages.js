@@ -117,11 +117,15 @@ const nodeOf = (id) => nodes().find((n) => n.id === id) || null;
 
 // ---------------------------------------------------------------- changing
 
-function pickPage(name) {
+/// Open a page, at one of its records when `record` is given.
+function pickPage(name, record = null) {
   const P = pg();
-  if (P.name === name) return;
+  if (P.name === name) {
+    if (record != null && P.record !== record) { P.record = record; render(); }
+    return;
+  }
   P.name = name;
-  P.sel = null; P.draft = {}; P.text = {}; P.bad = {}; P.record = null; P.range = null; P.armed = null;
+  P.sel = null; P.draft = {}; P.text = {}; P.bad = {}; P.record = record; P.range = null; P.armed = null;
   sessionStorage.setItem('highlevel-page', name);
   render();
 }
@@ -1046,6 +1050,25 @@ function PvPairs(v) {
 /// Formatted text read as plain words, the way an excerpt shows it.
 const pvPlain = (html) => String(html).replace(/<(br|hr|\/(p|h2|h3|li|blockquote|pre))\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
+/// A value that names a record the row points to, linked to that record's
+/// page where the user the preview is drawn for may open it, as the page
+/// links it. Clicked, the preview opens that page at that record.
+function Linked(row, col, body) {
+  const to = col && col.link && row && row._links ? row._links[col.link] : null;
+  if (!to) return body;
+  return h('a', { href: '#', class: 'pv-link', title: to, onclick: (e) => { e.preventDefault(); e.stopPropagation(); openRecord(to); } }, body);
+}
+
+/// The record page an address is of, opened at its record: `/customers/7`.
+function openRecord(to) {
+  for (const p of pg().list || []) {
+    if (p.view !== 'record') continue;
+    const [before, after = ''] = String(p.url).split('{record}');
+    const id = to.startsWith(before) && to.endsWith(after) ? to.slice(before.length, to.length - after.length) : '';
+    if (/^\d+$/.test(id)) return pickPage(p.name, Number(id));
+  }
+}
+
 /// One value of a record, as the kit's cell for its kind draws it. `model`:
 /// the block's, whose enums' values are drawn with their icons.
 function Cell(row, col, model) {
@@ -1318,7 +1341,7 @@ const DRAW = {
           lines.push(h('div', { class: 'pv-tr pv-group' }, h('span', {}, h('b', { class: 'pv-ink' }, named === '' || named == null ? 'None' : title(String(named))), h('span', { class: 'pv-muted pv-num' }, ' ' + (g.count ?? '')))));
         }
       }
-      lines.push(h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: right(c) }, Cell(r, c, b.model), c.description && h('small', { class: 'pv-muted pv-sub' }, String(dig(r, c.description) ?? ''))))));
+      lines.push(h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: right(c) }, Linked(r, c, Cell(r, c, b.model)), c.description && h('small', { class: 'pv-muted pv-sub' }, String(dig(r, c.description) ?? ''))))));
     }
     return Card(head,
       views.length > 0 && h('div', { class: 'pv-views' },
@@ -1348,15 +1371,15 @@ const DRAW = {
     const rows = d.rows || [];
     return Card(Titled(b, b.title),
       rows.length ? h('ul', { class: 'pv-list' }, rows.map((r) => h('li', {},
-        h('div', { class: 'pv-list-main' }, b.show && h('span', { class: 'pv-ink' }, String(dig(r, b.show.key) ?? '—')), b.description && h('span', { class: 'pv-muted' }, String(dig(r, b.description.key) ?? ''))),
-        b.meta && h('span', {}, Cell(r, b.meta, b.model)),
-        b.badge && Cell(r, b.badge, b.model)))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
+        h('div', { class: 'pv-list-main' }, b.show && h('span', { class: 'pv-ink' }, Linked(r, b.show, String(dig(r, b.show.key) ?? '—'))), b.description && h('span', { class: 'pv-muted' }, Linked(r, b.description, String(dig(r, b.description.key) ?? '')))),
+        b.meta && h('span', {}, Linked(r, b.meta, Cell(r, b.meta, b.model))),
+        b.badge && Linked(r, b.badge, Cell(r, b.badge, b.model))))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
   },
   timeline(b, d) {
     const rows = d.rows || [];
     return Card(Titled(b, b.title),
       rows.length ? h('ol', { class: 'pv-timeline' }, rows.map((r) => h('li', {},
-        h('div', {}, b.show && h('span', { class: 'pv-ink' }, String(dig(r, b.show.key) ?? '—')), b.description && h('span', { class: 'pv-muted' }, ' · ' + String(dig(r, b.description.key) ?? ''))),
+        h('div', {}, b.show && h('span', { class: 'pv-ink' }, Linked(r, b.show, String(dig(r, b.show.key) ?? '—'))), b.description && h('span', { class: 'pv-muted' }, ' · ', Linked(r, b.description, String(dig(r, b.description.key) ?? '')))),
         b.date && h('span', { class: 'pv-muted pv-date' }, pvDate(dig(r, b.date.key), b.date.kind))))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
   },
   kanban(b, d) {
@@ -1369,11 +1392,11 @@ const DRAW = {
       h('div', { class: 'pv-board', style: '--lanes:' + Math.max(1, lanes.length) }, lanes.map((l, li) => h('div', { class: 'pv-lane' },
       h('div', { class: 'pv-lane-head' }, icon(l) ? PageIcon(icon(l), 'pv-badge-ico', 'var(--t-series-' + (li % 6 + 1) + ')') : h('i', { style: 'background:var(--t-series-' + (li % 6 + 1) + ')' }),
         h('span', {}, title(String(l.value))), h('span', { class: 'pv-num pv-muted' }, l.count)),
-      (l.rows || []).slice(0, 3).map((r) => h('div', { class: 'pv-kcard' }, card.map((c, ci) => h('span', { class: ci ? 'pv-muted' : 'pv-ink' }, Cell(r, c, b.model))))),
+      (l.rows || []).slice(0, 3).map((r) => h('div', { class: 'pv-kcard' }, card.map((c, ci) => h('span', { class: ci ? 'pv-muted' : 'pv-ink' }, Linked(r, c, Cell(r, c, b.model)))))),
       l.count > 3 && h('span', { class: 'pv-muted pv-more' }, (l.count - Math.min(3, (l.rows || []).length)) + ' more'))))];
   },
   details: (b, d, ctx) => Card(Titled(b, b.title),
-    h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Cell(ctx.record, c, b.model || ctx.page.model) : '—')]))),
+    h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Linked(ctx.record, c, Cell(ctx.record, c, b.model || ctx.page.model)) : '—')]))),
   form(b, d, ctx) {
     const values = b.mode === 'update' ? ctx.record : null;
     const fields = b.fields || [];

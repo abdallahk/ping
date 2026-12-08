@@ -316,9 +316,56 @@ pub fn file_name(b: &Value, model: &str) -> String {
 /// The route of a record's page, when the block links to it.
 fn record_route(b: &Value) -> String {
     match b.get("link").and_then(Value::as_str) {
-        Some(model) => q(&format!("highlevel.{}.show", table_name(model))),
+        Some(model) => q(&show_route(model)),
         None => "null".into(),
     }
+}
+
+/// The route of the page of a model's records: `highlevel.customers.show`.
+pub fn show_route(model: &str) -> String {
+    format!("highlevel.{}.show", table_name(model))
+}
+
+/// The relations whose records a block's rows link to, each once, with the
+/// model each points to: each column that shows a relation by what its
+/// record is called (`customer`), as `pages::linked` says.
+pub fn row_links(app: &AppManifest, model: &str, b: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let columns = b["columns"].as_array().into_iter().chain(b["card"].as_array()).flatten();
+    let single = ["show", "description", "meta", "badge", "date"].map(|key| &b[key]);
+    for c in columns.chain(single) {
+        let Some(relation) = c.get("link").and_then(Value::as_str) else { continue };
+        let Some(target) = app.entity(model).and_then(|e| e.field(relation)).and_then(|f| f.target.clone()) else { continue };
+        if !out.iter().any(|(r, _)| r == relation) {
+            out.push((relation.to_string(), target));
+        }
+    }
+    out
+}
+
+/// The relations a record's page links to from its details, each once.
+pub fn record_links(app: &AppManifest, page: &PageInfo) -> Vec<(String, String)> {
+    let model = page.model.as_deref().unwrap_or_default();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for b in page.all_blocks().into_iter().filter(|b| s(b, "type") == "details") {
+        for link in row_links(app, model, b) {
+            if !out.contains(&link) {
+                out.push(link);
+            }
+        }
+    }
+    out
+}
+
+/// Each relation linked to, and the route of its records' pages:
+/// `{"customer": "highlevel.customers.show"}`.
+fn link_routes(links: &[(String, String)]) -> Value {
+    Value::Object(links.iter().map(|(relation, target)| (relation.clone(), json!(show_route(target)))).collect())
+}
+
+/// The same, as PHP writes it: `['customer' => 'highlevel.customers.show']`.
+fn links_php(links: &[(String, String)]) -> String {
+    php_inline(&link_routes(links))
 }
 
 // --------------------------------------------------------------- methods
@@ -488,13 +535,17 @@ impl<'a> Gen<'a> {
                     }
                 }
                 let with = relations(self.app, &model, &columns);
-                let args = vec![
+                let mut args = vec![
                     "$query".to_string(),
                     php_inline(&json!(columns)),
                     php_inline(&json!(with)),
                     php_inline(&b["limit"]),
                     record_route(b),
                 ];
+                let links = row_links(self.app, &model, b);
+                if !links.is_empty() {
+                    args.push(format!("links: {}", links_php(&links)));
+                }
                 (format!("{what}: the latest {}.", words(&table_name(&model)).to_lowercase()), call("rows", args, 8))
             }
             "kanban" => {
@@ -510,6 +561,10 @@ impl<'a> Gen<'a> {
                     record_route(b),
                 ];
                 args.push(format!("movable: {}", b["movable"] == json!(true)));
+                let links = row_links(self.app, &model, b);
+                if !links.is_empty() {
+                    args.push(format!("links: {}", links_php(&links)));
+                }
                 (format!("{what}: {} in a lane for each {}.", words(&table_name(&model)).to_lowercase(), words(s(b, "group")).to_lowercase()), call("board", args, 8))
             }
             _ => (String::new(), "return null;".into()),
@@ -652,6 +707,11 @@ impl<'a> Gen<'a> {
             "edits": edits,
             "route": code(record_route(b)),
         });
+        // The page of each record a row points to, where the user may open it.
+        let links = row_links(app, &model, b);
+        if !links.is_empty() {
+            spec["links"] = link_routes(&links);
+        }
         // What a downloaded file has: each column, and the line under it, by its label and kind.
         if exports(b) {
             let out: Map<String, Value> = b["export"].as_array().into_iter().flatten().map(|e| (s(e, "key").to_string(), json!([e["label"], e["kind"]]))).collect();
@@ -928,7 +988,10 @@ pub fn methods(app: &AppManifest, page: &PageInfo, place: &Place) -> Methods {
         if !with.is_empty() {
             load = format!("        $record->load({});\n", php_inline(&json!(with)));
         }
-        props.push_str(&format!("            'record' => Blocks::row($record, {}, null),\n", php(&json!(columns), 3, 45)));
+        // The page of each record it points to that its details show, where the user may open it.
+        let links = record_links(app, page);
+        let more = if links.is_empty() { String::new() } else { format!(", links: {}", links_php(&links)) };
+        props.push_str(&format!("            'record' => Blocks::row($record, {}, null{more}),\n", php(&json!(columns), 3, 45)));
         g.uses.insert("App\\Highlevel\\Blocks".into());
     }
     let deeper = |list: &[String]| list.concat().lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("    {l}\n") }).collect::<String>();

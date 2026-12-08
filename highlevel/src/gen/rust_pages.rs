@@ -49,8 +49,8 @@ const TAKEN: &[&str] = &[
 const KIT_FNS: &[&str] = &[
     "act_on_rows", "asked", "board", "by_field", "by_id", "check", "children", "doing", "done", "export_rows", "file_link", "first_paint",
     "forbidden", "form", "go_to", "import_rows", "keep_files", "link", "loading", "may", "message", "missing", "move_card", "no_block", "no_views",
-    "on", "one", "over_time", "page_answer", "path_key", "path_param", "pick", "progress", "range", "read_table", "route_link", "rows_of",
-    "send_back", "sent", "shown_day", "shown_moment", "stat", "target",
+    "on", "one", "one_for", "over_time", "page_answer", "path_key", "path_param", "pick", "progress", "range", "read_table", "record_link",
+    "route_link", "rows_of", "send_back", "sent", "shown_day", "shown_moment", "stat", "target",
 ];
 
 /// What a file of pages may use of the bridges, as types.
@@ -295,11 +295,14 @@ struct Gen<'a> {
     ruled: BTreeSet<String>,
     /// What the endpoints use of the steps' bridge.
     steps: BTreeSet<String>,
+    /// The functions that show records as rows for the user, who are given
+    /// the user: they link to the records the rows point to.
+    for_user: BTreeSet<String>,
 }
 
 impl<'a> Gen<'a> {
     fn new(app: &'a AppManifest) -> Gen<'a> {
-        Gen { app, funcs: Vec::new(), written: BTreeSet::new(), rules: String::new(), ruled: BTreeSet::new(), steps: BTreeSet::new() }
+        Gen { app, funcs: Vec::new(), written: BTreeSet::new(), rules: String::new(), ruled: BTreeSet::new(), steps: BTreeSet::new(), for_user: BTreeSet::new() }
     }
 
     fn push(&mut self, name: &str, text: String) {
@@ -476,18 +479,25 @@ impl<'a> Gen<'a> {
     /// block shows of them, reaching into the records they point to, keyed
     /// as Laravel's `data_set` nests a dotted path.
     fn rows_fn(&mut self, name: &str, model: &str, paths: &[String], with_id: bool) -> String {
-        self.records_fn(name, model, paths, with_id, false)
+        self.records_fn(name, model, paths, with_id, false, &[])
+    }
+
+    /// The same, with the page of each record they point to by `links` (a
+    /// relation, and the model it points to), where the user may open it:
+    /// given the user, when there are any.
+    fn linked_rows_fn(&mut self, name: &str, model: &str, paths: &[String], links: &[(String, String)]) -> String {
+        self.records_fn(name, model, paths, true, false, links)
     }
 
     /// The function that gives the values of records a file holds, as the
     /// records hold them, by the same paths.
     fn cells_fn(&mut self, name: &str, model: &str, paths: &[String]) -> String {
-        self.records_fn(name, model, paths, false, true)
+        self.records_fn(name, model, paths, false, true, &[])
     }
 
     /// Records as rows, by their fields' paths: as a page shows them, or,
     /// `raw`, as they hold them.
-    fn records_fn(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool) -> String {
+    fn records_fn(&mut self, name: &str, model: &str, paths: &[String], with_id: bool, raw: bool, links: &[(String, String)]) -> String {
         if self.written.contains(name) {
             return name.to_string();
         }
@@ -564,6 +574,29 @@ impl<'a> Gen<'a> {
                 None => tree.push((head.to_string(), Node::Branch(vec![(rest.to_string(), value)]))),
             }
         }
+        // The page of each record a row points to that it shows by name, where
+        // the user may open it: the records are the ones loaded above.
+        let mut user = "_user";
+        if !links.is_empty() && !raw {
+            let mut list: Vec<(String, String)> = Vec::new();
+            for (relation, target) in links {
+                let value = match loaded.iter().find(|l| l.head == *relation && !l.many) {
+                    Some(l) => {
+                        let allows = allows(app, target, "show", "user, related");
+                        if allows.contains("user") {
+                            user = "user";
+                        }
+                        let route = lit(&super::pages::show_route(target));
+                        let key = key_of("record", &l.column, l.optional);
+                        format!("{}.get(&{key}).map(|related| {{\n                        record_link({allows}, {route}, related.id)\n                    }})", relation_var(l))
+                    }
+                    None => "null".to_string(),
+                };
+                list.push((relation.clone(), value));
+            }
+            tree.push(("_links".into(), Node::Branch(list)));
+            self.for_user.insert(name.to_string());
+        }
         let mut row = String::new();
         for (key, node) in &tree {
             match node {
@@ -581,8 +614,14 @@ impl<'a> Gen<'a> {
             (true, _) => format!("Shows {what} by their key."),
             _ => format!("Shows {what} as rows: {}.", said.join(", ")),
         };
+        // Given the user, it is given the records for as long as the user.
+        let head = if self.for_user.contains(name) {
+            format!("fn {name}<'a>(records: &'a [{model}], {user}: Option<&'a User>) -> Loading<'a> {{")
+        } else {
+            format!("fn {name}(records: &[{model}]) -> Loading<'_> {{")
+        };
         let text = format!(
-            "\n{}fn {name}(records: &[{model}]) -> Loading<'_> {{\n    loading(async move {{\n{loads}        let mut rows = Vec::with_capacity(records.len());\n        for record in records {{\n            rows.push(json!({{\n{row}            }}));\n        }}\n        Ok(rows)\n    }})\n}}\n",
+            "\n{}{head}\n    loading(async move {{\n{loads}        let mut rows = Vec::with_capacity(records.len());\n        for record in records {{\n            rows.push(json!({{\n{row}            }}));\n        }}\n        Ok(rows)\n    }})\n}}\n",
             comment(&about, "", "/// ")
         );
         self.push(name, text);
@@ -595,6 +634,8 @@ impl<'a> Gen<'a> {
     /// page, and what else the user may do to each.
     fn shown(&self, b: &Value, model: &str, rows: &str, can: &[(String, String)], edit: Option<(String, String)>) -> String {
         let mut calls: Vec<(String, Vec<String>)> = Vec::new();
+        // Rows that link to the records they point to are shown for the user.
+        let start = if self.for_user.contains(rows) { format!("Shown::for_user({rows}, user)") } else { format!("Shown::new({rows})") };
         if let Some(link) = b.get("link").and_then(Value::as_str) {
             if has_policy(self.app, model, "show") {
                 calls.push((".link".into(), vec![lit(&format!("highlevel.{}.show", table_name(link))), allows_each(self.app, model, "show", true)]));
@@ -606,7 +647,7 @@ impl<'a> Gen<'a> {
         if let Some((to, values)) = edit {
             calls.push((".edit".into(), vec![lit(&to), allows_each(self.app, model, "update", true), values]));
         }
-        format!("    let shown = {};\n", chain(&format!("Shown::new({rows})"), &calls, 4, "let shown = ", ";"))
+        format!("    let shown = {};\n", chain(&start, &calls, 4, "let shown = ", ";"))
     }
 
     /// The range a block covers: the page's control, for one that follows it;
@@ -698,13 +739,13 @@ impl<'a> Gen<'a> {
                         columns.push(k.to_string());
                     }
                 }
-                let rows = self.rows_fn(&format!("{name}_rows"), &model, &columns, true);
+                let rows = self.linked_rows_fn(&format!("{name}_rows"), &model, &columns, &super::pages::row_links(app, &model, b));
                 body.push_str(&self.shown(b, &model, &rows, &[], None));
                 (format!("{what}: the latest {many}."), "rows_of", vec!["query".into(), number(&b["limit"]), "&shown".into()])
             }
             "kanban" => {
                 let columns = keys(b.get("card"));
-                let rows = self.rows_fn(&format!("{name}_rows"), &model, &columns, true);
+                let rows = self.linked_rows_fn(&format!("{name}_rows"), &model, &columns, &super::pages::row_links(app, &model, b));
                 body.push_str(&self.shown(b, &model, &rows, &[], None));
                 let movable = if b["movable"] == json!(true) { allows_each(self.app, &model, "update", true) } else { format!("|_: &{model}| false") };
                 let args = vec![
@@ -901,7 +942,7 @@ impl<'a> Gen<'a> {
             let values = self.rows_fn(&format!("{name}_values"), &model, &columns, false);
             (format!("highlevel.{}.update", table_name(&model)), values)
         });
-        let rows = self.rows_fn(&format!("{name}_rows"), &model, &table_paths(b), true);
+        let rows = self.linked_rows_fn(&format!("{name}_rows"), &model, &table_paths(b), &super::pages::row_links(app, &model, b));
         let shown = self.shown(b, &model, &rows, &can, edit);
 
         let hidden = allows(self.app, &model, "list", "user");
@@ -1091,8 +1132,12 @@ impl<'a> Gen<'a> {
         let mut body = opening.clone();
         let mut props: Vec<&str> = Vec::new();
         if let Some(m) = &record {
-            let rows = self.rows_fn(&format!("{}_rows", own(place, "record")), m, &record_columns(page), true);
-            body.push_str(&format!("    let shown = one(&record, {rows}).await?;\n"));
+            let rows = self.linked_rows_fn(&format!("{}_rows", own(place, "record")), m, &record_columns(page), &super::pages::record_links(self.app, page));
+            if self.for_user.contains(&rows) {
+                body.push_str(&format!("    let shown = one_for(&record, {rows}, user.as_ref()).await?;\n"));
+            } else {
+                body.push_str(&format!("    let shown = one(&record, {rows}).await?;\n"));
+            }
             props.push("record => shown");
         }
         let entries = |list: &[(String, (String, Vec<String>))]| -> String {

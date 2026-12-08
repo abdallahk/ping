@@ -86,7 +86,14 @@ import {
 } from './data';
 import type { Column, Row } from './format';
 import { ago, date, get, number, text, tone, words } from './format';
-import { FileLink, isFile, PairList, shownText, TagList } from './fields';
+import {
+    FileLink,
+    isFile,
+    PairList,
+    RelatedLink,
+    shownText,
+    TagList,
+} from './fields';
 import type { Field } from './forms';
 import { Busy, Fields, focusFirst, saveKey, sending } from './forms';
 import type {
@@ -2517,9 +2524,10 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
     );
 
     const height = prefs.dense ? 'h-9' : 'h-11';
-    // The record is reached from its first column that is not a link of its own.
+    // The record is reached from its first column that is not a link of its
+    // own, nor a link to a record it points to.
     const linked = columns.findIndex(
-        (c) => !c.editable && !OWN_LINKS.includes(c.as ?? 'text'),
+        (c) => !c.editable && !OWN_LINKS.includes(c.as ?? 'text') && !c.link,
     );
     const cell = (row: Row, c: Column, j: number) => {
         const editedKey = `${row.id}.${c.key}`;
@@ -2545,6 +2553,13 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                 >
                     {body}
                 </Link>
+            );
+        } else if (c.link && !OWN_LINKS.includes(c.as ?? 'text')) {
+            // A relation, shown by what its record is called: to its record's page.
+            body = (
+                <RelatedLink row={row} column={c}>
+                    {body}
+                </RelatedLink>
             );
         }
         const line = c.description ? get(row, c.description) : null;

@@ -26,7 +26,14 @@ import {
     TimeChart,
 } from './charts';
 import { Dot, Segmented } from './controls';
-import { FileLink, PairList, plainText, Prose, TagList } from './fields';
+import {
+    FileLink,
+    PairList,
+    plainText,
+    Prose,
+    RelatedLink,
+    TagList,
+} from './fields';
 import {
     asked,
     link,
@@ -542,7 +549,12 @@ export function ChartBlock({ block }: { block: ChartBlockSpec }) {
 
 // ---------------------------------------------------------------- list
 
-function Openable({
+/**
+ * A line of a list or a timeline. Where its record has a page, the line
+ * opens it from anywhere on it, as `Opens` stretches the link over it; a
+ * link to a record it points to sits above that.
+ */
+function Line({
     row,
     className,
     children,
@@ -551,18 +563,39 @@ function Openable({
     className?: string;
     children: React.ReactNode;
 }) {
-    return row._url ? (
-        <Link
-            href={row._url}
+    return (
+        <div
             className={cn(
-                'outline-none hover:bg-muted/50 focus-visible:bg-muted/50',
+                'relative',
+                row._url && 'hover:bg-muted/50 focus-within:bg-muted/50',
                 className,
             )}
         >
             {children}
+        </div>
+    );
+}
+
+/** What a line is named by: the link to its record's page, over the whole line. */
+function Opens({ row, children }: { row: Row; children: React.ReactNode }) {
+    return row._url ? (
+        <Link
+            href={row._url}
+            className="outline-none after:absolute after:inset-0"
+        >
+            {children}
         </Link>
     ) : (
-        <div className={className}>{children}</div>
+        <>{children}</>
+    );
+}
+
+/** A value of a line, linked to the page of the record it points to, above the line's own link. */
+function LineCell({ row, column }: { row: Row; column: Column }) {
+    return (
+        <RelatedLink row={row} column={column} className="relative">
+            <Cell row={row} column={column} />
+        </RelatedLink>
     );
 }
 
@@ -596,17 +629,22 @@ export function ListBlock({ block }: { block: ListBlockSpec }) {
                             key={String(row.id)}
                             className="border-t first:border-0"
                         >
-                            <Openable
+                            <Line
                                 row={row}
                                 className="flex items-center gap-4 px-4 py-2.5"
                             >
                                 <span className="grid min-w-0 flex-1">
                                     <span className="truncate text-sm">
-                                        <Cell row={row} column={block.show} />
+                                        <Opens row={row}>
+                                            <Cell
+                                                row={row}
+                                                column={block.show}
+                                            />
+                                        </Opens>
                                     </span>
                                     {has(row, block.description) && (
                                         <span className="truncate text-sm text-muted-foreground">
-                                            <Cell
+                                            <LineCell
                                                 row={row}
                                                 column={block.description}
                                             />
@@ -615,15 +653,21 @@ export function ListBlock({ block }: { block: ListBlockSpec }) {
                                 </span>
                                 {block.badge && (
                                     <span className="text-sm text-muted-foreground">
-                                        <Cell row={row} column={block.badge} />
+                                        <LineCell
+                                            row={row}
+                                            column={block.badge}
+                                        />
                                     </span>
                                 )}
                                 {block.meta && (
                                     <span className="text-right text-sm">
-                                        <Cell row={row} column={block.meta} />
+                                        <LineCell
+                                            row={row}
+                                            column={block.meta}
+                                        />
                                     </span>
                                 )}
-                            </Openable>
+                            </Line>
                         </li>
                     ))}
                 </ul>
@@ -667,20 +711,22 @@ export function TimelineBlock({ block }: { block: TimelineBlockSpec }) {
                                     aria-hidden="true"
                                     className="absolute top-[14px] left-0 size-[9px] rounded-full border-2 border-card bg-muted-foreground/60"
                                 />
-                                <Openable
+                                <Line
                                     row={row}
                                     className="-mx-2 flex items-start gap-4 rounded-md py-2 pr-2 pl-7"
                                 >
                                     <span className="grid min-w-0 flex-1">
                                         <span className="truncate text-sm">
-                                            <Cell
-                                                row={row}
-                                                column={block.show}
-                                            />
+                                            <Opens row={row}>
+                                                <Cell
+                                                    row={row}
+                                                    column={block.show}
+                                                />
+                                            </Opens>
                                         </span>
                                         {has(row, block.description) && (
                                             <span className="truncate text-sm text-muted-foreground">
-                                                <Cell
+                                                <LineCell
                                                     row={row}
                                                     column={block.description}
                                                 />
@@ -698,7 +744,7 @@ export function TimelineBlock({ block }: { block: TimelineBlockSpec }) {
                                     >
                                         {ago(at)}
                                     </time>
-                                </Openable>
+                                </Line>
                             </li>
                         );
                     })}
@@ -894,7 +940,9 @@ export function KanbanBlock({ block }: { block: KanbanBlockSpec }) {
                                             key={c.key}
                                             className="truncate text-muted-foreground"
                                         >
-                                            <Cell row={row} column={c} />
+                                            <RelatedLink row={row} column={c}>
+                                                <Cell row={row} column={c} />
+                                            </RelatedLink>
                                         </span>
                                     ) : null,
                                 )}
@@ -948,7 +996,9 @@ export function DetailsBlock({ block }: { block: DetailsBlockSpec }) {
                                         !wide && 'truncate text-right',
                                     )}
                                 >
-                                    <Cell row={record} column={c} full />
+                                    <RelatedLink row={record} column={c}>
+                                        <Cell row={record} column={c} full />
+                                    </RelatedLink>
                                 </dd>
                             </div>
                         );

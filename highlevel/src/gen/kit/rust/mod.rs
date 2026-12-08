@@ -40,9 +40,9 @@ pub mod web;
 
 pub use self::bell::{bell_count, bell_forget, bell_list, bell_mark, bell_read_all};
 pub use self::blocks::{
-    Labels, Loading, PAGE_RANGES, RANGES, Row, Rows, Shown, board, by_field, link, loading, may, measure_of, one,
-    over_time, period, php_float, php_text, pick, progress, range, record_link, route_link, rows_of, shown_day,
-    shown_moment, stat, within,
+    Labels, Loading, PAGE_RANGES, RANGES, Row, Rows, RowsFor, Shown, board, by_field, link, loading, may, measure_of,
+    one, one_for, over_time, period, php_float, php_text, pick, progress, range, record_link, route_link, rows_of,
+    shown_day, shown_moment, stat, within,
 };
 pub use self::cell::{Record, cell, cell_named, row_object};
 pub use self::check::{Invalid, Kind, Records, Rule, Table, Unique, accepts_file, check, number, number_text};

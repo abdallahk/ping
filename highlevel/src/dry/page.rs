@@ -173,7 +173,8 @@ pub fn page_data(app: &AppManifest, scenario: &PageScenario) -> Result<Value, St
     let shown = match (&record, page.record()) {
         (Some((model, id)), Some(_)) => {
             let columns = crate::gen::pages::record_columns(page);
-            Some(row_of(&run, app, model, *id, &columns, None, user.as_ref()))
+            let links = crate::gen::pages::record_links(app, page);
+            Some(row_of(&run, app, model, *id, &columns, &links, None, user.as_ref()))
         }
         _ => None,
     };
@@ -305,7 +306,8 @@ impl Reader<'_> {
                 }
                 let limit = b["limit"].as_u64().unwrap_or(5) as usize;
                 let link = b.get("link").and_then(Value::as_str);
-                let rows: Vec<Value> = ids.iter().take(limit).map(|id| row_of(run, self.app, &model, *id, &columns, link, self.user.as_ref())).collect();
+                let links = crate::gen::pages::row_links(self.app, &model, b);
+                let rows: Vec<Value> = ids.iter().take(limit).map(|id| row_of(run, self.app, &model, *id, &columns, &links, link, self.user.as_ref())).collect();
                 json!({ "rows": rows })
             }
             "kanban" => {
@@ -313,6 +315,7 @@ impl Reader<'_> {
                 let columns: Vec<String> = keys(b.get("card"));
                 let limit = b["limit"].as_u64().unwrap_or(20) as usize;
                 let link = b.get("link").and_then(Value::as_str);
+                let links = crate::gen::pages::row_links(self.app, &model, b);
                 let movable = b["movable"] == json!(true);
                 let lanes: Vec<Value> = strings(b.get("values"))
                     .iter()
@@ -322,7 +325,7 @@ impl Reader<'_> {
                             .iter()
                             .take(limit)
                             .map(|id| {
-                                let mut row = row_of(run, self.app, &model, *id, &columns, link, self.user.as_ref());
+                                let mut row = row_of(run, self.app, &model, *id, &columns, &links, link, self.user.as_ref());
                                 let record = run.world.get(&model, *id);
                                 row["_move"] = json!(movable && may(self.app, &model, "update", self.user.as_ref(), record));
                                 row
@@ -570,10 +573,11 @@ impl Reader<'_> {
         }
         let columns = crate::gen::pages::table_paths(b);
         let link = b.get("link").and_then(Value::as_str);
+        let links = crate::gen::pages::row_links(app, model, b);
         let shown: Vec<Value> = on_page
             .iter()
             .map(|id| {
-                let mut row = row_of(run, app, model, *id, &columns, link, self.user.as_ref());
+                let mut row = row_of(run, app, model, *id, &columns, &links, link, self.user.as_ref());
                 let record = run.world.get(model, *id);
                 if !abilities.is_empty() {
                     let can: Map<String, Value> = abilities.iter().map(|(k, op)| (k.clone(), json!(may(app, model, op, self.user.as_ref(), record)))).collect();
@@ -960,9 +964,11 @@ fn over_time(run: &Run, model: &str, ids: &[u64], measure: &str, date: &str, ran
 }
 
 /// A record as a block shows it, as `Blocks::row`: its key, the fields it
-/// shows (reaching into relations), and the address of its page when the
-/// user may open it.
-fn row_of(run: &Run, app: &AppManifest, model: &str, id: u64, columns: &[String], link: Option<&str>, user: Option<&Row>) -> Value {
+/// shows (reaching into relations), the page of each record it points to by
+/// `links` (a relation, and the model it points to), and the address of its
+/// own page, each where the user may open it.
+#[allow(clippy::too_many_arguments)]
+fn row_of(run: &Run, app: &AppManifest, model: &str, id: u64, columns: &[String], links: &[(String, String)], link: Option<&str>, user: Option<&Row>) -> Value {
     let mut out = Map::new();
     out.insert("id".into(), json!(id));
     for path in columns {
@@ -990,15 +996,28 @@ fn row_of(run: &Run, app: &AppManifest, model: &str, id: u64, columns: &[String]
         }
         set(&mut out, &parts, value);
     }
-    let url = link.and_then(|target| {
-        let row = run.world.get(target, id)?;
+    // The page of a record, where the user may open it, as its policy's `view` says.
+    let page_of = |target: &str, id: u64| -> Value {
+        let Some(row) = run.world.get(target, id) else { return Value::Null };
         if !may(app, target, "show", user, Some(row)) {
-            return None;
+            return Value::Null;
         }
-        let page = app.pages.iter().find(|p| p.view == "record" && p.model.as_deref() == Some(target))?;
-        Some(pages::url(app, page).replace("{record}", &id.to_string()))
-    });
-    out.insert("_url".into(), url.map(Value::from).unwrap_or(Value::Null));
+        let page = app.pages.iter().find(|p| p.view == "record" && p.model.as_deref() == Some(target));
+        page.map(|page| json!(pages::url(app, page).replace("{record}", &id.to_string()))).unwrap_or(Value::Null)
+    };
+    if !links.is_empty() {
+        let record = run.world.get(model, id);
+        let related: Map<String, Value> = links
+            .iter()
+            .map(|(relation, target)| {
+                let other = record.and_then(|r| r.get(relation)).and_then(Value::as_u64);
+                (relation.clone(), other.map(|other| page_of(target, other)).unwrap_or(Value::Null))
+            })
+            .collect();
+        out.insert("_links".into(), Value::Object(related));
+    }
+    let url = link.map(|target| page_of(target, id)).unwrap_or(Value::Null);
+    out.insert("_url".into(), url);
     Value::Object(out)
 }
 
@@ -1565,6 +1584,66 @@ mod tests {
         assert!(err.contains("no Order has the id 9999"), "{err}");
         let err = page_data(&app, &PageScenario { page: "Nope".into(), ..PageScenario::default() }).unwrap_err();
         assert!(err.contains("there is no page `Nope`"), "{err}");
+    }
+
+    #[test]
+    fn a_relation_shown_by_name_links_to_its_records_page_where_the_user_may_open_it() {
+        let app = shop();
+        // Each order's customer links to the customer's page, after the row's values and before its own page.
+        let out = read(&app, "Order.list", |_| {});
+        let row = &out["blocks"]["records"]["data"]["rows"][0];
+        assert_eq!(row["_links"], json!({"customer": format!("/customers/{}", row["customer_id"])}), "{row}");
+        let keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys[keys.len() - 3..], ["_links", "_url", "_can"], "{row}");
+        // The controller is told the route of each, and the policy says which it gives.
+        let page = app.pages.iter().find(|p| p.name == "Order.list").unwrap();
+        let place = crate::gen::pages::place(&app, page).unwrap();
+        let methods = crate::gen::pages::methods(&app, page, &place).methods.join("\n");
+        assert!(methods.contains("'links' => ['customer' => 'highlevel.customers.show'],"), "{methods}");
+        // So do the lines of a list, a timeline and a board that show the customer.
+        let out = read(&app, "Overview", |_| {});
+        for block in ["latest", "visits", "board"] {
+            let data = &out["blocks"][block]["data"];
+            let row = data["rows"].get(0).or_else(|| data["lanes"].as_array().unwrap().iter().find_map(|l| l["rows"].get(0))).unwrap();
+            assert!(row["_links"]["customer"].is_string() || row["customer"].is_null(), "{block}: {row}");
+        }
+
+        // An order item names its order, which only its owner and an admin may open, on a list and on its own page.
+        let project = Project::locate(Some(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (mut source, _) = crate::source::load(&project.sources().unwrap());
+        let overview = source.pages.iter_mut().find(|e| e.decl.name.as_deref() == Some("Overview")).unwrap();
+        overview.decl.blocks.push(json!({"type": "table", "id": "items", "model": "OrderItem", "columns": ["description", "order"]}));
+        // The product's page, written over as the item's.
+        let record = source.pages.iter_mut().find(|e| e.decl.resource.as_deref() == Some("Product") && e.decl.view.as_deref() == Some("record")).unwrap();
+        record.decl.resource = Some("OrderItem".into());
+        record.decl.blocks = vec![json!({"type": "details", "columns": ["order", "quantity"]})];
+        let app = crate::app::from_source(&source).unwrap();
+        // Each item, and where the link to its order goes.
+        let linked = |who: &str| -> Vec<(u64, Value)> {
+            let out = read(&app, "Overview", |s| s.who = Some(who.into()));
+            let rows = out["blocks"]["items"]["data"]["rows"].as_array().unwrap();
+            rows.iter().map(|r| (r["id"].as_u64().unwrap(), r["_links"]["order"].clone())).collect()
+        };
+        // An admin may open every order: each item links to its own.
+        let admin = linked("1");
+        let order_of = |item: u64| -> u64 {
+            let to = admin.iter().find(|(id, _)| *id == item).and_then(|(_, to)| to.as_str()).unwrap();
+            to.strip_prefix("/orders/").and_then(|id| id.parse().ok()).unwrap()
+        };
+        assert!(admin.iter().all(|(id, _)| order_of(*id) > 0), "{admin:?}");
+        // A user who is neither is given the link where the order's page opens for them, and nothing where it does not.
+        let alan = linked("3");
+        assert!(alan.iter().any(|(_, to)| to.is_null()), "{alan:?}");
+        for (id, to) in alan.iter().take(8) {
+            let opens = read(&app, "Order.record", |s| (s.record, s.who) = (Some(order_of(*id)), Some("3".into())))["opens"] == true;
+            assert_eq!(to.is_string(), opens, "item {id}: {to}");
+        }
+        // On the item's own page, its details link to its order where the user may open it.
+        let (id, _) = alan.iter().find(|(_, to)| to.is_null()).unwrap();
+        let out = read(&app, "OrderItem.record", |s| (s.record, s.who) = (Some(*id), Some("3".into())));
+        assert_eq!(out["record"]["_links"], json!({"order": null}), "{}", out["record"]);
+        let out = read(&app, "OrderItem.record", |s| (s.record, s.who) = (Some(*id), Some("1".into())));
+        assert_eq!(out["record"]["_links"], json!({"order": format!("/orders/{}", order_of(*id))}), "{}", out["record"]);
     }
 
     #[test]

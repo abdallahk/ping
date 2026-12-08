@@ -885,6 +885,14 @@ async function main() {
   await page.waitForSelector('.pv-badge[data-slot="Order.status=paid"] svg[data-icon="CircleCheck"]', { timeout: 10000 }).catch(() => {});
   check('it draws the icons the pages will: the model’s in its header, an endpoint’s on its button, a value’s on its badge',
     await page.isVisible('.pv-header .pv-btn:has-text("Ship paid") svg[data-icon="Crate"]') && (await page.locator('.pv-badge[data-slot="Order.status=paid"] svg[data-icon="CircleCheck"]').count()) > 0);
+  // The customer an order is for is shown by name, linked to the customer's page: clicked, the preview opens it.
+  await page.waitForSelector('.pv-page .pv-tr .pv-link', { timeout: 10000 }).catch(() => {});
+  const related = page.locator('.pv-page .pv-tr .pv-link').first();
+  const relatedTo = (await related.count()) ? await related.getAttribute('title') : '';
+  await shot('relation-link');
+  if (relatedTo) await related.click();
+  check('a relation shown by its record’s name links to that record’s page, which it opens',
+    /^\/customers\/\d+$/.test(relatedTo) && await page.evaluate((id) => S.pg.name === 'Customer.record' && S.pg.record === id, Number(relatedTo.split('/').pop())));
   await page.click('.pg-nav-switch');
   check('and it can be drawn alone', (await page.locator('.pg-frame .sh').count()) === 0);
   await page.click('.pg-nav-switch');

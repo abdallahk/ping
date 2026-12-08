@@ -5,6 +5,8 @@
 export type Row = {
     id: number | string;
     _url?: string | null;
+    /** The page of each record it points to, by the relation, where the user may open it. */
+    _links?: Record<string, string | null>;
     _move?: boolean;
     [key: string]: unknown;
 };
@@ -38,6 +40,8 @@ export type Column = {
     field?: string;
     /** What a download has for it, where that is not what it shows: a relation's id. */
     download?: string;
+    /** The relation it shows by what its record is called, whose page it links to: a key of a row's `_links`. */
+    link?: string;
 };
 
 export type Format = 'number' | 'money' | 'percent';
