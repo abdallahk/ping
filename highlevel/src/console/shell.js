@@ -3,10 +3,12 @@
 // The navigation is the kit's sidebar down the side, or its header across
 // the top, with the app's own pages in it as `apply` writes them: a group
 // for each domain, with the domain's icon beside its heading, or every page
-// a link of its own. The switch between light and dark sits at the foot of
-// the sidebar, or among the header's buttons.
+// a link of its own, and at the foot of the sidebar (last in the header)
+// what `nav.bottom` moves there. The bar above each page has the
+// breadcrumbs, and at its right the bell, the light/dark button and the
+// account menu, as in the header.
 
-const SHELL_NAV = { layout: 'sidebar', variant: 'inset', collapsible: 'icon', groups: true };
+const SHELL_NAV = { layout: 'sidebar', variant: 'inset', collapsible: 'icon', groups: true, bottom: [] };
 const SHELL_LOOK = { default: 'system', dark: true, toggle: true };
 const SHELL_BRAND = { tile: true, favicon: true };
 
@@ -409,7 +411,7 @@ function ShellBrand(cls) {
 
 /// Only what differs from the kit, as the entry keeps it.
 function shellWritten(value, defaults) {
-  return Object.fromEntries(Object.entries(value || {}).filter(([k, v]) => k in defaults && v !== defaults[k]));
+  return Object.fromEntries(Object.entries(value || {}).filter(([k, v]) => k in defaults && JSON.stringify(v) !== JSON.stringify(defaults[k])));
 }
 
 /// The links of the navigation, as `apply` writes them.
@@ -417,21 +419,45 @@ function shellMenu() {
   const ui = S.state.ui;
   if (ui && Array.isArray(ui.menu)) return ui.menu;
   // Before the pages are on: each model, under the app's name.
-  return models().map((m) => ({ group: m.entry.domain ? title(m.entry.domain) : appEntry().name || 'App', title: title(plural(lower(m.entry.name))), icon: 'Table2', page: m.entry.name + '.list', url: '' }));
+  return models().map((m) => ({ group: m.entry.domain ? title(m.entry.domain) : appEntry().name || 'App', domain: m.entry.domain || null, key: m.entry.name, title: title(plural(lower(m.entry.name))), icon: 'Table2', page: m.entry.name + '.list', url: '' }));
+}
+
+/// Where each link is: what `nav.bottom` names at the foot, in its order (a
+/// domain's links whole, a model's or a page's alone), the rest at the top.
+function shellPlaced(nav) {
+  const items = shellMenu();
+  const bottom = [];
+  for (const key of nav.bottom || []) {
+    const domain = key.startsWith('domain:') ? key.slice(7) : null;
+    for (const item of items) {
+      const hit = domain ? item.domain === domain : item.key === key;
+      if (hit && !bottom.some((b) => b.item === item)) bottom.push({ item, whole: !!domain });
+    }
+  }
+  return { top: items.filter((i) => !bottom.some((b) => b.item === i)), bottom };
 }
 
 /// The links in their groups: a domain's under its heading, with the
-/// domain's icon beside it, when the navigation is grouped by domain.
+/// domain's icon beside it, when the navigation is grouped by domain. At
+/// the foot, a domain moved there whole keeps its heading for the header's
+/// menu, and the rest are links of their own, in the order named.
 function shellGroups(nav) {
-  const groups = [];
-  for (const item of shellMenu()) {
-    const label = nav.groups ? item.group : '';
-    let g = groups.find((x) => x.label === label);
-    if (!g) groups.push((g = { label, icon: (label && item.group_icon) || null, items: [] }));
-    g.items.push(item);
-  }
-  return groups;
+  const { top, bottom } = shellPlaced(nav);
+  const grouped = (list, merge) => {
+    const groups = [];
+    for (const { item, whole } of list) {
+      const label = nav.groups && whole ? item.group : '';
+      let g = merge ? groups.find((x) => x.label === label) : groups[groups.length - 1];
+      if (!g || g.label !== label) groups.push((g = { label, icon: (label && item.group_icon) || null, items: [] }));
+      g.items.push(item);
+    }
+    return groups;
+  };
+  return { top: grouped(top.map((item) => ({ item, whole: true })), true), bottom: grouped(bottom, false) };
 }
+
+/// The bell is drawn when a notification is kept in the app, as it is there.
+const shellBell = () => ofKind('notification').some((n) => (n.entry.via || []).includes('database'));
 
 // ---------------------------------------------------------------- icons
 
@@ -449,6 +475,7 @@ const SHELL_ICONS = {
   Moon: 'M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z',
   Monitor: 'M3.5 4.5h17v11h-17zM8.5 20h7M12 15.5V20',
   ChevronDown: 'M7 10l5 5 5-5',
+  Bell: 'M10.3 21a1.94 1.94 0 0 0 3.4 0M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9',
   PanelLeft: 'M4 4.5h16v15H4zM9.5 4.5v15',
   Menu: 'M4 7h16M4 12h16M4 17h16',
   Search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
@@ -461,16 +488,15 @@ function ShellIcon(name, cls) {
 
 // ---------------------------------------------------------------- the shell
 
-const LOOK_LABEL = { light: 'Light', dark: 'Dark', system: 'System' };
-
 /// A page inside the app's shell. `opts`: `main` (the page), `current` (the
-/// page shown, as `page show` names it), `crumb` (its title), `mode`,
-/// `scope` (which preview, so that two keep their menus apart),
-/// `onpick(item)` (a link pressed), `onlook()` (the switch pressed).
+/// page shown, as `page show` names it), `crumbs` (the breadcrumbs above it,
+/// as the app has them) or `crumb` (one), `mode`, `scope` (which preview, so
+/// that two keep their menus apart), `onpick(item)` (a link pressed),
+/// `onlook()` (the light/dark button pressed).
 function AppShell(opts) {
   const nav = shellNav();
   const look = shellLook();
-  const groups = shellGroups(nav);
+  const { top: groups, bottom: foot } = shellGroups(nav);
   const current = opts.current || '';
   const model = current.split('.')[0];
   const isOn = (item) => item.page === current || (current.includes('.') && item.page === model + '.list');
@@ -480,9 +506,18 @@ function AppShell(opts) {
     S.shellOpen = null;
     if (opts.onpick) { e.stopPropagation(); opts.onpick(item); } else render();
   };
-  const toggle = look.toggle && look.dark;
-  const lookNow = look.dark ? (opts.mode === 'dark' ? 'Dark' : 'Light') : 'Light';
+  // The bell, the light/dark button and the account menu, as the top bar
+  // and the header have them.
+  const dark = look.dark && opts.mode === 'dark';
+  const switchTo = dark ? 'Switch to light mode' : 'Switch to dark mode';
   const onlook = (e) => { if (opts.onlook) { e.stopPropagation(); opts.onlook(); } };
+  const buttons = h('div', { class: 'sh-buttons' },
+    shellBell() && h('span', { class: 'sh-iconbtn sh-bell', title: 'Notifications' }, ShellIcon('Bell')),
+    look.toggle && look.dark && h('button', { type: 'button', class: 'sh-iconbtn sh-toggle', 'aria-label': switchTo, title: switchTo, onclick: onlook }, ShellIcon(dark ? 'Moon' : 'Sun')),
+    h('span', { class: 'sh-account', title: 'Ada Lovelace' }, h('i', { class: 'sh-avatar round' }, 'AL')));
+  const trail = opts.crumbs || [opts.crumb || ''];
+  const crumbs = h('div', { class: 'sh-crumbs' },
+    trail.map((c, i) => [i > 0 && h('span', { class: 'sh-sep' }, '/'), h('span', { class: 'sh-crumb' + (i === trail.length - 1 ? ' now' : '') }, c)]));
   // The sidebar closes as the trigger says: to its icons, or out of sight.
   S.shellShut = S.shellShut || {};
   const shut = nav.layout === 'sidebar' && nav.collapsible !== 'none' && !!S.shellShut[scope];
@@ -491,8 +526,6 @@ function AppShell(opts) {
     title: shut ? 'Open the sidebar' : nav.collapsible === 'icon' ? 'Close the sidebar to its icons' : 'Close the sidebar',
     onclick: (e) => { e.stopPropagation(); S.shellShut[scope] = !shut; render(); },
   }, ShellIcon('PanelLeft'));
-  const crumbs = h('div', { class: 'sh-crumbs' }, trigger,
-    h('span', { class: 'sh-crumb' }, 'Dashboard'), h('span', { class: 'sh-sep' }, '/'), h('span', { class: 'sh-crumb now' }, opts.crumb || ''));
 
   if (nav.layout === 'header') {
     const open = S.shellOpen && S.shellOpen.startsWith(scope + ':') ? S.shellOpen.slice(scope.length + 1) : null;
@@ -502,7 +535,8 @@ function AppShell(opts) {
         ShellBrand(),
         h('nav', { class: 'sh-tabs' },
           h('a', { href: '#', class: 'sh-tab', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), 'Dashboard'),
-          groups.map((g) => (g.label && g.items.length > 1
+          // What sits at the foot of the sidebar comes last here.
+          [...groups, ...foot].map((g) => (g.label && g.items.length > 1
             ? h('span', { class: 'sh-menu' + (open === g.label ? ' open' : '') },
               h('button', { type: 'button', class: 'sh-tab' + (g.items.some(isOn) ? ' on' : ''), 'aria-expanded': open === g.label ? 'true' : 'false',
                 onclick: (e) => { e.stopPropagation(); S.shellOpen = open === g.label ? null : scope + ':' + g.label; render(); } }, g.icon && ShellIcon(g.icon), g.label, ShellIcon('ChevronDown', 'sh-chev')),
@@ -510,22 +544,23 @@ function AppShell(opts) {
             : g.items.map(tab)))),
         h('span', { class: 'sh-grow' }),
         h('span', { class: 'sh-iconbtn' }, ShellIcon('Search')),
-        toggle && h('button', { type: 'button', class: 'sh-iconbtn', title: 'Appearance: ' + lookNow, onclick: onlook }, ShellIcon(opts.mode === 'dark' ? 'Moon' : 'Sun')),
-        h('i', { class: 'sh-avatar round' }, 'AL')),
-      crumbs,
+        buttons),
+      // The kit's header draws the breadcrumbs under it when there are two or more.
+      trail.length > 1 && h('div', { class: 'sh-trail' }, crumbs),
       h('div', { class: 'sh-main' }, opts.main));
   }
 
-  const link = (item) => h('a', { href: '#', class: 'sh-link' + (isOn(item) ? ' on' : ''), title: shut ? item.title : item.url || null, onclick: pick(item) }, ShellIcon(item.icon), h('span', {}, item.title));
+  const link = (item, small) => h('a', { href: '#', class: 'sh-link' + (small ? ' small' : '') + (isOn(item) ? ' on' : ''), title: shut ? item.title : item.url || null, onclick: pick(item) }, ShellIcon(item.icon), h('span', {}, item.title));
+  const below = foot.flatMap((g) => g.items);
   return h('div', { class: 'sh sh-side v-' + nav.variant + (shut ? ' shut-' + nav.collapsible : '') },
     h('aside', { class: 'sh-bar' },
       ShellBrand(),
       h('div', { class: 'sh-group' }, h('span', { class: 'sh-label' }, 'Platform'), h('a', { href: '#', class: 'sh-link', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), h('span', {}, 'Dashboard'))),
-      groups.map((g) => h('div', { class: 'sh-group' }, g.label && h('span', { class: 'sh-label' }, g.icon && ShellIcon(g.icon), g.label), g.items.map(link))),
-      h('div', { class: 'sh-foot' },
-        toggle && h('button', { type: 'button', class: 'sh-link', title: shut ? 'Appearance' : null, onclick: onlook }, ShellIcon(opts.mode === 'dark' ? 'Moon' : 'Sun'), h('span', {}, 'Appearance'), h('span', { class: 'sh-val' }, look.default === 'system' ? 'System' : lookNow)),
-        h('div', { class: 'sh-user' }, h('i', { class: 'sh-avatar' }, 'AL'), h('span', {}, 'Ada Lovelace')))),
-    h('div', { class: 'sh-main' }, crumbs, opts.main));
+      groups.map((g) => h('div', { class: 'sh-group' }, g.label && h('span', { class: 'sh-label' }, g.icon && ShellIcon(g.icon), g.label), g.items.map((item) => link(item)))),
+      below.length > 0 && h('div', { class: 'sh-group sh-bottom' }, below.map((item) => link(item, true)))),
+    h('div', { class: 'sh-main' },
+      h('div', { class: 'sh-topbar' }, trigger, trigger && h('i', { class: 'sh-rule' }), crumbs, buttons),
+      opts.main));
 }
 
 // A menu left open closes at the next press elsewhere.

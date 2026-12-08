@@ -264,7 +264,7 @@ Pages for the react starter kit, drawn from API v1, served at /…
   Order          /orders                  table, new, record (edit)
 …
 Navigation: a sidebar, inset, that closes to its icons, a heading for each domain.
-Appearance: light and dark, starting as the visitor's system is, with a switch in the navigation.
+Appearance: light and dark, starting as the visitor's system is, with a light/dark button in the top bar.
 Brand: the kit's mark on a tile, beside the app's name.
 Shape: corners of 0.5rem, the kit's spacing, the kit's shadows.
 
@@ -316,6 +316,7 @@ Bare HSL channels, as older shadcn themes give them (`222.2 47.4% 11.2%`), are w
 
 ```
 highlevel ui nav [sidebar|header] [--variant inset|sidebar|floating] [--collapsible icon|offcanvas|none] [--groups|--no-groups]
+                 [--bottom <name>]… [--top <name>]…
 highlevel ui appearance [--dark|--no-dark] [--default system|light|dark] [--toggle|--no-toggle]
 highlevel ui shape [--radius 0.5rem|8px] [--density compact|default|comfortable|0.75–1.25] [--shadows flat|kit|raised]
 highlevel ui brand [--letters S | --icon ShoppingBag | --image <file> | --kit-mark] [--image-dark <file> | --no-image-dark]
@@ -333,7 +334,33 @@ Run `highlevel plan` to see what it changes.
 
 `--variant` is the sidebar's look: `inset` (the page sits on the sidebar's colour), `sidebar` (edge to edge) or `floating` (a card of its own). `--collapsible` is what its button does: close it to its icons, slide it away, or there is no button. A sidebar setting made in the header layout is kept for when the sidebar is drawn again.
 
-**Light and dark.** Whether the app has a dark mode is a choice too. Without one, every page is light whatever the computer says, Settings offers no other mode, and a visitor with dark stored is kept in light. With one, a switch of light, dark and system sits at the foot of the sidebar or among the header's buttons, unless it is left to Settings. `ui appearance` sets whether the app has a dark mode, the mode a first visit opens in, and whether the switch is in the navigation:
+**The top bar.** In the sidebar layout, a bar above each page stays at the top as the page scrolls. It holds the sidebar's button, a thin rule, and the breadcrumbs: where the page is, the same in PHP, Go and Rust. A model's pages read `Orders`, `Orders / New order` and `Orders / A-1001`, the first a link back to the list. A page of the app's own gives its title. At the bar's right are the notification bell, the light/dark button and the account menu. The account menu is the user's avatar, and opens the kit's own menu: their name and email, Settings, Log out. The header layout has the same three, in the same order, at its right. On a narrow screen the breadcrumbs are cut short, never the buttons. The sidebar's foot no longer has the account menu or a light and dark row.
+
+**Top or bottom.** A link can sit at the foot of the sidebar instead, smaller and quieter, as the kit draws its footer's links. That suits a page looked at less, or a domain of reports. `--bottom` moves a link there, and `--top` moves it back; each can be given more than once. A link is named as its icon's slot is: a model (`Order`), a page of the app's own (`Overview`), or a domain with all its links (`domain:Analytics`). The links at the foot keep the order they were moved in, and the rest stay where they were. Closed to its icons, the sidebar keeps them at its foot, each with its tooltip. In the header layout they come last, and a domain of more than one page is still a menu. Alone, `ui nav` lists where each link is and the name that moves it:
+
+```console
+$ highlevel ui nav --bottom domain:Analytics --bottom Overview
+Set the navigation: a sidebar, inset, that closes to its icons, a heading for each domain; at the foot: `domain:Analytics`, `Overview`
+  highlevel/ui.json
+Run `highlevel plan` to see what it changes.
+$ highlevel ui nav
+Navigation: a sidebar, inset, that closes to its icons, a heading for each domain; at the foot: `domain:Analytics`, `Overview`.
+…
+Links:
+  top     Customers    Customer   domain:Sales
+  top     Orders       Order      domain:Sales
+  top     Order items  OrderItem  domain:Sales
+  top     Products     Product    domain:Sales
+  bottom  Page views   PageView   domain:Analytics
+  bottom  Overview     Overview
+Move one with `--bottom <name>` or `--top <name>`, by its name or its domain's.
+$ highlevel ui nav --top PageView
+error: `PageView` is at the foot with the rest of its domain: move them all with `--top domain:Analytics`.
+```
+
+`ui.json` keeps them as `"nav": {"bottom": ["domain:Analytics", "Overview"]}`. Moving a domain down takes in its links that were moved one by one. `check` refuses a name that is nothing in the navigation, with the one it may have meant. Renaming a model or a domain renames it there too. Removing a page, a model or what put it in the navigation takes it out, and says so: `` `Overview` goes from the foot of the sidebar too: it names nothing in the navigation now. ``
+
+**Light and dark.** Whether the app has a dark mode is a choice too. Without one, every page is light whatever the computer says, Settings offers no other mode, and a visitor with dark stored is kept in light. With one, the top bar has a light/dark button, unless the mode is left to Settings. It shows a sun in light and a moon in dark, and one press turns the app to the other mode. A visitor who follows their system is given the other mode as their own choice. Settings keeps light, dark and system. `ui appearance` sets whether the app has a dark mode, the mode a first visit opens in, and whether the top bar has the button (`--toggle`):
 
 ```console
 $ highlevel ui appearance --no-dark
@@ -420,19 +447,19 @@ error: The icon Ledger is still drawn: `Order` and the brand's mark. Give them o
 
 ## What `apply` changes in the kit
 
-What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the header's menus and the switches beside the sidebar's groups in `resources/js/components/highlevel/`. It wires them into the kit's files with one-line changes:
+What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the sidebar's groups, the header's menus, the light/dark button and the account menu in `resources/js/components/highlevel/`. It wires them into the kit's files with one-line changes:
 
 - the layout `resources/js/layouts/app-layout.tsx` imports them;
-- the `<Sidebar>`'s `variant` and `collapsible`;
-- the menus, the switch and the notification bell in `app-header.tsx`;
-- the bell at the end of the bar above each page, in `app-sidebar-header.tsx` (it draws nothing until the app keeps notifications for its users);
+- the `<Sidebar>`'s `variant` and `collapsible`, and its foot without the kit's account menu (`<NavUser />`), which is in the top bar;
+- the menus in `app-header.tsx`, and the bell and the light/dark button just before its account menu;
+- the top bar, in `app-sidebar-header.tsx`: kept at the top with the page's background and a hairline under it, a rule after the sidebar's button, breadcrumbs that are cut short, and at its right the bell (it draws nothing until the app keeps notifications for its users), the light/dark button and the account menu;
 - the modes kept, in `app.tsx`;
 - the Appearance tab and its Settings link, left out when there is one mode;
 - the kit's two links to its own repository and documentation, taken out of the sidebar and the header. They are the kit's, left for an app to replace; a list the app has changed is kept.
 
 With pages or without, the kit's sign-up and profile check an email address with `new Email` in place of Laravel's `email` (`app/Concerns/ProfileValidationRules.php`). So the app takes the same addresses on its web pages as in its API, and in every language.
 
-A second `apply` changes nothing, and removing the pages takes the lines back out. `plan` lists each change still to come, marked `≈`; every one is in the table of [files of yours that `apply` edits](change.md#files-of-yours-that-apply-edits). A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
+A second `apply` changes nothing, and removing the pages takes the lines back out, the sidebar's account menu included. An app an earlier Highlevel wired, with a light, dark and system menu among the header's buttons and the bell alone at the end of the bar, is moved to the top bar at its next `apply`; `plan` shows it. `plan` lists each change still to come, marked `≈`; every one is in the table of [files of yours that `apply` edits](change.md#files-of-yours-that-apply-edits). A kit file changed so that a line has no place to go is left alone, with a note saying what to add by hand. When the modes are not the kit's, the service provider gives the page's first paint a mode the app has, from the `appearance` cookie, so it never flashes dark.
 
 **The brand's files.** The brand is written to `resources/js/components/highlevel/brand.tsx` (the logo with its name) and `brand-mark.tsx` (the mark alone). They take the places of the kit's `app-logo` and `app-logo-icon`, with one import changed in `app-sidebar.tsx`, `app-header.tsx` and the three sign-in layouts.
 

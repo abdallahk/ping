@@ -1,6 +1,6 @@
 //! Operations on the screens: turning them on and off, and their design tokens.
 
-use super::{capitalised, create, rewrite, usage, Ctx, Edit, Failure};
+use super::{capitalised, create, rewrite, unknown, usage, Ctx, Edit, Failure};
 use crate::icons::{Named, Names, Slot};
 use crate::project::DIR;
 use crate::ui::{self, Tokens, MODES};
@@ -317,13 +317,17 @@ pub struct NavArgs<'a> {
     pub variant: Option<&'a str>,
     pub collapsible: Option<&'a str>,
     pub groups: Option<bool>,
+    /// What moves to the foot of the sidebar: `Order`, `Overview`, `domain:Sales`.
+    pub bottom: Vec<&'a str>,
+    /// What moves back to its top.
+    pub top: Vec<&'a str>,
 }
 
 /// The navigation in words: `a header across the top, a menu for each domain`.
 pub fn nav_words(nav: &ui::Nav) -> String {
     if nav.layout == "header" {
         let groups = if nav.groups { "a menu for each domain" } else { "a link for each page" };
-        return format!("a header across the top, {groups}");
+        return format!("a header across the top, {groups}{}", at_foot(nav));
     }
     let look = match nav.variant.as_str() {
         "floating" => "floating",
@@ -336,7 +340,17 @@ pub fn nav_words(nav: &ui::Nav) -> String {
         _ => "closes to its icons",
     };
     let groups = if nav.groups { "a heading for each domain" } else { "the pages in one list" };
-    format!("a sidebar, {look}, that {closed}, {groups}")
+    format!("a sidebar, {look}, that {closed}, {groups}{}", at_foot(nav))
+}
+
+/// What sits at the foot of the sidebar, or last in the header, in words.
+fn at_foot(nav: &ui::Nav) -> String {
+    if nav.bottom.is_empty() {
+        return String::new();
+    }
+    let keys: Vec<String> = nav.bottom.iter().map(|k| format!("`{k}`")).collect();
+    let place = if nav.layout == "header" { "last" } else { "at the foot" };
+    format!("; {place}: {}", keys.join(", "))
 }
 
 /// Light and dark in words.
@@ -349,19 +363,58 @@ pub fn appearance_words(look: &ui::Appearance) -> String {
         "dark" => "dark",
         _ => "as the visitor's system is",
     };
-    let switch = if look.toggle { "with a switch in the navigation" } else { "chosen in Settings" };
+    let switch = if look.toggle { "with a light/dark button in the top bar" } else { "chosen in Settings" };
     format!("light and dark, starting {start}, {switch}")
 }
 
-/// How the app is navigated: a sidebar or a header, and how it sits.
+/// How the app is navigated: a sidebar or a header, how it sits, and what
+/// is at the foot of the sidebar.
 pub fn set_nav(ctx: &Ctx, args: &NavArgs) -> Result<Edit, Failure> {
     one_of("layout", args.layout, &ui::LAYOUTS)?;
     one_of("sidebar variant", args.variant, &ui::VARIANTS)?;
     one_of("collapsible", args.collapsible, &ui::COLLAPSIBLE)?;
     let path = entry_file(ctx)?;
+    let listed = ui::NavNames::of(&ctx.source);
+    for key in args.bottom.iter().chain(&args.top) {
+        if let Err((what, name, options)) = listed.check(key) {
+            return Err(unknown(format!("`{name}` names no {what}."), &name, options.iter().map(String::as_str)));
+        }
+    }
+    let current: ui::Nav = ctx.source.ui.as_ref().map(|u| u.nav.clone()).unwrap_or_default();
+    let mut notes = Vec::new();
+    for key in &args.top {
+        // A page that went down with its domain comes up with it.
+        let domain = listed.domain_of(key).map(|d| format!("domain:{d}"));
+        if let Some(domain) = domain.filter(|d| current.bottom.contains(d) && !args.top.contains(&d.as_str())) {
+            return usage(format!("`{key}` is at the foot with the rest of its domain: move them all with `--top {domain}`."));
+        }
+    }
     let mut said = String::new();
     let file = rewrite(ctx, &path, "ui", None, |entry| {
         let mut nav: ui::Nav = settings_of(entry, "nav");
+        for key in &args.bottom {
+            if let Some(domain) = key.strip_prefix("domain:") {
+                // Its pages named one by one go down in it.
+                nav.bottom.retain(|k| listed.domain_of(k).as_deref() != Some(domain));
+            } else if let Some(d) = listed.domain_of(key).filter(|d| nav.bottom.contains(&format!("domain:{d}"))) {
+                notes.push(format!("`{key}` is at the foot already, with the rest of `domain:{d}`."));
+                continue;
+            }
+            if nav.bottom.iter().any(|k| k == key) {
+                notes.push(format!("`{key}` is at the foot already."));
+            } else {
+                nav.bottom.push(key.to_string());
+            }
+        }
+        for key in &args.top {
+            let before = nav.bottom.len();
+            // A domain comes up with its pages, named one by one or not.
+            let domain = key.strip_prefix("domain:");
+            nav.bottom.retain(|k| k != key && (domain.is_none() || listed.domain_of(k).as_deref() != domain));
+            if nav.bottom.len() == before {
+                notes.push(format!("`{key}` is at the top already."));
+            }
+        }
         if let Some(v) = args.layout {
             nav.layout = v.into();
         }
@@ -384,7 +437,7 @@ pub fn set_nav(ctx: &Ctx, args: &NavArgs) -> Result<Edit, Failure> {
         }
         put_settings(entry, "nav", nav.written());
     })?;
-    Ok(Edit { files: vec![file], summary: said, ..Edit::default() })
+    Ok(Edit { files: vec![file], summary: said, notes, ..Edit::default() })
 }
 
 /// What changes in light and dark; what is left out stays as it is.

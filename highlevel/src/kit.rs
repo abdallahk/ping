@@ -4,8 +4,12 @@
 //! pages reach into them at a few lines, each found as the kit writes it:
 //!
 //! - its stylesheet imports the design tokens;
-//! - its sidebar and its header list the app's pages, and carry the switch
-//!   between light and dark;
+//! - its sidebar and its header list the app's pages;
+//! - the bar above a page in the sidebar layout stays at the top as the page
+//!   scrolls, with a line between its button and the breadcrumbs, and at its
+//!   right the bell, the light/dark button and the account menu, which leaves
+//!   the sidebar's foot; the header has the bell and the button beside its
+//!   own account menu;
 //! - its app layout is the sidebar's or the header's, as `nav.layout` says,
 //!   and its sidebar has the `variant` and `collapsible` `nav` gives it;
 //! - its start keeps a visitor in a mode the app has, and its Appearance
@@ -47,6 +51,27 @@ const NAV: &str = "@/components/highlevel/nav";
 const HEADER_NAV: &str = "@/components/highlevel/header-nav";
 const SWITCH: &str = "@/components/highlevel/appearance";
 const BELL: &str = "@/components/highlevel/notifications";
+const ACCOUNT: &str = "@/components/highlevel/account";
+const SEPARATOR: &str = "@/components/ui/separator";
+/// The kit's account menu at the foot of its sidebar.
+const KIT_USER: &str = "@/components/nav-user";
+
+/// The bar above a page, as the kit draws it and as the app does: it stays
+/// at the top as the page scrolls under it, at one height whether the
+/// sidebar is open or closed to its icons.
+const KIT_BAR: &str = "flex h-16 shrink-0 items-center gap-2 border-b border-sidebar-border/50 px-6 transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12 md:px-4";
+const BAR: &str = "sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b border-sidebar-border/50 bg-background px-4 md:group-has-data-[variant=inset]/sidebar-wrapper:rounded-t-xl";
+/// Its button and breadcrumbs: on one line, the last crumb shortened to fit.
+const KIT_TRAIL: &str = "flex items-center gap-2";
+const TRAIL: &str = "flex min-w-0 flex-1 items-center gap-2 *:data-[slot=breadcrumb]:min-w-0 **:data-[slot=breadcrumb-list]:flex-nowrap **:data-[slot=breadcrumb-item]:last:min-w-0 **:data-[slot=breadcrumb-page]:truncate";
+/// The line between the bar's button and its breadcrumbs.
+const RULE: &str = "<Separator orientation=\"vertical\" className=\"mr-1 data-[orientation=vertical]:h-4\" />";
+/// The same, as the kit's formatter writes it at its width of 80: what
+/// `apply` writes, and either is taken out again.
+const RULE_LINES: [&str; 4] = ["<Separator", "    orientation=\"vertical\"", "    className=\"mr-1 data-[orientation=vertical]:h-4\"", "/>"];
+/// The buttons at the bar's right, in their group.
+const BUTTONS: &str = "<div className=\"ml-auto flex shrink-0 items-center gap-1\">";
+const BAR_BUTTONS: [&str; 3] = ["<NotificationBell />", "<AppearanceToggle />", "<AccountMenu />"];
 const MODES: &str = "@/components/highlevel/modes";
 const KIT_LOGO: &str = "@/components/app-logo";
 const KIT_MARK: &str = "@/components/app-logo-icon";
@@ -141,9 +166,10 @@ pub fn wire(files: &dyn Files, ui: &UiInfo) -> Result<Wired, String> {
     let (variant, collapsible) = (ui.nav.variant.as_str(), ui.nav.collapsible.as_str());
     let said = format!("Set the sidebar to `variant=\"{variant}\" collapsible=\"{collapsible}\"`");
     change(files, &mut out, SIDEBAR, &said, |t| sidebar_look(t, variant, collapsible))?;
-    change(files, &mut out, HEADER, "Added the app's pages and the light and dark switch to the header", header)?;
-    change(files, &mut out, HEADER, "Added the notification bell to the header", header_bell)?;
-    change(files, &mut out, SIDEBAR_HEADER, "Added the notification bell to the bar above each page", sidebar_bell)?;
+    change(files, &mut out, SIDEBAR, "Took the account menu out of the sidebar's foot", |t| Ok(sidebar_user_off(t)))?;
+    change(files, &mut out, HEADER, "Added the app's pages to the header", header)?;
+    change(files, &mut out, HEADER, "Added the notification bell and the light/dark button beside the header's account menu", header_buttons)?;
+    change(files, &mut out, SIDEBAR_HEADER, "Drew the bar above each page at the top as the page scrolls, with the bell, the light/dark button and the account menu", top_bar)?;
     for (path, name, folder) in KIT_LINKS {
         let said = "Took out the kit's links to its own repository and documentation";
         change(files, &mut out, path, said, |t| Ok(links_off(t, name, folder)))?;
@@ -536,6 +562,8 @@ fn icons_off(text: &str) -> Option<String> {
 /// layout and the sidebar's look stay as they are: both are the kit's own.
 pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     let mut out = Wired::default();
+    // The account menu goes back to a sidebar Highlevel took it from.
+    let wired = files.read(SIDEBAR).is_some_and(|t| t.contains("<HighlevelNav />"));
     let steps: [(&str, &str, fn(&str) -> String); 7] = [
         (CSS, "Took the design tokens out of the stylesheet", |t| without_lines(t, |l| l.contains("highlevel.css"))),
         (SIDEBAR, "Took the app's pages out of the sidebar", |t| {
@@ -543,11 +571,9 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
         }),
         (HEADER, "Took the app's pages out of the header", |t| {
             let t = without_import(&without_import(&without_import(t, HEADER_NAV), SWITCH), BELL);
-            without_lines(&t, |l| ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />"].contains(&l.trim()) || l.trim().starts_with("<NotificationBell"))
+            without_lines(&t, |l| ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />", "<AppearanceToggle />"].contains(&l.trim()) || l.trim().starts_with("<NotificationBell"))
         }),
-        (SIDEBAR_HEADER, "Took the notification bell out of the bar above each page", |t| {
-            without_lines(&without_import(t, BELL), |l| l.trim().starts_with("<NotificationBell"))
-        }),
+        (SIDEBAR_HEADER, "Gave the bar above each page back as the kit draws it", top_bar_off),
         (START, "Took the app's modes out of the kit's start", |t| {
             without_lines(&without_import(t, MODES), |l| l.trim() == "settleAppearance();")
         }),
@@ -558,6 +584,9 @@ pub fn unwire(files: &dyn Files) -> Result<Wired, String> {
     ];
     for (path, done, f) in steps {
         change(files, &mut out, path, done, |t| Ok(Some(f(t))))?;
+    }
+    if wired {
+        change(files, &mut out, SIDEBAR, "Gave the sidebar's foot back its account menu", |t| Ok(sidebar_user_on(t)))?;
     }
     for (path, name, folder) in KIT_LINKS {
         change(files, &mut out, path, "Gave the kit back its links to its repository and documentation", |t| Ok(links_on(t, name, folder)))?;
@@ -727,50 +756,126 @@ fn header(text: &str) -> Change {
     if text.contains("<HighlevelMenus />") {
         return Ok(None);
     }
-    let hand = || {
-        format!(
-            "Add `<HighlevelMenus />` and `<HighlevelSheetNav />` from '{HEADER_NAV}', and `<AppearanceMenu />` from '{SWITCH}', to the header ({HEADER}) to list the app's pages in it."
-        )
-    };
+    let hand = || format!("Add `<HighlevelMenus />` and `<HighlevelSheetNav />` from '{HEADER_NAV}' to the header ({HEADER}) to list the app's pages in it.");
     // The desktop menu: after the kit's own links.
     let Some(text) = before_line(text, |l| l.trim() == "</NavigationMenuList>", 4, "<HighlevelMenus />") else { return Err(hand()) };
     // The narrow screen's menu: after the kit's own links, in their list.
     let Some(text) = in_block_end(&text, |l| l.trim() == "<div className=\"flex flex-col space-y-4\">", "<HighlevelSheetNav />") else {
         return Err(hand());
     };
-    // The switch: first among the buttons on the right.
-    let Some(text) = after_line(&text, |l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">", 4, "<AppearanceMenu />") else {
-        return Err(hand());
-    };
-    let text = with_import(&text, &["HighlevelMenus", "HighlevelSheetNav"], HEADER_NAV);
-    Ok(Some(with_import(&text, &["AppearanceMenu"], SWITCH)))
+    Ok(Some(with_import(&text, &["HighlevelMenus", "HighlevelSheetNav"], HEADER_NAV)))
 }
 
-/// The bell, among the buttons on the right of the header: after the switch
-/// between light and dark.
-fn header_bell(text: &str) -> Change {
-    if text.contains("<NotificationBell") {
-        return Ok(None);
-    }
-    let new = after_line(text, |l| l.trim() == "<AppearanceMenu />", 0, "<NotificationBell />")
-        .or_else(|| after_line(text, |l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">", 4, "<NotificationBell />"));
-    let Some(new) = new else {
-        return Err(format!("Add `<NotificationBell />` from '{BELL}' among the buttons on the right of the header ({HEADER}), for the user's notifications."));
-    };
-    Ok(Some(with_import(&new, &["NotificationBell"], BELL)))
+/// The bell and the light/dark button, just before the account menu at the
+/// right of the header, as they are in the bar of the sidebar layout. An
+/// earlier Highlevel put them first among the buttons, and the switch was
+/// a menu (`AppearanceMenu`): they are moved, and the menu is the button.
+fn header_buttons(text: &str) -> Change {
+    let hand = || format!("Add `<NotificationBell />` from '{BELL}' and `<AppearanceToggle />` from '{SWITCH}' before the account menu at the right of the header ({HEADER}).");
+    let ours = |l: &str| ["<AppearanceMenu />", "<AppearanceToggle />"].contains(&l.trim()) || l.trim().starts_with("<NotificationBell");
+    let mut lines: Vec<String> = text.lines().filter(|l| !ours(l)).map(String::from).collect();
+    let Some(right) = lines.iter().position(|l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">") else { return Err(hand()) };
+    let Some(menu) = lines.iter().skip(right).position(|l| l.trim() == "<DropdownMenu>").map(|i| i + right) else { return Err(hand()) };
+    let indent = indent_of(&lines[menu]).to_string();
+    lines.splice(menu..menu, ["<NotificationBell />", "<AppearanceToggle />"].map(|l| format!("{indent}{l}")));
+    let text = without_import(&joined(text, &lines), SWITCH);
+    let text = with_import(&with_import(&text, &["AppearanceToggle"], SWITCH), &["NotificationBell"], BELL);
+    Ok(Some(text))
 }
 
-/// The bell, at the right end of the bar above a page in the sidebar layout.
-fn sidebar_bell(text: &str) -> Change {
-    if text.contains("<NotificationBell") {
-        return Ok(None);
-    }
-    let Some(new) = in_block_end(text, |l| l.trim_start().starts_with("<header "), "<NotificationBell className=\"ml-auto\" />") else {
-        return Err(format!(
-            "Add `<NotificationBell className=\"ml-auto\" />` from '{BELL}' at the end of the bar above each page ({SIDEBAR_HEADER}), for the user's notifications."
-        ));
+/// The bar above a page in the sidebar layout, the app's top bar: at the
+/// top as the page scrolls, a line between its button and the breadcrumbs,
+/// and at its right the bell, the light/dark button and the account menu.
+/// An earlier Highlevel put the bell alone at its end: it joins the others.
+fn top_bar(text: &str) -> Change {
+    let hand = || {
+        format!(
+            "Draw the bar above each page ({SIDEBAR_HEADER}) as the app's top bar: give its `<header>` `className=\"{BAR}\"`, put `{RULE}` after the `<SidebarTrigger>`, and end it with `{BUTTONS}` holding {}, from '{BELL}', '{SWITCH}' and '{ACCOUNT}'.",
+            BAR_BUTTONS.join(", ")
+        )
     };
-    Ok(Some(with_import(&new, &["NotificationBell"], BELL)))
+    let mut lines: Vec<String> = top_bar_bare(text).lines().map(String::from).collect();
+    let Some(head) = lines.iter().position(|l| l.trim_start().starts_with("<header ")) else { return Err(hand()) };
+    let Some(trail) = lines.iter().skip(head).position(|l| l.trim_start().starts_with("<div ")).map(|i| i + head) else { return Err(hand()) };
+    for (at, kit, ours) in [(head, KIT_BAR, BAR), (trail, KIT_TRAIL, TRAIL)] {
+        match class_of(&lines[at]) {
+            Some(c) if c == kit => lines[at] = lines[at].replacen(&format!("className=\"{kit}\""), &format!("className=\"{ours}\""), 1),
+            Some(c) if c == ours => {}
+            _ => return Err(hand()),
+        }
+    }
+    let Some(button) = lines.iter().position(|l| l.trim_start().starts_with("<SidebarTrigger")) else { return Err(hand()) };
+    let indent = indent_of(&lines[button]).to_string();
+    lines.splice(button + 1..button + 1, RULE_LINES.map(|l| format!("{indent}{l}")));
+    let mut group = vec![BUTTONS.to_string()];
+    group.extend(BAR_BUTTONS.iter().map(|b| format!("    {b}")));
+    group.push("</div>".into());
+    let Some(text) = in_block_end(&joined(text, &lines), |l| l.trim_start().starts_with("<header "), &group.join("\n")) else { return Err(hand()) };
+    let text = with_import(&text, &["NotificationBell"], BELL);
+    let text = with_import(&text, &["AppearanceToggle"], SWITCH);
+    let text = with_import(&text, &["AccountMenu"], ACCOUNT);
+    Ok(Some(with_import(&text, &["Separator"], SEPARATOR)))
+}
+
+/// The bar without what `top_bar` puts in it, its classes left as they are.
+fn top_bar_bare(text: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    if let Some(open) = lines.iter().position(|l| l.trim() == BUTTONS) {
+        let indent = indent_of(&lines[open]).to_string();
+        if let Some(close) = lines.iter().skip(open + 1).position(|l| *l == format!("{indent}</div>")).map(|i| i + open + 1) {
+            lines.drain(open..=close);
+        }
+    }
+    // The rule, on one line or on four.
+    let mut at = 0;
+    while at < lines.len() {
+        let end = lines[at].trim_start().starts_with("<Separator").then(|| (at..lines.len()).find(|&i| lines[i].trim_end().ends_with("/>"))).flatten();
+        match end {
+            Some(end) if lines[at..=end].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ") == RULE => {
+                lines.drain(at..=end);
+            }
+            _ => at += 1,
+        }
+    }
+    without_lines(&joined(text, &lines), |l| l.trim().starts_with("<NotificationBell"))
+}
+
+/// The bar above a page as the kit draws it again.
+fn top_bar_off(text: &str) -> String {
+    let mut text = top_bar_bare(text).replacen(&format!("className=\"{BAR}\""), &format!("className=\"{KIT_BAR}\""), 1);
+    text = text.replacen(&format!("className=\"{TRAIL}\""), &format!("className=\"{KIT_TRAIL}\""), 1);
+    for module in [BELL, SWITCH, ACCOUNT] {
+        text = without_import(&text, module);
+    }
+    if !text.contains("<Separator") {
+        text = without_import(&text, SEPARATOR);
+    }
+    text
+}
+
+/// The `className` of a JSX line, when it is a plain string.
+fn class_of(line: &str) -> Option<&str> {
+    let from = line.find("className=\"")? + "className=\"".len();
+    let len = line[from..].find('"')?;
+    Some(&line[from..from + len])
+}
+
+/// The sidebar's foot without the kit's account menu, which is in the top bar.
+fn sidebar_user_off(text: &str) -> Option<String> {
+    if !text.lines().any(|l| l.trim() == "<NavUser />") {
+        return None;
+    }
+    let text = without_lines(text, |l| l.trim() == "<NavUser />");
+    Some(if text.contains("<NavUser") { text } else { without_import(&text, KIT_USER) })
+}
+
+/// The kit's account menu at the foot of its sidebar again, last there.
+fn sidebar_user_on(text: &str) -> Option<String> {
+    if text.contains("<NavUser") {
+        return None;
+    }
+    let text = in_block_end(text, |l| l.trim() == "<SidebarFooter>", "<NavUser />")?;
+    Some(with_import(&text, &["NavUser"], KIT_USER))
 }
 
 fn layout(text: &str, layout: &str) -> Change {
@@ -856,7 +961,8 @@ fn before_line(text: &str, matches: impl Fn(&str) -> bool, more: usize, code: &s
 }
 
 /// `code` last inside the block the first matching line opens: before the
-/// line that closes it, at the same indentation as the opening line.
+/// line that closes it, one step in from the opening line. Each of its
+/// lines keeps its own indentation past that.
 fn in_block_end(text: &str, opens: impl Fn(&str) -> bool, code: &str) -> Option<String> {
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let at = lines.iter().position(|l| opens(l))?;
@@ -865,7 +971,7 @@ fn in_block_end(text: &str, opens: impl Fn(&str) -> bool, code: &str) -> Option<
     if !lines[close].trim_start().starts_with("</") {
         return None;
     }
-    lines.insert(close, format!("{indent}    {code}"));
+    lines.splice(close..close, code.lines().map(|l| format!("{indent}    {l}")));
     Some(joined(text, &lines))
 }
 
@@ -1032,13 +1138,27 @@ mod tests {
             assert!(sidebar.contains("const footerNavItems: NavItem[] = [];"));
         }
         if let Some(header) = wired.get(HEADER) {
-            for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceMenu />", "<NotificationBell />"] {
+            for tag in ["<HighlevelMenus />", "<HighlevelSheetNav />", "<AppearanceToggle />", "<NotificationBell />"] {
                 assert_eq!(header.matches(tag).count(), 1, "{tag}");
             }
-            assert!(header.contains("<AppearanceMenu />\n                        <NotificationBell />\n"), "the bell after the switch");
+            assert!(!header.contains("AppearanceMenu"), "{header}");
+            // The bell, then the light/dark button, then the account menu, as in the top bar.
+            assert!(header.contains("<NotificationBell />\n                        <AppearanceToggle />\n                        <DropdownMenu>\n"), "{header}");
+            assert!(header.contains("import { AppearanceToggle } from '@/components/highlevel/appearance';"), "{header}");
+            // The sidebar's foot has no account menu: it is in the top bar.
+            assert!(!sidebar.contains("<NavUser />") && !sidebar.contains(KIT_USER), "{sidebar}");
+            assert!(sidebar.contains("            <SidebarFooter>\n                <NavFooter items={footerNavItems} className=\"mt-auto\" />\n            </SidebarFooter>\n"), "{sidebar}");
             let bar = &wired[SIDEBAR_HEADER];
-            assert!(bar.contains("            <NotificationBell className=\"ml-auto\" />\n        </header>"), "{bar}");
-            assert!(bar.contains("import { NotificationBell } from '@/components/highlevel/notifications';"), "{bar}");
+            assert!(bar.contains(&format!("<header className=\"{BAR}\">")) && bar.contains(&format!("<div className=\"{TRAIL}\">")), "{bar}");
+            let rule = RULE_LINES.map(|l| format!("                {l}\n")).concat();
+            assert!(bar.contains(&format!("<SidebarTrigger className=\"-ml-1\" />\n{rule}                <Breadcrumbs")), "{bar}");
+            let buttons = format!(
+                "            </div>\n            {BUTTONS}\n                <NotificationBell />\n                <AppearanceToggle />\n                <AccountMenu />\n            </div>\n        </header>"
+            );
+            assert!(bar.contains(&buttons), "{bar}");
+            for (name, module) in [("NotificationBell", BELL), ("AppearanceToggle", SWITCH), ("AccountMenu", ACCOUNT), ("Separator", SEPARATOR)] {
+                assert!(bar.contains(&format!("import {{ {name} }} from '{module}';")), "{bar}");
+            }
             assert!(wired[LAYOUT].contains("'@/layouts/app/app-header-layout'"));
             assert!(wired[START].contains("    settleAppearance();\n") || wired[START].contains("\nsettleAppearance();\ninitializeTheme();"));
             assert!(wired[TABS].contains("{offered(tabs).map("));
@@ -1055,6 +1175,72 @@ mod tests {
         assert!(back.done.len() <= 1, "{:?}", back.done);
         unwire(&files).unwrap();
         assert_eq!(*files.0.borrow(), before, "unwired, the kit's files are as they were");
+    }
+
+    /// The kit's header and top bar as an earlier Highlevel wired them: a
+    /// light, dark and system menu first among the header's buttons with the
+    /// bell after it, and the bell alone at the end of the bar.
+    fn wired_before(files: &Memory) {
+        let mut all = files.0.borrow_mut();
+        if let Some(header) = all.get_mut(HEADER) {
+            let menu = after_line(header, |l| l.trim() == "<div className=\"ml-auto flex items-center space-x-2\">", 4, "<AppearanceMenu />").unwrap();
+            let bell = after_line(&menu, |l| l.trim() == "<AppearanceMenu />", 0, "<NotificationBell />").unwrap();
+            *header = with_import(&with_import(&bell, &["AppearanceMenu"], SWITCH), &["NotificationBell"], BELL);
+        }
+        if let Some(bar) = all.get_mut(SIDEBAR_HEADER) {
+            let bell = in_block_end(bar, |l| l.trim_start().starts_with("<header "), "<NotificationBell className=\"ml-auto\" />").unwrap();
+            *bar = with_import(&bell, &["NotificationBell"], BELL);
+        }
+    }
+
+    #[test]
+    fn an_earlier_wiring_is_moved_to_the_top_bar() {
+        let fresh = kit();
+        if !fresh.0.borrow().contains_key(SIDEBAR_HEADER) {
+            return;
+        }
+        let before = fresh.0.borrow().clone();
+        wire(&fresh, &ui("sidebar")).unwrap();
+        let files = kit();
+        wired_before(&files);
+        let moved = wire(&files, &ui("sidebar")).unwrap();
+        for path in [HEADER, SIDEBAR_HEADER, SIDEBAR] {
+            assert_eq!(files.0.borrow()[path], fresh.0.borrow()[path], "{path} is as a first wiring leaves it");
+            assert!(moved.done.iter().any(|d| d.path == path), "{path}: {:?}", moved.done);
+        }
+        assert!(wire(&files, &ui("sidebar")).unwrap().done.is_empty(), "once");
+        // The earlier wiring is undone as well.
+        let files = kit();
+        wired_before(&files);
+        unwire(&files).unwrap();
+        for path in [HEADER, SIDEBAR_HEADER, SIDEBAR] {
+            assert_eq!(files.0.borrow()[path], before[path], "unwired, {path} is as the kit has it");
+        }
+    }
+
+    #[test]
+    fn the_top_bar_is_drawn_once_and_given_back() {
+        let kit_bar = format!(
+            "import {{ Breadcrumbs }} from '@/components/breadcrumbs';\nimport {{ SidebarTrigger }} from '@/components/ui/sidebar';\n\nexport function AppSidebarHeader() {{\n    return (\n        <header className=\"{KIT_BAR}\">\n            <div className=\"{KIT_TRAIL}\">\n                <SidebarTrigger className=\"-ml-1\" />\n                <Breadcrumbs breadcrumbs={{breadcrumbs}} />\n            </div>\n        </header>\n    );\n}}\n"
+        );
+        let bar = top_bar(&kit_bar).unwrap().unwrap();
+        assert!(bar.contains("\nimport { AccountMenu } from '@/components/highlevel/account';\nimport { AppearanceToggle } from '@/components/highlevel/appearance';\n"), "{bar}");
+        assert_eq!(top_bar(&bar).unwrap().as_deref(), Some(bar.as_str()), "once");
+        assert_eq!(top_bar_off(&bar), kit_bar);
+        // Put on one line by a formatter at a wider width, the rule is known as the same.
+        let wide = bar.replace(&RULE_LINES.map(|l| format!("                {l}\n")).concat(), &format!("                {RULE}\n"));
+        assert_ne!(wide, bar);
+        assert_eq!(top_bar(&wide).unwrap().as_deref(), Some(bar.as_str()), "the rule once");
+        assert_eq!(top_bar_off(&wide), kit_bar);
+        // A bar drawn otherwise is left alone, and said how to draw it.
+        let own = kit_bar.replace(KIT_BAR, "flex h-20");
+        assert!(top_bar(&own).unwrap_err().contains(BAR));
+        // The account menu leaves the sidebar's foot, and comes back last there.
+        let sidebar = "import { NavFooter } from '@/components/nav-footer';\nimport { NavUser } from '@/components/nav-user';\n\n            <SidebarFooter>\n                <NavFooter items={footerNavItems} className=\"mt-auto\" />\n                <NavUser />\n            </SidebarFooter>\n";
+        let without = sidebar_user_off(sidebar).unwrap();
+        assert!(!without.contains("NavUser"), "{without}");
+        assert_eq!(sidebar_user_off(&without), None);
+        assert_eq!(sidebar_user_on(&without).as_deref(), Some(sidebar));
     }
 
     #[test]

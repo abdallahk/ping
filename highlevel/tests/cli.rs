@@ -3164,6 +3164,64 @@ fn pages_are_drawn_on_the_kit_with_their_tokens() {
 }
 
 #[test]
+fn links_move_to_the_foot_of_the_sidebar_and_back() {
+    let dir = project("foot");
+    let entry = || -> serde_json::Value { serde_json::from_str(&fs::read_to_string(dir.join("highlevel/ui.json")).unwrap()).unwrap() };
+    let bottom = || -> Vec<String> {
+        let places = json(&highlevel(&dir, &["--json", "ui", "nav"]))["places"].clone();
+        places.as_array().unwrap().iter().filter(|p| p["place"] == "bottom").map(|p| p["key"].as_str().unwrap().to_string()).collect()
+    };
+    // Alone, it lists where each link is and the name that moves it.
+    let listed = highlevel(&dir, &["ui", "nav"]);
+    assert_eq!(listed.code, 0, "{}", listed.err);
+    assert!(listed.out.contains("  top     Page views   PageView   domain:Analytics\n"), "{}", listed.out);
+    assert!(bottom().is_empty());
+
+    // A domain goes down with its pages, a page by itself, in the order named.
+    let moved = highlevel(&dir, &["ui", "nav", "--bottom", "domain:Analytics", "--bottom", "Overview"]);
+    assert_eq!(moved.code, 0, "{}", moved.err);
+    assert!(moved.out.contains("at the foot: `domain:Analytics`, `Overview`"), "{}", moved.out);
+    assert_eq!(entry()["nav"], serde_json::json!({"bottom": ["domain:Analytics", "Overview"]}));
+    assert_eq!(bottom(), ["PageView", "Overview"]);
+    assert!(highlevel(&dir, &["ui", "show"]).out.contains("at the foot: `domain:Analytics`, `Overview`."));
+    // What is there already stays as it is; a page of a domain at the foot comes up with it.
+    let again = highlevel(&dir, &["ui", "nav", "--bottom", "PageView"]);
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert!(again.out.contains("at the foot already, with the rest of `domain:Analytics`"), "{}", again.out);
+    let alone = highlevel(&dir, &["ui", "nav", "--top", "PageView"]);
+    assert_ne!(alone.code, 0);
+    assert!(alone.err.contains("`--top domain:Analytics`"), "{}", alone.err);
+    // A name that is not in the navigation is refused, with the one meant.
+    let typo = highlevel(&dir, &["ui", "nav", "--bottom", "Overveiw"]);
+    assert_ne!(typo.code, 0);
+    assert!(typo.err.contains("`Overveiw` names no link in the navigation. Did you mean `Overview`?"), "{}", typo.err);
+    let mut hand = entry();
+    hand["nav"]["bottom"] = serde_json::json!(["domain:Analytcs"]);
+    fs::write(dir.join("highlevel/ui.json"), serde_json::to_string_pretty(&hand).unwrap()).unwrap();
+    let check = highlevel(&dir, &["check"]);
+    assert_ne!(check.code, 0);
+    let said = format!("{}{}", check.out, check.err);
+    assert!(said.contains("nav.bottom[0]") && said.contains("did you mean `domain:Analytics`?"), "{said}");
+    hand["nav"]["bottom"] = serde_json::json!(["domain:Analytics", "Overview", "Customer"]);
+    fs::write(dir.join("highlevel/ui.json"), serde_json::to_string_pretty(&hand).unwrap()).unwrap();
+
+    // Renamed, a model or a domain is named so at the foot; removed, it goes from there.
+    assert_eq!(highlevel(&dir, &["rename", "domain", "Analytics", "Insights"]).code, 0);
+    assert_eq!(highlevel(&dir, &["rename", "model", "Customer", "Client"]).code, 0);
+    assert_eq!(entry()["nav"]["bottom"], serde_json::json!(["domain:Insights", "Overview", "Client"]));
+    let removed = highlevel(&dir, &["remove", "page", "Overview"]);
+    assert_eq!(removed.code, 0, "{}", removed.err);
+    assert!(removed.out.contains("`Overview` goes from the foot of the sidebar too"), "{}", removed.out);
+    assert_eq!(entry()["nav"]["bottom"], serde_json::json!(["domain:Insights", "Client"]));
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 0, "{}{}", check.out, check.err);
+
+    // Back to the top, the entry says nothing of it.
+    assert_eq!(highlevel(&dir, &["ui", "nav", "--top", "domain:Insights", "--top", "Client"]).code, 0);
+    assert!(entry().get("nav").is_none(), "{}", entry());
+}
+
+#[test]
 fn pages_are_composed_block_by_block_and_read_from_samples() {
     let dir = project("composed");
     write_bodies(&dir);

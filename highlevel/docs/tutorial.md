@@ -148,9 +148,9 @@ Schema, batch 1 (`php artisan migrate` runs it):
   create table customers
   create table orders
 …
-44 to create, 12 to update, 0 to delete, 26 unchanged.
+44 to create, 12 to update, 0 to delete, 27 unchanged.
 $ highlevel apply
-Applied for shop (php): 44 files created, 12 updated, 26 unchanged.
+Applied for shop (php): 44 files created, 12 updated, 27 unchanged.
 Schema, batch 1: add column users.role; create table customers; create table orders.
 API: 12 changes.
 …
@@ -289,7 +289,7 @@ Under `dev`, your changes are applied as you make them. Without it, apply them y
 <!-- test: run -->
 ```console
 $ highlevel apply
-Applied for shop (php): 6 files created, 13 updated, 68 unchanged.
+Applied for shop (php): 6 files created, 13 updated, 69 unchanged.
 API: 1 change.
 …
 ```

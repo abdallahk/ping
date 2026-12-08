@@ -1431,6 +1431,13 @@ fn rename_in_list(e: &mut Entry, key: &str, change: &dyn Fn(&str) -> Option<Stri
     }
 }
 
+/// What sits at the foot of the sidebar follows a rename: `Order`, `domain:Sales`.
+fn rename_at_foot(e: &mut Entry, from: &str, to: &str) {
+    if let Some(Value::Object(nav)) = e.get_mut("nav") {
+        rename_in_list(nav, "bottom", &|key| (key == from).then(|| to.to_string()));
+    }
+}
+
 fn drop_from_list(e: &mut Entry, key: &str, gone: &dyn Fn(&str) -> bool) {
     if let Some(Value::Array(items)) = e.get_mut(key) {
         items.retain(|item| !item.as_str().is_some_and(gone));
@@ -1590,8 +1597,8 @@ impl Docs {
         }
     }
 
-    /// Take out the icons set for what the entries no longer have, and say so.
-    fn keep_icons(&mut self) {
+    /// Every entry, as it is now.
+    fn entries(&self) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::new();
         for value in self.files.values() {
             match value {
@@ -1600,6 +1607,12 @@ impl Docs {
                 _ => {}
             }
         }
+        entries
+    }
+
+    /// Take out the icons set for what the entries no longer have, and say so.
+    fn keep_icons(&mut self) {
+        let entries = self.entries();
         let named = icons::Named::of_entries(entries.iter());
         let mut gone = Vec::new();
         self.each(|e| {
@@ -1617,9 +1630,41 @@ impl Docs {
         }
     }
 
+    /// Take what is no longer in the navigation from the sidebar's foot, and say so.
+    fn keep_nav(&mut self) {
+        let listed = crate::ui::NavNames::of_entries(&self.entries());
+        let mut gone: Vec<String> = Vec::new();
+        self.each(|e| {
+            if !is(e, "ui") {
+                return;
+            }
+            let Some(Value::Object(nav)) = e.get_mut("nav") else { return };
+            let Some(Value::Array(bottom)) = nav.get_mut("bottom") else { return };
+            let before = gone.len();
+            bottom.retain(|key| {
+                let named = key.as_str().is_some_and(|k| listed.check(k).is_ok());
+                if !named {
+                    gone.push(format!("`{}`", key.as_str().unwrap_or_default()));
+                }
+                named
+            });
+            if gone.len() > before && bottom.is_empty() {
+                nav.shift_remove("bottom");
+                if nav.is_empty() {
+                    e.shift_remove("nav");
+                }
+            }
+        });
+        if !gone.is_empty() {
+            let (go, it) = if gone.len() == 1 { ("goes", "it names") } else { ("go", "they name") };
+            self.edit.notes.push(format!("{} {go} from the foot of the sidebar too: {it} nothing in the navigation now.", and_list(&gone)));
+        }
+    }
+
     /// The edit that turns the files on disk into these.
     fn finish(mut self, ctx: &Ctx, summary: String) -> Edit {
         self.keep_icons();
+        self.keep_nav();
         for path in ctx.files.keys() {
             if !self.files.contains_key(path) {
                 self.edit.delete.push(path.clone());
@@ -2511,6 +2556,9 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
                 _ => None,
             });
         }
+        if kind == "ui" {
+            rename_at_foot(e, old, new);
+        }
     });
     docs.rename_terms(&|key| {
         let (head, rest) = key.split_once('.').map_or((key, None), |(h, r)| (h, Some(r)));
@@ -2978,6 +3026,9 @@ pub fn rename_domain(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         }
         if let (true, Some(Value::Object(icons))) = (is(e, "ui"), e.get_mut("icons")) {
             icons::rename_keys(icons, &|slot| matches!(slot, Slot::Domain(d) if d == old).then(|| Slot::Domain(new.into())));
+        }
+        if is(e, "ui") {
+            rename_at_foot(e, &format!("domain:{old}"), &format!("domain:{new}"));
         }
     });
     // Its folder of entries follows it.

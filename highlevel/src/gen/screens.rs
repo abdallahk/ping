@@ -40,8 +40,10 @@ pub(super) fn ts(s: &str) -> String {
 
 /// The app's pages in the kit's header, when it is navigated across the top.
 const HEADER_NAV: &str = include_str!("kit/header-nav.tsx");
-/// The switch between light and dark, in the sidebar or the header.
+/// The light/dark button in the top bar.
 const APPEARANCE: &str = include_str!("kit/appearance.tsx");
+/// The signed-in user's menu in the top bar.
+const ACCOUNT: &str = include_str!("kit/account.tsx");
 /// The bell in the header, and the endpoints it reads.
 const BELL: &str = include_str!("kit/notifications.tsx");
 const NOTIFICATIONS_PHP: &str = include_str!("kit/NotificationsController.php");
@@ -274,6 +276,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         modes(ui).of("ui", "nav"),
         GenFile::new("resources/js/components/highlevel/header-nav.tsx", HEADER_NAV).of("ui", "nav"),
         GenFile::new("resources/js/components/highlevel/appearance.tsx", APPEARANCE).of("ui", "nav"),
+        GenFile::new("resources/js/components/highlevel/account.tsx", ACCOUNT).of("ui", "nav"),
         // Always there, as the header draws it: with nothing to show, it is not drawn.
         GenFile::new("resources/js/components/highlevel/notifications.tsx", BELL).of("ui", "nav"),
         routes(app, ui, &screens).of("ui", "routes"),
@@ -679,6 +682,10 @@ struct MenuItem {
     group: String,
     /// The domain's icon, beside its heading, when it has one.
     group_icon: Option<String>,
+    /// Its domain, as entries name it: `Sales`.
+    domain: Option<String>,
+    /// What `nav.bottom` names it by: the model (`Order`) or the page (`Overview`).
+    key: String,
     title: String,
     icon: String,
     /// The page it opens, as `page show` names it: `Overview`, `Order.list`.
@@ -687,6 +694,27 @@ struct MenuItem {
     /// The link as code, the controller it is imported as, and from where.
     href: String,
     import: (String, String),
+}
+
+/// The navigation's links, at the top of the sidebar and at its foot: those
+/// `nav.bottom` names go to the foot in its order, a domain's in the
+/// navigation's order, each with whether a domain took it there.
+fn placed<'m>(ui: &UiInfo, items: &'m [MenuItem]) -> (Vec<&'m MenuItem>, Vec<(&'m MenuItem, bool)>) {
+    let mut bottom: Vec<(&MenuItem, bool)> = Vec::new();
+    for key in &ui.nav.bottom {
+        let domain = key.strip_prefix("domain:");
+        for item in items {
+            let hit = match domain {
+                Some(d) => item.domain.as_deref() == Some(d),
+                None => item.key == *key,
+            };
+            if hit && !bottom.iter().any(|(b, _)| std::ptr::eq(*b, item)) {
+                bottom.push((item, domain.is_some()));
+            }
+        }
+    }
+    let top = items.iter().filter(|i| !bottom.iter().any(|(b, _)| std::ptr::eq(*b, *i))).collect();
+    (top, bottom)
 }
 
 /// The app's navigation: its own pages first, then each model's list.
@@ -700,6 +728,8 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
         items.push(MenuItem {
             group: group_of(&page.domain),
             group_icon: group_icon(&page.domain),
+            domain: page.domain.clone(),
+            key: page.name.clone(),
             title: page.title.clone(),
             icon: page.icon.clone().unwrap_or_else(|| crate::icons::PAGE.into()),
             page: page.name.clone(),
@@ -712,6 +742,8 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
         items.push(MenuItem {
             group: group_of(&s.c.domain),
             group_icon: group_icon(&s.c.domain),
+            domain: s.c.domain.clone(),
+            key: s.c.entity.clone(),
             title: s.many.clone(),
             icon: list_icon(app, ui, &s.c.entity),
             page: format!("{}.list", s.c.entity),
@@ -734,16 +766,105 @@ fn list_icon(app: &AppManifest, ui: &UiInfo, model: &str) -> String {
 /// the page it opens. `group` and `group_icon` are its domain's heading and
 /// the icon beside it, when it has one, drawn while the navigation is
 /// grouped by domain: given either way, so that a preview of the other
-/// setting draws them too.
+/// setting draws them too. `key` and `domain` are what `nav.bottom` names
+/// it by, so that a preview places it before the change is saved.
 pub fn menu(app: &AppManifest) -> Value {
     let Some(ui) = &app.ui else { return json!([]) };
     let screens = screens(app, ui);
     let items: Vec<Value> = menu_items(app, ui, &screens)
         .into_iter()
-        .map(|i| json!({ "group": i.group, "group_icon": i.group_icon, "title": i.title, "icon": i.icon, "page": i.page, "url": i.url }))
+        .map(|i| json!({ "group": i.group, "group_icon": i.group_icon, "domain": i.domain, "key": i.key, "title": i.title, "icon": i.icon, "page": i.page, "url": i.url }))
         .collect();
     Value::Array(items)
 }
+
+/// Where each link is, for `ui nav`: those at the top of the sidebar, then
+/// those at its foot, each with its title, what `--bottom` and `--top` name
+/// it by, its domain and its place (`top` or `bottom`).
+pub fn nav_places(app: &AppManifest) -> Vec<Value> {
+    let Some(ui) = &app.ui else { return Vec::new() };
+    let screens = screens(app, ui);
+    let items = menu_items(app, ui, &screens);
+    let (mut top, bottom) = placed(ui, &items);
+    // As the sidebar draws them: a domain's links together, where its first is.
+    if ui.nav.groups {
+        let first = |group: &str| items.iter().position(|i| i.group == group);
+        top.sort_by_key(|i| first(&i.group));
+    }
+    let place = |i: &MenuItem, at: &str| json!({ "title": i.title, "key": i.key, "domain": i.domain, "place": at });
+    top.into_iter().map(|i| place(i, "top")).chain(bottom.into_iter().map(|(i, _)| place(i, "bottom"))).collect()
+}
+
+/// The app's own pages in the kit's sidebar: a group for each domain, or
+/// one list, after the kit's own links; and what `nav.bottom` names at the
+/// sidebar's foot, quieter, as the kit draws its footer's links.
+const NAV_TSX: &str = r#"export type NavGroup = {
+    label: string;
+    icon?: LucideIcon;
+    items: NavItem[];
+};
+
+/** The app's own pages, {heading}. */
+export {groups}
+
+/** The pages at the foot of the sidebar, and last in the header. */
+export {bottom}
+
+/** The app's own pages in the kit's sidebar, after its own links. */
+export function HighlevelNav() {
+    const { isCurrentOrParentUrl } = useCurrentUrl();
+    const foot = bottom.flatMap((group) => group.items);
+
+    return (
+        <>
+            {groups.map((group) => (
+                <SidebarGroup key={group.label} className="px-2 py-0">
+                    {group.label && (
+                        <SidebarGroupLabel className="gap-2 [&>svg]:size-3.5">
+                            {group.icon && <group.icon />}
+                            {group.label}
+                        </SidebarGroupLabel>
+                    )}
+                    <SidebarMenu>
+                        {group.items.map((item) => (
+                            <SidebarMenuItem key={item.title}>
+                                <SidebarMenuButton
+                                    isActive={isCurrentOrParentUrl(item.href)}
+                                    tooltip={{ children: item.title }}
+                                    render={<Link href={item.href} prefetch />}
+                                >
+                                    {item.icon && <item.icon />}
+                                    <span>{item.title}</span>
+                                </SidebarMenuButton>
+                            </SidebarMenuItem>
+                        ))}
+                    </SidebarMenu>
+                </SidebarGroup>
+            ))}
+            {foot.length > 0 && (
+                <SidebarGroup className="mt-auto px-2 py-0">
+                    <SidebarMenu>
+                        {foot.map((item) => (
+                            <SidebarMenuItem key={item.title}>
+                                <SidebarMenuButton
+                                    size="sm"
+                                    className="text-sidebar-foreground/70 hover:text-sidebar-foreground"
+                                    isActive={isCurrentOrParentUrl(item.href)}
+                                    tooltip={{ children: item.title }}
+                                    render={<Link href={item.href} prefetch />}
+                                >
+                                    {item.icon && <item.icon />}
+                                    <span>{item.title}</span>
+                                </SidebarMenuButton>
+                            </SidebarMenuItem>
+                        ))}
+                    </SidebarMenu>
+                </SidebarGroup>
+            )}
+        </>
+    );
+}
+"#;
 
 fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
     let items = menu_items(app, ui, screens);
@@ -760,35 +881,45 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
         "useCurrentUrl",
         "NavItem",
         "NavGroup",
-        "SidebarAppearance",
         "HighlevelNav",
         "groups",
+        "bottom",
     ]
     .into_iter()
     .chain(items.iter().map(|i| i.import.0.as_str()))
     .collect();
     let local = |icon: &str| if taken.contains(&icon) { format!("{icon}Icon") } else { icon.to_string() };
-    let mut groups: Vec<Value> = Vec::new();
     let mut icons: Vec<String> = Vec::new();
-    for i in &items {
-        // Without groups, every page is in one list with no heading.
-        let label = if ui.nav.groups { i.group.as_str() } else { "" };
-        let item = json!({ "title": i.title, "href": raw(&i.href), "icon": raw(&local(&i.icon)) });
-        icons.push(i.icon.clone());
-        match groups.iter_mut().find(|g| g["label"] == json!(label)) {
-            Some(group) => group["items"].as_array_mut().into_iter().for_each(|list| list.push(item.clone())),
-            None => {
-                let mut group = json!({ "label": label });
-                // A domain's heading has its icon beside it.
-                if let Some(icon) = i.group_icon.as_ref().filter(|_| ui.nav.groups) {
-                    group["icon"] = raw(&local(icon));
-                    icons.push(icon.clone());
+    let (top, bottom) = placed(ui, &items);
+    // Without groups, every page is in one list with no heading. At the
+    // foot, a domain moved there whole keeps its name for the header's
+    // menu, and the rest are links of their own; groups follow each other
+    // as they are named.
+    let mut group_list = |list: Vec<(&MenuItem, bool)>, merge: bool| {
+        let mut groups: Vec<Value> = Vec::new();
+        for (i, whole) in list {
+            let label = if ui.nav.groups && whole { i.group.as_str() } else { "" };
+            let item = json!({ "title": i.title, "href": raw(&i.href), "icon": raw(&local(&i.icon)) });
+            icons.push(i.icon.clone());
+            let at = if merge { groups.iter().position(|g| g["label"] == json!(label)) } else { groups.len().checked_sub(1).filter(|&n| groups[n]["label"] == json!(label)) };
+            match at {
+                Some(n) => groups[n]["items"].as_array_mut().into_iter().for_each(|list| list.push(item.clone())),
+                None => {
+                    let mut group = json!({ "label": label });
+                    // A domain's heading has its icon beside it.
+                    if let Some(icon) = i.group_icon.as_ref().filter(|_| !label.is_empty()) {
+                        group["icon"] = raw(&local(icon));
+                        icons.push(icon.clone());
+                    }
+                    group["items"] = json!([item]);
+                    groups.push(group);
                 }
-                group["items"] = json!([item]);
-                groups.push(group);
             }
         }
-    }
+        groups
+    };
+    let groups = group_list(top.into_iter().map(|i| (i, true)).collect(), true);
+    let bottom = group_list(bottom, false);
     icons.sort();
     icons.dedup();
     let mut defaults: Vec<(String, String)> = items.iter().map(|i| i.import.clone()).collect();
@@ -810,10 +941,13 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
     };
     lines.extend(defaults.iter().map(|(name, from)| format!("import {name} from '{from}';")));
     let heading = if ui.nav.groups { "a group for each domain" } else { "in one list" };
+    let body = NAV_TSX
+        .replace("{heading}", heading)
+        .replace("{groups}", &constant("groups", "NavGroup[]", &Value::Array(groups)))
+        .replace("{bottom}", &constant("bottom", "NavGroup[]", &Value::Array(bottom)));
     let content = format!(
-        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\nimport {{ SidebarAppearance }} from './appearance';\n{own}\nexport type NavGroup = {{\n    label: string;\n    icon?: LucideIcon;\n    items: NavItem[];\n}};\n\n/** The app's own pages, {heading}. */\nexport {groups}\n\n/** The app's own pages in the kit's sidebar, after its own links. */\nexport function HighlevelNav() {{\n    const {{ isCurrentOrParentUrl }} = useCurrentUrl();\n\n    return (\n        <>\n            {{groups.map((group) => (\n                <SidebarGroup key={{group.label}} className=\"px-2 py-0\">\n                    {{group.label && (\n                        <SidebarGroupLabel className=\"gap-2\">\n                            {{group.icon && <group.icon />}}\n                            {{group.label}}\n                        </SidebarGroupLabel>\n                    )}}\n                    <SidebarMenu>\n                        {{group.items.map((item) => (\n                            <SidebarMenuItem key={{item.title}}>\n                                <SidebarMenuButton\n                                    isActive={{isCurrentOrParentUrl(item.href)}}\n                                    tooltip={{{{ children: item.title }}}}\n                                    render={{<Link href={{item.href}} prefetch />}}\n                                >\n                                    {{item.icon && <item.icon />}}\n                                    <span>{{item.title}}</span>\n                                </SidebarMenuButton>\n                            </SidebarMenuItem>\n                        ))}}\n                    </SidebarMenu>\n                </SidebarGroup>\n            ))}}\n            <SidebarAppearance />\n        </>\n    );\n}}\n",
+        "{TS_HEADER}{imports}\nimport {{\n    SidebarGroup,\n    SidebarGroupLabel,\n    SidebarMenu,\n    SidebarMenuButton,\n    SidebarMenuItem,\n}} from '@/components/ui/sidebar';\nimport {{ useCurrentUrl }} from '@/hooks/use-current-url';\nimport type {{ NavItem }} from '@/types';\n{own}\n{body}",
         imports = lines.join("\n"),
-        groups = constant("groups", "NavGroup[]", &Value::Array(groups)),
     );
     GenFile::new("resources/js/components/highlevel/nav.tsx", content)
 }
@@ -900,12 +1034,12 @@ fn page_icons(app: &AppManifest, ui: &UiInfo) -> GenFile {
 }
 
 /// Light and dark, for the kit's own files that `apply` wires to them: its
-/// start, its Appearance settings, and the switch in the navigation.
+/// start, its Appearance settings, and the light/dark button in the top bar.
 fn modes(ui: &UiInfo) -> GenFile {
     let look = &ui.appearance;
     let modes: Vec<String> = look.modes().iter().map(|m| ts(m)).collect();
     let content = format!(
-        "{TS_HEADER}import type {{ Appearance }} from '@/hooks/use-appearance';\nimport type {{ NavItem }} from '@/types';\n\n/** The modes the app has, what a first visit gets, and the switch. */\nexport const appearance: {{\n    modes: Appearance[];\n    start: Appearance;\n    toggle: boolean;\n}} = {{\n    modes: [{modes}],\n    start: {start},\n    toggle: {toggle},\n}};\n\n/**\n * Keep a visitor in a mode the app has. It runs before the kit's\n * `initializeTheme()`, which then finds that mode stored.\n */\nexport function settleAppearance(): void {{\n    if (typeof window === 'undefined') {{\n        return;\n    }}\n\n    const stored = localStorage.getItem('appearance');\n\n    if (appearance.modes.some((mode) => mode === stored)) {{\n        return;\n    }}\n\n    localStorage.setItem('appearance', appearance.start);\n    document.cookie = `appearance=${{appearance.start}};path=/;max-age=31536000;SameSite=Lax`;\n}}\n\n/** The light, dark and system tabs of Settings, for the modes the app has. */\nexport function offered<T extends {{ value: Appearance }}>(tabs: T[]): T[] {{\n    return tabs.filter((tab) => appearance.modes.includes(tab.value));\n}}\n\n/** Settings' pages: Appearance only when there is a mode to choose. */\nexport function inSettings(items: NavItem[]): NavItem[] {{\n    return appearance.modes.length > 1\n        ? items\n        : items.filter((item) => item.title !== 'Appearance');\n}}\n",
+        "{TS_HEADER}import type {{ Appearance }} from '@/hooks/use-appearance';\nimport type {{ NavItem }} from '@/types';\n\n/** The modes the app has, what a first visit gets, and the top bar's button. */\nexport const appearance: {{\n    modes: Appearance[];\n    start: Appearance;\n    toggle: boolean;\n}} = {{\n    modes: [{modes}],\n    start: {start},\n    toggle: {toggle},\n}};\n\n/**\n * Keep a visitor in a mode the app has. It runs before the kit's\n * `initializeTheme()`, which then finds that mode stored.\n */\nexport function settleAppearance(): void {{\n    if (typeof window === 'undefined') {{\n        return;\n    }}\n\n    const stored = localStorage.getItem('appearance');\n\n    if (appearance.modes.some((mode) => mode === stored)) {{\n        return;\n    }}\n\n    localStorage.setItem('appearance', appearance.start);\n    document.cookie = `appearance=${{appearance.start}};path=/;max-age=31536000;SameSite=Lax`;\n}}\n\n/** The light, dark and system tabs of Settings, for the modes the app has. */\nexport function offered<T extends {{ value: Appearance }}>(tabs: T[]): T[] {{\n    return tabs.filter((tab) => appearance.modes.includes(tab.value));\n}}\n\n/** Settings' pages: Appearance only when there is a mode to choose. */\nexport function inSettings(items: NavItem[]): NavItem[] {{\n    return appearance.modes.length > 1\n        ? items\n        : items.filter((item) => item.title !== 'Appearance');\n}}\n",
         modes = modes.join(", "),
         start = ts(look.start()),
         toggle = look.shows_toggle(),
@@ -1004,5 +1138,40 @@ mod tests {
         // A preview of the navigation grouped draws them before it is saved so.
         app.ui.as_mut().unwrap().nav.groups = false;
         assert_eq!(heading(&app, "Sales"), json!("BadgeDollarSign"));
+    }
+
+    #[test]
+    fn the_foot_of_the_sidebar_holds_what_nav_bottom_names() {
+        let (_, mut app) = shop();
+        let file = |app: &AppManifest| {
+            let ui = app.ui.as_ref().unwrap();
+            nav(app, ui, &screens(app, ui)).content
+        };
+        let places = |app: &AppManifest, at: &str| -> Vec<String> {
+            nav_places(app).iter().filter(|p| p["place"] == at).map(|p| p["key"].as_str().unwrap().to_string()).collect()
+        };
+        let plain = file(&app);
+        assert!(plain.contains("export const bottom: NavGroup[] = [];\n"), "{plain}");
+        assert!(places(&app, "bottom").is_empty());
+        let top = places(&app, "top");
+        // A domain goes down whole, with its heading for the header's menu;
+        // a page or a model goes down alone, as a link of its own; both in
+        // the order named.
+        app.ui.as_mut().unwrap().nav.bottom = vec!["Overview".into(), "domain:Analytics".into()];
+        let moved = file(&app);
+        assert_eq!(places(&app, "bottom"), ["Overview", "PageView"]);
+        assert_eq!(places(&app, "top"), top.iter().filter(|k| !["Overview", "PageView"].contains(&k.as_str())).cloned().collect::<Vec<_>>());
+        let foot = &moved[moved.find("export const bottom").unwrap()..];
+        let (overview, analytics) = (foot.find("title: 'Overview'").unwrap(), foot.find("label: 'Analytics'").unwrap());
+        assert!(overview < analytics, "{foot}");
+        assert!(foot.contains("label: '',"), "the page alone has no heading: {foot}");
+        let head = &moved[..moved.find("export const bottom").unwrap()];
+        assert!(!head.contains("'Overview'") && !head.contains("label: 'Analytics'"), "{head}");
+        // A model named by itself leaves its domain's heading at the top.
+        app.ui.as_mut().unwrap().nav.bottom = vec!["Customer".into()];
+        let moved = file(&app);
+        let (head, foot) = moved.split_at(moved.find("export const bottom").unwrap());
+        assert!(head.contains("label: 'Sales'") && !head.contains("title: 'Customers'"), "{head}");
+        assert!(foot.contains("title: 'Customers'") && !foot.contains("label: 'Sales'"), "{foot}");
     }
 }

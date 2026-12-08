@@ -1749,6 +1749,15 @@ pub fn record_title(app: &AppManifest, model: &str) -> String {
     }
 }
 
+/// The record by its name alone, as the last of the breadcrumbs above its
+/// page, after its list: `{number}` (`Orders / A-1001`), or `#{id}`.
+pub fn record_crumb(app: &AppManifest, model: &str) -> String {
+    match named_by(app, model) {
+        Some(field) => format!("{{{field}}}"),
+        None => "#{id}".to_string(),
+    }
+}
+
 /// The has-many relations of a model whose records point back to it, with the field they point back by.
 fn related(app: &AppManifest, e: &EntityInfo) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
@@ -1923,6 +1932,23 @@ pub fn url(app: &AppManifest, page: &PageInfo) -> String {
     format!("{prefix}/{}", page.path)
 }
 
+/// The titles of the breadcrumbs above a page, as its layout gives them:
+/// `Orders`, `New order`; a record's name as a template, `{number}`.
+pub fn crumbs(app: &AppManifest, page: &PageInfo) -> Vec<String> {
+    let Some(model) = page.model.as_deref().filter(|_| page.view != "custom") else { return vec![page.title.clone()] };
+    let mut out = Vec::new();
+    if app.pages.iter().any(|p| p.model.as_deref() == Some(model) && p.view == "list") {
+        out.push(words(&table_name(model)));
+        if page.view == "create" {
+            out.push(page.title.clone());
+        }
+    }
+    if page.view == "record" {
+        out.push(record_crumb(app, model));
+    }
+    out
+}
+
 /// The pages, in short, for `page list` and the console.
 pub fn describe(app: &AppManifest) -> Value {
     let list: Vec<Value> = app
@@ -1932,6 +1958,7 @@ pub fn describe(app: &AppManifest) -> Value {
             json!({
                 "name": p.name,
                 "title": p.title,
+                "crumbs": crumbs(app, p),
                 "view": p.view,
                 "model": p.model,
                 "domain": p.domain,
