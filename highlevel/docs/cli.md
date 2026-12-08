@@ -55,6 +55,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 - [`diff [file]`](change.md#diff): how the entries, or a generated file, differ from what was applied.
 - [`eject <file|entry>…`](change.md#eject): take generated files out of Highlevel's hands.
 - [`state [--repair]`](change.md#state): check the stored state, and rebuild it.
+- [`upgrade [--apply]`](change.md#upgrade): move the project to this version of Highlevel, with what it writes differently shown first.
 - [`routes`, `openapi`, `registry`](change.md#routes-openapi-registry): the API's routes, its OpenAPI document, and what the app is made of.
 
 **[Running and trying it](run.md)**
@@ -84,7 +85,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 
 - [`conform`](conformance.md): play the dry runs against the running app, in any language, and hold it to them. How each language's app is served for it: [conformance hosts](conformance-hosts.md).
 
-**Planned.** `upgrade` (move a project to a newer Highlevel version) and `deploy <platform>` (deploy the generated app) are designed but not built. They print a notice and exit with 2. See the [changelog](../CHANGELOG.md).
+**Planned.** `deploy <platform>` (deploy the generated app) is designed but not built. It prints a notice and exits with 2. See the [changelog](../CHANGELOG.md).
 
 ## More
 

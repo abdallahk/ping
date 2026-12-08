@@ -71,7 +71,7 @@ In a folder with no project, every tool says to call `init`.
 
 **The `ui` tools.** `ui_nav`, `ui_appearance` and `ui_brand` take their switches as `true` or `false`. `ui_import` takes the `theme` as an object, never a file. `ui_brand` takes its `image` and `image_dark` as `data:` URLs, never paths; they reach the command on its standard input, so an image of a megabyte fits. `ui_show` and `ui_export` only read.
 
-**Left to people.** `new`, `dev`, `console` and `state --repair` have no tools. `new` downloads and installs an app; the others run until stopped, or mend what a person should look at.
+**Left to people.** `new`, `dev`, `console`, `state --repair` and `upgrade` have no tools. `new` downloads and installs an app; `dev` and `console` run until stopped; `state --repair` mends what a person should look at; and `upgrade` moves the project to the Highlevel that is installed, which is for a person to decide.
 
 ## Resources
 

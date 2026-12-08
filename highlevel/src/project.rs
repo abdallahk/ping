@@ -940,7 +940,7 @@ impl Project {
 
 /// A version as numbers to compare: `0.6.0` is (0, 6, 0). A pre-release
 /// counts as its release. Not a version: `None`.
-fn version(text: &str) -> Option<(u64, u64, u64)> {
+pub fn version(text: &str) -> Option<(u64, u64, u64)> {
     let core = text.trim().trim_start_matches('v').split(['-', '+']).next()?;
     let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
     let major = parts.next()??;

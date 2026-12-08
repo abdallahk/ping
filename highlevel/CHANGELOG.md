@@ -2,11 +2,10 @@
 
 What arrived in each version of Highlevel. The commands themselves are described in [`docs/cli.md`](docs/cli.md).
 
-Versions 0.1 to 0.4 were milestones of one binary that reported `0.3.0` throughout. From 0.6.0 on, the binary, the MCP server and these notes give the same number. There was no 0.5: what it planned is still planned (below).
+Versions 0.1 to 0.4 were milestones of one binary that reported `0.3.0` throughout. From 0.6.0 on, the binary, the MCP server and these notes give the same number. There was no 0.5: of what it planned, `highlevel upgrade` arrived in 0.6.0, and the rest is still planned (below).
 
 ## Planned
 
-- `highlevel upgrade`: move a project to a newer Highlevel, with the changes to generated code shown first. Until then the command prints a notice and exits with code 2.
 - `highlevel deploy <platform>`: deploy the generated app. Until then the command prints a notice and exits with code 2.
 - The agent panel with OpenAI's agent, beside Claude.
 - The pages on the starter kit's Vue and Svelte versions (`"kit": "vue"` is refused with "not generated yet").
@@ -32,6 +31,7 @@ Go and Rust, from the same entries as PHP, held to one conformance suite. The pl
 - **`plan`** lists the edits `apply` makes to files of yours, marked `≈`, each with what it changes.
 - **`apply`** sums up in a few lines (`--verbose` for every file), names every way on when it stops, lists each standing step once and points to `doctor` for the rest, and refuses to write into a folder with no app unless given `--no-app`.
 - **`highlevel diff <file>`**: how a file Highlevel writes differs from what Highlevel writes.
+- **`highlevel upgrade`** moves a project to a newer Highlevel, with what that changes shown first: the version that last applied the project and this one, what arrived between them in these notes, and the plan of what this one writes differently from the same entries, as `plan` shows it. `--apply` writes it as `apply` does, under the same consents, and records the new version. While the entries have changed since the last apply, it refuses and names them, unless given `--with-entries`.
 - **`eject`** leaves a class of yours as it is and takes its generated base only with `--base`. `rename` and `remove` note ejected files that name what they change, and `plan` and `apply` warn when a schema change touches an ejected model.
 - **The MCP server** has an `init` tool, a `reference` tool and resources for the entry reference, summaries of the large answers by default (`verbose` for all), and help written in tool terms.
 - **The console** uses the command line's nouns (model, policy, hook, endpoint, job, schedule, command); its wizard asks the language and whether the app has pages; play runs commands and schedules too; a plan that cannot be made shows as a failure, never as "Applied". In a folder with no app yet, its Review says so and offers the same consent as `apply --no-app`, with what it costs. When an apply is refused, `dev`'s included, the header says "Apply blocked" and Review shows the refusal with each way on: the difference in a file edited by hand, where the change can go instead, ejecting, overwriting, and a tick box for each consent. When the migration after an apply fails under `dev`, the header says "Not migrated" with the migrator's message, and Review shows what it said and offers "Migrate again"; `dev`'s terminal names the same ways on. The wizard writes only the language chosen.

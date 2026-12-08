@@ -30,6 +30,7 @@ php artisan migrate  Laravel applies the schema changes
 - [`diff`](#diff): how the entries, or a generated file, differ from what was applied.
 - [`eject`](#eject): take generated files out of Highlevel's hands.
 - [`state`](#state): check the stored state, and rebuild it.
+- [`upgrade`](#upgrade): move the project to a newer Highlevel, with what it writes differently shown first.
 
 **Reading the app**: [`routes`, `openapi` and `registry`](#routes-openapi-registry).
 
@@ -568,7 +569,7 @@ Since the last apply:
 Run `highlevel plan` to see the files, schema and API changes this makes.
 ```
 
-Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. `plan` shows what those differences do to files, the schema and the API.
+Lists how the entries differ from the app as last applied, entry by entry: `+ models/Invoice`, `~ models/Order  (fields)`, `- jobs/PruneDrafts`. Every registry is compared, and the pages, the forms, the glossary and the app's own settings (`~ app/ui`) too. `plan` shows what those differences do to files, the schema and the API.
 
 **Given a file Highlevel writes**, it shows how the file differs from what Highlevel last wrote there, as `diff -u` does: `-` lines are Highlevel's, `+` lines the file's as it is. That is the hand edit alone, which `apply` refuses to overwrite, even while changes to the entries are waiting: Highlevel rebuilds what it wrote from what it recorded in `highlevel/state` at the last apply, and checks it against the hash it kept.
 
@@ -653,6 +654,86 @@ Checks the stored state in `highlevel/state/`:
 
 It exits with 1 if the state cannot be trusted. `--repair` rebuilds `schema.json` from the batch records, which are the source of truth.
 
+## `upgrade`
+
+```
+highlevel upgrade [--apply] [--with-entries] [--allow-destructive] [--allow-breaking] [--allow-stubs] [--force] [--verbose]
+```
+
+```console
+$ highlevel upgrade
+shop was last applied with Highlevel 0.3.0, and this is Highlevel 0.6.0.
+
+What arrived after Highlevel 0.3.0:
+  0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.
+    - Go and Rust
+    - `highlevel conform`
+    - Error pages in Go and Rust
+    …
+  0.4: The app's own pages, on the shadcn Laravel starter kit (php-react).
+    - A list, a form and a record page for every model of an API, with its endpoints as buttons, through its requests, resources and policies: `highlevel add ui`
+    …
+  (Highlevel 0.1 to 0.4 all reported 0.3.0, so some of this may have been there already.)
+  (`highlevel upgrade --verbose` gives each in full.)
+
+What Highlevel 0.6.0 writes differently from the same entries:
+
+Plan for shop (php)
+
+  ~ app/Highlevel/Generated/Domains/Sales/Models/Order.php
+
+0 to create, 1 to update, 0 to delete, 163 unchanged.
+
+Note: highlevel/state was written by Highlevel 0.3.0; applying rewrites it in the format of Highlevel 0.6.0.
+
+Run `highlevel upgrade --apply` to write it and record Highlevel 0.6.0 in highlevel/state/files.json.
+```
+
+Moves the project to this version of Highlevel as a step of its own, with what that changes shown first. It reads which Highlevel last wrote the project's state from `files.json` (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)), and shows:
+
+- that version and this one;
+- what arrived between them, from the changelog in the binary: each version's heading and the headline of each change. `--verbose` gives each change in full;
+- the plan of what this version writes differently from the same entries, file by file, as [`plan`](#plan) shows it, in the language the state was written for; and whether the state is rewritten in this version's format.
+
+It changes nothing. `--apply` writes the plan as `apply` does, under the same consents, and records this version in `files.json`. It stops where `apply` stops, with the same ways on:
+
+```console
+$ highlevel upgrade --apply
+Applied for shop (php): 1 file updated, 163 unchanged.
+Upgraded shop from Highlevel 0.3.0 to 0.6.0, and rewrote highlevel/state in this version's format.
+```
+
+A plain `apply` records this version too, but shows nothing first, and writes whatever else has changed in the entries with it.
+
+**Only Highlevel's own changes.** So that the plan holds what the new version writes differently and nothing else, `upgrade` compares the entries with the app as last applied, as [`diff`](#diff) does. When they have changed since, the two would be mixed in one plan, so it refuses, naming the entries that changed, with the ways on:
+
+```console
+$ highlevel upgrade
+error: 4 entries changed since the last apply stand in the way: the plan would mix their changes with what Highlevel 0.6.0 writes differently.
+  ~ pages/Customer.record  (blocks)
+  ~ pages/Order.create  (blocks)
+  ~ pages/Order.record  (blocks)
+  ~ glossary/Order.total
+To go on, one of:
+  - apply the changes first with Highlevel 0.3.0, which applied the entries last, then run `highlevel upgrade` again: its plan then holds what Highlevel 0.6.0 writes differently, alone;
+  - set the changes aside (with `git stash`, say), upgrade, then bring them back and apply them;
+  - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`.
+Nothing was changed.
+```
+
+With `--with-entries`, the plan holds both, and the entries that changed are listed above it.
+
+In a project this version applied last, `upgrade` says there is nothing to upgrade. So it does where nothing has been applied yet, and says to run `plan` and `apply` instead. Both exit with 0. A state written by a newer Highlevel is refused, as by every command.
+
+| Option | Meaning |
+| --- | --- |
+| `--apply` | Write the plan and record this version, as `apply` does. |
+| `--with-entries` | Upgrade although the entries have changed since the last apply: one plan holds both. |
+| `--allow-destructive`, `--allow-breaking`, `--allow-stubs`, `--force` | With `--apply`: as for [`apply`](#apply). |
+| `--verbose`, `-v` | Each change in the changelog in full; with `--apply`, every file written. |
+
+With `--json` the answer is `plan`'s, or `apply`'s with `--apply`, with `upgrade` beside it: `from`, `to`, `needed`, `changelog` (each version's `version`, `heading`, `about` and `items`, each a `headline` and its `text`), `entries_changed` (as `diff` gives them) and `with_entries`. When it refuses, `ok` is false, and `error` and `help` say why and the ways on.
+
 ## `routes`, `openapi`, `registry`
 
 ```
@@ -723,13 +804,13 @@ With `--json` each entry is given exactly as `app.json` holds it.
 
 All of it belongs in version control. Everything in `state/` is written by the tool; a hand edit there is flagged like any other escaped file.
 
-**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`. A state written by a newer Highlevel is refused by every command, which names both versions and writes nothing: use that version, or a later one, in the project. A state written by an older Highlevel is read as it is. Where that version wrote it in another format, the next `apply` writes it in this one's and says so once:
+**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`. A state written by a newer Highlevel is refused by every command, which names both versions and writes nothing: use that version, or a later one, in the project. A state written by an older Highlevel is read as it is. Where that version wrote it in another format, `plan` says that applying rewrites it, and the next `apply` writes it in this one's and says so once:
 
 ```console
 Note: highlevel/state was written by Highlevel 0.3.0; it is now in the format of Highlevel 0.6.0.
 ```
 
-Moving a project to a newer Highlevel, with the changes to its code shown first, is the planned `highlevel upgrade`.
+To move a project to a newer Highlevel as a step of its own, with what the newer one writes differently shown first, use [`highlevel upgrade`](#upgrade).
 
 ## Migrations
 

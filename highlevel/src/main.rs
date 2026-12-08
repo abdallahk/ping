@@ -3,6 +3,7 @@
 mod app;
 mod brand;
 mod cadence;
+mod changelog;
 mod check;
 mod clash;
 mod conform;
@@ -280,8 +281,39 @@ enum Cmd {
     },
     /// (planned) Deploy to a platform
     Deploy(Rest),
-    /// (planned) Move the project to a newer Highlevel version
-    Upgrade(Rest),
+    /// Move the project to this version of Highlevel, with what it writes differently shown first
+    ///
+    /// Shows the two versions, the changelog between them, and the plan of what
+    /// this version writes differently, as `plan` shows it. Changes nothing;
+    /// with --apply, writes it as `apply` does, under the same consents, and
+    /// records this version in highlevel/state. Refuses while the entries have
+    /// changed since the last apply, unless given --with-entries.
+    Upgrade(UpgradeArgs),
+}
+
+#[derive(Args)]
+struct UpgradeArgs {
+    /// Write the code and the state, as `apply` does
+    #[arg(long)]
+    apply: bool,
+    /// Upgrade although the entries have changed since the last apply: one plan holds both
+    #[arg(long)]
+    with_entries: bool,
+    /// With --apply: allow changes that drop tables or columns
+    #[arg(long, requires = "apply")]
+    allow_destructive: bool,
+    /// With --apply: generate even though some native functions are still stubs
+    #[arg(long, requires = "apply")]
+    allow_stubs: bool,
+    /// With --apply: allow API changes that would break existing clients
+    #[arg(long, requires = "apply")]
+    allow_breaking: bool,
+    /// With --apply: overwrite generated files that were edited by hand
+    #[arg(long, requires = "apply")]
+    force: bool,
+    /// Each change in the changelog in full; with --apply, every file written
+    #[arg(long, short)]
+    verbose: bool,
 }
 
 #[derive(Subcommand)]
@@ -1108,7 +1140,7 @@ fn run(cli: &Cli) -> u8 {
                 force: *force,
                 no_app: *no_app,
             };
-            with(cli, |l| apply(cli, l, target, consent, *verbose))
+            with(cli, |l| apply(cli, l, target, consent, *verbose, None))
         }
         Cmd::State { repair } => with(cli, |l| state_cmd(cli, l, *repair)),
         Cmd::Eject { targets, all, yes, base } => with(cli, |l| eject(cli, l, targets, *all, *yes, *base)),
@@ -1295,7 +1327,7 @@ fn run(cli: &Cli) -> u8 {
             Err(e) => fail(cli, &e),
         }),
         Cmd::Deploy(_) => planned("deploy", "The generated app deploys like any app of its framework."),
-        Cmd::Upgrade(_) => planned("upgrade", "Meanwhile, `highlevel plan` with the newer binary shows what it would write differently."),
+        Cmd::Upgrade(args) => with(cli, |l| upgrade_cmd(cli, l, args)),
     }
 }
 
@@ -2170,13 +2202,13 @@ fn print_plan(l: &Loaded, plan: &Plan, own: bool) {
 /// What `apply` did. With `verbose`, the whole plan; otherwise how many
 /// files, each schema change, how much of the API changed, and the files
 /// with something to say.
-fn print_applied(l: &Loaded, plan: &Plan, verbose: bool) {
+fn print_applied(l: &Loaded, plan: &Plan, verbose: bool, upgrade: Option<&Upgrade>) {
     if verbose {
         print_plan(l, plan, false);
         if !plan.is_empty() {
             println!("Applied.");
         }
-        print_state_from(plan);
+        print_state_from(l, plan, upgrade);
         return;
     }
     let noted: Vec<&project::FilePlan> = plan.files.iter().filter(|f| f.action == Action::Unchanged && f.note.is_some()).collect();
@@ -2208,17 +2240,28 @@ fn print_applied(l: &Loaded, plan: &Plan, verbose: bool) {
     for f in &noted {
         println!("  · {}   ({})", f.path, f.note.as_deref().unwrap_or_default());
     }
-    // Said once per apply by hand; `dev` says it when it starts.
-    if !plan.is_empty() && std::env::var_os(dev::CONSOLE).is_none() {
+    // Said once per apply by hand; `dev` says it when it starts. `upgrade` listed every file before.
+    if !plan.is_empty() && upgrade.is_none() && std::env::var_os(dev::CONSOLE).is_none() {
         println!("(`highlevel apply --verbose` lists every file.)");
     }
-    print_state_from(plan);
+    print_state_from(l, plan, upgrade);
 }
 
-/// Said by the one apply that rewrites an older Highlevel's state.
-fn print_state_from(plan: &Plan) {
-    if let Some(was) = &plan.state_from {
-        println!("Note: {} was written by Highlevel {was}; it is now in the format of Highlevel {}.", project::STATE, project::VERSION);
+/// Said by the one apply that rewrites an older Highlevel's state, and by
+/// the apply that upgrades the project.
+fn print_state_from(l: &Loaded, plan: &Plan, upgrade: Option<&Upgrade>) {
+    match (upgrade, &plan.state_from) {
+        (Some(u), Some(_)) => println!("Upgraded {} from Highlevel {} to {VERSION}, and rewrote {} in this version's format.", app_name(l), u.from, project::STATE),
+        (Some(u), None) => println!("Upgraded {} from Highlevel {} to {VERSION}.", app_name(l), u.from),
+        (None, Some(was)) => println!("Note: {} was written by Highlevel {was}; it is now in the format of Highlevel {VERSION}.", project::STATE),
+        (None, None) => {}
+    }
+}
+
+/// An answer about an upgrade carries its versions and what arrived between them.
+fn upgraded_json(out: &mut Value, upgrade: Option<&Upgrade>) {
+    if let Some(u) = upgrade {
+        out["upgrade"] = u.json.clone();
     }
 }
 
@@ -2245,23 +2288,32 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
     if cli.json {
         println!("{}", plan_json(&plan));
     } else {
-        print_plan(l, &plan, true);
-        let unwritten = l.project.unwritten(&l.app, &plan.lang);
-        if !unwritten.is_empty() {
-            println!(
-                "\nNote: {} not written in {} yet: {}. `apply` will refuse until they are.",
-                count(unwritten.len(), "native function is", "native functions are"),
-                plan.lang,
-                unwritten.join(", ")
-            );
-        }
+        show_plan(l, &plan);
     }
     OK
 }
 
+/// The plan as `plan` shows it: file by file, then what `apply` would refuse
+/// and what it rewrites in the state.
+fn show_plan(l: &Loaded, plan: &Plan) {
+    print_plan(l, plan, true);
+    let unwritten = l.project.unwritten(&l.app, &plan.lang);
+    if !unwritten.is_empty() {
+        println!(
+            "\nNote: {} not written in {} yet: {}. `apply` will refuse until they are.",
+            count(unwritten.len(), "native function is", "native functions are"),
+            plan.lang,
+            unwritten.join(", ")
+        );
+    }
+    if let Some(was) = &plan.state_from {
+        println!("\nNote: {} was written by Highlevel {was}; applying rewrites it in the format of Highlevel {VERSION}.", project::STATE);
+    }
+}
+
 /// What `apply` says once the Go code is written: how it was wired into the
 /// kit, and what is left to do.
-fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool) -> u8 {
+fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool, upgrade: Option<&Upgrade>) -> u8 {
     // The shell Highlevel writes from php-react's follows the pages, as the
     // kit's own does in PHP: wired in while there are pages.
     let (wired, notes) = match wiring::wire(&l.project, &l.app, "go") {
@@ -2275,10 +2327,11 @@ fn applied_go(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritte
         out["stubs_created"] = json!(new_stubs);
         wired_json(&mut out, plan, &wired);
         out["next"] = json!(next.all());
+        upgraded_json(&mut out, upgrade);
         println!("{out}");
         return OK;
     }
-    print_applied(l, plan, verbose);
+    print_applied(l, plan, verbose, upgrade);
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
@@ -2376,7 +2429,7 @@ fn print_next(l: &Loaded, next: &Next) {
 
 /// After the Rust app is written: the kit's own files declare it, the
 /// kit's shell follows the pages, and what is left to do is said.
-fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool) -> u8 {
+fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwritten: &[String], verbose: bool, upgrade: Option<&Upgrade>) -> u8 {
     // The app's own modules first: the shell's wiring finds them declared.
     let (wired, notes) = match wiring::wire(&l.project, &l.app, "rust") {
         Ok(w) => (w.done, w.notes),
@@ -2389,10 +2442,11 @@ fn applied_rust(cli: &Cli, l: &Loaded, plan: &Plan, new_stubs: &[String], unwrit
         out["stubs_created"] = json!(new_stubs);
         wired_json(&mut out, plan, &wired);
         out["next"] = json!(next.all());
+        upgraded_json(&mut out, upgrade);
         println!("{out}");
         return OK;
     }
-    print_applied(l, plan, verbose);
+    print_applied(l, plan, verbose, upgrade);
     for path in new_stubs {
         println!("Wrote stub {path}");
     }
@@ -2423,7 +2477,7 @@ struct Consent {
     no_app: bool,
 }
 
-fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool) -> u8 {
+fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool, upgrade: Option<&Upgrade>) -> u8 {
     let Consent { destructive, stubs, breaking, force, no_app } = consent;
     if let Err(code) = plannable(cli, l) {
         return code;
@@ -2497,6 +2551,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
             });
             // What stands in the way and the ways on, as the command line says them.
             out["help"] = json!(refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken }).trim_end());
+            upgraded_json(&mut out, upgrade);
             println!("{out}");
         } else {
             if verbose {
@@ -2514,10 +2569,10 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
         return fail(cli, &e);
     }
     if lang == "go" {
-        return applied_go(cli, l, &plan, &new_stubs, &unwritten, verbose);
+        return applied_go(cli, l, &plan, &new_stubs, &unwritten, verbose, upgrade);
     }
     if lang == "rust" {
-        return applied_rust(cli, l, &plan, &new_stubs, &unwritten, verbose);
+        return applied_rust(cli, l, &plan, &new_stubs, &unwritten, verbose, upgrade);
     }
     // The provider registered, and the kit's own files following the pages.
     let (kit_wired, kit_notes) = match wiring::wire(&l.project, &l.app, &lang) {
@@ -2547,10 +2602,11 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
         out["provider_registered"] = json!(kit_wired.iter().any(|d| d.path == wiring::PROVIDERS));
         wired_json(&mut out, &plan, &kit_wired);
         out["next"] = json!(next.all());
+        upgraded_json(&mut out, upgrade);
         println!("{out}");
         return OK;
     }
-    print_applied(l, &plan, verbose);
+    print_applied(l, &plan, verbose, upgrade);
     for path in &new_stubs {
         println!("Wrote stub {path}");
     }
@@ -2649,6 +2705,171 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
     } else {
         FAILED
     }
+}
+
+// ------------------------------------------------------------ upgrade
+
+/// A project moved to this Highlevel by `upgrade --apply`: the version that
+/// last wrote its state, and what the answer in JSON says of the upgrade.
+struct Upgrade {
+    from: String,
+    json: Value,
+}
+
+/// `highlevel upgrade`: the Highlevel that last wrote the project's state
+/// and this one, what arrived between them, and the plan of what this one
+/// writes differently from the same entries. With --apply, it writes the
+/// plan as `apply` does, which records this version in the state.
+fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
+    let manifest = match l.project.manifest() {
+        Ok(m) => m,
+        Err(e) => return fail(cli, &e),
+    };
+    // Nothing applied yet: no Highlevel wrote anything to move from.
+    if manifest.files.is_empty() {
+        if cli.json {
+            println!("{}", json!({ "ok": true, "upgrade": { "from": null, "to": VERSION, "needed": false } }));
+        } else {
+            println!("Nothing to upgrade: nothing has been applied in this project yet. `highlevel plan` shows what Highlevel {VERSION} would write, and `highlevel apply` writes it.");
+        }
+        return OK;
+    }
+    let from = manifest.tool_version.clone();
+    // A newer Highlevel's state was refused as the project was read.
+    if project::version(&from) >= project::version(VERSION) {
+        if cli.json {
+            println!("{}", json!({ "ok": true, "upgrade": { "from": from, "to": VERSION, "needed": false } }));
+        } else {
+            println!("Nothing to upgrade: {} was last applied with Highlevel {from}, this version.", app_name(l));
+        }
+        return OK;
+    }
+    if let Err(code) = plannable(cli, l) {
+        return code;
+    }
+    let applied = match l.project.app() {
+        Ok(app) => app,
+        Err(e) => return fail(cli, &e),
+    };
+    // Changes to the entries would be planned beside Highlevel's own.
+    let changed = entry_changes(&applied, &l.app, false);
+    let arrived = match changelog::between(&from, VERSION) {
+        Ok(sections) => sections,
+        Err(e) => return fail(cli, &e),
+    };
+    let info = json!({
+        "from": from,
+        "to": VERSION,
+        "needed": true,
+        "changelog": arrived,
+        "entries_changed": changed,
+        "with_entries": args.with_entries && !changed.is_empty(),
+    });
+    if !changed.is_empty() && !args.with_entries {
+        let help = entries_in_the_way(&from, &changed);
+        if cli.json {
+            println!("{}", json!({ "ok": false, "error": "the entries have changed since the last apply", "upgrade": info, "help": help.trim_end() }));
+        } else {
+            eprint!("{help}");
+        }
+        return FAILED;
+    }
+    // In the language the state was written for, while the app is still generated in it.
+    let target = Target { lang: Some(manifest.lang.clone()).filter(|lang| l.app.targets.contains(lang)) };
+    let upgrade = Upgrade { from: from.clone(), json: info };
+    if args.apply {
+        let consent = Consent {
+            destructive: args.allow_destructive,
+            stubs: args.allow_stubs,
+            breaking: args.allow_breaking,
+            force: args.force,
+            no_app: false,
+        };
+        return apply(cli, l, &target, consent, args.verbose, Some(&upgrade));
+    }
+    let plan = match make_plan(cli, l, &target, false) {
+        Ok(plan) => plan,
+        Err(code) => return code,
+    };
+    if cli.json {
+        let mut out = plan_json(&plan);
+        upgraded_json(&mut out, Some(&upgrade));
+        println!("{out}");
+        return OK;
+    }
+    println!("{} was last applied with Highlevel {from}, and this is Highlevel {VERSION}.\n", app_name(l));
+    print_arrived(&from, &arrived, args.verbose);
+    if changed.is_empty() {
+        println!("\nWhat Highlevel {VERSION} writes differently from the same entries:\n");
+    } else {
+        println!("\nThe entries have changed since the last apply too, so the plan holds their changes beside what Highlevel {VERSION} writes differently:");
+        println!("{}\n", entry_changes_shown(&changed));
+    }
+    show_plan(l, &plan);
+    let both = if changed.is_empty() { "" } else { " --with-entries" };
+    let what = if plan.is_empty() { "" } else { "write it and " };
+    println!("\nRun `highlevel upgrade --apply{both}` to {what}record Highlevel {VERSION} in {}/files.json.", project::STATE);
+    OK
+}
+
+/// What arrived after a version, from the changelog: each version's heading
+/// and the headline of each change; with `verbose`, each change in full.
+fn print_arrived(from: &str, arrived: &[changelog::Section], verbose: bool) {
+    if arrived.is_empty() {
+        println!("The changelog of Highlevel {VERSION} says nothing of what arrived after {from}.");
+        return;
+    }
+    println!("What arrived after Highlevel {from}:");
+    for s in arrived {
+        match (verbose, s.lead()) {
+            (true, _) | (_, "") => println!("  {}", s.heading),
+            (false, lead) => println!("  {}: {lead}.", s.heading),
+        }
+        if verbose && !s.about.is_empty() {
+            println!("    {}", s.about);
+        }
+        for item in &s.items {
+            println!("    - {}", if verbose { &item.text } else { &item.headline });
+        }
+    }
+    // The changelog's own note: those milestones were one binary that reported 0.3.0.
+    if project::version(from) == Some((0, 3, 0)) {
+        println!("  (Highlevel 0.1 to 0.4 all reported 0.3.0, so some of this may have been there already.)");
+    }
+    if !verbose {
+        println!("  (`highlevel upgrade --verbose` gives each in full.)");
+    }
+}
+
+/// Why `upgrade` stops while the entries have changed since the last apply:
+/// those changes would be planned beside Highlevel's own. And the ways on.
+fn entries_in_the_way(from: &str, changed: &[Value]) -> String {
+    let n = changed.len();
+    let (the_change, it, its) = if n == 1 { ("the change", "it", "its change") } else { ("the changes", "them", "their changes") };
+    let mut out = format!(
+        "error: {} changed since the last apply {} in the way: the plan would mix {its} with what Highlevel {VERSION} writes differently.\n",
+        count(n, "entry", "entries"),
+        if n == 1 { "stands" } else { "stand" }
+    );
+    out.push_str(&entry_changes_shown(changed));
+    out.push_str(&format!(
+        "\nTo go on, one of:\n  \
+         - apply {the_change} first with Highlevel {from}, which applied the entries last, then run `highlevel upgrade` again: its plan then holds what Highlevel {VERSION} writes differently, alone;\n  \
+         - set {the_change} aside (with `git stash`, say), upgrade, then bring {it} back and apply {it};\n  \
+         - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`.\n\
+         Nothing was changed.\n"
+    ));
+    out
+}
+
+/// Changes to the entries, a few by name, as lines: `diff` lists every one.
+fn entry_changes_shown(changed: &[Value]) -> String {
+    const SHOWN: usize = 6;
+    let mut lines: Vec<String> = changed.iter().take(SHOWN).map(|c| format!("  {}", entry_change(c))).collect();
+    if changed.len() > SHOWN {
+        lines.push(format!("  and {} more: `highlevel diff` lists every one", changed.len() - SHOWN));
+    }
+    lines.join("\n")
 }
 
 // ------------------------------------------------------------ status
@@ -3846,16 +4067,38 @@ fn diff_cmd(cli: &Cli, l: &Loaded) -> u8 {
         Ok(app) => app,
         Err(e) => return fail(cli, &e),
     };
-    let was = serde_json::to_value(&applied).unwrap_or_default();
-    let now = serde_json::to_value(&l.app).unwrap_or_default();
-    let mut changes: Vec<serde_json::Value> = Vec::new();
     let first = l.project.read(&format!("{DIR}/state/app.json")).is_none();
-    for key in ["name", "targets", "timezone", "connections", "primitives", "apis"] {
+    let changes = entry_changes(&applied, &l.app, first);
+    if cli.json {
+        println!("{}", json!({ "ok": true, "changes": changes }));
+        return OK;
+    }
+    if changes.is_empty() {
+        println!("The entries match the app as last applied.");
+        return OK;
+    }
+    println!("{}", if first { "Nothing has been applied yet. To be generated:" } else { "Since the last apply:" });
+    for c in &changes {
+        println!("  {}", entry_change(c));
+    }
+    println!("\nRun `highlevel plan` to see the files, schema and API changes this makes.");
+    OK
+}
+
+/// How the entries, as the app `now` comes to, differ from the app as last
+/// applied (`was`), entry by entry: each a change (`added`, `changed`,
+/// `removed`), the registry, the entry's name, and which of its keys
+/// changed. The app's own settings are compared only once it was applied.
+fn entry_changes(applied: &AppManifest, now_app: &AppManifest, first: bool) -> Vec<Value> {
+    let was = serde_json::to_value(applied).unwrap_or_default();
+    let now = serde_json::to_value(now_app).unwrap_or_default();
+    let mut changes: Vec<serde_json::Value> = Vec::new();
+    for key in ["name", "targets", "timezone", "connections", "primitives", "apis", "ui"] {
         if !first && was[key] != now[key] {
             changes.push(json!({ "change": "changed", "registry": "app", "name": key }));
         }
     }
-    for registry in app::REGISTRIES {
+    for registry in app::REGISTRIES.iter().copied().chain(["pages"]) {
         let rows = |v: &serde_json::Value| -> Vec<(String, serde_json::Value)> {
             v[registry].as_array().into_iter().flatten().map(|e| (entry_key(e), e.clone())).collect()
         };
@@ -3885,37 +4128,36 @@ fn diff_cmd(cli: &Cli, l: &Loaded) -> u8 {
             }
         }
     }
-    for (term, text) in &l.app.glossary {
-        match applied.glossary.get(term) {
-            None => changes.push(json!({ "change": "added", "registry": "glossary", "name": term })),
-            Some(before) if before != text => changes.push(json!({ "change": "changed", "registry": "glossary", "name": term })),
-            Some(_) => {}
+    // The glossary by term, and each model's form by model.
+    for (registry, before, after) in [
+        ("glossary", was["glossary"].as_object(), now["glossary"].as_object()),
+        ("forms", was["forms"].as_object(), now["forms"].as_object()),
+    ] {
+        let (before, after) = (before.cloned().unwrap_or_default(), after.cloned().unwrap_or_default());
+        for (name, entry) in &after {
+            match before.get(name) {
+                None => changes.push(json!({ "change": "added", "registry": registry, "name": name })),
+                Some(old) if old != entry => changes.push(json!({ "change": "changed", "registry": registry, "name": name })),
+                Some(_) => {}
+            }
+        }
+        for name in before.keys().filter(|name| !after.contains_key(*name)) {
+            changes.push(json!({ "change": "removed", "registry": registry, "name": name }));
         }
     }
-    for term in applied.glossary.keys().filter(|t| !l.app.glossary.contains_key(*t)) {
-        changes.push(json!({ "change": "removed", "registry": "glossary", "name": term }));
-    }
-    if cli.json {
-        println!("{}", json!({ "ok": true, "changes": changes }));
-        return OK;
-    }
-    if changes.is_empty() {
-        println!("The entries match the app as last applied.");
-        return OK;
-    }
-    println!("{}", if first { "Nothing has been applied yet. To be generated:" } else { "Since the last apply:" });
-    for c in &changes {
-        let mark = match c["change"].as_str() {
-            Some("added") => '+',
-            Some("removed") => '-',
-            _ => '~',
-        };
-        let keys: Vec<&str> = c["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
-        let detail = if keys.is_empty() { String::new() } else { format!("  ({})", keys.join(", ")) };
-        println!("  {mark} {}/{}{detail}", c["registry"].as_str().unwrap_or_default(), c["name"].as_str().unwrap_or_default());
-    }
-    println!("\nRun `highlevel plan` to see the files, schema and API changes this makes.");
-    OK
+    changes
+}
+
+/// One change to the entries, as `diff` lists it: `~ models/Order  (fields)`.
+fn entry_change(c: &Value) -> String {
+    let mark = match c["change"].as_str() {
+        Some("added") => '+',
+        Some("removed") => '-',
+        _ => '~',
+    };
+    let keys: Vec<&str> = c["keys"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+    let detail = if keys.is_empty() { String::new() } else { format!("  ({})", keys.join(", ")) };
+    format!("{mark} {}/{}{detail}", c["registry"].as_str().unwrap_or_default(), c["name"].as_str().unwrap_or_default())
 }
 
 /// The class of yours over a generated base, when the file is one.
