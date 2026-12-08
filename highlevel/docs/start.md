@@ -33,14 +33,27 @@ Then the UI SDK's files go over it, with `npx --yes shadcn add shadcn/laravel-st
 
 1. `npm install`;
 2. `highlevel init`, then `highlevel add api v1` and `highlevel add ui`;
-3. `highlevel apply`;
-4. the app key and the migrations, in the app's language (`go mod tidy` first for Go);
-5. `npm run build`;
-6. where the entries' policies name roles, the app's first admin, with `highlevel:user`.
+3. what the entries ask of the app around the code, each only where it is not done yet:
+   - PHP: Laravel Sanctum, with `php artisan install:api --without-migration-prompt --no-interaction`, as the API uses token auth; then the `HasApiTokens` trait on `app/Models/User.php`, with its import, where the file is as the kit has it;
+   - Go and Rust: the database line in `.env`, where the app's default connection is SQLite and the line is missing or still the kit's: `DATABASE_URL=sqlite:database/database.sqlite` for Go, `DB_CONNECTION=sqlite` and `DATABASE_URL=sqlite://database/database.sqlite?mode=rwc` for Rust;
+4. `highlevel apply`;
+5. the app key and the migrations, in the app's language (`go mod tidy` first for Go);
+6. `npm run build`;
+7. where the entries' policies name roles, the app's first admin, with `highlevel:user`.
 
-The `apply` in step 3 leaves out of its "Next:" lines the commands `new` runs after it, such as `go mod tidy` and `npm run build`.
+Each step in 3 prints what it changed, or why it changed nothing:
 
-Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`). `new` says so before it makes anything, and so it does for any other program a step needs.
+```console
+==> php artisan install:api --without-migration-prompt --no-interaction
+…
+==> add HasApiTokens to app/Models/User.php
+    use Laravel\Sanctum\HasApiTokens;
+    use HasApiTokens, HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
+```
+
+`doctor` then finds them done. The `apply` in step 4 does not ask for them in its "Next:" lines, nor for the commands `new` runs after it, such as `go mod tidy` and `npm run build`.
+
+Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`). PHP needs pnpm (`npm install -g pnpm`): the starter kit has pnpm's files, so its `shadcn add` installs packages with pnpm. `new` says so before it makes anything, and so it does for any other program a step needs.
 
 | Option | Meaning |
 | --- | --- |
@@ -90,7 +103,7 @@ $ highlevel new shop
 error: ./shop already exists. It is a Highlevel app already: `cd ./shop && highlevel doctor` says what it still needs.
 ```
 
-`new` changes no file of yours beyond what the kit's own commands and `apply` write. What is left for you, such as a setting in `.env`, is listed at the end with the exact line, together with the command that starts the app and its address. `highlevel doctor` lists it again later.
+`new` changes no file of yours beyond what the kit's own commands, the steps above and `apply` write. A step that finds a file other than the kit had it leaves it as it is: a `User.php` already changed, or a database line in `.env` you set. What is left for you, such as a server database's address in `.env`, is listed at the end with the exact line, together with the command that starts the app and its address. `highlevel doctor` lists it again later.
 
 ## `init`
 
@@ -101,7 +114,7 @@ highlevel init [--name <name>] [--lang php|go|rust]
 ```console
 $ highlevel init
 Created highlevel/ in .
-  highlevel/app.json         the app, its targets, connections and primitives
+  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.6
   highlevel/skills/spec.md   the entry reference, for people and agents
   highlevel/.gitignore       keeps highlevel/.cache/ out of version control
 
@@ -126,6 +139,8 @@ Says what the app still needs around its generated code, per language, and chang
 
 ```console
 $ highlevel doctor
+Highlevel 0.6.0; pinned: Highlevel 0.6 (`highlevel` in highlevel/app.json).
+
 shop (php)
   ✓ A Laravel app in this folder: the php-react kit
   ✓ PHP 8.3 or later: 8.3.6
@@ -147,10 +162,10 @@ shop (php)
 5 steps to do. Run `highlevel doctor` again once they are done.
 ```
 
-What it checks:
+It begins with this Highlevel's version and the one the project is pinned to (see [the pin](change.md#upgrade)). What it checks:
 
 - **The app the code runs in**: the language's kit in this folder, with its UI SDK when the app has pages.
-- **The toolchain**: PHP and Composer for the version `composer.json` asks; Go 1.27 or later; the Rust toolchain that `rust-toolchain.toml` pins; Node.js.
+- **The toolchain**: PHP and Composer for the version `composer.json` asks; Go 1.27 or later; the Rust toolchain that `rust-toolchain.toml` pins; Node.js. In a folder with no PHP app yet, also pnpm, which `highlevel new` needs for the PHP kit.
 - **PHP**: the packages (`composer install`), `.env` and its key, Laravel Sanctum (`php artisan install:api`), and `HasApiTokens` on the User model, with the line to change as it reads in your file. When a model is searched, Laravel Scout and Meilisearch with their `.env` settings; and each further database connection's settings.
 - **Go and Rust**: `.env` and its key, and `DATABASE_URL` for the app's default connection and for each further connection. For Go, also whether `go.mod` lists what the generated code imports (`go mod tidy`).
 - **Everywhere**: Node's packages, the built pages, and whether the database is migrated.

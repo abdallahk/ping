@@ -413,13 +413,32 @@ const TOOLS: &[(&str, &str)] = &[
     (
         "composer",
         r#"case "$1" in
-  create-project) for last; do :; done; mkdir -p "$last/resources/js/components" && cd "$last" && touch artisan && echo '{"require": {"php": "^8.3"}}' > composer.json && echo '{}' > package.json && echo 'initializeTheme();' > resources/js/app.tsx && echo 'export function AppSidebar() {}' > resources/js/components/app-sidebar.tsx && echo 'APP_KEY=base64:x' > .env;;
+  create-project) for last; do :; done; mkdir -p "$last/resources/js/components" "$last/app/Models" && cd "$last" && touch artisan && echo '{"require": {"php": "^8.3"}}' > composer.json && echo '{}' > package.json && echo 'initializeTheme();' > resources/js/app.tsx && echo 'export function AppSidebar() {}' > resources/js/components/app-sidebar.tsx && echo 'APP_KEY=base64:x' > .env
+    cat > app/Models/User.php <<'PHP'
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+
+class User extends Authenticatable
+{
+    /** @use HasFactory<UserFactory> */
+    use HasFactory, Notifiable;
+}
+PHP
+    ;;
   --version) echo 'Composer version 2.8.0';;
 esac"#,
     ),
     ("npx", r#"case "$*" in *" add "*) echo '{"dependencies": {"@ui-sdk/react": "^0.1.0"}}' > package.json;; esac"#),
     ("npm", r#"case "$1" in install) mkdir -p node_modules;; run) mkdir -p public/build && touch public/build/manifest.json;; esac"#),
-    ("php", r#"case "$1" in -r) echo 8.3.6;; esac"#),
+    // `install:api` requires Laravel Sanctum, which composer.json then lists.
+    ("php", r#"case "$1 $2" in "-r "*) echo 8.3.6;; "artisan install:api") sed -i 's#"require": {#"require": {"laravel/sanctum": "^4.0", #' composer.json;; esac"#),
+    // What `shadcn add` installs the PHP kit's packages with.
+    ("pnpm", "echo 10.0.0"),
 ];
 
 #[cfg(unix)]
@@ -469,13 +488,26 @@ fn new_makes_the_app_from_the_kit_and_carries_on_after_a_failure() {
     assert!(again.out.contains("Carrying on with"), "{}", again.out);
     assert!(!again.out.contains("==> composer create-project"), "{}", again.out);
     assert!(!dir.join("shop/.highlevel-new.json").exists());
-    assert!(again.out.contains("Still to do"), "{}", again.out);
-    assert!(again.out.contains("php artisan install:api"), "{}", again.out);
     assert!(again.out.contains("highlevel dev") && again.out.contains("http://127.0.0.1:8000"), "{}", again.out);
     let calls = calls();
-    for step in ["composer create-project", "npx --yes shadcn add", "npm install", "php artisan migrate --no-interaction", "npm run build"] {
+    for step in ["composer create-project", "npx --yes shadcn add", "npm install", "php artisan install:api --without-migration-prompt --no-interaction", "php artisan migrate --no-interaction", "npm run build"] {
         assert!(calls.contains(step), "{step} in {calls}");
     }
+    // What the token API asks of the app is done by `new`, with what it did, before the apply: neither `apply` nor the end asks for it.
+    let first = String::from_utf8_lossy(&failed.stdout);
+    let user = fs::read_to_string(dir.join("shop/app/Models/User.php")).unwrap();
+    assert!(user.contains("use Illuminate\\Notifications\\Notifiable;\nuse Laravel\\Sanctum\\HasApiTokens;\n") && user.contains("    use HasApiTokens, HasFactory, Notifiable;\n"), "{user}");
+    assert!(first.contains("\n==> add HasApiTokens to app/Models/User.php\n    use Laravel\\Sanctum\\HasApiTokens;\n    use HasApiTokens, HasFactory, Notifiable;\n"), "{first}");
+    let order = ["==> php artisan install:api --without-migration-prompt --no-interaction", "==> add HasApiTokens to app/Models/User.php", "==> highlevel apply"].map(|s| first.find(s).unwrap_or_else(|| panic!("{s} in {first}")));
+    assert!(order[0] < order[1] && order[1] < order[2], "{first}");
+    for said in [first.as_ref(), again.out.as_str()] {
+        assert!(!said.contains("Run `php artisan install:api`") && !said.contains("add `use Laravel\\Sanctum\\HasApiTokens;`"), "{said}");
+    }
+    let doctor = json(&highlevel(&dir.join("shop"), &["--json", "doctor"]));
+    let items = doctor["languages"][0]["items"].as_array().unwrap();
+    assert!(items.iter().any(|i| i["key"] == "php.sanctum" && i["state"] == "done") && !items.iter().any(|i| i["key"] == "php.tokens"), "{doctor}");
+    // So is the pin, written by its `init`.
+    assert_eq!(doctor["pin"].as_str(), env!("CARGO_PKG_VERSION").rsplit_once('.').map(|(minor, _)| minor));
     let app: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("shop/highlevel/app.json")).unwrap()).unwrap();
     assert_eq!(app["apis"][0]["version"], "v1");
     assert!(dir.join("shop/resources/js/pages/highlevel").is_dir() || dir.join("shop/routes/highlevel/web.php").exists());
@@ -484,6 +516,31 @@ fn new_makes_the_app_from_the_kit_and_carries_on_after_a_failure() {
     let taken = run_in(&dir, &["new", "shop"], Some(&path));
     assert_eq!(taken.code, 1);
     assert!(taken.err.contains("It is a Highlevel app already") && taken.err.contains("highlevel doctor"), "{}", taken.err);
+}
+
+/// Laravel's React starter kit has pnpm's files, so the UI SDK's `shadcn
+/// add` installs its packages with pnpm: without pnpm, nothing is made.
+#[cfg(unix)]
+#[test]
+fn new_needs_pnpm_for_a_php_app_from_the_starter_kit() {
+    let dir = folder("new-no-pnpm");
+    let tools: Vec<(&str, &str)> = TOOLS.iter().copied().filter(|(name, _)| *name != "pnpm").collect();
+    let bin = fake_bin(&dir, &tools);
+    // The fake programs alone, so that a pnpm installed on this machine is not found.
+    let refused = run_in(&dir, &["new", "shop"], Some(&bin.display().to_string()));
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.err.contains("these programs are needed to make a php app, and are not installed:\n  pnpm: install pnpm, which the starter kit's `shadcn add` installs packages with: `npm install -g pnpm`\nNothing was made."),
+        "{}",
+        refused.err
+    );
+    assert!(!dir.join("shop").exists());
+    assert!(!fs::read_to_string(dir.join("calls.log")).unwrap_or_default().contains("create-project"));
+    // From a copy of the kit, `shadcn add` is not run, and pnpm is not needed.
+    let kit = dir.join("php-react");
+    write(&kit, &[("artisan", ""), ("composer.json", "{\"require\": {\"php\": \"^8.3\"}}")]);
+    let from = run_in(&dir, &["new", "shop", "--from", kit.to_str().unwrap(), "--no-pages"], Some(&format!("{}:/usr/bin:/bin", bin.display())));
+    assert!(!from.err.contains("pnpm"), "{}", from.err);
 }
 
 /// A folder of entries alone, as `new --bare` and the console's wizard leave
@@ -633,11 +690,32 @@ fn new_makes_go_and_rust_apps_from_a_kit_or_the_laravel_cli() {
     assert_eq!(app["targets"], serde_json::json!(["go"]));
     let calls = fs::read_to_string(dir.join("calls.log")).unwrap();
     assert!(calls.contains("go mod tidy") && calls.contains("go run . key:generate"), "{calls}");
-    // The kit's .env names Postgres; the app's database is SQLite, so the migration waits for it.
-    assert!(made.out.contains("(skipped: DATABASE_URL in .env is not a sqlite database yet"), "{}", made.out);
-    assert!(made.out.contains("DATABASE_URL=sqlite:database/database.sqlite"), "{}", made.out);
-    assert!(made.out.contains("Then run `go run . migrate`"), "{}", made.out);
+    // The kit's .env names its placeholder Postgres; the app's database is SQLite, whose line `new` writes before
+    // the apply, saying what it was. The migration then runs, and neither `apply` nor the end asks for the line.
+    assert!(
+        made.out.contains("\n==> set DATABASE_URL in .env\n    DATABASE_URL=sqlite:database/database.sqlite   (was postgres://postgres@127.0.0.1/laravel, the kit's)\n\n==> highlevel apply\n"),
+        "{}",
+        made.out
+    );
+    let env = fs::read_to_string(shop.join(".env")).unwrap();
+    assert_eq!(env, "APP_KEY=\nDATABASE_URL=sqlite:database/database.sqlite\n");
+    assert!(calls.contains("go run . migrate") && !made.out.contains("(skipped: DATABASE_URL"), "{calls}");
+    assert!(!made.out.contains("Set `DATABASE_URL") && !made.out.contains("Then run `go run . migrate`"), "{}", made.out);
+    let doctor = json(&highlevel(&shop, &["--json", "doctor"]));
+    assert!(doctor["languages"][0]["items"].as_array().unwrap().iter().any(|i| i["key"] == "go.database" && i["state"] == "done"), "{doctor}");
     assert!(made.out.contains("npm run dev") && made.out.contains("`go run . serve` runs the app alone"), "{}", made.out);
+
+    // Run again on an app whose .env names a database of its own: that line is left as it is.
+    let other = dir.join("mine");
+    let mut new = Command::new(env!("CARGO_BIN_EXE_highlevel"));
+    let failed = new.arg("-C").arg(&dir).args(["new", "mine", "--from", kit.to_str().unwrap()]).env("PATH", with_path(&bin)).env("FAIL", "npm install").output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    fs::write(other.join(".env"), "APP_KEY=\nDATABASE_URL=postgres://me@db.example.com/shop\n").unwrap();
+    let again = run_in(&dir, &["new", "mine"], Some(&with_path(&bin)));
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    assert!(again.out.contains("\n==> set DATABASE_URL in .env\n    (skipped: DATABASE_URL in .env is set to another database, and is left as it is"), "{}", again.out);
+    assert_eq!(fs::read_to_string(other.join(".env")).unwrap(), "APP_KEY=\nDATABASE_URL=postgres://me@db.example.com/shop\n");
+    assert!(again.out.contains("Set `DATABASE_URL=sqlite:database/database.sqlite` in .env") && again.out.contains("Then run `go run . migrate`"), "{}", again.out);
 
     // A kit of another language than the one asked for is refused before anything is made.
     let wrong = run_in(&dir, &["new", "other", "--lang", "rust", "--from", kit.to_str().unwrap()], Some(&with_path(&bin)));

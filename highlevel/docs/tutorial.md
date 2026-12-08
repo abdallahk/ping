@@ -2,7 +2,7 @@
 
 This page builds a small shop: customers, orders, who may do what, an API, the pages, an action that pays an order, and a test for that action. Every command is typed in a terminal, and each block shows what it prints, trimmed where it says `…`.
 
-You need the `highlevel` binary (see [Install](../README.md#install)), PHP 8.3 or later, Composer and Node.js. `highlevel doctor` checks them for you.
+You need the `highlevel` binary (see [Install](../README.md#install)), PHP 8.3 or later, Composer, Node.js and pnpm (`npm install -g pnpm`), which the starter kit's `shadcn add` installs packages with. `highlevel doctor` checks them for you.
 
 The page is written for PHP. Go and Rust take the same entries and the same commands; where one differs, a note **In Go or Rust** says how. They need Go or Rust in place of PHP and Composer ([what you need](go-and-rust.md#what-you-need)).
 
@@ -18,13 +18,13 @@ $ highlevel new shop
 $ cd shop
 ```
 
-`new` makes a Laravel app from the shadcn starter kit (php-react), installs its packages, adds a `highlevel/` folder with an API and the pages turned on, generates the code, gives the app its key, makes the database and builds the pages. Each step prints its command and that command's output as it runs. It takes a few minutes, most of them Composer and npm.
+`new` makes a Laravel app from the shadcn starter kit (php-react), installs its packages, adds a `highlevel/` folder with an API and the pages turned on, adds Laravel Sanctum for the API's tokens, generates the code, gives the app its key, makes the database and builds the pages. Each step prints its command and that command's output as it runs. It takes a few minutes, most of them Composer and npm.
 
 If a step fails, fix the cause and run `highlevel new shop` again: it carries on from the step that failed.
 
 To work offline, or from your own fork of the kit, give a copy of it: `highlevel new shop --from ~/code/laravel-starter-kits/php-react`.
 
-**In Go or Rust:** run `highlevel new shop --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It leaves the database's settings in `.env` to you: set them as its last lines say, then run the migrations with `go run . migrate` (`cargo run -- migrate` in Rust). [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
+**In Go or Rust:** run `highlevel new shop --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It sets the SQLite database in `.env`, in place of the kit's PostgreSQL one, before it runs the migrations. [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
 
 ## 2. Describe the data
 

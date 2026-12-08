@@ -55,7 +55,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 - [`diff [file]`](change.md#diff): how the entries, or a generated file, differ from what was applied.
 - [`eject <file|entry>…`](change.md#eject): take generated files out of Highlevel's hands.
 - [`state [--repair]`](change.md#state): check the stored state, and rebuild it.
-- [`upgrade [--apply]`](change.md#upgrade): move the project to this version of Highlevel, with what it writes differently shown first.
+- [`upgrade [--apply]`](change.md#upgrade): move the project, and its pin in `highlevel/app.json`, to this version of Highlevel, with what it writes differently shown first.
 - [`routes`, `openapi`, `registry`](change.md#routes-openapi-registry): the API's routes, its OpenAPI document, and what the app is made of.
 
 **[Running and trying it](run.md)**

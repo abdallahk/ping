@@ -317,12 +317,61 @@ fn php(project: &Project, app: &AppManifest, env: Option<&str>, out: &mut Vec<It
     }
 }
 
+/// A line of traits in a class: `    use HasFactory, Notifiable;`.
+fn is_traits(line: &str) -> bool {
+    let t = line.trim_start();
+    t.starts_with("use ") && !t.contains('\\') && t.ends_with(';') && line.starts_with("    ")
+}
+
+/// The import of the trait that gives a user tokens.
+const TOKENS_IMPORT: &str = "use Laravel\\Sanctum\\HasApiTokens;";
+
+/// App\Models\User with the HasApiTokens trait, as `tokens_fix` says it:
+/// the import among the others, in their order, as Pint orders them, and
+/// the trait first in the class's line of traits, as the kit writes its
+/// own. `None` where the file has it already, or is not as the kit has it:
+/// the class `User` after one block of imports, and one line of traits in
+/// it. Nothing is guessed: `doctor` then says the lines to change.
+pub fn with_tokens(user: &str) -> Option<String> {
+    if user.contains("HasApiTokens") {
+        return None;
+    }
+    let lines: Vec<&str> = user.lines().collect();
+    let class = lines.iter().position(|l| {
+        let words: Vec<&str> = l.split_whitespace().collect();
+        !l.starts_with(' ') && words.windows(2).any(|w| w == ["class", "User"])
+    })?;
+    let traits: Vec<usize> = (class..lines.len()).filter(|&i| is_traits(lines[i])).collect();
+    let [at] = traits[..] else { return None };
+    let imports: Vec<usize> = (0..class)
+        .filter(|&i| {
+            let l = lines[i];
+            l.starts_with("use ") && l.ends_with(';') && l.contains('\\') && !l.starts_with("use function ") && !l.starts_with("use const ")
+        })
+        .collect();
+    let (&first, &last) = (imports.first()?, imports.last()?);
+    if last - first + 1 != imports.len() {
+        return None;
+    }
+    // Ordered as Pint orders them: by name, a namespace's separator as a space, letters in either case alike.
+    let key = |line: &str| line.trim_start_matches("use ").trim_end_matches(';').replace('\\', " ").to_lowercase();
+    let place = imports.iter().copied().find(|&i| key(lines[i]) > key(TOKENS_IMPORT)).unwrap_or(last + 1);
+    let names = lines[at].trim().strip_prefix("use ")?.strip_suffix(';')?;
+    let indent = &lines[at][..lines[at].len() - lines[at].trim_start().len()];
+    let used = format!("{indent}use HasApiTokens, {names};");
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    out[at] = used;
+    out.insert(place, TOKENS_IMPORT.to_string());
+    let mut text = out.join("\n");
+    if user.ends_with('\n') {
+        text.push('\n');
+    }
+    Some(text)
+}
+
 /// The exact lines that give App\Models\User its tokens.
 fn tokens_fix(user: &str) -> String {
-    let traits = user.lines().find(|l| {
-        let t = l.trim_start();
-        t.starts_with("use ") && !t.contains('\\') && t.ends_with(';') && l.starts_with("    ")
-    });
+    let traits = user.lines().find(|l| is_traits(l));
     match traits {
         Some(line) => {
             let names = line.trim().trim_start_matches("use ").trim_end_matches(';');
@@ -348,13 +397,30 @@ fn scheme(driver: &str) -> &'static str {
     }
 }
 
+/// The lines `.env` takes in Go and Rust for the app's default connection,
+/// where they can be known: SQLite's database is a file in the app. A
+/// server's address is the person's to give.
+pub fn database_lines(lang: &str, default: &str) -> &'static [(&'static str, &'static str)] {
+    match (lang, default) {
+        ("go", "sqlite") => &[("DATABASE_URL", "sqlite:database/database.sqlite")],
+        ("rust", "sqlite") => &[("DB_CONNECTION", "sqlite"), ("DATABASE_URL", "sqlite://database/database.sqlite?mode=rwc")],
+        _ => &[],
+    }
+}
+
+/// Whether `.env`'s `DATABASE_URL` is a database of the default connection's driver.
+pub fn database_set(env: Option<&str>, default: &str) -> bool {
+    env_value(env, "DATABASE_URL").is_some_and(|url| url.starts_with(scheme(default)))
+}
+
 fn database_url(lang: &str, app: &AppManifest, env: Option<&str>, root: &Path, out: &mut Vec<Item>) {
     let default = app.connections.get("default").map(String::as_str).unwrap_or("sqlite");
-    let set = env_value(env, "DATABASE_URL").is_some_and(|url| url.starts_with(scheme(default)));
-    let fix = match (lang, default) {
-        ("go", "sqlite") => "Set `DATABASE_URL=sqlite:database/database.sqlite` in .env: the app's default connection is SQLite.".to_string(),
-        ("rust", "sqlite") => "Set `DB_CONNECTION=sqlite` and `DATABASE_URL=sqlite://database/database.sqlite?mode=rwc` in .env: the app's default connection is SQLite.".to_string(),
-        _ => format!("Set DATABASE_URL in .env to a {default} database (`{}…`): the app's default connection is {default}.", scheme(default)),
+    let set = database_set(env, default);
+    let lines: Vec<String> = database_lines(lang, default).iter().map(|(key, value)| format!("`{key}={value}`")).collect();
+    let fix = if lines.is_empty() {
+        format!("Set DATABASE_URL in .env to a {default} database (`{}…`): the app's default connection is {default}.", scheme(default))
+    } else {
+        format!("Set {} in .env: the app's default connection is SQLite.", lines.join(" and "))
     };
     out.push(Item::new(format!("{lang}.database"), format!("DATABASE_URL in .env, for {default}"), set, fix));
     for (name, driver) in app.named_connections() {
@@ -602,6 +668,12 @@ fn toolchain(project: &Project, lang: &str) -> Vec<Item> {
             let composer = output("composer", &["--version", "--no-ansi"], root, &[])
                 .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Composer version ").and_then(|v| v.split_whitespace().next()).map(String::from)));
             out.push(tool("php.composer", "Composer".into(), composer, "2", "Install Composer: https://getcomposer.org/download/".into()));
+            // With no app yet, `new` makes it from Laravel's React starter kit, whose pnpm files
+            // have the UI SDK's `shadcn add` install its packages with pnpm.
+            if !has_app(root, "php") {
+                let pnpm = output("pnpm", &["--version"], root, &[]);
+                out.push(tool("php.pnpm", "pnpm, which `highlevel new` needs for the kit's `shadcn add`".into(), pnpm, "1", "Run `npm install -g pnpm`.".into()));
+            }
         }
         "go" => {
             let need = project.read("go.mod").and_then(|t| t.lines().find_map(|l| l.strip_prefix("go ").map(|v| v.trim().to_string()))).unwrap_or_else(|| "1.27".into());
@@ -747,6 +819,77 @@ mod tests {
     fn the_trait_is_added_to_the_line_the_class_has() {
         let user = "class User extends Authenticatable\n{\n    /** @use HasFactory<UserFactory> */\n    use HasFactory, Notifiable;\n";
         assert!(tokens_fix(user).contains("make the class's `use HasFactory, Notifiable;` read `use HasApiTokens, HasFactory, Notifiable;`"), "{}", tokens_fix(user));
+    }
+
+    /// app/Models/User.php as the php-react kit has it.
+    const KIT_USER: &str = r#"<?php
+
+namespace App\Models;
+
+use Database\Factories\UserFactory;
+use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Attributes\Hidden;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Foundation\Auth\User as Authenticatable;
+use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Carbon;
+use Laravel\Fortify\Contracts\PasskeyUser;
+use Laravel\Fortify\PasskeyAuthenticatable;
+use Laravel\Fortify\TwoFactorAuthenticatable;
+
+/**
+ * @property int $id
+ * @property string $name
+ */
+#[Fillable(['name', 'email', 'password'])]
+#[Hidden(['password', 'two_factor_secret', 'two_factor_recovery_codes', 'remember_token'])]
+class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
+{
+    /** @use HasFactory<UserFactory> */
+    use HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;
+
+    protected function casts(): array
+    {
+        return ['password' => 'hashed'];
+    }
+}
+"#;
+
+    #[test]
+    fn the_kits_user_is_given_tokens_as_doctor_says_and_no_other_is_guessed_at() {
+        // The kit's file: the import last among the others, in their order, and the trait first on its line.
+        let edited = with_tokens(KIT_USER).unwrap();
+        let expected = KIT_USER
+            .replace("use Laravel\\Fortify\\TwoFactorAuthenticatable;\n", "use Laravel\\Fortify\\TwoFactorAuthenticatable;\nuse Laravel\\Sanctum\\HasApiTokens;\n")
+            .replace("    use HasFactory, Notifiable,", "    use HasApiTokens, HasFactory, Notifiable,");
+        assert_eq!(edited, expected);
+        // As doctor says it, and done once it is.
+        assert!(tokens_fix(KIT_USER).ends_with("read `use HasApiTokens, HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;`."));
+        let project = Project { root: folder("tokens", &[("app/Models/User.php", &edited)]) };
+        let mut app = AppManifest::default();
+        app.apis.push(crate::app::ApiInfo { version: "v1".into(), auth: "token".into(), register: false });
+        let mut out = Vec::new();
+        php(&project, &app, Some("APP_KEY=x"), &mut out);
+        assert!(!out.iter().any(|i| i.key == "php.tokens"), "{out:?}");
+        std::fs::remove_dir_all(&project.root).unwrap();
+
+        // Already edited: nothing to do.
+        assert_eq!(with_tokens(&edited), None);
+        // Among imports that sort after it, it goes before them.
+        let before = "<?php\n\nuse App\\A;\nuse Zeta\\Z;\n\nclass User extends Authenticatable\n{\n    use HasFactory;\n}";
+        assert_eq!(with_tokens(before).unwrap(), "<?php\n\nuse App\\A;\nuse Laravel\\Sanctum\\HasApiTokens;\nuse Zeta\\Z;\n\nclass User extends Authenticatable\n{\n    use HasApiTokens, HasFactory;\n}");
+
+        // Not as the kit has it: left to the person, with doctor's lines.
+        let two_lines = KIT_USER.replace("    use HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;", "    use HasFactory;\n    use Notifiable;");
+        let no_traits = KIT_USER.replace("    use HasFactory, Notifiable, PasskeyAuthenticatable, TwoFactorAuthenticatable;\n", "");
+        let no_imports = "<?php\n\nnamespace App\\Models;\n\nclass User\n{\n    use HasFactory;\n}\n";
+        let split_imports = KIT_USER.replace("use Illuminate\\Support\\Carbon;\n", "\n// ours\nuse Illuminate\\Support\\Carbon;\n");
+        let other_class = KIT_USER.replace("class User extends", "class Member extends");
+        let conflicts = KIT_USER.replace("TwoFactorAuthenticatable;\n\n    protected", "TwoFactorAuthenticatable {\n        HasFactory::factory insteadof Notifiable;\n    }\n\n    protected");
+        for (what, text) in [("two lines of traits", two_lines.as_str()), ("none", &no_traits), ("no imports", no_imports), ("imports apart", &split_imports), ("no User", &other_class), ("a block", &conflicts)] {
+            assert_eq!(with_tokens(text), None, "{what}");
+        }
     }
 
     #[test]

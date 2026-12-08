@@ -35,7 +35,7 @@ Each app is generated in one language at a time, on that language's [shadcn Lara
 
 | Language | Framework and kit | What you need |
 | --- | --- | --- |
-| PHP (the default) | Laravel, on php-react | PHP 8.3 or later, Composer, Node.js |
+| PHP (the default) | Laravel, on php-react | PHP 8.3 or later, Composer, Node.js, and pnpm for `highlevel new` (`npm install -g pnpm`) |
 | Go | Laravel for Go (`go.laravel.com`), on go-react | Go 1.27 or later, Node.js, and the Laravel installer for `highlevel new` |
 | Rust | Laravel for Rust (`laravel-rust`), on rust-react | Rust 1.99, pinned by the `rust-toolchain.toml` that `apply` writes; Node.js; and the Laravel installer for `highlevel new` |
 
