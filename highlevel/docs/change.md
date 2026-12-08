@@ -110,6 +110,7 @@ Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `
 | `add page <Name>` | a page of its own, with a header to start from | `--title`, `--path`, `--icon Name` (lucide), `--range 7d\|30d\|90d\|12m\|all`, `--allow <who>` (repeat), `--no-nav`, `--domain Name` |
 | `add block <Page> <block…>` | a block on a page: its type and `prop=value` pairs (`chart model=Order x=created_at`), or its JSON. It is given an id from its title, label or type. A model's page (`Order.list`) is written out from its default blocks first | `--into <id>` (a grid, a section, or a tabs block with `--tab <label>`), `--before <id>` |
 | `add test <Action> "<name>"` | a test on the action, or a new version of the one with that name | `--given <json>`, `--records <json>`, `--pretend <json>`, `--as who`, `--now moment`. What is expected: `--returns <value>`, `--fails "<message>"` with `--status n`, `--leaves <json>` (the records afterwards), `--tells <Notification>` and `--starts <Job>` (repeat; `none` for nothing), `--sends <json>` for each request it sends, in order (`none` for none) |
+| `add module <name>` | a module from the catalogue, with its actions and their tests; again, to update it | `--force` writes over the files changed since. See [modules](modules.md) |
 
 Pages and blocks are described in [Pages](pages.md); tests of actions in [Running and trying](run.md#fn-test).
 
@@ -284,6 +285,7 @@ Remove or change them first (a relation's field goes from the resources, request
 | `remove test <Action> "<name>"` | |
 | `remove ui` | the design tokens and icons with it; the pages go at the next `apply` |
 | `remove page <Name>` | a page of its own, with its blocks. For a model's page (`Order.list`), its entry: the page draws its default blocks again |
+| `remove module <name>` | a module and the entries it added. `--force` takes out the files changed since too |
 | `remove block <Page> <id>` | the blocks inside it |
 
 Removing a model or a field drops its table or column at the next `apply`, which asks for `--allow-destructive`.

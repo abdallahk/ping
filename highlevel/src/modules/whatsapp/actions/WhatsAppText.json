@@ -1,0 +1,72 @@
+{
+  "kind": "action",
+  "name": "WhatsAppText",
+  "domain": "WhatsApp",
+  "params": [
+    {"name": "to", "type": "text"},
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["WHATSAPP_TOKEN"], "as": "token"},
+    {"call": "secret.get", "args": ["WHATSAPP_PHONE_NUMBER_ID"], "as": "number"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://graph.facebook.com/v24.0/{number}/messages"},
+        {"Authorization": {"text": "Bearer {token}"}, "Content-Type": "application/json"},
+        {"messaging_product": "whatsapp", "to": "$to", "type": "text", "text": {"body": "$text"}}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "WhatsApp did not take the message: {reply.json.error.message}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a text is sent from the business number",
+      "given": {"to": "14155550123", "text": "Your table is ready."},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"messaging_product": "whatsapp", "messages": [{"id": "wamid.HBgL"}]}
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://graph.facebook.com/v24.0/<WHATSAPP_PHONE_NUMBER_ID>/messages",
+            "headers": {"Authorization": "Bearer <WHATSAPP_TOKEN>"},
+            "body": {
+              "messaging_product": "whatsapp",
+              "to": "14155550123",
+              "type": "text",
+              "text": {"body": "Your table is ready."}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "outside the 24 hours, WhatsApp refuses it",
+      "given": {"to": "14155550123", "text": "Hello again"},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"error": {"message": "Re-engagement message", "code": 131047}}
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "kind": "action",
+  "name": "SlackPost",
+  "domain": "Slack",
+  "params": [
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["SLACK_WEBHOOK_URL"], "as": "webhook"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "$webhook",
+        {"Content-Type": "application/json"},
+        {"object": {"text": "$text"}}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "Slack did not take the message: {reply.status} {reply.body}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a message is posted to the webhook",
+      "given": {"text": "Order *A-7* is paid."},
+      "pretend": {
+        "http.send": {"status": 200, "body": "ok"},
+        "secret.get": {"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T0001/B0001/abc123"}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://hooks.slack.com/services/T0001/B0001/abc123",
+            "body": {"text": "Order *A-7* is paid."}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a webhook that is gone says so",
+      "given": {"text": "Order A-7 is paid."},
+      "pretend": {
+        "http.send": {"status": 404, "body": "no_service"},
+        "secret.get": {"SLACK_WEBHOOK_URL": "https://hooks.slack.com/services/T0001/B0001/abc123"}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

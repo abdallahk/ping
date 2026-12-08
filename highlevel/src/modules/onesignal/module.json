@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "onesignal",
+  "title": "Push notifications",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Send a push notification to a person's phones and browsers, through OneSignal.",
+  "about": "PushNotify sends a notification with a title and a line of text to every device of a person, by the external id your app gave them in OneSignal (the id of their user here, say), and says whether OneSignal took it; what it refused is written to the log.",
+  "settings": [
+    {
+      "name": "ONESIGNAL_APP_ID",
+      "about": "Your OneSignal app's id, under Settings, Keys & IDs.",
+      "where": "https://dashboard.onesignal.com/",
+      "secret": false
+    },
+    {
+      "name": "ONESIGNAL_API_KEY",
+      "about": "An app API key, under Settings, Keys & IDs.",
+      "where": "https://documentation.onesignal.com/docs/keys-and-ids"
+    }
+  ],
+  "docs": "https://documentation.onesignal.com/reference/push-notification"
+}

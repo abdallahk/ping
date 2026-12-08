@@ -1,0 +1,56 @@
+{
+  "kind": "action",
+  "name": "StripePaid",
+  "domain": "Stripe",
+  "params": [
+    {"name": "session", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["STRIPE_SECRET"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.stripe.com/v1/checkout/sessions/{session}"},
+        {"Authorization": {"text": "Bearer {key}"}},
+        null
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Stripe did not find the checkout: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "is.equal", "args": ["$reply.json.payment_status", "paid"]}}
+  ],
+  "tests": [
+    {
+      "name": "a session that was paid is paid",
+      "given": {"session": "cs_test_a1"},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"id": "cs_test_a1", "payment_status": "paid"}}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.stripe.com/v1/checkout/sessions/cs_test_a1",
+            "headers": {"Authorization": "Bearer <STRIPE_SECRET>"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a session still waiting is not",
+      "given": {"session": "cs_test_a1"},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"id": "cs_test_a1", "payment_status": "unpaid"}}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

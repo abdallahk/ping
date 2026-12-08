@@ -1,0 +1,83 @@
+{
+  "kind": "action",
+  "name": "ClaudeAsk",
+  "domain": "Claude",
+  "params": [
+    {"name": "prompt", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["ANTHROPIC_API_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["ANTHROPIC_MODEL"], "as": "model"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.anthropic.com/v1/messages",
+        {"x-api-key": "$key", "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
+        {
+          "model": "$model",
+          "max_tokens": 1024,
+          "messages": [
+            {"role": "user", "content": "$prompt"}
+          ]
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Claude did not answer: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "content.0.text"]}}
+  ],
+  "tests": [
+    {
+      "name": "the prompt is sent and the answer given back",
+      "given": {"prompt": "Write a one-line thank-you for order A-7."},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {"type": "text", "text": "Thank you for order A-7!"}
+            ],
+            "stop_reason": "end_turn"
+          }
+        }
+      },
+      "expect": {
+        "returns": "Thank you for order A-7!",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.anthropic.com/v1/messages",
+            "headers": {"x-api-key": "<ANTHROPIC_API_KEY>", "anthropic-version": "2023-06-01"},
+            "body": {
+              "model": "<ANTHROPIC_MODEL>",
+              "max_tokens": 1024,
+              "messages": [
+                {"role": "user", "content": "Write a one-line thank-you for order A-7."}
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "an error from the API is refused in its words",
+      "given": {"prompt": "Hello"},
+      "pretend": {
+        "http.send": {
+          "status": 529,
+          "json": {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+        }
+      },
+      "expect": {"fails": "Claude did not answer: Overloaded", "status": 502}
+    }
+  ]
+}

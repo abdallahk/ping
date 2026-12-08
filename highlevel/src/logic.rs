@@ -518,6 +518,16 @@ impl Parser {
                 Arg::Call(Box::new(Call { kind: call_kind(&function).to_string(), function, args }))
             }
             Value::Object(map) if map.len() == 1 && map.contains_key("text") => match &map["text"] {
+                // `{"text": "$message"}` reads as an object, but it is the text
+                // `$message` with no value in it: a text says its values in braces.
+                Value::String(text) if text.starts_with('$') && !text.starts_with("$$") && is_path(&text[1..]) => {
+                    self.bad_help(
+                        at,
+                        format!("`{{\"text\": \"{text}\"}}` is the text `{text}` itself, not the value of `{}`", &text[1..]),
+                        format!("to send an object whose only key is `text`, write it inside `object`: `{{\"object\": {{\"text\": \"{text}\"}}}}`; for the value as text, write `\"{text}\"`"),
+                    );
+                    Arg::Value(Value::Null)
+                }
                 Value::String(text) => Arg::Text(self.text(text, at)),
                 _ => {
                     self.bad_help(at, "`text` takes a text", "to send an object whose only key is `text`, write it inside `object`: `{\"object\": {\"text\": …}}`");
@@ -981,7 +991,8 @@ mod tests {
             {"update": "order", "set": {"a": 1}},
             {"fail": "No", "status": 200},
             {"call": "log.info", "args": [{"text": "Hello {Name}"}]},
-            "log"
+            "log",
+            {"call": "http.send", "args": ["POST", "$hook", {}, {"text": "$message"}]}
         ]));
         assert_eq!(
             problems,
@@ -997,9 +1008,10 @@ mod tests {
                 "7: `status` is an HTTP error status, from 400 to 599",
                 "8: `{Name` in a text is not a reference",
                 "9: a step is an object",
+                "10: `{\"text\": \"$message\"}` is the text `$message` itself, not the value of `message`",
             ]
         );
         // What could be read is kept, so the rest of the entry is still checked.
-        assert_eq!(steps.iter().map(|s| s.at.as_str()).collect::<Vec<_>>(), ["3", "4", "7", "8"]);
+        assert_eq!(steps.iter().map(|s| s.at.as_str()).collect::<Vec<_>>(), ["3", "4", "7", "8", "10"]);
     }
 }

@@ -1,0 +1,140 @@
+{
+  "kind": "action",
+  "name": "StripeRefund",
+  "domain": "Stripe",
+  "params": [
+    {"name": "session", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["STRIPE_SECRET"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.stripe.com/v1/checkout/sessions/{session}"},
+        {"Authorization": {"text": "Bearer {key}"}},
+        null
+      ],
+      "as": "checkout"
+    },
+    {
+      "fail": {"text": "Stripe did not find the checkout: {checkout.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$checkout.ok"]}
+    },
+    {
+      "fail": "The checkout was not paid, so there is nothing to refund.",
+      "status": 409,
+      "when": {"call": "is.empty", "args": ["$checkout.json.payment_intent"]}
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.stripe.com/v1/refunds",
+        {
+          "Authorization": {"text": "Bearer {key}"},
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        {"payment_intent": "$checkout.json.payment_intent"}
+      ],
+      "as": "refund"
+    },
+    {
+      "fail": {"text": "Stripe did not refund it: {refund.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$refund.ok"]}
+    },
+    {"return": "$refund.json.status"}
+  ],
+  "tests": [
+    {
+      "name": "a paid checkout is refunded",
+      "given": {"session": "cs_test_a1"},
+      "pretend": {
+        "http.send": [
+          {
+            "status": 200,
+            "json": {
+              "id": "cs_test_a1",
+              "payment_status": "paid",
+              "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa"
+            }
+          },
+          {
+            "status": 200,
+            "json": {"id": "re_1Nispe2eZvKYlo2Cd31jOCgZ", "object": "refund", "status": "succeeded"}
+          }
+        ]
+      },
+      "expect": {
+        "returns": "succeeded",
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.stripe.com/v1/checkout/sessions/cs_test_a1",
+            "headers": {"Authorization": "Bearer <STRIPE_SECRET>"}
+          },
+          {
+            "method": "POST",
+            "url": "https://api.stripe.com/v1/refunds",
+            "headers": {
+              "Authorization": "Bearer <STRIPE_SECRET>",
+              "Content-Type": "application/x-www-form-urlencoded"
+            },
+            "body": {"payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a checkout that was not paid has nothing to refund",
+      "given": {"session": "cs_test_a1"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"id": "cs_test_a1", "payment_status": "unpaid", "payment_intent": null}
+        }
+      },
+      "expect": {
+        "fails": "The checkout was not paid, so there is nothing to refund.",
+        "status": 409,
+        "sends": [
+          {"method": "GET", "url": "https://api.stripe.com/v1/checkout/sessions/cs_test_a1"}
+        ]
+      }
+    },
+    {
+      "name": "a refund Stripe refuses is refused, in its words",
+      "given": {"session": "cs_test_a1"},
+      "pretend": {
+        "http.send": [
+          {
+            "status": 200,
+            "json": {
+              "id": "cs_test_a1",
+              "payment_status": "paid",
+              "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa"
+            }
+          },
+          {
+            "status": 400,
+            "json": {
+              "error": {
+                "type": "invalid_request_error",
+                "code": "charge_already_refunded",
+                "message": "Charge ch_3MtwBwLkdIwHu7ix28a3tqPa has already been refunded."
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "fails": "Stripe did not refund it: Charge ch_3MtwBwLkdIwHu7ix28a3tqPa has already been refunded.",
+        "status": 502
+      }
+    }
+  ]
+}

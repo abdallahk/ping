@@ -1,0 +1,60 @@
+{
+  "kind": "action",
+  "name": "TelegramSend",
+  "domain": "Telegram",
+  "params": [
+    {"name": "chat", "type": "text"},
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["TELEGRAM_BOT_TOKEN"], "as": "token"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://api.telegram.org/bot{token}/sendMessage"},
+        {"Content-Type": "application/json"},
+        {"chat_id": "$chat", "text": "$text"}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "Telegram did not take the message: {reply.json.description}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a message is sent to the chat",
+      "given": {"chat": "-1001234567890", "text": "Order A-7 is paid."},
+      "pretend": {"http.send": {"status": 200, "json": {"ok": true, "result": {"message_id": 7}}}},
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage",
+            "body": {"chat_id": "-1001234567890", "text": "Order A-7 is paid."}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a chat the bot cannot reach is not sent to",
+      "given": {"chat": "42", "text": "Order A-7 is paid."},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"ok": false, "error_code": 400, "description": "Bad Request: chat not found"}
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

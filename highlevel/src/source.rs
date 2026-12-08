@@ -21,9 +21,9 @@ use std::ops::Deref;
 /// Source files keyed by their path relative to the project root.
 pub type Files = BTreeMap<String, String>;
 
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "app", "model", "policy", "event", "listener", "job", "action", "notification", "command", "service",
-    "request", "resource", "controller", "schedule", "glossary", "ui", "page", "form",
+    "request", "resource", "controller", "schedule", "glossary", "ui", "page", "form", "module",
 ];
 
 pub const SCALARS: [&str; 9] =
@@ -94,6 +94,8 @@ pub struct Source {
     pub pages: Vec<Entry<PageDecl>>,
     /// How a model's records are asked for, wherever a page asks for one.
     pub forms: Vec<Entry<FormDecl>>,
+    /// The modules added from the catalogue, each with the entries it brought.
+    pub modules: Vec<Entry<ModuleDecl>>,
     /// What the entries point to outside them: the brand's images, and the
     /// lines of its lucide icon. Read from the project beside the entries.
     pub assets: Assets,
@@ -145,6 +147,50 @@ pub struct AppDecl {
     pub connections: BTreeMap<String, String>,
     #[serde(default)]
     pub apis: Vec<ApiInfo>,
+}
+
+/// A module added from the catalogue: what it is, the settings it reads,
+/// and the files it wrote, each with its SHA-256 as written, so that a file
+/// changed since is not overwritten or taken out unasked.
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleDecl {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    pub category: String,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<ModuleSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docs: Option<String>,
+    /// The files it wrote, by their path under the module's folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
+}
+
+/// A setting a module reads from `.env` with `secret.get`.
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleSetting {
+    pub name: String,
+    pub about: String,
+    /// Where it is found: a page of the service's dashboard.
+    #[serde(default, rename = "where", skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    /// Whether it is kept from sight: a key is, a model's name is not.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub secret: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
 }
 
 fn react() -> String {
@@ -624,6 +670,7 @@ pub fn load(files: &Files) -> (Source, Vec<Diagnostic>) {
                 "glossary" => source.glossary.extend(entry(&here, value, &mut d)),
                 "page" => source.pages.extend(entry(&here, value, &mut d)),
                 "form" => source.forms.extend(entry(&here, value, &mut d)),
+                "module" => source.modules.extend(entry(&here, value, &mut d)),
                 other => {
                     let diag = Diagnostic::new("json", &Span::new(file, ""), format!("unknown kind `{other}`"));
                     d.push(diag.help(format!("kinds: {}", KINDS.join(", "))));

@@ -1,0 +1,78 @@
+{
+  "kind": "action",
+  "name": "WhatsAppTemplate",
+  "domain": "WhatsApp",
+  "params": [
+    {"name": "to", "type": "text"},
+    {"name": "template", "type": "text"},
+    {"name": "language", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["WHATSAPP_TOKEN"], "as": "token"},
+    {"call": "secret.get", "args": ["WHATSAPP_PHONE_NUMBER_ID"], "as": "number"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://graph.facebook.com/v24.0/{number}/messages"},
+        {"Authorization": {"text": "Bearer {token}"}, "Content-Type": "application/json"},
+        {
+          "messaging_product": "whatsapp",
+          "to": "$to",
+          "type": "template",
+          "template": {"name": "$template", "language": {"code": "$language"}}
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "WhatsApp did not take the message: {reply.json.error.message}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "an approved template is sent in its language",
+      "given": {"to": "14155550123", "template": "order_shipped", "language": "en_US"},
+      "pretend": {"http.send": {"status": 200, "json": {"messages": [{"id": "wamid.HBgM"}]}}},
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://graph.facebook.com/v24.0/<WHATSAPP_PHONE_NUMBER_ID>/messages",
+            "body": {
+              "messaging_product": "whatsapp",
+              "to": "14155550123",
+              "type": "template",
+              "template": {"name": "order_shipped", "language": {"code": "en_US"}}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a template that is not approved gives back false",
+      "given": {"to": "14155550123", "template": "order_shipped", "language": "fr"},
+      "pretend": {
+        "http.send": {
+          "status": 404,
+          "json": {
+            "error": {
+              "message": "(#132001) Template name does not exist in the translation",
+              "type": "OAuthException",
+              "code": 132001
+            }
+          }
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

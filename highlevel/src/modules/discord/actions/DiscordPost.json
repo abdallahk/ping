@@ -1,0 +1,63 @@
+{
+  "kind": "action",
+  "name": "DiscordPost",
+  "domain": "Discord",
+  "params": [
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["DISCORD_WEBHOOK_URL"], "as": "webhook"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "$webhook",
+        {"Content-Type": "application/json"},
+        {"content": "$text"}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "Discord did not take the message: {reply.status} {reply.body}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a message is posted to the webhook",
+      "given": {"text": "Order **A-7** is paid."},
+      "pretend": {
+        "http.send": {"status": 204},
+        "secret.get": {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1234567890/abc123"}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://discord.com/api/webhooks/1234567890/abc123",
+            "body": {"content": "Order **A-7** is paid."}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a message Discord refuses is not posted",
+      "given": {"text": "Order A-7 is paid."},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"message": "Cannot send an empty message", "code": 50006}
+        },
+        "secret.get": {"DISCORD_WEBHOOK_URL": "https://discord.com/api/webhooks/1234567890/abc123"}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

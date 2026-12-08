@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "telegram",
+  "title": "Telegram",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Send a message from your Telegram bot to a chat.",
+  "about": "TelegramSend sends a message from your bot to a chat, a group or a channel, by its id, and says whether Telegram took it; what Telegram refused is written to the log. A person must have started a chat with the bot first.",
+  "settings": [
+    {
+      "name": "TELEGRAM_BOT_TOKEN",
+      "about": "Your bot's token, as BotFather gives it: 123456:ABC-…",
+      "where": "https://core.telegram.org/bots/tutorial#obtain-your-bot-token"
+    }
+  ],
+  "docs": "https://core.telegram.org/bots/api#sendmessage"
+}

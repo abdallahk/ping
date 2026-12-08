@@ -1,0 +1,80 @@
+{
+  "kind": "action",
+  "name": "HubSpotContact",
+  "domain": "HubSpot",
+  "params": [
+    {"name": "email", "type": "text"},
+    {"name": "first_name", "type": "text"},
+    {"name": "last_name", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["HUBSPOT_TOKEN"], "as": "token"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.hubapi.com/crm/v3/objects/contacts",
+        {"Authorization": {"text": "Bearer {token}"}, "Content-Type": "application/json"},
+        {"properties": {"email": "$email", "firstname": "$first_name", "lastname": "$last_name"}}
+      ],
+      "as": "reply"
+    },
+    {
+      "return": {
+        "call": "list.last",
+        "args": [
+          {"call": "str.split", "args": ["$reply.json.message", "Existing ID: "]}
+        ]
+      },
+      "when": {"call": "is.equal", "args": ["$reply.status", 409]}
+    },
+    {
+      "fail": {"text": "HubSpot did not add the contact: {reply.json.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.json.id"}
+  ],
+  "tests": [
+    {
+      "name": "a contact is added and its id given back",
+      "given": {"email": "ada@example.com", "first_name": "Ada", "last_name": "Lovelace"},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {"id": "51", "properties": {"email": "ada@example.com"}}
+        }
+      },
+      "expect": {
+        "returns": "51",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.hubapi.com/crm/v3/objects/contacts",
+            "headers": {"Authorization": "Bearer <HUBSPOT_TOKEN>"},
+            "body": {
+              "properties": {"email": "ada@example.com", "firstname": "Ada", "lastname": "Lovelace"}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a contact already there gives back the id it had",
+      "given": {"email": "ada@example.com", "first_name": "Ada", "last_name": "Lovelace"},
+      "pretend": {
+        "http.send": {
+          "status": 409,
+          "json": {
+            "status": "error",
+            "message": "Contact already exists. Existing ID: 51",
+            "category": "CONFLICT"
+          }
+        }
+      },
+      "expect": {"returns": "51"}
+    }
+  ]
+}

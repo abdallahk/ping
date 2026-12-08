@@ -1,0 +1,60 @@
+{
+  "kind": "action",
+  "name": "TurnstilePassed",
+  "domain": "Turnstile",
+  "params": [
+    {"name": "token", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["TURNSTILE_SECRET_KEY"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        {"Content-Type": "application/x-www-form-urlencoded"},
+        {"secret": "$key", "response": "$token"}
+      ],
+      "as": "reply"
+    },
+    {"return": {"call": "is.equal", "args": ["$reply.json.success", true]}}
+  ],
+  "tests": [
+    {
+      "name": "a token Cloudflare vouches for passes",
+      "given": {"token": "0.zrSnRHO7h0HwSjSCU8oyzbjEtD8p"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"success": true, "error-codes": [], "hostname": "shop.test"}
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+            "body": {
+              "secret": "<TURNSTILE_SECRET_KEY>",
+              "response": "0.zrSnRHO7h0HwSjSCU8oyzbjEtD8p"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a token used before does not",
+      "given": {"token": "0.zrSnRHO7h0HwSjSCU8oyzbjEtD8p"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"success": false, "error-codes": ["timeout-or-duplicate"]}
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

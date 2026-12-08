@@ -224,6 +224,22 @@ const TOOLS: &[Tool] = &[
     },
     Tool { name: "functions", about: "Everything a step can call: standard functions, native ones and actions, with parameters, what each returns and is for.", command: &["functions"], args: &[Arg::Pos("prefix", "Only names that start with this, such as `str`.")], required: &[], reads: true },
     Tool {
+        name: "modules",
+        about: "The catalogue of modules: prebuilt, tested actions for Stripe, Slack, Claude and other services, with the .env settings each reads, and in a project whether it is added (`project`). Use one before writing requests to such a service by hand.",
+        command: &["modules"],
+        args: &[Arg::Pos("name", "One module, such as `stripe`.")],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "add_module",
+        about: "Add a module: its actions and their tests, in highlevel/modules/<name>/. Again, to update it. Files changed by hand are kept unless `force`.",
+        command: &["add", "module"],
+        args: &[Arg::Pos("name", "As `modules` lists it: `stripe`."), Arg::Flag("force", "--force", "Write over the files changed since it was added.")],
+        required: &["name"],
+        reads: false,
+    },
+    Tool {
         name: "fn_test",
         about: "Play the tests of the app's actions and say which pass: dry runs held to what each expects (result or refusal, records left, notifications sent, jobs started). `untested` names actions with none. Run it after changing an action's steps.",
         command: &["fn", "test"],
@@ -563,9 +579,10 @@ const TOOLS: &[Tool] = &[
         about: "Remove something, with what exists only for it. Anything else that still refers to it stops the removal and is named.",
         command: &["remove"],
         args: &[
-            Arg::Sub("what", "", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui", "page", "block"]),
-            Arg::PosList("names", "ui → [] (the pages and their tokens); model, job, action, notification → [Name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]; page → [Name] (a model's page, `Order.list`, gets its default blocks back); block → [Page, block id]."),
+            Arg::Sub("what", "", &["model", "field", "policy", "resource", "api", "search", "native", "job", "action", "notification", "endpoint", "hook", "schedule", "term", "test", "ui", "page", "block", "module"]),
+            Arg::PosList("names", "ui → [] (the pages and their tokens); model, job, action, notification → [Name]; module → [name]; field → [Model, field]; policy → [Model, operations…]; resource → [Model]; api → [version]; search → [Model, fields…]; native → [name]; endpoint → [Model, name]; hook → [Model, created|updated|deleted, Job]; schedule → [Job, cadence?]; term → [term]; test → [Action, test name]; page → [Name] (a model's page, `Order.list`, gets its default blocks back); block → [Page, block id]."),
             Arg::Opt("api", "--api", "With resource or endpoint: the API version (default v1)."),
+            Arg::Flag("force", "--force", "With module: take out the files changed since it was added too."),
         ],
         required: &["what", "names"],
         reads: false,
@@ -1378,9 +1395,10 @@ mod tests {
         assert!(handle(None, &mut session, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let list = handle(None, &mut session, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
-        // What every agent pays once, kept in bounds: 35 kB, and 1 kB more
-        // for the three deploy tools, which the console's own agent is not given.
-        assert!(list["result"].to_string().len() < 36_000, "tools/list is {} bytes", list["result"].to_string().len());
+        // What every agent pays once, kept in bounds: 35 kB, 1 kB more for
+        // the three deploy tools, which the console's own agent is not given,
+        // and 1 kB for the two that list and add modules.
+        assert!(list["result"].to_string().len() < 37_000, "tools/list is {} bytes", list["result"].to_string().len());
         let tools = list["result"]["tools"].as_array().unwrap();
         let named = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
         assert_eq!(named("status")["inputSchema"]["properties"]["verbose"]["type"], "boolean");

@@ -65,6 +65,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 - [`fn test [Action]`](run.md#fn-test): the tests written with the app's actions.
 - [`fn call <function>`](run.md#fn-call): call one function with arguments.
 - [`functions [prefix]`](run.md#functions): what a step can call.
+- [`modules [name]`](modules.md): prebuilt, tested actions for Stripe, Slack, Claude and other services; `add module <name>` adds one and `remove module <name>` takes it out.
 - [`schedule list`](run.md#schedule-list), [`schedule run <Job>`](run.md#schedule-run): the schedules, and a job run now.
 
 **[Pages](pages.md)**

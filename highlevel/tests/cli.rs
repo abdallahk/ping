@@ -4410,3 +4410,97 @@ fn the_console_keeps_the_repository() {
     console.kill().unwrap();
     let _ = console.wait();
 }
+
+#[test]
+fn a_module_is_added_kept_and_removed() {
+    let dir = project("modules");
+    let listed = json(&highlevel(&dir, &["--json", "modules"]));
+    let names: Vec<&str> = listed["modules"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"stripe") && names.contains(&"claude"), "{names:?}");
+    assert!(highlevel(&dir, &["modules"]).out.contains("Add one with `highlevel add module <name>`"));
+    let shown = highlevel(&dir, &["modules", "stripe"]);
+    assert!(shown.out.contains("action StripeRefund") && shown.out.contains("STRIPE_SECRET"), "{}", shown.out);
+    // The catalogue is read without a project too.
+    let nowhere = Path::new(env!("CARGO_TARGET_TMPDIR")).join("modules-nowhere");
+    fs::create_dir_all(&nowhere).unwrap();
+    assert_eq!(highlevel(&nowhere, &["modules"]).code, 0);
+
+    // Added: its entries in their own folder, what it calls on turned on, what it reads said.
+    let added = highlevel(&dir, &["add", "module", "stripe"]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    assert!(added.out.contains("Added module stripe 1.0.0") && added.out.contains("`STRIPE_SECRET`"), "{}", added.out);
+    let manifest = json(&Run { code: 0, out: fs::read_to_string(dir.join("highlevel/modules/stripe/module.json")).unwrap(), err: String::new() });
+    assert_eq!(manifest["kind"], "module");
+    assert_eq!(manifest["files"].as_object().unwrap().len(), 3);
+    assert!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap().contains("\"http\""));
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+    assert_eq!(json(&highlevel(&dir, &["--json", "fn", "test", "StripeRefund"]))["failed"], 0);
+    assert_eq!(json(&highlevel(&dir, &["--json", "modules", "stripe"]))["module"]["project"]["added"], true);
+
+    for (args, said) in [
+        (vec!["add", "module", "stripe"], "is added already"),
+        (vec!["add", "module", "strip"], "Did you mean `stripe`?"),
+        (vec!["remove", "module", "slack"], "not added"),
+    ] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 1, "{args:?}");
+        assert!(run.err.contains(said), "{args:?}: no `{said}` in:\n{}", run.err);
+    }
+
+    // A file changed by hand is kept unless --force says otherwise, both ways.
+    let refund = dir.join("highlevel/modules/stripe/actions/StripeRefund.json");
+    fs::write(&refund, fs::read_to_string(&refund).unwrap().replace("Stripe did not refund it", "Stripe refused the refund")).unwrap();
+    let changed = json(&highlevel(&dir, &["--json", "modules", "stripe"]));
+    assert_eq!(changed["module"]["project"]["changed"][0], "actions/StripeRefund.json");
+    for args in [vec!["add", "module", "stripe"], vec!["remove", "module", "stripe"]] {
+        let run = highlevel(&dir, &args);
+        assert_eq!(run.code, 1, "{args:?}");
+        assert!(run.err.contains("StripeRefund.json was changed since Stripe was added") && run.err.contains("--force"), "{}", run.err);
+    }
+    let again = highlevel(&dir, &["add", "module", "stripe", "--force"]);
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert!(fs::read_to_string(&refund).unwrap().contains("Stripe did not refund it"));
+
+    // An own entry by the same name is not written over.
+    let own = dir.join("highlevel/domains/sales/actions/SlackPost.json");
+    fs::write(&own, r#"{"kind": "action", "name": "SlackPost", "params": [], "returns": {"type": "boolean"}, "steps": [{"return": true}]}"#).unwrap();
+    let clash = highlevel(&dir, &["add", "module", "slack"]);
+    assert_eq!(clash.code, 1);
+    assert!(clash.err.contains("SlackPost"), "{}", clash.err);
+    fs::remove_file(&own).unwrap();
+
+    // Removed: its folder goes, and the settings it read are mentioned.
+    let removed = highlevel(&dir, &["remove", "module", "stripe"]);
+    assert_eq!(removed.code, 0, "{}", removed.err);
+    assert!(removed.out.contains("`STRIPE_SECRET` may stay in .env"), "{}", removed.out);
+    assert!(!dir.join("highlevel/modules").exists());
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+}
+
+/// Every module of the catalogue goes into the example app together, and
+/// every one of its actions has tests, and they pass.
+#[test]
+fn every_module_is_tested_and_passes() {
+    let dir = project("modules-all");
+    let listed = json(&highlevel(&dir, &["--json", "modules"]));
+    let modules = listed["modules"].as_array().unwrap();
+    assert!(modules.len() >= 14, "{}", modules.len());
+    let mut actions = Vec::new();
+    for module in modules {
+        let name = module["name"].as_str().unwrap();
+        let run = highlevel(&dir, &["add", "module", name]);
+        assert_eq!(run.code, 0, "{name}: {}{}", run.out, run.err);
+        for entry in module["entries"].as_array().unwrap() {
+            actions.push(entry["name"].as_str().unwrap().to_string());
+        }
+    }
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 0, "{}{}", check.out, check.err);
+    let played = json(&highlevel(&dir, &["--json", "fn", "test"]));
+    assert_eq!(played["failed"], 0, "{played}");
+    for action in &actions {
+        let tests = played["functions"].as_array().unwrap().iter().find(|f| f["function"] == action.as_str());
+        let count = tests.map_or(0, |f| f["tests"].as_array().unwrap().len());
+        assert!(count >= 2, "{action} has {count} test(s); a module's action has one that works and one that is refused");
+    }
+}

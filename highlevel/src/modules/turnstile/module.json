@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "turnstile",
+  "title": "Cloudflare Turnstile",
+  "version": "1.0.0",
+  "category": "Security",
+  "summary": "Tell people from bots on a form, without a puzzle, with Cloudflare Turnstile.",
+  "about": "Put Turnstile's widget on the form with your site key; it sends a token with the form. TurnstilePassed says whether Cloudflare vouches for that token: refuse the form when it does not. A token is good once, for five minutes.",
+  "settings": [
+    {
+      "name": "TURNSTILE_SECRET_KEY",
+      "about": "The widget's secret key, beside its site key.",
+      "where": "https://dash.cloudflare.com/?to=/:account/turnstile"
+    }
+  ],
+  "docs": "https://developers.cloudflare.com/turnstile/get-started/server-side-validation/"
+}

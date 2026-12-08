@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "webhooks",
+  "title": "Signed webhooks",
+  "version": "1.0.0",
+  "category": "Developer",
+  "summary": "Tell another system what happened, with a signature it can check.",
+  "about": "WebhookSend posts an event and its data, as JSON, to an address, and says whether it was taken; what was refused is written to the log. The Webhook-Signature header is t=<seconds>,v1=<signature>: the HMAC-SHA256 of the seconds, a dot and the body, with the shared secret. The receiver works it out again and compares, and turns away one whose seconds are more than five minutes old. Give the data as JSON text, made with json.encode.",
+  "settings": [
+    {
+      "name": "WEBHOOK_SECRET",
+      "about": "A long random text you share with the receiver: openssl rand -hex 32 makes one.",
+      "where": "https://www.openssl.org/docs/manmaster/man1/openssl-rand.html"
+    }
+  ],
+  "docs": "https://www.standardwebhooks.com/"
+}

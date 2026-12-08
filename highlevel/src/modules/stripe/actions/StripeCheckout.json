@@ -1,0 +1,121 @@
+{
+  "kind": "action",
+  "name": "StripeCheckout",
+  "domain": "Stripe",
+  "params": [
+    {"name": "item", "type": "text"},
+    {"name": "amount", "type": "integer"},
+    {"name": "currency", "type": "text"},
+    {"name": "success_url", "type": "text"},
+    {"name": "cancel_url", "type": "text"},
+    {"name": "reference", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["STRIPE_SECRET"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.stripe.com/v1/checkout/sessions",
+        {
+          "Authorization": {"text": "Bearer {key}"},
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        {
+          "mode": "payment",
+          "line_items": [
+            {
+              "price_data": {
+                "currency": "$currency",
+                "unit_amount": "$amount",
+                "product_data": {"name": "$item"}
+              },
+              "quantity": 1
+            }
+          ],
+          "success_url": "$success_url",
+          "cancel_url": "$cancel_url",
+          "client_reference_id": "$reference"
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Stripe did not open the checkout: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.json.url"}
+  ],
+  "tests": [
+    {
+      "name": "a checkout is opened for the amount, and its address given back",
+      "given": {
+        "item": "Order A-7",
+        "amount": 1950,
+        "currency": "usd",
+        "success_url": "https://shop.test/paid?session={CHECKOUT_SESSION_ID}",
+        "cancel_url": "https://shop.test/basket",
+        "reference": "A-7"
+      },
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"id": "cs_test_a1", "url": "https://checkout.stripe.com/c/pay/cs_test_a1"}
+        }
+      },
+      "expect": {
+        "returns": "https://checkout.stripe.com/c/pay/cs_test_a1",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.stripe.com/v1/checkout/sessions",
+            "headers": {
+              "Authorization": "Bearer <STRIPE_SECRET>",
+              "Content-Type": "application/x-www-form-urlencoded"
+            },
+            "body": {
+              "mode": "payment",
+              "line_items": [
+                {
+                  "price_data": {
+                    "currency": "usd",
+                    "unit_amount": 1950,
+                    "product_data": {"name": "Order A-7"}
+                  },
+                  "quantity": 1
+                }
+              ],
+              "success_url": "https://shop.test/paid?session={CHECKOUT_SESSION_ID}",
+              "cancel_url": "https://shop.test/basket",
+              "client_reference_id": "A-7"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "what Stripe refuses is refused, in Stripe's words",
+      "given": {
+        "item": "Order A-7",
+        "amount": 10,
+        "currency": "usd",
+        "success_url": "https://shop.test/paid",
+        "cancel_url": "https://shop.test/basket",
+        "reference": "A-7"
+      },
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"error": {"message": "Amount must be at least 50 cents."}}
+        }
+      },
+      "expect": {
+        "fails": "Stripe did not open the checkout: Amount must be at least 50 cents.",
+        "status": 502
+      }
+    }
+  ]
+}

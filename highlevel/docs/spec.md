@@ -44,6 +44,7 @@ highlevel/
   domains/sales/jobs/SendReceipt.json
   domains/sales/pages/Order.list.json     a model's page, when its blocks are changed
   domains/sales/forms/Order.json          how a model's records are asked for
+  modules/stripe/module.json              a module added from the catalogue, with its files
   native/                                 native function bodies: <name>.php, <name>.go, <name>.rs
   skills/                                 this file
   state/                                  written by the tool; never edited by hand
@@ -1063,6 +1064,30 @@ A field is its name, or an object:
 - A form block's own `fields` asks for those fields in its order, without the sections. Its `widgets` win over the form's.
 - On every form, Ctrl or Cmd with S saves. Leaving the page with changes not saved asks first. When something is wrong, the first field that is wrong is focused, and a closed section opens to show it. A problem with a field the form does not show is said above the fields.
 - Renaming or removing a field changes the form with it, `when` included. A section left with nothing goes too.
+
+## module
+
+A module added from the catalogue with `highlevel add module`, in `highlevel/modules/<name>/module.json`, beside the entries it brought. It is written by `add module` and read by `modules` and `remove module`; the entries beside it are ordinary entries. See [modules](modules.md).
+
+```json
+{
+  "kind": "module",
+  "name": "stripe",
+  "title": "Stripe",
+  "version": "1.0.0",
+  "category": "Payments",
+  "summary": "Take a payment on Stripe Checkout, see whether it was paid, and refund it.",
+  "settings": [
+    {"name": "STRIPE_SECRET", "about": "Your secret key: sk_test_… to try it, sk_live_… to take payments.", "where": "https://dashboard.stripe.com/apikeys"}
+  ],
+  "docs": "https://docs.stripe.com/api/checkout/sessions",
+  "files": {"actions/StripeCheckout.json": "fe37d758…"}
+}
+```
+
+- `name` is the catalogue's name for it, in lower case, and one module of a name is added once.
+- `settings` are what it reads from `.env` with `secret.get`, each with what it is and where the service gives it. `secret` is `false` for one that is not kept from sight, such as a model's name.
+- `files` holds the SHA-256 of each file as the module wrote it, so that a file changed since is neither written over nor taken out unasked.
 
 ## Not yet
 

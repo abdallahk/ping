@@ -85,6 +85,7 @@ const KINDS: &[(&str, &str)] = &[
     ("ui", "ui"),
     ("page", "page"),
     ("form", "form"),
+    ("module", "module"),
 ];
 
 /// Other words an agent reaches for, and the section that answers them.

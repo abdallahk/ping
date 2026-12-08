@@ -1,0 +1,84 @@
+{
+  "kind": "action",
+  "name": "GitHubIssue",
+  "domain": "GitHub",
+  "params": [
+    {"name": "title", "type": "text"},
+    {"name": "body", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["GITHUB_TOKEN"], "as": "token"},
+    {"call": "secret.get", "args": ["GITHUB_REPOSITORY"], "as": "repository"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://api.github.com/repos/{repository}/issues"},
+        {
+          "Authorization": {"text": "Bearer {token}"},
+          "Accept": "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "Highlevel",
+          "Content-Type": "application/json"
+        },
+        {"title": "$title", "body": "$body"}
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "GitHub did not open the issue: {reply.json.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.json.html_url"}
+  ],
+  "tests": [
+    {
+      "name": "an issue is opened and its address given back",
+      "given": {
+        "title": "The receipt shows the wrong total",
+        "body": "Order **A-7**: 19.50 shown, 21.00 paid."
+      },
+      "pretend": {
+        "secret.get": {"GITHUB_REPOSITORY": "acme/shop"},
+        "http.send": {
+          "status": 201,
+          "json": {"number": 42, "html_url": "https://github.com/acme/shop/issues/42"}
+        }
+      },
+      "expect": {
+        "returns": "https://github.com/acme/shop/issues/42",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.github.com/repos/acme/shop/issues",
+            "headers": {
+              "Authorization": "Bearer <GITHUB_TOKEN>",
+              "X-GitHub-Api-Version": "2022-11-28"
+            },
+            "body": {
+              "title": "The receipt shows the wrong total",
+              "body": "Order **A-7**: 19.50 shown, 21.00 paid."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a token without the right is refused in GitHub's words",
+      "given": {"title": "Hello", "body": ""},
+      "pretend": {
+        "http.send": {
+          "status": 403,
+          "json": {"message": "Resource not accessible by personal access token"}
+        }
+      },
+      "expect": {
+        "fails": "GitHub did not open the issue: Resource not accessible by personal access token",
+        "status": 502
+      }
+    }
+  ]
+}

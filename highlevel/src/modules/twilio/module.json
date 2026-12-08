@@ -1,0 +1,29 @@
+{
+  "kind": "module",
+  "name": "twilio",
+  "title": "Twilio SMS",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Send a text message to a phone with Twilio.",
+  "about": "TwilioSms sends a text message from your Twilio number to a phone number written with its country code, +14155550123, and says whether Twilio took it; what Twilio refused is written to the log.",
+  "settings": [
+    {
+      "name": "TWILIO_ACCOUNT_SID",
+      "about": "Your account's SID, on the Console's front page: AC…",
+      "where": "https://console.twilio.com/",
+      "secret": false
+    },
+    {
+      "name": "TWILIO_AUTH_TOKEN",
+      "about": "Your account's auth token, beside its SID.",
+      "where": "https://console.twilio.com/"
+    },
+    {
+      "name": "TWILIO_FROM",
+      "about": "The Twilio number messages are sent from: +14155550100",
+      "where": "https://console.twilio.com/us1/develop/phone-numbers/manage/incoming",
+      "secret": false
+    }
+  ],
+  "docs": "https://www.twilio.com/docs/messaging/api/message-resource#create-a-message-resource"
+}

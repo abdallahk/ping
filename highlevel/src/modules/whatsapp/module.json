@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "whatsapp",
+  "title": "WhatsApp",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Send WhatsApp messages from your business number, through Meta's Cloud API.",
+  "about": "WhatsAppTemplate sends a message template that Meta approved, the only kind a business may send first. WhatsAppText sends plain text, which WhatsApp delivers only within 24 hours of the person's last message to you. Each says whether WhatsApp took it; what it refused is written to the log. Numbers are written with their country code and no plus: 14155550123.",
+  "settings": [
+    {
+      "name": "WHATSAPP_TOKEN",
+      "about": "An access token of a system user with the whatsapp_business_messaging permission.",
+      "where": "https://developers.facebook.com/docs/whatsapp/business-management-api/get-started"
+    },
+    {
+      "name": "WHATSAPP_PHONE_NUMBER_ID",
+      "about": "The id of the number you send from, under WhatsApp, API Setup, in your Meta app.",
+      "where": "https://developers.facebook.com/apps/",
+      "secret": false
+    }
+  ],
+  "docs": "https://developers.facebook.com/docs/whatsapp/cloud-api/reference/messages"
+}

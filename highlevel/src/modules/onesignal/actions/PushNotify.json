@@ -1,0 +1,81 @@
+{
+  "kind": "action",
+  "name": "PushNotify",
+  "domain": "Push",
+  "params": [
+    {"name": "person", "type": "text"},
+    {"name": "title", "type": "text"},
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["ONESIGNAL_APP_ID"], "as": "app"},
+    {"call": "secret.get", "args": ["ONESIGNAL_API_KEY"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.onesignal.com/notifications?c=push",
+        {"Authorization": {"text": "Key {key}"}, "Content-Type": "application/json"},
+        {
+          "app_id": "$app",
+          "target_channel": "push",
+          "include_aliases": {"external_id": ["$person"]},
+          "headings": {"en": "$title"},
+          "contents": {"en": "$text"}
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "OneSignal did not take the notification: {reply.body}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a notification goes to every device of the person",
+      "given": {"person": "42", "title": "Order shipped", "text": "A-7 is on its way."},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"id": "b98881cc-1e94-4366-bbd9-db8f3429292b"}}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.onesignal.com/notifications?c=push",
+            "headers": {"Authorization": "Key <ONESIGNAL_API_KEY>"},
+            "body": {
+              "app_id": "<ONESIGNAL_APP_ID>",
+              "target_channel": "push",
+              "include_aliases": {"external_id": ["42"]},
+              "headings": {"en": "Order shipped"},
+              "contents": {"en": "A-7 is on its way."}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a notification OneSignal refuses gives back false",
+      "given": {"person": "42", "title": "Order shipped", "text": "A-7 is on its way."},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {
+            "errors": [
+              "app_id not found. You may be missing a Content-Type: application/json header."
+            ]
+          }
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

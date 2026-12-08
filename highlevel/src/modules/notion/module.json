@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "notion",
+  "title": "Notion",
+  "version": "1.0.0",
+  "category": "Productivity",
+  "summary": "Add a page to a Notion database.",
+  "about": "NotionPage adds a page with a title to a database, and gives back the page's address. Share the database with your integration first: on the database's ••• menu, Connections. The title goes in the database's title column, which must be called Name, as it is in a new database.",
+  "settings": [
+    {
+      "name": "NOTION_TOKEN",
+      "about": "An internal integration's secret: ntn_…",
+      "where": "https://www.notion.so/profile/integrations"
+    },
+    {
+      "name": "NOTION_DATABASE_ID",
+      "about": "The database's id: the 32 characters in its address, before the question mark.",
+      "where": "https://developers.notion.com/docs/working-with-databases#adding-pages-to-a-database",
+      "secret": false
+    }
+  ],
+  "docs": "https://developers.notion.com/reference/post-page"
+}

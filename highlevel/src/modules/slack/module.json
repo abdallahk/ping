@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "slack",
+  "title": "Slack",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Post a message to a Slack channel.",
+  "about": "SlackPost posts a message to the channel of an incoming webhook, and says whether Slack took it; what Slack refused is written to the log. Slack's own formatting works in the text: *bold*, _italic_, <https://example.com|a link>.",
+  "settings": [
+    {
+      "name": "SLACK_WEBHOOK_URL",
+      "about": "The address of an incoming webhook: https://hooks.slack.com/services/…",
+      "where": "https://api.slack.com/messaging/webhooks"
+    }
+  ],
+  "docs": "https://api.slack.com/messaging/webhooks"
+}

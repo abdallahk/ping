@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "claude",
+  "title": "Claude",
+  "version": "1.0.0",
+  "category": "AI",
+  "summary": "Ask Claude, Anthropic's model, and get its answer as text.",
+  "about": "ClaudeAsk sends a prompt and gives back Claude's answer. ClaudeAskWith gives Claude instructions first, such as what it is and how it should answer, and then the prompt. An answer is up to 1,024 tokens, about 750 words.",
+  "settings": [
+    {
+      "name": "ANTHROPIC_API_KEY",
+      "about": "An API key from the Claude Console: sk-ant-…",
+      "where": "https://console.anthropic.com/settings/keys"
+    },
+    {
+      "name": "ANTHROPIC_MODEL",
+      "about": "The model to ask, by its id, as Anthropic's list of models names it.",
+      "where": "https://docs.claude.com/en/docs/about-claude/models/overview",
+      "secret": false
+    }
+  ],
+  "docs": "https://docs.claude.com/en/api/messages"
+}

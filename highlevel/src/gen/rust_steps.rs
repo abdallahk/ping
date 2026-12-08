@@ -628,15 +628,20 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// `null` written in the steps, `Value::Null`, with `Value` brought in.
+    fn nothing(&mut self) -> Expr {
+        self.uses("serde_json", "Value");
+        Expr::nothing()
+    }
+
     fn literal(&mut self, value: &Json) -> Expr {
         match value {
-            Json::Null => Expr::nothing(),
+            Json::Null => self.nothing(),
             Json::Bool(b) => Expr::made(R::atom(b.to_string()), Ty::Bool),
             Json::String(s) => Expr::new(R::text(s), Ty::Text, Hold::Lent),
             Json::Number(n) => Expr::made(R::atom(n.to_string()), Ty::Number(n.is_i64() || n.is_u64())),
             Json::Array(_) | Json::Object(_) => {
                 self.uses("serde_json", "json");
-                self.uses("serde_json", "Value");
                 Expr::made(R::Macro("json".into(), vec![R::atom(value.to_string())]), Ty::Any)
             }
         }
@@ -868,7 +873,7 @@ impl<'a> Writer<'a> {
     /// A value as a column is given it, as a value of its own.
     fn stored_value(&mut self, e: &Expr) -> R {
         let stored = self.step("stored");
-        R::call(stored, vec![e.by_ref()])
+        R::call(stored, vec![e.bridged()])
     }
 
     /// A value put where a type is asked for, as a value of its own.
@@ -1395,7 +1400,7 @@ impl<'a> Writer<'a> {
             return R::bin(op, x, y);
         }
         let f = self.step("same");
-        let same = R::call(f, vec![a.by_ref(), b.by_ref()]);
+        let same = R::call(f, vec![a.bridged(), b.bridged()]);
         if negated {
             R::not(same)
         } else {
@@ -1413,7 +1418,7 @@ impl<'a> Writer<'a> {
             return R::bin(op, x, y);
         }
         let f = self.step("compare");
-        let order = R::call(f, vec![a.by_ref(), b.by_ref()]);
+        let order = R::call(f, vec![a.bridged(), b.bridged()]);
         let method = match op {
             ">" => "is_gt",
             "<" => "is_lt",
@@ -2755,7 +2760,7 @@ mod tests {
         // A text that reads as a number is compared as PHP compares one.
         assert_eq!(code(&mut w, serde_json::json!({"call": "is.equal", "args": ["$status", "1"]})), "same(&status, \"1\")");
         assert_eq!(code(&mut w, serde_json::json!({"call": "is.greater", "args": ["$total", 10000]})), "total > 10000.0");
-        assert_eq!(code(&mut w, serde_json::json!({"call": "is.greater", "args": ["$price", 5]})), "compare(&price, &5).is_gt()");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.greater", "args": ["$price", 5]})), "compare(&price, &5_i64).is_gt()");
         assert_eq!(code(&mut w, serde_json::json!({"text": "Paid: {price} for {status}"})), "format!(\"Paid: {} for {}\", text_of(&price), status)");
         assert_eq!(code(&mut w, serde_json::json!({"call": "str.join", "args": ["Count: ", "$quantity"]})), "format!(\"Count: {}\", quantity)");
         // A name no step gives reads as nothing, which is empty in a text.
@@ -2776,6 +2781,14 @@ mod tests {
         // An object put together names no type, so imports nothing for one.
         code(&mut w, serde_json::json!({"status": "$status", "tags": ["$status", "web"]}));
         assert!(!w.uses.iter().any(|(path, _)| path == "serde_json"), "{:?}", w.uses);
+        // A whole number in one is stored as an `i64` too.
+        let put = code(&mut w, serde_json::json!({"status": "$status", "max_tokens": 1024}));
+        assert!(put.contains("stored(&1024_i64)"), "{put}");
+        // And so in a comparison.
+        assert_eq!(code(&mut w, serde_json::json!({"call": "is.equal", "args": [{"call": "json.decode", "args": ["$status"]}, 409]})), "same(&json_decode(&status), &409_i64)");
+        // `null` written out is `Value::Null`, and brings `Value` in.
+        assert_eq!(code(&mut w, serde_json::json!(null)), "Value::Null");
+        assert!(w.uses.iter().any(|(path, names)| path == "serde_json" && names.contains("Value")), "{:?}", w.uses);
     }
 
     #[test]

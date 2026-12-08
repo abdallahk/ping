@@ -59,6 +59,7 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 - [The console](docs/console.md): the app composed in the browser.
 - [Deploying](docs/deploy.md): the app on Laravel Cloud, from the terminal, the console or an agent.
 - [The entry reference](docs/spec.md): every kind of entry, step and standard function.
+- [Modules](docs/modules.md): Stripe, Slack, Claude and other services as tested actions, added with one command.
 - [Glossary](docs/glossary.md): the words these docs use, with the standard term beside each.
 - [Changelog](CHANGELOG.md): what arrived in each version, and what is planned.
 
@@ -179,6 +180,7 @@ php artisan migrate
 - **Signing in and search**: Sanctum tokens, and Scout search on the database or Meilisearch.
 - **Running and trying**: `highlevel dev` runs a PHP app with its queue worker, its scheduler and the console, and applies each change as it is made; `highlevel try` is a dry run from the terminal. See [running and trying](docs/run.md).
 - **Deploying**: `highlevel deploy` puts the app on Laravel Cloud through Cloud's own CLI, which signs in with the browser, and streams each build and deploy step as it runs; the console's Deployments does the same with a button. Each deployment's record and log are kept in the project. See [deploying](docs/deploy.md).
+- **Modules**: Stripe, Slack, Discord, Telegram, Twilio, WhatsApp, Mailchimp, HubSpot, Claude, Turnstile, GitHub, Notion and more, as actions with their tests, added with `highlevel add module stripe` and updated the same way. See [modules](docs/modules.md).
 - **Agents**: `highlevel mcp` serves the same operations as tools over the Model Context Protocol, and every command prints JSON with `--json`. See [agents](docs/agents.md).
 - **State as data**: `highlevel/state/` holds the whole app as JSON (its manifest, its schema, every batch of schema changes and the hash of every generated file) and is checked before each plan.
 

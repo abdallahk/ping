@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "hubspot",
+  "title": "HubSpot",
+  "version": "1.0.0",
+  "category": "Marketing",
+  "summary": "Add a contact to HubSpot's CRM.",
+  "about": "HubSpotContact adds a contact with an email address and a name, and gives back the contact's id in HubSpot: the one it already had when the address was there before.",
+  "settings": [
+    {
+      "name": "HUBSPOT_TOKEN",
+      "about": "The access token of a private app with the crm.objects.contacts.write scope.",
+      "where": "https://developers.hubspot.com/docs/guides/apps/private-apps/overview"
+    }
+  ],
+  "docs": "https://developers.hubspot.com/docs/reference/api/crm/objects/contacts"
+}

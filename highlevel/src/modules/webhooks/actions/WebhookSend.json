@@ -1,0 +1,82 @@
+{
+  "kind": "action",
+  "name": "WebhookSend",
+  "domain": "Webhooks",
+  "params": [
+    {"name": "url", "type": "text"},
+    {"name": "event", "type": "text"},
+    {"name": "data", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["WEBHOOK_SECRET"], "as": "secret"},
+    {"call": "date.timestamp", "args": [{"call": "date.now", "args": []}], "as": "stamp"},
+    {
+      "call": "json.encode",
+      "args": [
+        {"event": "$event", "data": {"call": "json.decode", "args": ["$data"]}, "sent_at": "$stamp"}
+      ],
+      "as": "body"
+    },
+    {"call": "hash.hmac_sha256", "args": [{"text": "{stamp}.{body}"}, "$secret"], "as": "signature"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "$url",
+        {
+          "Content-Type": "application/json",
+          "Webhook-Event": "$event",
+          "Webhook-Signature": {"text": "t={stamp},v1={signature}"}
+        },
+        "$body"
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "{url} did not take the {event} webhook: {reply.status}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "the event is posted with its signature",
+      "given": {
+        "url": "https://partner.test/hooks",
+        "event": "order.paid",
+        "data": "{\"number\":\"A-7\",\"total\":\"19.50\"}"
+      },
+      "now": "2026-01-15 09:00:00",
+      "pretend": {"http.send": {"status": 200}},
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://partner.test/hooks",
+            "headers": {
+              "Webhook-Event": "order.paid",
+              "Webhook-Signature": "t=1768467600,v1=043547a87d3b2e47268884f4a85cab2ec32afff1aa50cf71a9a488dcbb2dcb9d"
+            },
+            "body": "{\"event\":\"order.paid\",\"data\":{\"number\":\"A-7\",\"total\":\"19.50\"},\"sent_at\":1768467600}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a receiver that turns it away says so",
+      "given": {
+        "url": "https://partner.test/hooks",
+        "event": "order.paid",
+        "data": "{\"number\":\"A-7\"}"
+      },
+      "pretend": {"http.send": {"status": 410}},
+      "expect": {"returns": false}
+    }
+  ]
+}

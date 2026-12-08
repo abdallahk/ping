@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "mailchimp",
+  "title": "Mailchimp",
+  "version": "1.0.0",
+  "category": "Marketing",
+  "summary": "Add a person to your Mailchimp audience.",
+  "about": "MailchimpSubscribe adds an email address to your audience as subscribed, and says whether it is there afterwards: an address that was already there is too. What Mailchimp refused is written to the log.",
+  "settings": [
+    {
+      "name": "MAILCHIMP_API_KEY",
+      "about": "An API key, which ends in your data centre: …-us6",
+      "where": "https://mailchimp.com/help/about-api-keys/"
+    },
+    {
+      "name": "MAILCHIMP_AUDIENCE_ID",
+      "about": "The audience's id, under Audience, Settings, Audience name and defaults.",
+      "where": "https://mailchimp.com/help/find-audience-id/",
+      "secret": false
+    }
+  ],
+  "docs": "https://mailchimp.com/developer/marketing/api/list-members/add-member-to-list/"
+}

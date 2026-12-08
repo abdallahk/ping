@@ -23,6 +23,7 @@ mod kit;
 mod logic;
 mod make;
 mod mcp;
+mod modules;
 mod names;
 mod ops;
 mod pages;
@@ -315,6 +316,11 @@ enum Cmd {
     Functions {
         /// Only the functions whose name starts with this, such as `str`
         prefix: Option<String>,
+    },
+    /// List the modules: prebuilt, tested actions for Stripe, Slack, Claude and other services, added with `add module`
+    Modules {
+        /// One module: what it adds, and the settings it reads from .env
+        name: Option<String>,
     },
     /// Work with schedules
     #[command(subcommand)]
@@ -785,6 +791,13 @@ enum Remove {
     Test { action: String, name: String },
     /// Remove a custom page, or give a model's page its default blocks again: `remove page Order.list`
     Page { name: String },
+    /// Take out a module and the entries it added: `remove module stripe`
+    Module {
+        name: String,
+        /// Take out the files changed since it was added too
+        #[arg(long)]
+        force: bool,
+    },
     /// Take a block out of a page, with the blocks inside it: `remove block Overview sales`
     Block {
         /// The page: `Overview`, `Order.record`
@@ -1142,6 +1155,13 @@ enum Add {
         #[arg(long, conflicts_with = "into")]
         before: Option<String>,
     },
+    /// Add a module from the catalogue, or bring one up to its latest version: `add module stripe`. `highlevel modules` lists them
+    Module {
+        name: String,
+        /// Write over the files changed since it was added
+        #[arg(long)]
+        force: bool,
+    },
     /// Explain something in the glossary: `add term Order.total "What the customer pays"`
     Term {
         /// An entry's name, `Model.field`, or `Job.1` for a job's first step
@@ -1404,6 +1424,7 @@ fn command(cli: &Cli) -> u8 {
                 Remove::Term { term } => ops::remove_term(ctx, term),
                 Remove::Test { action, name } => ops::remove_test(ctx, action, name),
                 Remove::Page { name } => ops::remove_page(ctx, name),
+                Remove::Module { name, force } => modules::remove(ctx, name, *force),
                 Remove::Block { page, id } => ops::remove_block(ctx, page, id),
             })
         }),
@@ -1441,6 +1462,7 @@ fn command(cli: &Cli) -> u8 {
         Cmd::Openapi { api, postman } => with(cli, |l| openapi(cli, l, api.as_deref(), *postman)),
         Cmd::Registry { kind } => with(cli, |l| registry(cli, l, kind.as_deref())),
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
+        Cmd::Modules { name } => modules_cmd(cli, name.as_deref()),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
         Cmd::Schedule(ScheduleCmd::Run { job, queue }) => with(cli, |l| schedule_run(cli, l, job, *queue)),
         // Outside any project, `dev` serves the work directory: its projects, and new ones made in it.
@@ -3961,6 +3983,7 @@ fn add_edit(ctx: &ops::Ctx, add: &Add) -> Result<ops::Edit, ops::Failure> {
             Ok(b) => ops::add_block(ctx, page, b, &ops::Place { into: into.as_deref(), tab: tab.as_deref(), before: before.as_deref(), last: false }),
             Err(message) => Err(ops::Failure::Usage(message)),
         },
+        Add::Module { name, force } => modules::add(ctx, name, *force),
         Add::Test { action, name, given, who, records, pretend, now, returns, fails, status, leaves, tells, starts, sends } => ops::add_test(
             ctx,
             &ops::TestArgs {
@@ -4954,6 +4977,28 @@ fn format_cmd(cli: &Cli, l: &Loaded) -> u8 {
 }
 
 /// What a step can call: the standard functions, the app's native ones and its actions.
+/// The catalogue of modules, each with how it stands in the project when
+/// there is one: there need not be, to see what can be added.
+fn modules_cmd(cli: &Cli, name: Option<&str>) -> u8 {
+    let loaded = load(cli.project.as_deref()).ok();
+    let list = modules::list(loaded.as_ref().map(|l| &l.source), loaded.as_ref().map(|l| &l.files));
+    match name {
+        Some(name) => {
+            let Some(one) = list["modules"].as_array().and_then(|all| all.iter().find(|m| m["name"] == name)) else {
+                return fail(cli, &modules::no_such(name));
+            };
+            if cli.json {
+                println!("{}", json!({ "ok": true, "module": one }));
+            } else {
+                print!("{}", modules::render_one(one));
+            }
+        }
+        None if cli.json => println!("{list}"),
+        None => print!("{}", modules::render(&list)),
+    }
+    OK
+}
+
 fn functions(cli: &Cli, l: &Loaded, prefix: Option<&str>) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;

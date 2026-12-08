@@ -44,6 +44,7 @@ pub fn check(source: &Source) -> Vec<Diagnostic> {
     c.ui();
     c.pages();
     c.forms();
+    c.modules();
     c.d
 }
 
@@ -1489,6 +1490,33 @@ fn literal_fits(value: &Value, ty: &str) -> bool {
         ("keyvalue", Value::Object(map)) => map.values().all(|v| v.is_string() || v.is_null()),
         ("boolean", Value::Bool(_)) => true,
         _ => false,
+    }
+}
+
+impl Ck<'_> {
+    /// The modules added from the catalogue: one of each, named as the
+    /// catalogue names them, with the settings they read named as `.env` names them.
+    fn modules(&mut self) {
+        let mut seen = HashSet::new();
+        for m in &self.src.modules {
+            let file = m.file.as_str();
+            if !is_lower_name(&m.name) {
+                self.err_help("module", file, m.name.clone(), format!("`{}` is not a module's name", m.name), "a module is named in lower case, as `highlevel modules` lists it: `stripe`");
+            }
+            if !seen.insert(m.name.clone()) {
+                self.err("module", file, m.name.clone(), format!("the module `{}` is added twice", m.name));
+            }
+            let mut names = HashSet::new();
+            for setting in &m.settings {
+                let at = format!("{}: settings.{}", m.name, setting.name);
+                if setting.name.is_empty() || !setting.name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_') {
+                    self.err_help("module", file, at.clone(), format!("`{}` is not a setting's name", setting.name), "a setting is named as `.env` names it, in capitals: `STRIPE_SECRET`");
+                }
+                if !names.insert(setting.name.clone()) {
+                    self.err("module", file, at, format!("`{}` is listed twice", setting.name));
+                }
+            }
+        }
     }
 }
 

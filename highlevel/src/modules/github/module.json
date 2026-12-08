@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "github",
+  "title": "GitHub issues",
+  "version": "1.0.0",
+  "category": "Developer",
+  "summary": "Open an issue in a GitHub repository.",
+  "about": "GitHubIssue opens an issue with a title and a body, in Markdown, in the repository you name, and gives back its address. Useful for a feedback form, or for a job that finds something wrong.",
+  "settings": [
+    {
+      "name": "GITHUB_TOKEN",
+      "about": "A fine-grained personal access token with Issues: read and write on the repository.",
+      "where": "https://github.com/settings/personal-access-tokens/new"
+    },
+    {
+      "name": "GITHUB_REPOSITORY",
+      "about": "The repository, as its owner and name: acme/shop",
+      "where": "https://github.com/",
+      "secret": false
+    }
+  ],
+  "docs": "https://docs.github.com/en/rest/issues/issues#create-an-issue"
+}

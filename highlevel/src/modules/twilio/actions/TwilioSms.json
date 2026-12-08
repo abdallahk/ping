@@ -1,0 +1,82 @@
+{
+  "kind": "action",
+  "name": "TwilioSms",
+  "domain": "Twilio",
+  "params": [
+    {"name": "to", "type": "text"},
+    {"name": "text", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["TWILIO_ACCOUNT_SID"], "as": "account"},
+    {"call": "secret.get", "args": ["TWILIO_AUTH_TOKEN"], "as": "token"},
+    {"call": "secret.get", "args": ["TWILIO_FROM"], "as": "from"},
+    {"call": "str.base64_encode", "args": [{"text": "{account}:{token}"}], "as": "login"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://api.twilio.com/2010-04-01/Accounts/{account}/Messages.json"},
+        {
+          "Authorization": {"text": "Basic {login}"},
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        {"To": "$to", "From": "$from", "Body": "$text"}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "Twilio did not take the message: {reply.json.message}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "a text is sent from the number, signed in with the account",
+      "given": {"to": "+14155550123", "text": "Your order A-7 has shipped."},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {"sid": "SM1f0e8ae6ade43cb3c0ce4525424e404f", "status": "queued"}
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.twilio.com/2010-04-01/Accounts/<TWILIO_ACCOUNT_SID>/Messages.json",
+            "headers": {
+              "Authorization": "Basic PFRXSUxJT19BQ0NPVU5UX1NJRD46PFRXSUxJT19BVVRIX1RPS0VOPg=="
+            },
+            "body": {
+              "To": "+14155550123",
+              "From": "<TWILIO_FROM>",
+              "Body": "Your order A-7 has shipped."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a number Twilio cannot reach is not sent to",
+      "given": {"to": "+1555", "text": "Hello"},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {
+            "code": 21211,
+            "message": "The 'To' number +1555 is not a valid phone number.",
+            "status": 400
+          }
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

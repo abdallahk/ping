@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "discord",
+  "title": "Discord",
+  "version": "1.0.0",
+  "category": "Messaging",
+  "summary": "Post a message to a Discord channel.",
+  "about": "DiscordPost posts a message, up to 2,000 characters, to the channel of a webhook, and says whether Discord took it; what Discord refused is written to the log. Discord's Markdown works in the text.",
+  "settings": [
+    {
+      "name": "DISCORD_WEBHOOK_URL",
+      "about": "The address of a channel's webhook: https://discord.com/api/webhooks/…",
+      "where": "https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks"
+    }
+  ],
+  "docs": "https://discord.com/developers/docs/resources/webhook#execute-webhook"
+}

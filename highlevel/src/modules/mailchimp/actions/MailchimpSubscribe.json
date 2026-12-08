@@ -1,0 +1,99 @@
+{
+  "kind": "action",
+  "name": "MailchimpSubscribe",
+  "domain": "Mailchimp",
+  "params": [
+    {"name": "email", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["MAILCHIMP_API_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["MAILCHIMP_AUDIENCE_ID"], "as": "audience"},
+    {"call": "list.last", "args": [{"call": "str.split", "args": ["$key", "-"]}], "as": "centre"},
+    {"call": "str.base64_encode", "args": [{"text": "highlevel:{key}"}], "as": "login"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://{centre}.api.mailchimp.com/3.0/lists/{audience}/members"},
+        {"Authorization": {"text": "Basic {login}"}, "Content-Type": "application/json"},
+        {"email_address": "$email", "status": "subscribed"}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "is.either",
+      "args": [
+        "$reply.ok",
+        {"call": "is.equal", "args": ["$reply.json.title", "Member Exists"]}
+      ],
+      "as": "there"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "Mailchimp did not add {email}: {reply.json.detail}"}
+      ],
+      "when": {"call": "is.not", "args": ["$there"]}
+    },
+    {"return": "$there"}
+  ],
+  "tests": [
+    {
+      "name": "an address is added to the audience, at the key's data centre",
+      "given": {"email": "ada@example.com"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"id": "8a25ff1d98c0dc3e5f4dd0a3d1b8f1b2", "status": "subscribed"}
+        },
+        "secret.get": {
+          "MAILCHIMP_API_KEY": "3f2c9a0b7e41d5-us6",
+          "MAILCHIMP_AUDIENCE_ID": "a1b2c3d4e5"
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://us6.api.mailchimp.com/3.0/lists/a1b2c3d4e5/members",
+            "headers": {"Authorization": "Basic aGlnaGxldmVsOjNmMmM5YTBiN2U0MWQ1LXVzNg=="},
+            "body": {"email_address": "ada@example.com", "status": "subscribed"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "an address already there is there",
+      "given": {"email": "ada@example.com"},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"title": "Member Exists", "detail": "ada@example.com is already a list member."}
+        },
+        "secret.get": {
+          "MAILCHIMP_API_KEY": "3f2c9a0b7e41d5-us6",
+          "MAILCHIMP_AUDIENCE_ID": "a1b2c3d4e5"
+        }
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "an address Mailchimp refuses is not",
+      "given": {"email": "nobody@example"},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {"title": "Invalid Resource", "detail": "Please provide a valid email address."}
+        },
+        "secret.get": {
+          "MAILCHIMP_API_KEY": "3f2c9a0b7e41d5-us6",
+          "MAILCHIMP_AUDIENCE_ID": "a1b2c3d4e5"
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

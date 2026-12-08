@@ -13,7 +13,7 @@
       "args": [
         {
           "number": "$order.number",
-          "total": "$order.total",
+          "total": {"call": "num.format", "args": ["$order.total", 2]},
           "status": "$order.status",
           "tags": ["$order.status", "web"]
         }

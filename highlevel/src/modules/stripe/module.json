@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "stripe",
+  "title": "Stripe",
+  "version": "1.0.0",
+  "category": "Payments",
+  "summary": "Take a payment on Stripe Checkout, see whether it was paid, and refund it.",
+  "about": "StripeCheckout opens a Checkout page for an amount and gives back its address: send the customer there. Stripe sends them back to the success address with the session's id where it says {CHECKOUT_SESSION_ID}; StripePaid says whether that session was paid, and StripeRefund gives the money back. Amounts are in the currency's smallest unit: 1950 is 19.50 dollars.",
+  "settings": [
+    {
+      "name": "STRIPE_SECRET",
+      "about": "Your secret key: sk_test_… to try it, sk_live_… to take payments.",
+      "where": "https://dashboard.stripe.com/apikeys"
+    }
+  ],
+  "docs": "https://docs.stripe.com/api/checkout/sessions"
+}
