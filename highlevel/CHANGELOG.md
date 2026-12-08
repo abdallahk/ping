@@ -27,6 +27,7 @@ The console becomes the place to start: a work directory of projects, the tools 
 - **Deployments, in the console.** A section of its own (`g y`): what a deploy needs, each part checked, with Laravel Cloud's CLI installed from the page; signing in; a new application in three fields; then the application, its address, and its history. **Deploy** opens the deployment as Cloud names it and streams its build log, step by step, with the clock running, and says how it ended with a chime. A failed step is open on its output, with why it failed. See [`docs/console.md`](docs/console.md#deployments).
 - **Deploying, for agents.** `deployments`, `deployment_logs` and `deploy` tools; `deploy` is described as for when the person asks. `highlevel mcp --no-deploy` leaves it out, and the console's own agent is started that way. A deployment an agent starts is recorded as from an agent.
 - **Extending the console.** Sections are registered with `addSection()`, as the console's own are, and commands for ⌘K with `addCommand()`. The ⌘K palette lists each one registered.
+- **SVGs are read as a browser reads them.** A mark or icon of your own is refused when a link in it would run a script or leave the file however it is spelled: with its characters written as references (`&#106;avascript:`), with whitespace inside its scheme or before its `=`, or set by an animation. An event handler written straight after a quote is refused too. Before, such an SVG was let through, and a click on it, where the console or a page draws it, ran its script.
 
 ## 0.1.1 (8 December 2026)
 

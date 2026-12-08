@@ -70,6 +70,10 @@ pub fn svg_problem_of(text: &str, what: &str) -> Option<String> {
     if !lower.contains("http://www.w3.org/2000/svg") {
         return Some("the SVG does not say it is one: its <svg> needs xmlns=\"http://www.w3.org/2000/svg\"".into());
     }
+    // What a browser reads: its characters written as references (`&#106;`)
+    // read as themselves, and without the whitespace and control characters
+    // it passes over inside a link (`java\tscript:`).
+    let read = as_read(&lower);
     for (bad, held) in [
         ("<script", "a script"),
         ("<foreignobject", "HTML inside it (foreignObject)"),
@@ -78,25 +82,71 @@ pub fn svg_problem_of(text: &str, what: &str) -> Option<String> {
         ("<object", "an embedded object"),
         ("<!entity", "an XML entity"),
         ("javascript:", "a javascript: link"),
+        ("vbscript:", "a vbscript: link"),
+        ("data:text/", "a link to a document of its own"),
         ("@import", "a stylesheet it loads"),
     ] {
-        if lower.contains(bad) {
+        if lower.contains(bad) || read.contains(bad) {
             return Some(format!("the SVG holds {held}; {what} may only be a picture"));
         }
     }
     if handler(&lower) {
         return Some(format!("the SVG has an event handler (an on… attribute); {what} may only be a picture"));
     }
+    // An animation that changes where a link goes would make one the checks below do not see.
+    for (at, _) in read.match_indices("attributename=") {
+        let name = read[at + "attributename=".len()..].trim_start_matches(['"', '\'']);
+        if name.starts_with("href") || name.starts_with("xlink:href") {
+            return Some(format!("the SVG holds an animation that changes a link; {what} may only be a picture"));
+        }
+    }
     // Links stay inside the file: to its own parts, or to an image it holds.
     for key in ["href=", "url("] {
-        for (at, _) in lower.match_indices(key) {
-            let rest = lower[at + key.len()..].trim_start_matches(['"', '\'', ' ']);
+        for (at, _) in read.match_indices(key) {
+            let rest = read[at + key.len()..].trim_start_matches(['"', '\'']);
             if !(rest.starts_with('#') || rest.starts_with("data:image/")) {
                 return Some(format!("the SVG reaches outside itself (a link or url() to another file); {what} must hold everything it shows"));
             }
         }
     }
     None
+}
+
+/// Markup as a browser reads it, for the checks above: character
+/// references read as their characters, and no whitespace or control
+/// characters, which a browser passes over inside a link's scheme.
+fn as_read(lower: &str) -> String {
+    let mut out = String::with_capacity(lower.len());
+    let mut rest = lower;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (ch, used) = reference(rest).unwrap_or(('&', 1));
+        out.push(ch);
+        rest = &rest[used..];
+    }
+    out.push_str(rest);
+    out.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
+}
+
+/// The character a reference at the start of `text` stands for, and how
+/// long the reference is: `&#106;`, `&#x6a;`, with or without its `;`, and
+/// the named ones a link can be spelled with.
+fn reference(text: &str) -> Option<(char, usize)> {
+    for (name, ch) in [("&colon;", ':'), ("&tab;", '\t'), ("&newline;", '\n'), ("&sol;", '/'), ("&lpar;", '('), ("&rpar;", ')'), ("&period;", '.')] {
+        if text.starts_with(name) {
+            return Some((ch, name.len()));
+        }
+    }
+    let body = text.strip_prefix("&#")?;
+    let (digits, radix, skip) = match body.strip_prefix('x') {
+        Some(hex) => (hex.bytes().take_while(u8::is_ascii_hexdigit).count(), 16, 3),
+        None => (body.bytes().take_while(u8::is_ascii_digit).count(), 10, 2),
+    };
+    let number = &text[skip..skip + digits];
+    let ch = u32::from_str_radix(number, radix).ok().and_then(char::from_u32)?;
+    let end = skip + digits;
+    Some((ch, if text[end..].starts_with(';') { end + 1 } else { end }))
 }
 
 /// Whether an `on…=` attribute is in the markup.
@@ -106,7 +156,7 @@ fn handler(lower: &str) -> bool {
     while let Some(at) = lower[i..].find("on") {
         let start = i + at;
         i = start + 2;
-        if start == 0 || !matches!(b[start - 1], b' ' | b'\n' | b'\t' | b'\r' | b'/') {
+        if start == 0 || !matches!(b[start - 1], b' ' | b'\n' | b'\t' | b'\r' | b'\x0c' | b'/' | b'"' | b'\'') {
             continue;
         }
         let mut j = start + 2;
@@ -116,7 +166,7 @@ fn handler(lower: &str) -> bool {
         if j == start + 2 {
             continue;
         }
-        while j < b.len() && b[j] == b' ' {
+        while j < b.len() && b[j].is_ascii_whitespace() {
             j += 1;
         }
         if j < b.len() && b[j] == b'=' {
@@ -528,6 +578,41 @@ mod tests {
             assert!(import(bad.as_bytes()).is_err(), "{bad}");
         }
         assert!(import(b"hello").is_err());
+    }
+
+    /// Each of these runs a script when the SVG is drawn in a page and
+    /// clicked, as a browser reads it: a link spelled with character
+    /// references or whitespace inside its scheme, written with a space
+    /// before its `=`, or set by an animation; a handler after a quote.
+    #[test]
+    fn a_link_is_read_as_a_browser_reads_it() {
+        let svg = |body: &str| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">{body}</svg>");
+        for (body, why) in [
+            ("<a href =\"&#106;avascript:alert(1)\"><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a href=\"&#x6A;avascript:alert(1)\"><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a href=\"java\tscript:alert(1)\"><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a href=\"java&#9;script:alert(1)\"><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a href=\"javascript&colon;alert(1)\"><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a><animate attributeName=\"href\" values=\"&#106;avascript:alert(1)\"/><rect width=\"24\" height=\"24\"/></a>", "javascript: link"),
+            ("<a><set attributeName=\"xlink:href\" to=\"https://example.com\"/><rect width=\"24\" height=\"24\"/></a>", "animation that changes a link"),
+            ("<a href\n=\"https://example.com\"><rect width=\"24\" height=\"24\"/></a>", "reaches outside itself"),
+            ("<image href = \"https://example.com/p.png\" width=\"24\" height=\"24\"/>", "reaches outside itself"),
+            ("<rect width=\"24\"onclick\t=\"alert(1)\" height=\"24\"/>", "event handler"),
+            ("<a href=\"data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;\"><rect width=\"24\" height=\"24\"/></a>", "document of its own"),
+        ] {
+            let problem = svg_problem(&svg(body)).unwrap_or_else(|| panic!("let through: {body}"));
+            assert!(problem.contains(why), "{body}: {problem}");
+            assert!(crate::icons::own_problem(&svg(body)).is_some(), "an icon: {body}");
+        }
+        // What is drawn inside the file, and pictures it holds, stay as they were.
+        for body in [
+            "<defs><linearGradient id=\"g\"><stop offset=\"0\"/></linearGradient></defs><rect fill=\"url( #g )\" width=\"24\" height=\"24\"/>",
+            "<use href = \"#a\"/><path id=\"a\" d=\"M0 0h24\"/>",
+            "<circle cx=\"12\" cy=\"12\" r=\"4\"><animate attributeName=\"r\" values=\"4;8;4\" dur=\"1s\"/></circle>",
+            "<text x=\"2\" y=\"12\">Q&amp;A &#8212; one</text>",
+        ] {
+            assert_eq!(svg_problem(&svg(body)), None, "{body}");
+        }
     }
 
     #[test]
