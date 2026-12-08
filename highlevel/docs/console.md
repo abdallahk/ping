@@ -47,18 +47,13 @@ In a folder with no project, or a project with no models, the console opens as a
 5. each model's policy, and whether the app has pages (`add ui`);
 6. a last step that lists what will be written, each with the command or the file that does the same, and writes it.
 
-The language is the first of the app's `targets`. When the folder is not yet an app of that language, the wizard ends with the commands that make the app around the entries:
+The language is the first of the app's `targets`. When the folder is not yet an app of that language, the wizard ends with **Make the app**: a button that runs `highlevel new` in the console's folder, which makes the app from the language's starter kit around the `highlevel/` folder the wizard wrote (see [starting](start.md#new)). It adds `--no-pages` when the app has no pages. The email beside the button, if one is given, is the app's first admin (`--admin`), whose password the log shows once, at its end.
 
-```
-cd ..
-highlevel new shop --lang go
-cd shop
-npm run dev
-```
+While it runs, the console shows its output as it comes: each step's command, then what that command says. It changes nothing else meanwhile: a write, a migration, a tool or the agent waits until the run is done. **Stop** ends the step that runs, as Ctrl-C does in a terminal, and a second press ends it at once. A run that stops or fails while the starter kit is made leaves the folder as it was; one that stops later keeps the steps that were done, and Make the app again carries on from the next. When the app is made, the next step is `highlevel dev` for PHP, run in place of the console, and the kit's `npm run dev` for Go and Rust, beside it.
 
-`highlevel new` makes the app from the language's starter kit around the `highlevel/` folder the wizard wrote (see [starting](start.md#new)). It adds `--no-pages` when the app has no pages. The last line is `highlevel dev` for PHP, and the kit's `npm run dev` for Go and Rust. Offline, or from a fork of the kit, add `--from <path>` with a copy of the kit.
+Under "Or in a terminal", the same command, `highlevel new`, runs in a terminal in the folder instead, and each carries on from where the other stopped. Offline, or from a fork of the kit, add `--from <path>` with a copy of the kit.
 
-Until the app is there, the header says "No app yet", in no colour of a problem, and the storyboard's notice gives the same commands. The wizard can be opened again from the storyboard.
+Until the app is there, the header says "No app yet", in no colour of a problem, and the storyboard's notice holds the same button. The wizard can be opened again from the storyboard.
 
 ## Storyboards
 
@@ -180,7 +175,7 @@ Changes are a draft: they are seen at once in both previews, and `Save` writes `
 
 Then the icons (see [pages](pages.md#icons)): what marks each thing on the pages, model by model with its own endpoints and the values of its enums, then the domains, then the notifications. Each shows its icon, its key (`Order.pay`) and whether it was set or comes by default from the words of its name. A click opens the picker: a search over lucide's icons and the app's own, `Add an icon…` to bring in an SVG file under a name of yours, and `Use the default` to give the slot back the icon of its name. A name typed and Enter pressed that is no icon is refused with the nearest one, to take at a click. An icon is saved as it is chosen, as `highlevel ui icon` saves it, not with the draft. The standard actions (create, edit, delete, export, import) are listed with their icons as fixed: each is one icon on every model.
 
-Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. A model's icon is chosen there with the same picker. Before the pages are on, the view turns them on, and says that they need an app made from the starter kit, as `highlevel new` makes one, and that `highlevel doctor` says whether this app has what they need. The tokens can be tried on the kit's own look until then, and what was tried is kept.
+Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. A model's icon is chosen there with the same picker. Before the pages are on, the view turns them on, and says that they need an app made from the starter kit, as Make the app or `highlevel new` makes one, and that `highlevel doctor` says whether this app has what they need. The tokens can be tried on the kit's own look until then, and what was tried is kept.
 
 ## Pages
 
@@ -220,7 +215,7 @@ Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-
 
 **Not migrated.** Under `dev`, each apply is followed by `php artisan migrate`, and the button says "Applying" until both are done. When the migration fails, the code is applied and the database is not: the header says "Not migrated", with the migrator's message, and the button says "Migration failed". Review shows what the migrator said, cut to the migration that failed and the error, and the two ways on: put the cause right and press "Migrate again", which runs `php artisan migrate` and is printed in `dev`'s terminal; or change the entries, which `dev` applies and migrates again. A migration run by hand in another terminal is seen here at the next apply.
 
-**No app here yet.** When the folder holds no app of the app's language, the header says "No app yet", and Review says why apply would write nothing under "No app here yet", with the commands that make the app around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them. Once the code is written, Review says how many files were written and that `highlevel new`, in the folder above, makes the app around them, and lists no step for an app that is not there yet.
+**No app here yet.** When the folder holds no app of the app's language, the header says "No app yet", and Review says why apply would write nothing under "No app here yet", with Make the app, as the wizard ends with it. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them. Once the code is written, Review says how many files were written, with Make the app beside them, which makes the app around them, and lists no step for an app that is not there yet.
 
 **Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
 

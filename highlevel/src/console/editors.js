@@ -714,10 +714,11 @@ DRAWERS.review = (d) => {
       made && !bad.length && !changed.length && !unmigrated && (madeHere()
         ? para('Everything is applied: the code matches the entries.')
         // Written with no app to run it: what makes the app, and no steps for an app that is not there.
-        : para('Everything is applied: the code matches the entries. There is no app here to run it yet: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above, makes the app around it.')),
+        : [para('Everything is applied: the code matches the entries. There is no app here to run it yet: make it around them, in this folder.'),
+          h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))]),
       noApp && !bad.length && changed.length ? sec('No app here yet',
-        h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries with ', code(newCommand(appLang(), !!st.ui)), ' in the folder above, or tick below to write the code here all the same.'),
-        h('details', { class: 'more' }, h('summary', {}, 'The commands'), MakeApp(appLang(), !!st.ui))) : '',
+        h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries first, or tick below to write the code here all the same.'),
+        h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))) : '',
       (plan.schema || []).length ? sec('Database', lines(plan.schema, 'destructive', 'loses data')) : '',
       (plan.api || []).length ? sec('API', lines(plan.api, 'breaking', 'breaks clients')) : '',
       changed.length ? sec('Code',

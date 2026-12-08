@@ -175,6 +175,8 @@ struct Server {
     /// Under `dev`: how its applies stand.
     applies: Arc<Mutex<Applies>>,
     agent: Arc<Agent>,
+    /// "Make the app": `highlevel new` run in this folder.
+    make: Arc<crate::make::Make>,
 }
 
 struct Request {
@@ -596,6 +598,34 @@ impl Server {
         }
     }
 
+    /// "Make the app": start `highlevel new` here, follow it, stop it.
+    fn make(&self, request: &Request) -> Response {
+        match (request.method.as_str(), &request.path["/api/make".len()..]) {
+            ("GET", "") => {
+                let after = request.query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                Response::json(200, &self.make.status(after))
+            }
+            ("POST", "") => {
+                if self.app.is_some() {
+                    return Response::json(200, &json!({ "ok": false, "text": "The app is here already: `highlevel dev` runs it." }));
+                }
+                if self.agent.running() {
+                    return Response::json(200, &json!({ "ok": false, "text": "The agent is at work. Stop it, or wait for it to finish, then make the app." }));
+                }
+                let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+                match self.make.start(body.get("admin").and_then(Value::as_str)) {
+                    Ok(()) => Response::json(200, &json!({ "ok": true })),
+                    Err(message) => Response::json(200, &json!({ "ok": false, "text": message })),
+                }
+            }
+            ("POST", "/stop") => {
+                self.make.stop();
+                Response::json(200, &json!({ "ok": true }))
+            }
+            _ => Response::refused(405, "That is not something the console does."),
+        }
+    }
+
     /// lucide-react's icons, as the app has it installed, else as Highlevel
     /// holds them: every name, with the names of the app's own icons beside
     /// them, or the lines of those asked for (`?names=ShoppingBag,Sparkles`),
@@ -655,6 +685,11 @@ impl Server {
         if api && request.token != self.token {
             return Response::refused(403, "This request did not come from the console's page.");
         }
+        // While `new` makes the app, nothing else changes the folder.
+        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send") || request.path.starts_with("/api/tool/");
+        if request.method == "POST" && changes && self.make.running() {
+            return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
+        }
         match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &INDEX.replace("__TOKEN__", &self.token)),
             ("GET", path) if SCRIPTS.iter().any(|(name, _)| *name == path) => {
@@ -674,6 +709,7 @@ impl Server {
             ("POST", "/api/migrate") => self.migrate_again(),
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
+            (_, path) if path == "/api/make" || path.starts_with("/api/make/") => self.make(request),
             (_, path) if api || path == "/" => Response::refused(405, "That is not something the console does."),
             _ => Response::refused(404, "Not found."),
         }
@@ -721,6 +757,7 @@ pub fn bind(root: &Path, opts: &Options) -> Result<Console, String> {
         allows: opts.allows.clone(),
         applies: Arc::new(Mutex::new(Applies::default())),
         agent: Agent::new(root),
+        make: crate::make::Make::new(root),
     });
     let url = format!("http://{shown}:{port}/");
     if opts.open {
@@ -755,6 +792,7 @@ impl Console {
     /// Stop what the console started: an agent at work, a sign-in left open.
     pub fn shutdown(&self) {
         self.server.agent.shutdown();
+        self.server.make.shutdown();
     }
 }
 
@@ -793,6 +831,7 @@ mod tests {
             allows: Vec::new(),
             applies: Arc::new(Mutex::new(Applies::default())),
             agent: Agent::new(Path::new(".")),
+            make: crate::make::Make::new(Path::new(".")),
         }
     }
 

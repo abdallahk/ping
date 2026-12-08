@@ -483,9 +483,24 @@ fn program(words: &[String], dir: &Path) -> Outcome {
     program_with(words, dir, &[])
 }
 
+/// Whether a step's program ended because it was stopped. Ctrl-C, or Stop in
+/// the console, reaches it at the same moment as `new`, and it may end first.
+fn was_stopped(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if matches!(status.signal(), Some(libc::SIGINT | libc::SIGTERM | libc::SIGHUP)) {
+            return true;
+        }
+    }
+    // A shell's 128 + SIGINT or SIGTERM, and Windows' STATUS_CONTROL_C_EXIT.
+    matches!(status.code(), Some(130 | 143 | -1073741510))
+}
+
 fn program_with(words: &[String], dir: &Path, vars: &[(&str, String)]) -> Outcome {
     match Command::new(&words[0]).args(&words[1..]).current_dir(dir).envs(vars.iter().map(|(k, v)| (k, v))).status() {
         Ok(status) if status.success() => Outcome::Done,
+        Ok(status) if was_stopped(&status) => Outcome::Failed("stopped.".into()),
         Ok(status) => Outcome::Failed(format!("`{}` failed ({status}); its output is above.", words.join(" "))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::Failed(format!("`{}` was not found: install {}.", words[0], install_hint(&words[0]))),
         Err(e) => Outcome::Failed(format!("`{}` could not be started: {e}", words[0])),
@@ -514,7 +529,7 @@ fn highlevel(root: &Path, words: &[String], ahead: &[String]) -> Outcome {
             all.extend(words.iter().cloned());
             let vars = if ahead.is_empty() { Vec::new() } else { vec![(RUNS_NEXT, ahead.join("\n"))] };
             match program_with(&all, root, &vars) {
-                Outcome::Failed(_) => Outcome::Failed(format!("`highlevel {}` failed; what it said is above.", words.join(" "))),
+                Outcome::Failed(why) if why != "stopped." => Outcome::Failed(format!("`highlevel {}` failed; what it said is above.", words.join(" "))),
                 other => other,
             }
         }
@@ -718,6 +733,21 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     let cd = if opts.here { String::new() } else { format!("cd {shown} && ") };
     let mark = root.join(MARK);
     let home = root.join(HOME);
+    // Ctrl-C, or Stop in the console, before the steps ends `new` at once:
+    // nothing is made yet. During them, it stops the step that runs, and what
+    // it leaves is dealt with as for any step that fails.
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stepping = Arc::new(AtomicBool::new(false));
+    {
+        let (stopped, stepping) = (stopped.clone(), stepping.clone());
+        let _ = ctrlc::set_handler(move || {
+            if !stepping.load(Ordering::SeqCst) {
+                eprintln!("\nStopped: nothing was made.");
+                std::process::exit(130);
+            }
+            stopped.store(true, Ordering::SeqCst);
+        });
+    }
     if home.exists() {
         // Left by a `new` that was stopped while it made the kit or moved it in:
         // what was set aside goes back first.
@@ -886,12 +916,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         }
     }
 
-    // Ctrl-C stops the step that runs; what it leaves is dealt with as for any step that fails.
-    let stopped = Arc::new(AtomicBool::new(false));
-    {
-        let stopped = stopped.clone();
-        let _ = ctrlc::set_handler(move || stopped.store(true, Ordering::SeqCst));
-    }
+    stepping.store(true, Ordering::SeqCst);
     let start = Instant::now();
     let save = |progress: &Progress| {
         if root.is_dir() {
@@ -936,18 +961,22 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
                 }
             }
             Outcome::Failed(why) => {
+                // Stopped on purpose, there is nothing to fix first.
+                let stopped = why == "stopped.";
+                let then = if stopped { "To make the app, run" } else { "Once the cause is fixed, run" };
                 if makes && in_place {
                     let _ = std::fs::remove_dir_all(&home);
-                    return Err(format!("{why}\nNothing was made: {shown} is as it was.\nOnce the cause is fixed, run `{}` again.", again(&flags(opts))));
+                    return Err(format!("{why}\nNothing was made: {shown} is as it was.\n{then} `{}` again.", again(&flags(opts))));
                 }
                 if makes {
                     let removed = root.exists() && std::fs::remove_dir_all(&root).is_ok();
                     let left = if removed { format!("\nRemoved {shown} again: it held only part of the kit.") } else { String::new() };
-                    return Err(format!("{why}{left}\nOnce the cause is fixed, run `{}` again.", again(&flags(opts))));
+                    return Err(format!("{why}{left}\n{then} `{}` again.", again(&flags(opts))));
                 }
                 save(&progress);
+                let then = if stopped { "Run" } else { "Once the cause is fixed, run" };
                 return Err(format!(
-                    "{why}\n{shown} holds the app as far as it got: {} of {} steps are done, and `{}` is next.\nOnce the cause is fixed, run `{}` again to carry on from there, or {}.",
+                    "{why}\n{shown} holds the app as far as it got: {} of {} steps are done, and `{}` is next.\n{then} `{}` again to carry on from there, or {}.",
                     progress.done.len(),
                     plan.len(),
                     s.shown,

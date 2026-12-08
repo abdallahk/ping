@@ -11,7 +11,7 @@ mkdir shop && cd shop
 highlevel console --open    # a wizard: PHP, Go or Rust, then the models, policies, API and pages
 ```
 
-From the terminal instead, `highlevel init --lang go` (`php`, `go` or `rust`) writes the entries, which you then change with `highlevel add …`. Either way nothing else is installed yet, and dry runs play the app's requests, jobs and actions before any code exists. When you want to run it, `highlevel new`, in the same folder, makes the app from its language's starter kit around the entries. To make the app at once instead, run `highlevel new --lang go` in the empty folder.
+From the terminal instead, `highlevel init --lang go` (`php`, `go` or `rust`) writes the entries, which you then change with `highlevel add …`. Either way nothing else is installed yet, and dry runs play the app's requests, jobs and actions before any code exists. When you want to run it, the console's **Make the app**, or `highlevel new` in the same folder, makes the app from its language's starter kit around the entries. To make the app at once instead, run `highlevel new --lang go` in the empty folder.
 
 ## Install
 
@@ -65,7 +65,7 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 
 `highlevel console` serves it, also in a folder with nothing in it yet; `highlevel dev` serves it beside a running PHP app. It uses the entries' own nouns: model, job, hook, resource, policy, endpoint, schedule, command. See [the console](docs/console.md).
 
-- **Wizard**: six steps from an empty folder to an app with models, policies and an API.
+- **Wizard**: six steps from an empty folder to an app with models, policies and an API, then **Make the app**, which makes the app around them in the folder and shows each step as it runs.
 - **Storyboards**: each model as a lane of the screens it implies (its fields, table, forms, policy, hooks and endpoints). Click a frame to change it.
 - **Jobs, actions and entry points**: each drawn as its steps in order, in words, with a form for every kind of step; every way into the app, with its workflow.
 - **Play**: a dry run of any entry point: what each step did, the answer, and the mail and jobs it would set off.

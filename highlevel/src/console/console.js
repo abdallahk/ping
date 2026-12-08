@@ -92,7 +92,7 @@ function problems(result) {
   }
   if (/holds no \w+ app for the generated code/.test(data.error || '')) {
     const l = LANGS[appLang()] || LANGS.php;
-    return [{ text: 'This folder is not ' + l.an + ' app yet, so apply wrote nothing: the code would have nothing to run in.', help: 'Make the app around the entries with `' + newCommand(appLang(), !!S.state.ui) + '` in the folder above, or tick “Write the code here all the same” in Review.' }];
+    return [{ text: 'This folder is not ' + l.an + ' app yet, so apply wrote nothing: the code would have nothing to run in.', help: 'Make the app around the entries first, with Make the app in Review, or tick “Write the code here all the same” there.' }];
   }
   if (data.error === 'escaped files') {
     return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'See the difference (`highlevel diff <file>`), then move the change where Highlevel does not write, eject the file, or overwrite it (`highlevel apply --force`): Review offers each.' }];
@@ -719,8 +719,8 @@ function Notices() {
   const lang = LANGS[appLang()] || LANGS.php;
   if (!madeHere()) {
     // The header says there is no app yet; this says what to do about it.
-    out.push(h('div', { class: 'notice quiet' }, 'What you compose here is saved under ', code('highlevel/'), '. To run it, make the ' + lang.framework + ' app around it from the starter kit: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above.',
-      h('details', { class: 'more' }, h('summary', {}, 'How'), MakeApp(appLang(), !!st.ui))));
+    out.push(h('div', { class: 'notice quiet' }, 'What you compose here is saved under ', code('highlevel/'), '. To run it, make the ' + lang.framework + ' app around it, in this folder, from the starter kit.',
+      h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))));
   } else if (!st.app && appLang() === 'php') {
     out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
   } else if (!st.app) {
@@ -752,57 +752,131 @@ function commandLine(signature, lang) {
 /// Where a native function's body is written by hand, in the app's language.
 const nativeFile = (name, lang) => 'highlevel/native/' + name + ({ go: '.go', rust: '.rs' }[lang || appLang()] || '.php');
 
-/// A path in a command line, quoted when it needs to be.
-const shellPath = (path) => (/^[A-Za-z0-9_./~-]+$/.test(path) ? path : "'" + String(path).replace(/'/g, "'\\''") + "'");
+/// What each language needs to make its app, as `highlevel doctor` checks it.
+const NEEDS = {
+  php: 'PHP 8.3 or later, Composer, Node.js and pnpm',
+  go: 'Go, Node.js and the Laravel CLI',
+  rust: 'Rust, Node.js and the Laravel CLI',
+};
 
-/// The `highlevel new` that makes the app around the entries in this folder,
-/// run in the folder above: the folder's name, and the language when it is
-/// not PHP. Without pages it says so, since `new` turns them on otherwise.
-function newCommand(lang, pages, dir) {
-  const flags = (lang && lang !== 'php' ? ' --lang ' + lang : '') + (pages ? '' : ' --no-pages');
-  return 'highlevel new ' + shellPath(dir || folderName()) + flags;
+// ---------------------------------------------------------------- making the app
+
+/// `highlevel new`, run by the console in this folder: its lines as they
+/// come, and how it ended. `run` tells one run from the next.
+S.make = { run: null, lines: [], next: 0, running: false, ok: null, command: '', admin: '', stopping: false, started: 0 };
+
+/// Fetch what `new` has printed since last asked, and draw it without
+/// disturbing what is being typed. When it ends, the folder is read again.
+async function makePoll(force) {
+  const m = S.make;
+  if (!force && !m.running) return;
+  let got;
+  try { got = await api('GET', '/api/make?after=' + m.next); } catch (e) { return; }
+  if (got.run !== m.run) {
+    // A run this page has not followed from its first line.
+    m.run = got.run; m.lines = []; m.next = 0; m.stopping = false;
+    try { got = await api('GET', '/api/make?after=0'); } catch (e) { return; }
+    if (got.running && !m.started) m.started = Date.now();
+  }
+  const was = m.running;
+  m.lines.push(...got.lines);
+  m.next = got.next;
+  m.running = got.running;
+  m.ok = got.ok;
+  m.command = got.command;
+  m.stopping = got.stopping;
+  if (was && !m.running) {
+    await reload();
+    render();
+    if (m.ok) toast('The app is made, in this folder.');
+    else if (m.stopping) toast('Stopped: `highlevel new` did not finish.');
+    else toast('`highlevel new` did not finish: its last lines say why.', 'bad');
+    return;
+  }
+  if (was !== m.running) { render(); return; }
+  for (const log of document.querySelectorAll('.make-log')) {
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 12;
+    log.replaceChildren(...MakeLines());
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+  for (const took of document.querySelectorAll('.make-took')) took.textContent = makeTook();
 }
 
-/// This folder's name, as `highlevel new` is given it.
-const folderName = () => String(S.state.root || '.').replace(/\/+$/, '').split('/').pop() || 'app';
-
-/// The commands that make the app around the entries in this folder.
-/// `highlevel new`, run in the folder above, sets the entries aside while it
-/// makes the app from the starter kit, puts them back, applies them and makes
-/// the database; then the app is run, as its language runs it.
-function makeAppCommands(lang, pages) {
-  const l = LANGS[lang] || LANGS.php;
-  const root = String(S.state.root || '.').replace(/\/+$/, '');
-  const dir = folderName();
-  const parent = root.slice(0, root.length - dir.length).replace(/\/+$/, '') || '/';
-  const php = lang === 'php' || !LANGS[lang];
-  return [
-    ['cd ' + shellPath(parent), 'the folder above this one'],
-    [newCommand(lang, pages, dir), 'the ' + l.framework + ' app from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '')],
-    ['cd ' + shellPath(dir)],
-    php
-      ? ['highlevel dev', 'runs the app, its queue worker and scheduler, with this console beside it, and applies each change']
-      : ['npm run dev', 'runs the app, its queue worker and Vite'],
-  ];
+/// How long the run has taken, while it runs.
+function makeTook() {
+  const secs = S.make.started ? Math.round((Date.now() - S.make.started) / 1000) : 0;
+  return secs < 60 ? secs + 's' : Math.floor(secs / 60) + 'm ' + String(secs % 60).padStart(2, '0') + 's';
 }
 
-/// The commands, as a block to copy and run in a terminal. Each says why in a
-/// comment above it; what is copied is the commands alone, since an
-/// interactive zsh does not take comments.
+/// The log's lines, each step's command picked out.
+function MakeLines() {
+  return S.make.lines.map((line) => (/^(==> |\$ )/.test(line) ? h('strong', {}, line + '\n') : line + '\n'));
+}
+
+async function startMake() {
+  const m = S.make;
+  const email = m.admin.trim();
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('`' + email + '` is not an email address.', 'bad'); return; }
+  const r = await api('POST', '/api/make', { admin: email });
+  if (!r.ok) { toast(r.text, 'bad'); return; }
+  m.started = Date.now();
+  m.running = true;
+  m.ok = null;
+  m.stopping = false;
+  await makePoll(true);
+  render();
+}
+
+async function stopMake() {
+  await api('POST', '/api/make/stop');
+  S.make.stopping = true;
+  render();
+}
+
+/// Make the app around the entries, in this folder, with `highlevel new`:
+/// a button, and its output as it runs. The same command can be run in a
+/// terminal instead, and either carries on from where the other stopped.
 function MakeApp(lang, pages) {
-  const lines = makeAppCommands(lang, pages);
-  const text = lines.map(([line]) => line).join('\n');
+  const m = S.make;
+  const l = LANGS[lang] || LANGS.php;
   const php = lang === 'php' || !LANGS[lang];
-  const kit = (LANGS[lang] || LANGS.php).kit;
+  const log = (m.running || m.lines.length) && h('pre', { class: 'make-log', 'aria-live': 'polite' }, MakeLines());
+  const scrolled = (el) => { if (el) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; }); return el; };
+  if (m.running) {
+    return h('div', { class: 'make-app' },
+      h('div', { class: 'make-head' }, h('span', { class: 'make-dot' }), h('strong', {}, 'Making the app'), code(m.command), h('span', { class: 'make-took muted' }, makeTook())),
+      scrolled(log),
+      h('div', { class: 'actions' },
+        h('span', { class: 'hint' }, m.stopping ? 'Stopping: the step that runs ends. Making the app again carries on from there.' : 'Each step prints its command, then what that command says. The console changes nothing else meanwhile.'),
+        button(m.stopping ? 'Stop now' : 'Stop', stopMake, 'danger')));
+  }
+  if (m.ok === true && madeHere(lang)) {
+    return h('div', { class: 'make-app' },
+      h('div', { class: 'make-head' }, tag('Made', 'ok'), code(m.command)),
+      scrolled(log),
+      h('p', { class: 'para' }, 'The ' + l.framework + ' app is in this folder, around these entries. ',
+        php
+          ? ['To run it, stop this console (Ctrl+C where it runs) and start ', code('highlevel dev'), ' here: it runs the app, its queue worker and scheduler, with this console beside it, and applies each change as you make it.']
+          : ['To run it, run ', code('npm run dev'), ' in a terminal in this folder: the app, its queue worker and Vite. Keep this console open beside it, and apply after each change.']));
+  }
+  const failed = m.ok === false;
+  const stopped = failed && m.stopping;
   return h('div', { class: 'make-app' },
-    h('p', { class: 'para' }, 'Stop this console first (Ctrl+C where it runs). Then, in a terminal:'),
-    h('pre', { class: 'commands' }, lines.map(([line, why]) => [why ? h('span', { class: 'muted' }, '# ' + why + '\n') : '', line, '\n'])),
-    h('div', { class: 'actions' }, button('Copy the commands', () => { navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('The browser did not allow copying.', 'bad')); }, 'small')),
-    h('p', { class: 'para' }, 'Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + kit + '. If a step fails, fix the cause and run the same ', code('highlevel new'), ' again: it carries on from there.'),
-    php
-      ? (pages && h('p', { class: 'para' }, 'The pages are built by Vite: keep ', code('npm run dev'), ' running in a second terminal while you work.'))
-      : h('p', { class: 'para' }, code('highlevel console'), ', in a second terminal, opens this console again. Apply after each change, here or with ', code('highlevel apply'), '.'));
+    failed && h('div', { class: 'make-head' }, stopped ? tag('Stopped') : tag('Did not finish', 'delete'), code(m.command)),
+    failed && scrolled(log),
+    h('p', { class: 'para' }, stopped
+      ? 'Stopped before it finished. Make it again to carry on from the step it stopped at.'
+      : failed
+      ? 'Its last lines say why. Once that is fixed, make it again: it carries on from the step that stopped.'
+      : ['Makes the ' + l.framework + ' app in this folder from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '') + '. It takes a few minutes, and needs ' + (NEEDS[lang] || NEEDS.php) + ': ', code('highlevel doctor'), ' says what is missing.']),
+    field('Your email, to sign in with', input(m.admin, (v) => { m.admin = v; }, { type: 'email', placeholder: 'you@example.com', 'aria-label': 'The first admin’s email' }), 'Optional. Made last, as the app’s first admin, with a password shown once at the end.'),
+    h('div', { class: 'actions' }, button(failed ? 'Make the app again' : 'Make the app', startMake, 'primary')),
+    h('details', { class: 'more' }, h('summary', {}, 'Or in a terminal'),
+      h('pre', { class: 'commands' }, 'highlevel new' + (pages ? '' : ' --no-pages')),
+      h('p', { class: 'para' }, 'In this folder: the same steps, with the same output. Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + l.kit + '.')));
 }
+
+setInterval(makePoll, 700);
 
 /// The storyboards: what is drawn on the art board.
 function BoardCanvas() {
@@ -926,6 +1000,8 @@ async function start() {
   const skipped = sessionStorage.getItem('highlevel-wizard-skipped');
   if (!S.state.project || (!models().length && !skipped)) startWizard();
   render();
+  // A run of `highlevel new` begun before this page was opened is followed from its first line.
+  makePoll(true);
   setInterval(poll, 1500);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !S.wizard && !S.asking) closeDrawer(); });
 }

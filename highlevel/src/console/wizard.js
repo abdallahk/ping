@@ -162,13 +162,12 @@ function WizardNext(w) {
   if (!madeHere(w.lang)) {
     return [
       h('h3', { class: 'wizard-sub' }, 'Now make the app around them'),
-      h('p', { class: 'para' }, 'The code is generated into ' + l.an + ' app' + (w.pages ? ' made from the shadcn Laravel starter kit (' + l.kit + ')' : '') + '. This folder holds only the entries so far.'),
       MakeApp(w.lang, w.pages),
     ];
   }
   return [
     h('p', { class: 'hint' }, 'Next: review what will be generated and apply it, or start ', code('highlevel dev'), ' to have each change applied as you make it.'),
-    w.pages && h('p', { class: 'hint' }, 'The pages are drawn on the shadcn Laravel starter kit (' + l.kit + '), as ', code('highlevel new <name>' + (w.lang === 'php' ? '' : ' --lang ' + w.lang)), ' makes an app. ', code('highlevel doctor'), ' says whether this one has what they need, with the command for what it lacks.'),
+    w.pages && h('p', { class: 'hint' }, 'The pages are drawn on the shadcn Laravel starter kit (' + l.kit + '), as ', code('highlevel new' + (w.lang === 'php' ? '' : ' --lang ' + w.lang)), ' makes an app. ', code('highlevel doctor'), ' says whether this one has what they need, with the command for what it lacks.'),
   ];
 }
 
@@ -184,7 +183,7 @@ function WizardStep(w) {
       AppForm(w.app),
       h('p', { class: 'hint where' }, 'In ', code(S.state.root), madeHere(w.lang)
         ? ' · already ' + l.an + ' app.'
-        : ' · not ' + l.an + ' app yet: the entries are written first, and the last step gives the commands that make the app around them.'),
+        : ' · not ' + l.an + ' app yet: the entries are written first, and the last step makes the app around them.'),
     ];
   }
   if (w.step === 1) return [h('p', { class: 'lead' }, 'Choose what is there. Each can be changed later, and none of them holds a password: those stay in the app’s .env file.'), PrimitivesForm(w.prims)];

@@ -752,6 +752,122 @@ fn new_makes_the_app_in_the_folder_it_is_run_in() {
     assert!(!fs::read_to_string(dir.join("calls.log")).unwrap().contains("laravel/react-starter-kit other"));
 }
 
+/// One request to the console, as its page makes it.
+#[cfg(unix)]
+fn http(addr: &str, method: &str, path: &str, token: &str, body: &str) -> (u16, serde_json::Value) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    write!(stream, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nX-Highlevel-Token: {token}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let status = answer.get(9..12).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let body = answer.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    (status, serde_json::from_str(&body).unwrap_or(serde_json::Value::String(body)))
+}
+
+/// `highlevel console` in a folder, with the programs on `path`: the child,
+/// its address and the token its page carries.
+#[cfg(unix)]
+fn console_in(dir: &Path, path: &str) -> (std::process::Child, String, String) {
+    use std::io::{BufRead, Read, Write};
+    let mut console = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .current_dir(dir)
+        .args(["console", "--port", "0"])
+        .env("PATH", path)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    std::io::BufReader::new(console.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let addr = first.trim().trim_start_matches("Highlevel console: http://").trim_end_matches('/').to_string();
+    let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+    write!(stream, "GET / HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+    let mut page = String::new();
+    stream.read_to_string(&mut page).unwrap();
+    let at = page.find("highlevel-token\" content=\"").unwrap() + "highlevel-token\" content=\"".len();
+    let token = page[at..].split('"').next().unwrap().to_string();
+    (console, addr, token)
+}
+
+/// Follow a run of Make the app to its end: its lines, and how it ended.
+#[cfg(unix)]
+fn made(addr: &str, token: &str) -> (String, serde_json::Value) {
+    let mut lines: Vec<String> = Vec::new();
+    for _ in 0..300 {
+        let (_, got) = http(addr, "GET", &format!("/api/make?after={}", lines.len()), token, "");
+        lines.extend(got["lines"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()));
+        if got["running"] == false {
+            return (lines.join("\n"), got);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("`highlevel new` did not end: {}", lines.join("\n"));
+}
+
+/// The console's Make the app runs `highlevel new` in its folder, shows its
+/// lines as they come, and changes nothing else while it runs.
+#[cfg(unix)]
+#[test]
+fn the_console_makes_the_app_in_its_folder() {
+    let dir = folder("console-make");
+    // Composer takes a moment, so that the run can be seen while it runs.
+    let slow: Vec<(&str, String)> = TOOLS.iter().map(|(name, body)| (*name, if *name == "composer" { format!("sleep 2\n{body}") } else { body.to_string() })).collect();
+    let slow: Vec<(&str, &str)> = slow.iter().map(|(name, body)| (*name, body.as_str())).collect();
+    let bin = fake_bin(&dir, &slow);
+    let shop = dir.join("shop");
+    fs::create_dir_all(&shop).unwrap();
+    assert_eq!(inside(&shop, &["init"], None).code, 0);
+    assert_eq!(inside(&shop, &["add", "model", "Order", "total:money"], None).code, 0);
+
+    let (mut console, addr, token) = console_in(&shop, &with_path(&bin));
+    let (_, refused) = http(&addr, "POST", "/api/make", &token, r#"{"admin": "nobody"}"#);
+    assert_eq!(refused["ok"], false);
+    assert!(refused["text"].as_str().unwrap().contains("is not an email address"), "{refused}");
+    let (_, started) = http(&addr, "POST", "/api/make", &token, r#"{"admin": ""}"#);
+    assert_eq!(started["ok"], true, "{started}");
+    // While it runs, nothing else changes the folder, and it is not started twice.
+    let (status, _) = http(&addr, "POST", "/api/tool/add_field", &token, r#"{"model": "Order", "field": "note:text"}"#);
+    assert_eq!(status, 409);
+    let (_, again) = http(&addr, "POST", "/api/make", &token, "{}");
+    assert!(again["text"].as_str().unwrap_or_default().contains("being made already"), "{again}");
+
+    let (log, ended) = made(&addr, &token);
+    let _ = console.kill();
+    let _ = console.wait();
+    assert_eq!(ended["ok"], true, "{log}");
+    // Without pages in the entries, none are added.
+    assert_eq!(ended["command"], "highlevel new --no-pages");
+    assert!(log.starts_with("$ highlevel new --no-pages\nMaking the app around the entries in this folder"), "{log}");
+    assert!(log.contains("==> composer create-project --no-interaction --stability=dev laravel/react-starter-kit shop") && log.contains("\nMade the app in "), "{log}");
+    assert!(shop.join("artisan").is_file() && shop.join("highlevel/models/Order.json").is_file() && !shop.join(".highlevel-new").exists());
+    assert!(!shop.join("highlevel/ui.json").exists());
+
+    // Stopped, as Ctrl-C stops it: the step ends, and the folder is as it was.
+    let other = dir.join("other");
+    write(&other, &[(".git/HEAD", "ref: refs/heads/main\n")]);
+    let (mut console, addr, token) = console_in(&other, &with_path(&bin));
+    let (_, started) = http(&addr, "POST", "/api/make", &token, "{}");
+    assert_eq!(started["ok"], true, "{started}");
+    for i in 0..100 {
+        let (_, got) = http(&addr, "GET", "/api/make", &token, "");
+        if got["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().starts_with("==> composer create-project")) {
+            break;
+        }
+        assert!(i < 99, "the composer step never began: {got}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (_, stopped) = http(&addr, "POST", "/api/make/stop", &token, "{}");
+    assert_eq!(stopped["ok"], true);
+    let (log, ended) = made(&addr, &token);
+    let _ = console.kill();
+    let _ = console.wait();
+    assert_eq!(ended["ok"], false, "{log}");
+    assert_eq!(ended["stopping"], true, "a run ended by Stop says so");
+    assert_eq!(ended["command"], "highlevel new");
+    assert!(log.contains("stopped.\nNothing was made: this folder is as it was.\nTo make the app, run `highlevel new` again."), "{log}");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1, "the folder holds its repository alone");
+}
+
 #[cfg(unix)]
 #[test]
 fn new_makes_go_and_rust_apps_from_a_kit_or_the_laravel_cli() {

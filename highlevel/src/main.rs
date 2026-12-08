@@ -18,6 +18,7 @@ mod gen;
 mod icons;
 mod kit;
 mod logic;
+mod make;
 mod mcp;
 mod names;
 mod ops;

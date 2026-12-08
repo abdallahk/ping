@@ -227,6 +227,11 @@ impl Agent {
         })
     }
 
+    /// Whether the agent is at work.
+    pub fn running(&self) -> bool {
+        self.inner().child.is_some()
+    }
+
     /// The events from `after` on, and what is running.
     pub fn events(&self, after: usize) -> Value {
         let inner = self.inner();

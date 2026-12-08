@@ -25,9 +25,9 @@ The unit tests cover the source reader, the checker, every kind of step, the sta
 - a conversation with the MCP server, and an agent's first minute in an empty folder;
 - the console's HTTP API from an empty folder to an applied app, with an agent run, resumed and stopped against a stand-in for Claude Code.
 
-`tests/first_run.rs` covers `new`, `init` and `doctor` against stand-ins for the kits and their installers. `tests/tutorial.rs` runs the [tutorial](docs/tutorial.md) as it is written.
+`tests/first_run.rs` covers `new`, `init` and `doctor` against stand-ins for the kits and their installers, and the console's Make the app, run to the end and stopped. `tests/tutorial.rs` runs the [tutorial](docs/tutorial.md) as it is written.
 
-`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, every editor on the example app, refusals, the art board, the entry points and composing, the play button, the function library and its tests, the Design and Pages views, Review with and without an app, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
+`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, every editor on the example app, refusals, the art board, the entry points and composing, the play button, the function library and its tests, the Design and Pages views, Review with and without an app, Make the app and its log when a step fails, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
 
 ```
 cargo build && node tests/console/walk.js

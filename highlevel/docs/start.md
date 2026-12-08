@@ -36,7 +36,7 @@ $ highlevel try POST /api/v1/orders --data '{"total": "12.50"}'
 A dry run: nothing was written, sent or queued.
 ```
 
-When you want to run the app, `highlevel new`, in the same folder, makes it from the language's starter kit around the entries (see [around entries you already have](#new)):
+When you want to run the app, `highlevel new`, in the same folder, makes it from the language's starter kit around the entries (see [around entries you already have](#new)). In the console, **Make the app** runs the same command, with its output shown as it comes (see [the console](console.md#the-wizard)):
 
 ```console
 $ highlevel new
@@ -138,9 +138,9 @@ error: this folder holds Highlevel's entries and, beside them, files Highlevel d
 `new` makes the app around the entries only where nothing else would be lost. Move these out of this folder, or delete them, and run `highlevel new` again. Nothing was made.
 ```
 
-**The first admin.** Where the entries' policies name roles, as entries from the console's wizard may, `new` makes the first admin last, with the app's own [`highlevel:user`](users-and-roles.md#highleveluser), and ends with where to sign in, the email and the password made at random, shown this once. The email is `--admin`'s, or asked for at a terminal before the first step; without one, `new` ends with the command that makes the admin. In Go and Rust, whose pages have no sign-up, an app with no roles ends with the command that makes a user to sign in as. [Users and roles](users-and-roles.md) says how users sign in and are given a role in each language.
+**The first admin.** Where the entries' policies name roles, as entries from the console's wizard may, `new` makes the first admin last, with the app's own [`highlevel:user`](users-and-roles.md#highleveluser), and ends with where to sign in, the email and the password made at random, shown this once. The email is `--admin`'s, the console's beside Make the app, or asked for at a terminal before the first step; without one, `new` ends with the command that makes the admin. In Go and Rust, whose pages have no sign-up, an app with no roles ends with the command that makes a user to sign in as. [Users and roles](users-and-roles.md) says how users sign in and are given a role in each language.
 
-**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new` again: it carries on from the step that failed, as it was begun. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
+**When a step fails.** The folder stays as far as it got, with a note of the steps done. Fix the cause and run the same `highlevel new` again: it carries on from the step that failed, as it was begun. Ctrl-C, or Stop in the console, ends the step that runs in the same way, and nothing needs fixing before the next run. A `--lang`, `--from` or `--no-pages` that would make another app is refused then, not dropped:
 
 ```console
 $ highlevel new --lang go

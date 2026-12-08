@@ -382,8 +382,8 @@ function TurnOn() {
     h('div', { class: 'muted' },
       madeHere()
         ? h('p', {}, 'They need an app made from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + '), as ', code('highlevel new'), ' makes one. ', code('highlevel doctor'), ' says whether this app has what they need, with the command for what it lacks.')
-        : h('p', {}, 'They are drawn in the app ', code(newCommand(appLang(), true)), ' makes from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + ') around these entries, run in the folder above. Until then the tokens can be tried here, on the kit’s own look.'),
-      !madeHere() && h('details', { class: 'more' }, h('summary', {}, 'The commands for this folder'), MakeApp(appLang(), true))),
+        : h('p', {}, 'They are drawn in the app made from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + ') around these entries, in this folder. Until then the tokens can be tried here, on the kit’s own look.'),
+      !madeHere() && h('details', { class: 'more', open: S.make.running }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!S.state.ui))),
     apis.length
       ? h('div', { class: 'dz-turn-on-form' },
         field('API', select(spec.api, apis, (v) => { spec.api = v; })),

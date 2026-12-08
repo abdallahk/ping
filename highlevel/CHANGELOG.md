@@ -15,6 +15,8 @@ What arrived in each version of Highlevel. The commands themselves are described
 ## Unreleased
 
 - **`highlevel new` makes the app in the folder it is run in.** With no name, in a folder that is empty, but for a `.git` folder, or that holds only Highlevel's entries, as `highlevel init` leaves it. The kit is made in `.highlevel-new/`, inside the folder, and moved up into it, so nothing is written outside the folder, the folder and its repository are never removed, and a kit that cannot be made leaves the folder as it was. What said to run `highlevel new <folder>` in the folder above now says `highlevel new`.
+- **The console makes the app.** Where the folder holds no app yet, the wizard ends with **Make the app**, and the storyboard's notice, Review and the Pages view hold it too: it runs `highlevel new` in the folder and shows each step's output as it comes, with the first admin's email beside it. Stop ends the step that runs, as Ctrl-C does, and the next run, from the console or a terminal, carries on from there. Until the run is done the console changes nothing else.
+- **A stopped `new` says so.** Ctrl-C, or Stop, while a step's own program runs ends with "stopped." and the command that carries on, rather than with that program's failure; before the first step, it ends at once, with nothing made.
 
 ## 0.1.0 (8 December 2026)
 

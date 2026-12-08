@@ -1553,3 +1553,13 @@ details.more > summary:hover { color: var(--ink); }
 @media (max-width: 1280px) { .pg-split { grid-template-columns: 330px minmax(0, 1fr); } }
 .pv-add { align-self: stretch; border: 1px dashed var(--line-2); background: none; border-radius: 10px; padding: 26px; color: var(--ink-3); font: inherit; cursor: pointer; }
 .pv-add:hover { border-color: var(--blue); color: var(--blue); }
+.make-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.make-head code { color: var(--ink-2); }
+.make-head .make-took { margin-left: auto; font-family: var(--mono); font-size: 11.5px; }
+.make-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; flex: none; }
+pre.make-log { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 11.5px; line-height: 1.55; color: var(--ink-2); background: var(--surface-2, color-mix(in srgb, var(--ink) 4%, transparent)); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+pre.make-log strong { color: var(--ink); font-weight: 600; }
+pre.make-log, pre.commands { font-variant-ligatures: none; }
+.make-app .actions { gap: 10px; align-items: center; }
+.make-app .actions .hint { margin-right: auto; }
+.make-app .field input[type=email] { max-width: 320px; }

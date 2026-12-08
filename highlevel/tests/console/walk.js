@@ -73,6 +73,14 @@ async function main() {
   const fake = path.join(work, 'claude');
   fs.writeFileSync(fake, fs.readFileSync(path.join(__dirname, 'fake-claude.js'), 'utf8'), { mode: 0o755 });
 
+  // Stand-ins for what `highlevel new` runs to make a Go app: the Laravel
+  // CLI cannot reach the network, so making the app stops at its first step.
+  const tools = path.join(work, 'tools');
+  fs.mkdirSync(tools);
+  const tool = (name, body) => fs.writeFileSync(path.join(tools, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  tool('laravel', 'case "$1" in --version) echo "Laravel CLI 1.0.0";; new) echo "Creating a Laravel for Go app: $2"; echo "could not reach the network" >&2; exit 1;; esac');
+  for (const name of ['go', 'npm', 'npx']) tool(name, 'exit 0');
+
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: shots ? 2 : 1 });
   global.failedPage = page;
@@ -88,7 +96,7 @@ async function main() {
   const settled = () => page.waitForFunction(() => !document.body.classList.contains('busy'));
 
   console.log('The wizard, from an empty folder');
-  await page.goto(await consoleIn(empty));
+  await page.goto(await consoleIn(empty, { PATH: tools + path.delimiter + process.env.PATH }));
   await page.waitForSelector('.wizard');
   await shot('wizard-1-app');
   check('the wizard asks which language the app is for', (await page.locator('.choice input[name=lang]').count()) === 3 && await page.isChecked('.choice:has-text("PHP") input'));
@@ -124,13 +132,25 @@ async function main() {
   check('the policy chosen is written', entry(empty, 'policies/CustomerPolicy.json').rules.delete[0] === 'role:admin');
   check('each model is in the API', has(empty, 'controllers/v1/OrderController.json') && has(empty, 'requests/v1/StoreOrderRequest.json'));
   check('the pages are on', entry(empty, 'ui.json').api === 'v1');
-  const commands = await page.innerText('.make-app pre');
-  check('and it ends with the commands that make the app around them, for its language',
-    commands.includes('highlevel new bookshop --lang go') && commands.includes('npm run dev') && !commands.includes('laravel new') && !commands.includes('npx shadcn'));
+  const making = await page.innerText('.make-app');
+  check('and it ends with a button that makes the app around them, in this folder, from its kit',
+    await page.isVisible('.make-app button:has-text("Make the app")') && making.includes('Laravel for Go app in this folder from the go-react kit') && making.includes('the Laravel CLI'));
+  await page.click('.make-app summary:has-text("Or in a terminal")');
+  check('or the same command, in a terminal in this folder', (await page.innerText('.make-app pre.commands')).trim() === 'highlevel new');
+  await page.fill('.make-app input[type=email]', 'not an email');
+  await press('Make the app');
+  check('an email that is not one is refused before anything runs', (await page.innerText('.toast')).includes('is not an email address') && !(await page.isVisible('.make-log')));
+  await page.fill('.make-app input[type=email]', '');
+  await press('Make the app');
+  await page.waitForSelector('.make-app button:has-text("Make the app again")', { timeout: 20000 });
+  const log = await page.innerText('.make-log');
+  check('pressed, it runs `highlevel new` here and shows what each step says', log.includes('$ highlevel new') && log.includes('==> laravel new bookshop --go') && log.includes('could not reach the network'));
+  check('and when the kit cannot be made, the folder is as it was', log.includes('Nothing was made: this folder is as it was.') && fs.readdirSync(empty).join() === 'highlevel');
+  await shot('wizard-7-make-failed');
   await press('Open the storyboard');
   await page.waitForSelector('#lane-Order');
   check('the storyboard shows a lane for each model', (await page.locator('.lane').count()) === 2);
-  check('and says how to make the app around it', (await page.innerText('.notice')).includes('highlevel new bookshop --lang go'));
+  check('and says how to make the app around it', (await page.innerText('.notice')).includes('make the Laravel for Go app around it, in this folder') && await page.isVisible('.notice summary:has-text("Make the app")'));
   // Nothing is wrong yet: the header says there is no app, once, and in no colour of a problem.
   const top = async () => (await page.innerText('.top-mid')) + ' | ' + (await page.innerText('.top-end'));
   check('the header says “No app yet”, as no problem', (await page.innerText('.top-mid .pill.noapp')) === 'No app yet' && !(await page.isVisible('.top-mid .pill.bad')));
@@ -144,7 +164,7 @@ async function main() {
   check('once, with the consent, and not as a blocked apply', !/Apply is blocked/.test(await page.innerText('.drawer-review')) && await page.isVisible('.drawer-review label.check:has-text("Write the code here all the same")'));
   await page.click('.drawer-foot button');
   await page.waitForSelector('.refused');
-  check('apply is refused there, with the command that makes the app', (await page.innerText('.refused')).includes('highlevel new bookshop --lang go') && !has(empty, 'state/app.json'));
+  check('apply is refused there, with the way to make the app', (await page.innerText('.refused')).includes('Make the app') && !has(empty, 'state/app.json'));
   check('and the consent says what it costs', (await page.innerText('.drawer-review .consent-cost')).includes('only while its files are left as Highlevel wrote them'));
   await shot('review-no-app');
   await page.check('.drawer-review label.check:has-text("Write the code here all the same") input');
@@ -153,7 +173,7 @@ async function main() {
   check('and writes the code once told to', has(empty, 'state/app.json'));
   const noAppDone = await page.innerText('.drawer-review');
   check('then says what it wrote, and that `highlevel new` makes the app around it',
-    /\d+ files written\./.test(noAppDone) && noAppDone.includes('There is no app here to run it yet') && noAppDone.includes('highlevel new bookshop --lang go'));
+    /\d+ files written\./.test(noAppDone) && noAppDone.includes('There is no app here to run it yet') && noAppDone.includes('Make the app'));
   check('with no steps for an app that is not there', !/conform|highlevel\.css|npm run|migrate/.test(noAppDone));
   check('and the header still says there is no app, not that all is well', (await page.innerText('.top-mid .pill.noapp')) === 'No app yet' && !/No problems/.test(await top()));
   await shot('review-no-app-written');
