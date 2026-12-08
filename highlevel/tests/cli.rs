@@ -1420,6 +1420,75 @@ fn an_agent_starts_from_an_empty_folder() {
 }
 
 #[test]
+fn an_agent_is_told_what_is_for_the_person_and_sees_a_files_difference() {
+    use serde_json::json;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-go-no-app");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for args in [
+        vec!["init", "--name", "demo", "--lang", "go"],
+        vec!["add", "model", "Order", "number:text:unique", "total:money"],
+        vec!["add", "policy", "Order", "list,show,create,update,delete=authenticated"],
+        vec!["add", "resource", "Order"],
+        vec!["add", "ui"],
+    ] {
+        let ran = highlevel(&dir, &args);
+        assert_eq!(ran.code, 0, "{args:?}: {}", ran.err);
+    }
+    let r = over_mcp(
+        &dir,
+        "2025-06-18",
+        &[
+            ("apply", json!({ "no_app": true })),
+            ("status", json!({})),
+            ("target", json!({ "do": "remove", "lang": "go" })),
+            ("doctor", json!({ "lang": "php" })),
+        ],
+    );
+    let text = |r: &[serde_json::Value], i: usize| r[i]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+
+    // With no app here, nothing is said of an app: no conformance to run against it, no edit to its stylesheet.
+    assert_eq!(r[1]["isError"], false, "{}", r[1]);
+    let next: Vec<&str> = r[1]["structuredContent"]["next"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
+    assert!(!next.iter().any(|n| n.contains("conform") || n.contains("highlevel.css")), "{next:?}");
+    // What only the person can do, the agent is told to ask them to do.
+    assert!(text(&r, 1).contains("This folder holds no app for the generated code to run in. Ask the person to run `highlevel new mcp-go-no-app` in the folder above"), "{}", text(&r, 1));
+    assert!(!text(&r, 1).contains("person to ask the person"), "{}", text(&r, 1));
+    // `status` says what is pending as the command line does.
+    assert!(text(&r, 2).contains("\nPending: nothing. The generated code matches the app's entries."), "{}", text(&r, 2));
+    assert!(!text(&r, 2).contains("unchanged"), "{}", text(&r, 2));
+    // The last target: the way on is the tool call.
+    assert_eq!(r[3]["isError"], true);
+    assert!(text(&r, 3).contains(r#"Add another first: `target {"do": "add", "lang": "<lang>"}`."#), "{}", text(&r, 3));
+    // A language the app is not generated in: said so, with the call that adds it.
+    assert_eq!(r[4]["isError"], false, "{}", r[4]);
+    assert!(text(&r, 4).contains(r#"php is not one of the app's languages: it is generated in go only. Run `target {"do": "add", "lang": "php"}`"#), "{}", text(&r, 4));
+    assert!(!text(&r, 4).contains("Copy highlevel/"), "{}", text(&r, 4));
+    assert_eq!(r[4]["structuredContent"]["languages"][0]["items"][0]["key"], "php.target");
+
+    // A generated file edited by hand: overwriting it is for the person, and the difference is in the text.
+    let file = "handlers/api/v1/orders/orders_gen.go";
+    let written = fs::read_to_string(dir.join(file)).unwrap();
+    assert!(written.contains("run `highlevel apply`"), "{written}");
+    fs::write(dir.join(file), written.replacen("package orders\n", "package orders\n// mine\n", 1)).unwrap();
+    let r = over_mcp(&dir, "2025-06-18", &[("apply", json!({})), ("diff", json!({ "file": file }))]);
+    assert_eq!(r[1]["isError"], true);
+    assert!(text(&r, 1).contains("  - overwrite the change with what Highlevel writes: ask the person to run `highlevel apply --force`."), "{}", text(&r, 1));
+    assert!(text(&r, 1).contains(&format!("`diff {{\"file\": \"{file}\"}}` shows the change by hand")), "{}", text(&r, 1));
+    let said = text(&r, 2);
+    assert!(said.starts_with(&format!("{file} is not as Highlevel last wrote it: the difference is below")), "{said}");
+    assert!(said.contains("\n package orders\n+// mine\n"), "{said}");
+    // The file's own lines are kept as they are, in the text and in the data: a change
+    // under its first lines shows them, and they tell the person to run `highlevel apply`.
+    fs::write(dir.join(file), written.replacen("run `highlevel apply`.\n", "run `highlevel apply`.\n// mine\n", 1)).unwrap();
+    let r = over_mcp(&dir, "2025-06-18", &[("diff", json!({ "file": file }))]);
+    let said = text(&r, 1);
+    assert!(said.contains("\n // Change the entries in highlevel/ and run `highlevel apply`.\n+// mine\n"), "{said}");
+    let hunks: Vec<&str> = r[1]["structuredContent"]["diff"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+    assert!(hunks.contains(&"+// mine") && hunks.iter().any(|l| l.contains("run `highlevel apply`")), "{hunks:?}");
+}
+
+#[test]
 fn functions_are_tested_and_called() {
     let dir = project("fn");
     let before = fs::read_dir(&dir).unwrap().count();

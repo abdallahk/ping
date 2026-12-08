@@ -971,7 +971,12 @@ fn call(root: Option<&Path>, session: &Session, tool: &Tool, input: &Map<String,
             if !err.is_empty() {
                 text = format!("{text}\n{err}");
             }
-            result(session, words::in_terms_of(&text, Some(tool)), Some(data), !ok)
+            let mut text = words::in_terms_of(&text, Some(tool));
+            // A file's difference, as it is: the file's own lines.
+            if let Some(hunks) = brief::hunks(&data).filter(|_| tool.name == "diff") {
+                text = format!("{text}\n{hunks}");
+            }
+            result(session, text, Some(data), !ok)
         }
         None => {
             let said = match (out.is_empty(), err.is_empty()) {

@@ -1920,6 +1920,16 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
     let mut reports = Vec::new();
     let (mut todo, mut unknown) = (0, 0);
     for lang in &langs {
+        // A language the app is not generated in has no app of its own to check: say so, and how to add it.
+        if entries && !app.targets.contains(lang) {
+            let fix = format!(
+                "{lang} is not one of the app's languages: it is generated in {} only. Run `highlevel target add {lang}` to generate it in {lang} too; it says where the {lang} code goes.",
+                app.targets.join(" and ")
+            );
+            reports.push((lang.clone(), vec![doctor::Item { key: format!("{lang}.target"), what: format!("{lang}, one of the app's languages"), state: doctor::State::Todo, fix, standing: false }]));
+            todo += 1;
+            continue;
+        }
         let mut items = doctor::items(&project, &app, lang, true);
         if !entries {
             let flag = if lang == "php" { String::new() } else { format!(" --lang {lang}") };
@@ -2355,7 +2365,10 @@ struct Next {
 
 impl Next {
     fn new(l: &Loaded, plan: &Plan, lang: &str, notes: Vec<String>) -> Next {
-        let tips = doctor::untold(&l.project, &tips(plan));
+        let tips = doctor::untold(&l.project, &tips(l, plan));
+        // With no app here, what the wiring could not do is in files that are not
+        // there yet: `new` makes them, as the step for the app itself says.
+        let notes = if doctor::has_app(&l.project.root, lang) { notes } else { Vec::new() };
         Next { changed: changed_steps(l, plan), standing: standing_steps(l, lang, notes), tips }
     }
 
@@ -2364,10 +2377,12 @@ impl Next {
     }
 }
 
-/// What is worth saying once, the first time a change calls for it.
-fn tips(plan: &Plan) -> Vec<String> {
+/// What is worth saying once, the first time a change calls for it. With
+/// no app to run the code (`--no-app`), nothing is played against one: the
+/// first apply once the app is made around it says it.
+fn tips(l: &Loaded, plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
-    if plan.lang != "php" && !plan.api_changes.is_empty() {
+    if plan.lang != "php" && !l.app.routes.is_empty() && doctor::has_app(&l.project.root, &plan.lang) {
         let name = if plan.lang == "go" { "Go" } else { "Rust" };
         out.push(format!("Run `highlevel conform --lang {}` to hold the {name} app to the dry runs, as the PHP app is held.", plan.lang));
     }

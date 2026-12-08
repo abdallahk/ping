@@ -15,6 +15,9 @@ pub const BRIEF: &[&str] =
 /// The most items of a list a summary keeps.
 const ITEMS: usize = 40;
 
+/// The most lines of a file's difference said in the text of `diff`.
+const HUNK_LINES: usize = 120;
+
 /// The answer as an agent gets it by default: the same data, with what is
 /// rarely needed left out. A refusal is never shortened.
 pub fn shape(tool: &str, input: &Map<String, Value>, mut data: Value) -> Value {
@@ -220,8 +223,15 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
             let targets: Vec<&str> = data["targets"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             lines.push(format!("{app} ({}): {}.", targets.join(", "), counts(&data["counts"])));
             lines.push(format!("{} generated files.", data["generated_files"]));
+            // What is waiting, as the command line says it: the unchanged files are not news.
             if data["pending"].is_object() {
-                lines.push(format!("Pending: {}", plan_counts(&data["pending"])));
+                let s = &data["pending"]["summary"];
+                let n = |key: &str| s[key].as_u64().unwrap_or(0);
+                lines.push(if ["create", "update", "delete", "conflict"].iter().all(|k| n(k) == 0) {
+                    "Pending: nothing. The generated code matches the app's entries.".to_string()
+                } else {
+                    format!("Pending: {} to create, {} to update, {} to delete, {} in conflict. `plan` lists them.", n("create"), n("update"), n("delete"), n("conflict"))
+                });
             }
             // Why there is no plan, as `plan` would say it.
             for e in data["plan_errors"].as_array().into_iter().flatten() {
@@ -267,7 +277,11 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
             if let Some(note) = data["note"].as_str() {
                 lines.push(format!("{note}, so the file is compared with what Highlevel would write now."));
             }
-            lines.push(if data["same"] == true { format!("{path} is {theirs}.") } else { format!("{path} is not {theirs}: `diff` has the hunks, `-` Highlevel's lines, `+` the file's.") });
+            lines.push(if hunks(data).is_none() {
+                format!("{path} is {theirs}.")
+            } else {
+                format!("{path} is not {theirs}: the difference is below, `-` lines Highlevel's, `+` lines the file's.")
+            });
             if data["pending"] == true {
                 lines.push("Changes to the entries not yet applied change it too: `next: true` compares it with them.".into());
             }
@@ -354,6 +368,22 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
         lines.push(more.to_string());
     }
     lines.join("\n")
+}
+
+/// A file's difference as `diff` gives it, for the end of the text: the
+/// hunks themselves, which are short, for a client that reads the text
+/// alone. They are the file's own lines, so nothing in them is told in tool
+/// terms. None when the file is as it was written.
+pub fn hunks(data: &Value) -> Option<String> {
+    let lines: Vec<&str> = data["diff"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !data["path"].is_string() || data["same"] == true || lines.is_empty() {
+        return None;
+    }
+    let mut out = lines.iter().take(HUNK_LINES).copied().collect::<Vec<_>>().join("\n");
+    if lines.len() > HUNK_LINES {
+        out.push_str(&format!("\n… and {} more lines, in `diff`.", lines.len() - HUNK_LINES));
+    }
+    Some(out)
 }
 
 /// What `doctor` found: per language, each step still to do or not
@@ -612,6 +642,25 @@ mod tests {
         let data = json!({"ok": true, "app": "shop", "targets": ["php"], "counts": {"models": 1, "jobs": 0}, "generated_files": 3, "pending": null,
             "plan_errors": [{"code": "schema", "message": "new field `orders.note` is required but has no default", "help": "make it optional"}]});
         assert_eq!(headline("status", true, &data), "shop (php): 1 model.\n3 generated files.\nNo plan: new field `orders.note` is required but has no default\n  = help: make it optional");
+    }
+
+    #[test]
+    fn a_status_says_what_is_pending_and_not_what_is_unchanged() {
+        let status = |summary: Value| json!({"ok": true, "app": "shop", "targets": ["go"], "counts": {"models": 1}, "generated_files": 56, "pending": {"summary": summary}});
+        let text = headline("status", true, &status(json!({"create": 0, "update": 0, "delete": 0, "unchanged": 55, "conflict": 0})));
+        assert_eq!(text, "shop (go): 1 model.\n56 generated files.\nPending: nothing. The generated code matches the app's entries.");
+        let text = headline("status", true, &status(json!({"create": 2, "update": 1, "delete": 0, "unchanged": 52, "conflict": 1})));
+        assert!(text.ends_with("\nPending: 2 to create, 1 to update, 0 to delete, 1 in conflict. `plan` lists them."), "{text}");
+    }
+
+    #[test]
+    fn a_files_difference_is_given_whole_up_to_a_limit() {
+        let lines: Vec<String> = (0..HUNK_LINES + 5).map(|i| format!("+line {i}")).collect();
+        let text = hunks(&json!({"path": "a.go", "same": false, "diff": lines})).unwrap();
+        assert!(text.starts_with("+line 0\n+line 1\n") && text.ends_with("\n… and 5 more lines, in `diff`."), "{text}");
+        assert_eq!(hunks(&json!({"path": "a.go", "same": true, "diff": []})), None);
+        // Only a file's difference: the whole project's is in the data.
+        assert_eq!(hunks(&json!({"diff": ["+x"]})), None);
     }
 
     #[test]

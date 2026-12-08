@@ -5,8 +5,9 @@
 //! An agent has tools, not a command line, so over MCP each such command is
 //! told as the tool call that does the same:
 //! `add_policy {"model": "Order", "rules": ["list=authenticated"]}`.
-//! A command no tool serves (`highlevel new`, `highlevel dev`) is left as
-//! it is: that one is for the person.
+//! A command no tool serves (`highlevel new`, `highlevel apply --force`)
+//! is left as the person types it, and where the text says to run it, an
+//! agent is told to ask the person to: that one is for them.
 
 use super::{Arg, Tool, TOOLS};
 use serde_json::{Map, Value};
@@ -30,8 +31,12 @@ pub fn in_terms_of(text: &str, tool: Option<&Tool>) -> String {
                 let command = &inner[..end];
                 match as_call(command.trim_start_matches("highlevel ")) {
                     Some(call) => out.push_str(&format!("`{call}`")),
-                    // A command for the person is left as they would type it.
-                    None => out.push_str(&format!("`{command}`")),
+                    // A command for the person is left as they would type it,
+                    // and the agent is told to ask them.
+                    None => {
+                        for_the_person(&mut out);
+                        out.push_str(&format!("`{command}`"));
+                    }
                 }
                 rest = &inner[end + 1..];
             }
@@ -45,6 +50,27 @@ pub fn in_terms_of(text: &str, tool: Option<&Tool>) -> String {
     out
 }
 
+/// Before a command no tool runs, where the text tells the reader to run it
+/// ("Run `…`", "then run `…`", "overwrite it: `…`"): an agent asks the
+/// person to. Anywhere else the command is only named, and stays so.
+fn for_the_person(out: &mut String) {
+    // Told so already: a text is told in tool terms once in the data, and again in a result's text.
+    if out.ends_with("the person to run ") {
+        return;
+    }
+    let word_ends = |before: &str| !before.chars().next_back().is_some_and(char::is_alphanumeric);
+    for (said, told) in [("Run ", "Ask the person to run "), ("run ", "ask the person to run ")] {
+        if let Some(before) = out.strip_suffix(said).filter(|b| word_ends(b)) {
+            let at = before.len();
+            out.replace_range(at.., told);
+            return;
+        }
+    }
+    if out.ends_with(": ") {
+        out.push_str("ask the person to run ");
+    }
+}
+
 /// Where in an answer a text speaks to the reader, and so may name a
 /// flag. Anywhere else (a diff, a design token's CSS) `--` is the data's own.
 const PROSE: [&str; 10] = ["error", "message", "help", "notes", "note", "fix", "next", "why", "hint", "more"];
@@ -54,12 +80,18 @@ pub fn translate(value: &mut Value, tool: Option<&Tool>) {
     walk(value, tool, false);
 }
 
+/// Where an answer holds a file's own lines, which are kept as they are:
+/// a generated file says "run `highlevel apply`" to the person reading it.
+const VERBATIM: [&str; 1] = ["diff"];
+
 fn walk(value: &mut Value, tool: Option<&Tool>, prose: bool) {
     match value {
         Value::String(text) if prose && text.contains("--") => *text = in_terms_of(text, tool),
         Value::String(text) if text.contains("`highlevel ") => *text = in_tool_terms(text),
         Value::Array(items) => items.iter_mut().for_each(|v| walk(v, tool, prose)),
-        Value::Object(map) => map.iter_mut().for_each(|(k, v)| walk(v, tool, prose || PROSE.contains(&k.as_str()))),
+        Value::Object(map) => {
+            map.iter_mut().filter(|(k, _)| !VERBATIM.contains(&k.as_str())).for_each(|(k, v)| walk(v, tool, prose || PROSE.contains(&k.as_str())))
+        }
         _ => {}
     }
 }
@@ -215,7 +247,9 @@ pub fn as_call(line: &str) -> Option<String> {
             Arg::Pos(..) if last => drop(input.insert(key, Value::String(placed.by_ref().collect::<Vec<_>>().join(" ")))),
             Arg::Choice(_, _, values) | Arg::Sub(_, _, values) => {
                 let word = placed.next()?;
-                if !values.contains(&word.as_str()) {
+                // A place to fill in, `<lang>`, stands for any of them.
+                let blank = word.starts_with('<') && word.ends_with('>');
+                if !values.contains(&word.as_str()) && !blank {
                     return None;
                 }
                 input.insert(key, Value::String(word));
@@ -266,10 +300,17 @@ mod tests {
         assert_eq!(as_call("plan").unwrap(), "plan");
         assert_eq!(as_call("add api v1").unwrap(), r#"add_api {"version": "v1"}"#);
         assert_eq!(as_call("ui brand --image <file>").unwrap(), r#"ui_brand {"image": "<file>"}"#);
-        // What no tool does is left to the person, in their words.
+        assert_eq!(as_call("target add <lang>").unwrap(), r#"target {"do": "add", "lang": "<lang>"}"#);
+        assert_eq!(as_call("target add cobol"), None);
+        // What no tool does is left to the person, in their words: where it is to be run, the agent asks them.
         assert_eq!(in_tool_terms("or use `highlevel new <name>`."), "or use `highlevel new <name>`.");
-        assert_eq!(in_tool_terms("run `highlevel state --repair`"), "run `highlevel state --repair`");
-        assert_eq!(in_tool_terms("Run `highlevel apply --force` first"), "Run `highlevel apply --force` first");
+        assert_eq!(in_tool_terms("run `highlevel state --repair`"), "ask the person to run `highlevel state --repair`");
+        assert_eq!(in_tool_terms("Run `highlevel apply --force` first"), "Ask the person to run `highlevel apply --force` first");
+        assert_eq!(in_tool_terms("overwrite it: `highlevel apply --force`."), "overwrite it: ask the person to run `highlevel apply --force`.");
+        assert_eq!(in_tool_terms("Rerun `highlevel new x`; `highlevel dev` asks first"), "Rerun `highlevel new x`; `highlevel dev` asks first");
+        // Told once, however often a text is told in tool terms.
+        let once = in_tool_terms("then run `highlevel new x`");
+        assert_eq!(in_tool_terms(&once), "then ask the person to run `highlevel new x`");
         assert_eq!(in_tool_terms("Run `highlevel apply --lang go` first"), r#"Run `apply {"lang": "go"}` first"#);
         assert_eq!(in_tool_terms("`highlevel routes` lists them; `highlevel functions` too"), "`routes` lists them; `functions` too");
         assert_eq!(as_call("apply --verbose").unwrap(), r#"apply {"verbose": true}"#);
@@ -289,8 +330,9 @@ mod tests {
         // Not a flag: a decrement, a CSS property, a line of dashes.
         assert_eq!(in_terms_of("$i-- and x--no-app and ---- and --radius", Some(tool("ui_shape"))), "$i-- and x--no-app and ---- and radius");
         assert_eq!(in_terms_of("pass --no-app", None), "pass --no-app");
-        let mut data = serde_json::json!({ "error": "pass --no-app", "diff": ["+ --no-app"], "notes": ["`highlevel plan --lang go` and --verbose"] });
+        let header = " // Change the entries in highlevel/ and run `highlevel apply`.";
+        let mut data = serde_json::json!({ "error": "pass --no-app", "diff": ["+ --no-app", header], "notes": ["`highlevel plan --lang go` and --verbose"] });
         translate(&mut data, apply);
-        assert_eq!(data, serde_json::json!({ "error": "pass no_app", "diff": ["+ --no-app"], "notes": [r#"`plan {"lang": "go"}` and verbose"#] }));
+        assert_eq!(data, serde_json::json!({ "error": "pass no_app", "diff": ["+ --no-app", header], "notes": [r#"`plan {"lang": "go"}` and verbose"#] }));
     }
 }
