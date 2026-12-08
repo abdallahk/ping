@@ -344,7 +344,7 @@ function DeployHome() {
   else {
     body = [
       busy && DeployUnderWay(),
-      (local.left_behind || deployOtherBranch()) && h('div', { class: 'deploy-note warn' }, Icon('TriangleAlert'), h('p', {}, deployCoded([local.left_behind, deployOtherBranch()].filter(Boolean).join(' ')))),
+      (local.left_behind || deployOtherBranch()) && h('div', { class: 'deploy-note warn' }, Icon('TriangleAlert'), h('p', { class: 'grow' }, deployCoded([local.left_behind, deployOtherBranch()].filter(Boolean).join(' '))), DeployGitActs(local)),
       DeployOverview(local, cloud),
       DeployHistory(cloud.deployments || [], cloud.trouble),
     ];
@@ -356,6 +356,16 @@ function DeployHome() {
       app && button([Icon('Rocket'), busy ? 'Deploying…' : 'Deploy'], deployNow, 'primary small deploy-go', { disabled: busy || !env }),
     ]),
     h('div', { class: 'page-inner' }, body));
+}
+
+/// What is not committed, or not pushed, is a step away, in Git.
+function DeployGitActs(local) {
+  const git = local.git || {};
+  const g = S.git;
+  const busy = g && g.busy;
+  if (!local.left_behind) return null;
+  if (git.changed > 0) return h('div', { class: 'deploy-note-acts' }, button([Icon('GitCommitHorizontal'), 'Commit…'], () => navigate('git'), 'small deploy-commit'));
+  return h('div', { class: 'deploy-note-acts' }, button(busy === 'push' ? [Icon('LoaderCircle', 'spin'), 'Pushing…'] : [Icon('ArrowUp'), 'Push'], async () => { gitState(); await gitPush(); }, 'small deploy-push', { disabled: !!busy }));
 }
 
 function DeploySkeleton(words) {
@@ -385,10 +395,10 @@ function DeployReady(local) {
       why: why('cli', (local.cli && local.cli.problem) || 'Not installed.'),
       act: [button(installing ? [Icon('LoaderCircle', 'spin'), 'Installing…'] : [Icon('Download'), 'Install it'], deployInstall, 'small primary', { disabled: installing }),
         h('a', { class: 'btn small', href: local.cli && local.cli.docs, target: '_blank', rel: 'noreferrer' }, 'Its docs')] },
-    { key: 'repo', ok: git.repo, title: 'A git repository', done: git.branch ? 'On ' + git.branch : 'Yes',
-      why: why('repo', 'This folder is not a git repository yet.') },
+    { key: 'repo', ok: git.repo && !!git.head, title: 'A git repository', done: git.branch ? 'On ' + git.branch : 'Yes',
+      why: why('repo', 'This folder is not a git repository yet.'), act: button([Icon('GitBranch'), git.repo ? 'Commit it in Git' : 'Start it in Git'], () => navigate('git'), 'small primary') },
     { key: 'remote', ok: !!git.repository, title: 'Pushed to GitHub, GitLab or Bitbucket', done: git.repository && git.provider + ' · ' + git.repository,
-      why: why('remote', 'Its `origin` is not on GitHub, GitLab or Bitbucket.') },
+      why: why('remote', 'Its `origin` is not on GitHub, GitLab or Bitbucket.'), act: !git.remote && button([Icon('Cloud'), 'Add its origin in Git'], () => navigate('git'), 'small primary') },
   ];
   return h('section', { class: 'card flush deploy-ready' },
     h('header', { class: 'card-head' }, h('h3', {}, 'Before the first deploy'), button('Check again', deployRefresh, 'small')),

@@ -19,8 +19,8 @@ A deploy needs four things. `highlevel deploy status` checks each one and names 
 | --- | --- |
 | The app | Made, with `highlevel new` or **Make the app** in the console. |
 | Laravel Cloud's CLI | `npm install --global @laravel/cloud-cli`, which needs Node.js 22 or later. Setup in the console installs it into `~/.local`, as it installs the other tools. |
-| A git repository | The app's folder, committed. |
-| Its `origin` | On GitHub, GitLab or Bitbucket, where Cloud reads it from. |
+| A git repository | The app's folder, committed. The console's [Git](console.md#git) makes it one and commits it. |
+| Its `origin` | On GitHub, GitLab or Bitbucket, where Cloud reads it from. The console's Git adds it and pushes to it. |
 
 Then sign in, once for this computer:
 

@@ -1407,11 +1407,12 @@ async function main() {
     await page.context().route('http://cloud.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Laravel Cloud</title>' }));
     await page.goto(await consoleIn(cloudy, { HIGHLEVEL_CLOUD: path.join(__dirname, 'fake-cloud.js'), FAKE_CLOUD_STATE: path.join(work, 'cloud-state.json'), CLOUD_BASE_URL: 'http://cloud.test' }));
     await page.waitForSelector('.nav-item[data-section="deploy"]');
-    check('Deployments is a section of the project, after its look', await page.evaluate(() => [...document.querySelectorAll('.nav-item')].map((a) => a.dataset.section).join(' ')).then((order) => /design deploy/.test(order)));
+    check('Deployments is a section of the project, after its look and Git', await page.evaluate(() => [...document.querySelectorAll('.nav-item')].map((a) => a.dataset.section).join(' ')).then((order) => /design git deploy/.test(order)));
     await go('deploy');
     await page.waitForSelector('.deploy-ready');
     check('it says what a deploy needs first: the app and the CLI are there, a repository is not',
       await page.isVisible('.deploy-steps li.ok[data-step="app"]') && await page.isVisible('.deploy-steps li.ok[data-step="cli"]') && await page.isVisible('.deploy-steps li.now[data-step="repo"]'));
+    check('and that Git starts one', await page.isVisible('.deploy-steps li.now[data-step="repo"] button:has-text("Start it in Git")'));
     check('and names the CLI’s version', (await page.innerText('.deploy-steps li[data-step="cli"]')).includes('Version 0.8.8'));
     await shot('deploy-1-ready');
     // A repository, and on GitHub as far as it knows: `origin/main` holds what is committed.
@@ -1462,6 +1463,7 @@ async function main() {
     await page.click('button[aria-label="Ask again"]');
     await page.waitForSelector('.deploy-note.warn');
     check('a commit not pushed is said on the page', /1 commit not pushed/.test(await page.innerText('.deploy-note.warn')));
+    check('with Push beside it, a step away', await page.isVisible('.deploy-note.warn .deploy-push'));
     await page.click('.deploy-go');
     await page.waitForSelector('.ask');
     check('and again before deploying', /Deploy what origin\/main holds\?/.test(await page.innerText('.ask')));
@@ -1506,6 +1508,133 @@ async function main() {
     const cancelledHere = JSON.parse(fs.readFileSync(path.join(cloudy, '.highlevel', 'deployments', 'depl-0003.json'), 'utf8'));
     check('and its record is kept as cancelled', cancelledHere.state === 'cancelled' && cancelledHere.cancellable === false && cancelledHere.dashboard === 'http://cloud.test/acme/cloudy/production');
     await shot('deploy-9-cancelled');
+    await page.goto('about:blank');
+  }
+
+  console.log('Git: the app’s history, from a folder that is no repository yet to a push');
+  {
+    const storied = path.join(work, 'storied');
+    const bare = path.join(work, 'storied.git');
+    fs.cpSync(path.join(repo, 'examples', 'shop', 'highlevel'), path.join(storied, 'highlevel'), { recursive: true });
+    fs.writeFileSync(path.join(storied, 'artisan'), '');
+    fs.writeFileSync(path.join(storied, 'routes.php'), "<?php\n\nRoute::get('/', fn () => view('welcome'));\n");
+    fs.writeFileSync(path.join(storied, '.gitignore'), '/vendor\n/.highlevel\n');
+    // Who commits is asked here: the computer's own git settings are left out.
+    const gitconfig = path.join(work, 'storied-gitconfig');
+    fs.writeFileSync(gitconfig, '');
+    const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args) => require('child_process').execFileSync('git', args, { cwd: storied, env: gitEnv, stdio: 'pipe' }).toString().trim();
+    require('child_process').execFileSync('git', ['init', '-q', '--bare', '--initial-branch=main', bare]);
+    await page.goto(await consoleIn(storied, { GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: '1' }));
+    await page.waitForSelector('.nav-item[data-section="git"]');
+    check('Git is a section of the project, before Deployments', /git deploy/.test(await page.evaluate(() => [...document.querySelectorAll('.nav-item')].map((a) => a.dataset.section).join(' '))));
+    await go('git');
+    await page.waitForSelector('.git-init');
+    check('a folder that is no repository yet is offered one, on main', /Start the app’s history/.test(await page.innerText('.git-hero')) && /on main/.test(await page.innerText('.git-hero')));
+    await shot('git-1-start');
+    await page.click('.git-init');
+    await page.waitForSelector('.git-identity');
+    check('made one, with git', git('symbolic-ref', '--short', 'HEAD') === 'main');
+    check('every file of the app is listed to commit, new', (await page.$$eval('.git-file', (els) => els.length)) > 10 && await page.isVisible('.git-file[data-path="routes.php"] .git-mark.s-untracked'));
+    check('and, before the first commit, git asks who commits', /Who commits\?/.test(await page.innerText('.git-identity')));
+    await shot('git-2-identity');
+    await page.fill('#git-name', 'Ada Lovelace');
+    await page.fill('#git-email', 'ada@example.com');
+    await page.click('.git-identity button[type="submit"]');
+    await page.waitForSelector('#git-summary');
+    check('signed for this repository alone', git('config', '--local', 'user.email') === 'ada@example.com' && fs.readFileSync(gitconfig, 'utf8') === '');
+    await page.click('.git-file[data-path="routes.php"] .git-file-name');
+    await page.waitForSelector('.git-diff-card[data-path="routes.php"] .gl.add');
+    check('a file opens on its diff, each line numbered', (await page.innerText('.git-diff-card[data-path="routes.php"] .git-diff')).includes("Route::get('/', fn () => view('welcome'));") && /routes\.php/.test(await page.innerText('.crumbs')));
+    check('a commit is not made without a summary', await page.isDisabled('.git-commit-go'));
+    await page.fill('#git-summary', 'The shop');
+    check('and says what it will commit, and to which branch', /Commit to main/.test(await page.innerText('.git-commit-go')) && !(await page.isDisabled('.git-commit-go')));
+    await page.click('.git-commit-go');
+    await page.waitForSelector('.git-clean');
+    check('committed, every file, as the summary says', git('log', '--format=%s|%an') === 'The shop|Ada Lovelace' && git('status', '--porcelain') === '');
+    check('then there is nowhere to push to yet, and it says how to add one', /Nowhere to push to yet/.test(await page.innerText('.git-remote')) && /gh repo create/.test(await page.innerText('.git-remote')));
+    await shot('git-3-committed');
+    await page.fill('#git-remote', 'https://github.com/acme/storied.git');
+    await page.click('.git-remote button[type="submit"]');
+    await page.waitForSelector('.git-push');
+    check('an origin on GitHub is added, and the branch can be published', git('remote', 'get-url', 'origin') === 'https://github.com/acme/storied.git' && /Publish main/.test(await page.innerText('.git-push')) && await page.isVisible('.git-page .page-head a[title="Open acme/storied"]'));
+    // GitHub itself is not reached from here: pushes to it land in a repository on this computer.
+    git('config', 'url.' + bare + '.pushInsteadOf', 'https://github.com/acme/storied.git');
+    await page.click('.git-push');
+    await page.waitForFunction(() => /up to date/.test(document.querySelector('.git-page .page-sub').textContent));
+    check('published, it follows origin/main', git('rev-parse', '--abbrev-ref', 'main@{upstream}') === 'origin/main' && require('child_process').execFileSync('git', ['--git-dir', bare, 'log', '--format=%s', 'main']).toString().trim() === 'The shop');
+    // Two changes: one is committed, the other left out of it.
+    fs.appendFileSync(path.join(storied, 'routes.php'), "Route::get('/orders', fn () => view('orders'));\n");
+    fs.writeFileSync(path.join(storied, 'notes [draft].md'), '# Notes\n\nOrders ship on Mondays.\n');
+    await page.waitForSelector('.git-file[data-path="notes [draft].md"]', { timeout: 10000 });
+    check('a change made outside the console is listed as it is made', await page.isVisible('.git-file[data-path="routes.php"] .git-mark.s-modified') && (await page.innerText('.nav-item[data-section="git"]')).includes('2'));
+    await page.click('.git-file[data-path="routes.php"] .git-file-name');
+    await page.waitForSelector('.git-diff-card[data-path="routes.php"] .gl.add');
+    check('its diff numbers the line added after those it follows', (await page.$$eval('.git-diff-card .gl.add i', (els) => els.map((e) => e.textContent).join(','))) === ',4');
+    await shot('git-4-diff');
+    await page.click('.git-file[data-path="notes [draft].md"] .git-check input');
+    await page.fill('#git-summary', 'Add the orders route');
+    await page.fill('#git-description', 'Lists every order.');
+    check('a file left out is said on the button', /Commit 1 file to main/.test(await page.innerText('.git-commit-go')));
+    await page.keyboard.press('Control+Enter');
+    await page.waitForFunction(() => document.querySelectorAll('.git-file').length === 1);
+    check('only what was chosen is committed', git('show', '--name-only', '--format=%s', 'HEAD').split('\n').filter(Boolean).join('|') === 'Add the orders route|routes.php' && git('status', '--porcelain') === '?? "notes [draft].md"');
+    check('and it waits to be pushed', /1 commit to push/.test(await page.innerText('.git-page .page-sub')) && /Push\s*1/.test(await page.innerText('.git-push')));
+    await page.evaluate(() => { location.hash = hashFor('git', 'changes', 'routes.php'); });
+    await page.waitForSelector('.git-diff-card[data-path="notes [draft].md"]');
+    check('a file no longer changed, named in the address, opens the first that is', await page.isVisible('.git-file.on[data-path="notes [draft].md"]') && /notes \[draft\]\.md/.test(await page.innerText('.crumbs')));
+    await page.click('.git-file[data-path="notes [draft].md"] .git-file-undo');
+    await page.waitForSelector('.ask');
+    check('putting back a new file says it is deleted, and cannot be brought back', /Put back notes \[draft\]\.md\?/.test(await page.innerText('.ask')) && /It is new, so it is deleted/.test(await page.innerText('.ask')) && /git cannot bring it back/.test(await page.innerText('.ask')));
+    await page.click('.ask button:has-text("Put it back")');
+    await page.waitForSelector('.git-clean');
+    check('and it is gone', !fs.existsSync(path.join(storied, 'notes [draft].md')));
+    // History: the latest commit, not pushed, is undone and made again.
+    await page.click('.git-tab:has-text("History")');
+    await page.waitForSelector('.git-commit-card');
+    check('History lists the commits, the latest open, not pushed yet', (await page.$$eval('.git-commit-row .git-commit-subject', (els) => els.map((e) => e.textContent).join('|'))) === 'Add the orders route|The shop'
+      && await page.isVisible('.git-commit-row.on .git-unpushed') && /Not pushed/.test(await page.innerText('.git-commit-card')) && /Lists every order\./.test(await page.innerText('.git-commit-body')));
+    check('with what it changed', await page.isVisible('.git-commit-page, .git-diff-card[data-path="routes.php"]') && /1 file changed/.test(await page.innerText('.git-files-head')));
+    await shot('git-5-history');
+    await page.click('.git-undo');
+    await page.waitForSelector('.ask');
+    check('Undo says nothing is lost', /Nothing is lost/.test(await page.innerText('.ask')));
+    await page.click('.ask button:has-text("Undo it")');
+    await page.waitForSelector('.git-file[data-path="routes.php"]');
+    check('undone, its change is back, and its words are ready to commit again', git('log', '--format=%s') === 'The shop' && (await page.inputValue('#git-summary')) === 'Add the orders route' && (await page.inputValue('#git-description')) === 'Lists every order.');
+    await page.click('.git-commit-go');
+    await page.waitForSelector('.git-clean');
+    await page.click('.git-push');
+    await page.waitForFunction(() => /up to date/.test(document.querySelector('.git-page .page-sub').textContent));
+    check('pushed', require('child_process').execFileSync('git', ['--git-dir', bare, 'log', '--format=%s', 'main']).toString().trim().split('\n')[0] === 'Add the orders route');
+    // Branches: one made, then back to main.
+    await page.click('.git-branch-btn');
+    await page.click('.git-branch-menu button:has-text("New branch")');
+    await page.fill('#git-branch-name', 'feature/refunds');
+    await page.click('.git-new-branch button[type="submit"]');
+    await page.waitForFunction(() => /feature\/refunds/.test(document.querySelector('.git-branch-btn').textContent));
+    check('a branch is made and checked out, and can be published', git('branch', '--show-current') === 'feature/refunds' && /Publish feature\/refunds/.test(await page.innerText('.git-push')));
+    await page.click('.git-branch-btn');
+    await shot('git-6-branches');
+    check('the branches are listed, the one checked out marked', (await page.$$eval('.git-branch-menu .menu-item[data-branch]', (els) => els.map((e) => e.dataset.branch).join(' '))) === 'feature/refunds main' && await page.isVisible('.git-branch-menu .menu-item.on[data-branch="feature/refunds"]'));
+    await page.click('.git-branch-menu .menu-item[data-branch="main"]');
+    await page.waitForFunction(() => /main/.test(document.querySelector('.git-branch-btn strong').textContent));
+    check('and switched back', git('branch', '--show-current') === 'main');
+    // A pushed commit is reverted, not undone.
+    await page.click('.git-tab:has-text("History")');
+    await page.waitForSelector('.git-commit-card');
+    check('a pushed commit offers no undo, but a revert', !(await page.isVisible('.git-undo')) && await page.isVisible('.git-revert') && /Pushed/.test(await page.innerText('.git-commit-card')));
+    await page.click('.git-revert');
+    await page.waitForSelector('.ask');
+    check('Revert says a new commit undoes it, and it stays in the history', /A new commit is made that undoes what/.test(await page.innerText('.ask')) && /stays in the history/.test(await page.innerText('.ask')));
+    await page.click('.ask button:has-text("Revert it")');
+    await page.waitForFunction(() => /Revert/.test((document.querySelector('.git-commit-row .git-commit-subject') || {}).textContent || ''));
+    check('reverted with a new commit, the route gone again', git('log', '-1', '--format=%s') === 'Revert "Add the orders route"' && !fs.readFileSync(path.join(storied, 'routes.php'), 'utf8').includes('/orders'));
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type('push');
+    check('⌘K pushes too', (await page.innerText('.palette')).includes('Push to origin'));
+    await page.keyboard.press('Escape');
+    await shot('git-7-reverted');
     await page.goto('about:blank');
   }
 

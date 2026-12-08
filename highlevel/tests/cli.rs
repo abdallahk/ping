@@ -4228,3 +4228,134 @@ fn refusals_name_the_way_out() {
     assert_eq!(status["unread_files"], serde_json::json!(["highlevel/models/Order.json"]));
     assert!(status["diagnostics"][0]["line"].as_u64().is_some(), "{status}");
 }
+
+/// Git from the console: a repository made, who commits, a push to a
+/// remote, what another pushed fetched and pulled, and what the page will
+/// not do: push over another's commits, pull what has moved on both sides,
+/// revert a merge, or change anything while a merge is under way.
+#[cfg(unix)]
+#[test]
+fn the_console_keeps_the_repository() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("console-git");
+    let _ = fs::remove_dir_all(&dir);
+    let (app, origin, other) = (dir.join("app"), dir.join("origin.git"), dir.join("other"));
+    fs::create_dir_all(&app).unwrap();
+    // The tests' folder is inside the checkout's own repository, and this
+    // computer's git settings are its own: neither is seen here.
+    let settings = dir.join("gitconfig");
+    fs::write(&settings, "").unwrap();
+    let vars = [("GIT_CEILING_DIRECTORIES", dir.to_str().unwrap()), ("GIT_CONFIG_GLOBAL", settings.to_str().unwrap()), ("GIT_CONFIG_NOSYSTEM", "1")];
+    let git = |at: &Path, args: &[&str]| {
+        let out = Command::new("git").args(["-c", "user.name=Grace", "-c", "user.email=grace@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(at).envs(vars).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&dir, &["init", "-q", "--bare", "origin.git"]);
+    let mut console = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&app)
+        .args(["console", "--port", "0"])
+        .envs(vars)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(console.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let addr = first.trim().trim_start_matches("Highlevel console: http://").trim_end_matches('/').to_string();
+    let token = token_in(&http(&addr, "GET", "/", "", "").1);
+    let value = |body: String| serde_json::from_str::<serde_json::Value>(&body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"));
+    let get = |path: &str| value(http(&addr, "GET", path, &token, "").1);
+    let post = |path: &str, body: &str| value(http(&addr, "POST", path, &token, body).1);
+    let said = |answer: &serde_json::Value| answer["text"].as_str().unwrap_or("").to_string();
+    let refused = |path: &str, body: &str, words: &str| {
+        let answer = post(path, body);
+        assert_eq!(answer["ok"], false, "{path} {body}: {answer}");
+        assert!(said(&answer).contains(words), "{path} {body}: {answer}");
+    };
+    assert_eq!(http(&addr, "POST", "/api/git/init", "", "{}").0, 403);
+
+    // Not a repository yet: one is made, on main.
+    let status = get("/api/git");
+    assert_eq!((status["installed"].clone(), status["repo"].clone(), status["default_branch"].clone()), (serde_json::json!(true), serde_json::json!(false), serde_json::json!("main")));
+    assert_eq!(post("/api/git/init", "{}")["ok"], true);
+    refused("/api/git/init", "{}", "already");
+    assert_eq!(get("/api/git")["branch"], "main");
+
+    // Git is told who commits before the first commit.
+    fs::write(app.join("a.txt"), "one\n").unwrap();
+    refused("/api/git/commit", r#"{"summary": "First", "all": true}"#, "who is committing");
+    refused("/api/git/identity", r#"{"name": "Ada", "email": "not an address"}"#, "email");
+    assert_eq!(post("/api/git/identity", r#"{"name": "Ada", "email": "ada@example.com"}"#)["ok"], true);
+    refused("/api/git/commit", r#"{"summary": "", "all": true}"#, "Say what the commit does");
+    let committed = post("/api/git/commit", r#"{"summary": "First", "all": true}"#);
+    assert!(said(&committed).starts_with("Committed `") && said(&committed).ends_with("to `main`: 1 file."), "{committed}");
+    assert_eq!(git(&app, &["log", "--format=%s %an"]), "First Ada");
+    refused("/api/git/commit", r#"{"summary": "Again", "all": true}"#, "Nothing has changed");
+
+    // Pushed to its origin, which it follows from then on.
+    refused("/api/git/push", "{}", "nowhere to push");
+    refused("/api/git/remote", r#"{"url": "--upload-pack=touch"}"#, "address");
+    assert_eq!(post("/api/git/remote", &serde_json::json!({ "url": origin.to_str().unwrap() }).to_string())["ok"], true);
+    refused("/api/git/remote", &serde_json::json!({ "url": origin.to_str().unwrap() }).to_string(), "has an `origin` already");
+    assert_eq!(said(&post("/api/git/push", "{}")), "Pushed `main` to `origin`, which it follows now.");
+    let status = get("/api/git");
+    assert_eq!((status["upstream"].clone(), status["ahead"].clone()), (serde_json::json!("origin/main"), serde_json::json!(0)));
+
+    // What another pushes is fetched, then pulled.
+    git(&dir, &["clone", "-q", origin.to_str().unwrap(), "other"]);
+    fs::write(other.join("b.txt"), "two\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "Second, from elsewhere"]);
+    git(&other, &["push", "-q"]);
+    assert_eq!(said(&post("/api/git/fetch", "{}")), "Fetched. `origin/main` has 1 commit to pull.");
+    assert_eq!(get("/api/git")["behind"], 1);
+    assert_eq!(said(&post("/api/git/pull", "{}")), "Pulled 1 commit from `origin/main`.");
+    assert!(app.join("b.txt").exists());
+    assert_eq!(said(&post("/api/git/pull", "{}")), "Up to date with `origin/main` already.");
+
+    // Both sides move on: no push over the other's commit, and no pull that
+    // would have to merge or rebase.
+    fs::write(other.join("c.txt"), "three\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-qm", "Third, from elsewhere"]);
+    git(&other, &["push", "-q"]);
+    fs::write(app.join("d.txt"), "four\n").unwrap();
+    assert_eq!(post("/api/git/commit", r#"{"summary": "Fourth", "paths": ["d.txt"]}"#)["ok"], true);
+    refused("/api/git/push", "{}", "`origin/main` has commits this branch does not. Pull them first");
+    refused("/api/git/pull", "{}", "have each moved on");
+    assert_eq!(git(&app, &["rev-list", "--count", "HEAD"]), "3");
+
+    // A merge, made in a terminal, is not reverted or undone here.
+    git(&app, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    let merge = git(&app, &["rev-parse", "HEAD"]);
+    refused("/api/git/revert", &serde_json::json!({ "hash": merge }).to_string(), "is a merge");
+    refused("/api/git/undo", &serde_json::json!({ "hash": merge }).to_string(), "merge");
+    assert_eq!(post("/api/git/push", "{}")["ok"], true);
+    refused("/api/git/undo", &serde_json::json!({ "hash": merge }).to_string(), "pushed already");
+
+    // While a merge with a conflict is under way, the page changes nothing.
+    fs::write(other.join("a.txt"), "one, theirs\n").unwrap();
+    git(&other, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    git(&other, &["commit", "-qam", "Theirs"]);
+    git(&other, &["push", "-q"]);
+    fs::write(app.join("a.txt"), "one, ours\n").unwrap();
+    assert_eq!(post("/api/git/commit", r#"{"summary": "Ours", "all": true}"#)["ok"], true);
+    git(&app, &["pull", "-q", "--no-rebase", "--no-edit"]);
+    let status = get("/api/git");
+    assert_eq!(status["under_way"], "merge", "{status}");
+    assert_eq!(status["files"][0]["state"], "conflicted", "{status}");
+    refused("/api/git/commit", r#"{"summary": "Settled", "all": true}"#, "A merge is under way");
+    refused("/api/git/branch", r#"{"name": "elsewhere"}"#, "A merge is under way");
+    git(&app, &["merge", "--abort"]);
+    assert_eq!(get("/api/git")["under_way"], serde_json::Value::Null);
+
+    // Asked about what is not there.
+    assert_eq!(get("/api/git/diff?path=nothing.txt")["ok"], false);
+    assert_eq!(get("/api/git/commit?hash=zzz")["text"], "That is not a commit's hash.");
+    assert!(get(&format!("/api/git/commit?hash={}", &merge[..7]))["files"].as_array().is_some_and(|f| f.len() == 1));
+    refused("/api/git/rebase", "{}", "not something Git does here");
+    refused("/api/git/switch", r#"{"name": "nowhere"}"#, "no branch `nowhere`");
+    console.kill().unwrap();
+    let _ = console.wait();
+}

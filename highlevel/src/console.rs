@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 20] = [
+const SCRIPTS: [(&str, &str); 21] = [
     ("/console.js", include_str!("console/console.js")),
     ("/marks.js", include_str!("console/marks.js")),
     ("/sound.js", include_str!("console/sound.js")),
@@ -38,13 +38,14 @@ const SCRIPTS: [(&str, &str); 20] = [
     ("/models.js", include_str!("console/models.js")),
     ("/workspace.js", include_str!("console/workspace.js")),
     ("/deploy.js", include_str!("console/deploy.js")),
+    ("/git.js", include_str!("console/git.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
 const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 88] = [
+const UI_ICONS: [&str; 89] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -52,7 +53,7 @@ const UI_ICONS: [&str; 88] = [
     "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
-    "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin",
+    "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
 ];
 
 fn icons_script() -> String {
@@ -232,6 +233,8 @@ struct Server {
     make: Arc<crate::make::Make>,
     /// Deploys, an application made on Laravel Cloud, and signing in to it.
     deploys: Arc<crate::deploy::Deploys>,
+    /// One change to the repository at a time: a commit, a push, a switch.
+    git: Mutex<()>,
 }
 
 struct Request {
@@ -426,6 +429,7 @@ impl Server {
             agent: Agent::new(root),
             make: crate::make::Make::new(root),
             deploys: crate::deploy::Deploys::new(root),
+            git: Mutex::new(()),
         }
     }
 
@@ -795,6 +799,30 @@ impl Server {
         }
     }
 
+    /// Git: the repository the app is in, what has changed, its history and
+    /// branches; and the page's commits, pushes, pulls, switches and reverts,
+    /// one at a time.
+    fn git(&self, request: &Request) -> Response {
+        let query = |key: &str| request.query.split('&').find_map(|pair| pair.strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(crate::brand::percent_decoded).unwrap_or_default();
+        match (request.method.as_str(), &request.path["/api/git".len()..]) {
+            ("GET", "") => Response::json(200, &crate::git::status(&self.root)),
+            ("GET", "/diff") => Response::json(200, &crate::git::changed(&self.root, &query("path"))),
+            ("GET", "/log") => Response::json(200, &crate::git::log(&self.root, query("skip").parse().unwrap_or(0))),
+            ("GET", "/commit") => Response::json(200, &crate::git::shown(&self.root, &query("hash"))),
+            ("POST", path) if path.starts_with('/') => {
+                let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+                let Ok(_one) = self.git.try_lock() else {
+                    return Response::json(200, &json!({ "ok": false, "text": "Git is busy with something else from this page: wait for it to finish." }));
+                };
+                match crate::git::act(&self.root, &path[1..], &body) {
+                    Ok(text) => Response::json(200, &json!({ "ok": true, "text": text })),
+                    Err(text) => Response::json(200, &json!({ "ok": false, "text": text })),
+                }
+            }
+            _ => Response::refused(405, "That is not something the console does."),
+        }
+    }
+
     /// "Make the app": start `highlevel new` here, follow it, stop it.
     fn make(&self, request: &Request) -> Response {
         match (request.method.as_str(), &request.path["/api/make".len()..]) {
@@ -883,7 +911,7 @@ impl Server {
             return Response::refused(403, "This request did not come from the console's page.");
         }
         // While `new` makes the app, nothing else changes the folder.
-        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/");
+        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/") || request.path.starts_with("/api/git/");
         if request.method == "POST" && changes && self.make.running() {
             return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
         }
@@ -905,6 +933,7 @@ impl Server {
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
             (_, path) if path == "/api/make" || path.starts_with("/api/make/") => self.make(request),
             (_, path) if path == "/api/deploy" || path.starts_with("/api/deploy/") => self.deploy(request),
+            (_, path) if path == "/api/git" || path.starts_with("/api/git/") => self.git(request),
             (_, path) if api || path == "/" => Response::refused(405, "That is not something the console does."),
             _ => Response::refused(404, "Not found."),
         }
@@ -1326,6 +1355,7 @@ mod tests {
             agent: Agent::new(Path::new(".")),
             make: crate::make::Make::new(Path::new(".")),
             deploys: crate::deploy::Deploys::new(Path::new(".")),
+            git: Mutex::new(()),
         }
     }
 

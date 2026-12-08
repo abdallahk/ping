@@ -210,7 +210,7 @@ function Crumbs() {
   const sec = currentSection();
   return h('nav', { class: 'crumbs', 'aria-label': 'Where you are' },
     h('a', { href: hashFor(sec.id) }, sec.label),
-    S.route.item && [h('span', { class: 'sep' }, '/'), h('span', { class: 'here' }, S.route.item)]);
+    S.route.item && [h('span', { class: 'sep' }, '/'), h('span', { class: 'here' }, (sec.crumb && sec.crumb(S.route.item, S.route.tab)) || S.route.item)]);
 }
 
 function StudioTop() {

@@ -93,6 +93,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
 | Functions | `g f` | What a step can call (see [functions](#functions)). |
 | Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
+| Git | `g g` | The app's repository: what has changed, each file's diff, a commit of the files chosen, the history, branches, and push and pull (see [Git](#git)). |
 | Deployments | `g y` | The app on Laravel Cloud: what a deploy needs, signing in, the application and its address, each deployment and its build log as it streams (see [deployments](#deployments)). |
 | Settings | `g ,` | The project, the agent, the console's own look and sounds, the tools on this computer. |
 
@@ -341,16 +342,33 @@ The files are kept outside the project, in a folder under the computer's tempora
 
 Each request to the agent ends with what it changed: the entries it added, changed or removed, as one change set. **Review** shows the difference of each file. **Undo this run** puts every file it changed back as it was before the run, after asking; only the latest run can be undone, and not while the agent is at work. Code already applied from the entries stays until the next apply. Nothing the agent changes is applied unless you, or a request that asks for it, apply it.
 
+## Git
+
+Git is the app's repository, from the page. It is git itself that does each thing, in the project's folder, so a terminal sees the same repository, and the page follows what a terminal, an editor or the agent changes.
+
+| | |
+| --- | --- |
+| No repository yet | **Make it a repository** runs `git init`, on `main` unless your git names another first branch. |
+| Changes | Each file changed since the last commit, new, changed, deleted or renamed, with a box to leave it out of the next commit. A file opens on its diff, each line numbered as it was and as it is. **Put back** makes a file as the last commit has it, and deletes a new one, once you say so. |
+| Commit | A summary, a description if you like, and **Commit** (or ⌘↵), which commits the files chosen and nothing else staged. Before the first commit, git asks who commits: a name and an email, for this repository or for every one on this computer. |
+| History | The branch's commits, newest first, the ones not pushed marked. A commit opens on what it changed. **Revert** makes a new commit that undoes one, which is safe on a branch others have; **Undo** takes back the latest commit while it is not pushed yet, its changes back in Changes and its words ready to commit again. |
+| Branches | The branch button lists the branches, here and on `origin`, with how far each is ahead and behind; one is switched to, or made from where you are. What has changed comes along. |
+| Push, pull, fetch | **Push** sends the commits to the branch's remote, or publishes a new branch to `origin`; **Pull** takes what the remote has, when it only adds to what is here; **Fetch** asks the remote what is new. With no remote yet, the page asks for its `origin`'s address. |
+
+Nothing here force-pushes, resets hard or rebases. Where git would have to merge or rebase, or overwrite a change not committed, the page says so and changes nothing: that is done in a terminal, as you choose. While a merge or rebase begun in a terminal is under way, the page changes nothing until it is finished. Git never asks for a password or a passphrase here: what it would ask for, the page says to do once in a terminal, or to set up a credential helper, `gh auth setup-git`, or an SSH key in your agent.
+
+The bar of sections shows how many files have changed. **⌘K** has **Commit the changes**, **Push to origin**, **Pull from origin**, **Switch branch** and **Git history**.
+
 ## Deployments
 
 Deployments puts the app on Laravel Cloud and deploys it, with a button, through Cloud's own CLI, as [`highlevel deploy`](deploy.md) does in a terminal. What it shows follows where the app is:
 
 | | |
 | --- | --- |
-| Before the first deploy | Each thing a deploy needs, checked on this computer: the app made, Laravel Cloud's CLI (with **Install it**), a git repository, and its `origin` on GitHub, GitLab or Bitbucket. The first missing one says how to set it right. |
+| Before the first deploy | Each thing a deploy needs, checked on this computer: the app made, Laravel Cloud's CLI (with **Install it**), a git repository with a commit, and its `origin` on GitHub, GitLab or Bitbucket. The first missing one says how to set it right; the repository and its `origin` are made in [Git](#git). |
 | Not signed in | **Sign in** runs `cloud auth`, which opens Cloud's sign-in in the browser. The CLI keeps the token, not Highlevel. |
 | No application yet | Its name, region and database, and **Make it and deploy**, which runs `cloud ship` and follows the first deploy. |
-| The application | Its address, environment, branch, region and repository; which deployment is live; what Cloud will not see yet (files not committed, commits not pushed); **Deploy**; and the latest deployments, each with its status, commit, where it was started, when, and how long it took. |
+| The application | Its address, environment, branch, region and repository; which deployment is live; what Cloud will not see yet (files not committed, with **Commit…**, or commits not pushed, with **Push**); **Deploy**; and the latest deployments, each with its status, commit, where it was started, when, and how long it took. |
 
 **Deploy** says first what the remote does not hold yet, and asks. Then it opens the deployment as soon as Cloud names it: each step of the build and of the deploy, with what it prints as it prints it, the step under way open and the clock running. Once it is over, a chime and a word say how; a step that failed is open on its output, with why it failed above it. Beside the log: the application, environment, address, branch, commit and author, when it started and how long it took, who started it and from where, and what Cloud said at each turn.
 

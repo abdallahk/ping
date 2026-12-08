@@ -17,6 +17,7 @@ mod diag;
 mod doctor;
 mod dry;
 mod gen;
+mod git;
 mod icons;
 mod kit;
 mod logic;
