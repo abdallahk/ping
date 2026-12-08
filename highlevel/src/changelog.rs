@@ -91,9 +91,11 @@ fn sections(text: &str) -> Vec<Section> {
     out
 }
 
-/// A bullet's headline: its bold lead, with a bold that follows it after
-/// `and` or a comma (`**init** and **target**`); or, with none, its first
-/// sentence.
+/// A bullet's headline: its bold lead, written as a title with its own
+/// full stop (`**Go and Rust.**`); or else its first sentence. A lead that
+/// is only a name (`**status** reports each language…`, `**init** and
+/// **target**: the languages…`) says nothing alone, so the sentence it
+/// begins is the headline.
 fn headline(text: &str) -> String {
     let mut lead = String::new();
     if let Some(mut rest) = text.strip_prefix("**") {
@@ -105,7 +107,7 @@ fn headline(text: &str) -> String {
             rest = more;
         }
     }
-    if lead.is_empty() {
+    if !lead.trim_end().ends_with('.') {
         lead = first_sentence(text).to_string();
     }
     plain(lead.trim().trim_end_matches(['.', ':']))
@@ -207,7 +209,8 @@ Go and Rust. Held to one suite.
         let seven = &all[0];
         assert_eq!((seven.heading.as_str(), seven.about.as_str()), ("0.7.0 (1 March 2027)", "Pages in Vue."));
         let headlines: Vec<&str> = seven.items.iter().map(|i| i.headline.as_str()).collect();
-        assert_eq!(headlines, ["Vue", "`init` and `target`", "`plan`"]);
+        // A lead that is only a name says nothing alone: it is given with the rest of its sentence.
+        assert_eq!(headlines, ["Vue", "`init` and `target`: the languages", "`plan` lists more, over two lines"]);
         assert_eq!(seven.items[0].text, "Vue. The pages on the kit's Vue version. See the pages.");
         assert_eq!(seven.items[2].text, "`plan` lists more, over two lines.");
         assert_eq!(all[1].about, "Go and Rust. Held to one suite.");
@@ -221,6 +224,14 @@ Go and Rust. Held to one suite.
         let all = between("0.1.0", VERSION).unwrap();
         assert!(all.iter().any(|s| s.version == VERSION), "CHANGELOG.md has no section for {VERSION}");
         assert!(all.iter().all(|s| !s.items.is_empty() && s.items.iter().all(|i| !i.headline.is_empty())));
+        // No headline is a bare name, such as `status` or "The docs".
+        let this = all.iter().find(|s| s.version == VERSION).unwrap();
+        let headlines: Vec<&str> = this.items.iter().map(|i| i.headline.as_str()).collect();
+        assert!(headlines.iter().all(|h| !(h.starts_with('`') && h.ends_with('`') && h.matches('`').count() == 2) && *h != "The docs"), "{headlines:#?}");
+        assert!(headlines.contains(&"Go and Rust"), "{headlines:#?}");
+        for begun in ["`highlevel conform`: the dry runs played", "`status` reports each language: ", "The docs are split by task"] {
+            assert!(headlines.iter().any(|h| h.starts_with(begun)), "{begun}: {headlines:#?}");
+        }
         // No 0.5 was released: from it, this version's notes; from this version, none.
         assert!(versions(&between("0.5.0", VERSION).unwrap()).contains(&VERSION));
         assert!(between(VERSION, VERSION).unwrap().is_empty());

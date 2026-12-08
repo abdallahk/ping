@@ -104,7 +104,7 @@ Any other step (`if`, `each`, `query`, `create`, `update`, `notify`, `return`, `
 | `add notification <Name>` | a notification | `--domain Name`, `--to Model`, `--param name:type` (repeat), `--via mail,database`, `--subject`, `--line` (repeat), `--action-text` and `--action-url`, `--data key=value` (repeat); `--notice-title`, `--notice-body`, `--notice-url` and `--tone` for what the bell shows of a stored one; `--queued` |
 | `add endpoint <Model> <name> <Action>` | an endpoint on the model's controller, and its policy rule with `--allow` | `--api v1`, `--method get\|post\|put\|patch\|delete`, `--collection`, `--allow <who>` (needed unless the policy already has a rule for the endpoint) |
 | `add hook <Model> <created\|updated\|deleted> <Job>` | an event and a listener | `--sync` |
-| `add schedule "<cadence>" <Job>` | a schedule | `--sync`, `--timezone tz` |
+| `add schedule "<cadence>" <Job>` | a schedule. The job first (`add schedule PruneDrafts "daily"`) is read the same | `--sync`, `--timezone tz` |
 | `add term <term> "<text>"` | a glossary term | the term is an entry's name, `Model.field`, or `Job.1` for the first step of a job or an action |
 | `add ui` | the app's own pages, or a change to their kit, API or path | `--kit react`, `--api v1`, `--prefix admin` (`/` for none) |
 | `add page <Name>` | a page of its own, with a header to start from | `--title`, `--path`, `--icon Name` (lucide), `--range 7d\|30d\|90d\|12m\|all`, `--allow <who>` (repeat), `--no-nav`, `--domain Name` |
@@ -153,6 +153,17 @@ $ highlevel add policy Order archive=role:admin
 error: `archive` is not an operation of Order, nor one of its endpoints. To serve an action as `archive` and say who may call it, add the endpoint with its rule: `highlevel add endpoint Order archive <Action> --allow role:admin`.
 $ highlevel add endpoint Order archive ArchiveOrder
 error: Nobody may call `archive` yet: OrderPolicy has no rule for it. Say who may as you add it: `highlevel add endpoint Order archive ArchiveOrder --allow role:admin` (or public, authenticated, owner:<field>).
+```
+
+A field the applied tables cannot take is refused as it is added, with the same `add` made to fit, since there is no field yet to change:
+
+```console
+$ highlevel add field Order ref:text
+error[schema]: new field `orders.ref` is required but has no default, so existing rows would have no value. Make it optional or give it a default.
+  --> highlevel/domains/sales/models/Order.json: Order: fields.ref
+  = help: make it optional, `highlevel add field Order ref:text?`, or give it a default, `highlevel add field Order ref:text=<value>`
+
+1 problem found. Nothing was changed.
 ```
 
 ## `change`
@@ -224,7 +235,16 @@ Removed model Invoice
   - highlevel/domains/sales/models/Invoice.json
 ```
 
-Takes something out, together with what exists only for it. Anything else that still refers to it stops the removal, and the report says what, as `check` would.
+Takes something out, together with what exists only for it. Anything else that still refers to it stops the removal, and the report says what, as `check` would. For a model, it lists each entry that still refers to it, with the command that takes it out or the file to change:
+
+```console
+$ highlevel remove model Customer
+error: `Customer` cannot be removed yet: these entries still refer to it.
+  - PageView.customer, a relation to it: `highlevel remove field PageView customer`
+  - Order.customer, a relation to it: `highlevel remove field Order customer`
+  - the notification OrderPaid, sent to a Customer: send it to another model (`to` in highlevel/domains/sales/notifications/OrderPaid.json), or `highlevel remove notification OrderPaid`
+Remove or change them first (a relation's field goes from the resources, requests and pages with it), then run `highlevel remove model Customer` again. Nothing was changed.
+```
 
 | Command | Also removes |
 | --- | --- |
@@ -667,7 +687,7 @@ shop was last applied with Highlevel 0.3.0, and this is Highlevel 0.6.0.
 What arrived after Highlevel 0.3.0:
   0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.
     - Go and Rust
-    - `highlevel conform`
+    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP
     - Error pages in Go and Rust
     …
   0.4: The app's own pages, on the shadcn Laravel starter kit (php-react).
@@ -692,7 +712,7 @@ Run `highlevel upgrade --apply` to write it and record Highlevel 0.6.0 in highle
 Moves the project to this version of Highlevel as a step of its own, with what that changes shown first. It reads which Highlevel last wrote the project's state from `files.json` (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)), and shows:
 
 - that version and this one;
-- what arrived between them, from the changelog in the binary: each version's heading and the headline of each change. `--verbose` gives each change in full;
+- what arrived between them, from the changelog in the binary: each version's heading and the headline of each change, which is its bold lead where that is a title of its own (**Go and Rust.**), or else its first sentence, so that a name such as `highlevel conform` comes with what it does. `--verbose` gives each change in full;
 - the plan of what this version writes differently from the same entries, file by file, as [`plan`](#plan) shows it, in the language the state was written for; and whether the state is rewritten in this version's format.
 
 It changes nothing. `--apply` writes the plan as `apply` does, under the same consents, and records this version in `files.json`. It stops where `apply` stops, with the same ways on:
@@ -703,7 +723,7 @@ Applied for shop (php): 1 file updated, 163 unchanged.
 Upgraded shop from Highlevel 0.3.0 to 0.6.0, and rewrote highlevel/state in this version's format.
 ```
 
-A plain `apply` records this version too, but shows nothing first, and writes whatever else has changed in the entries with it.
+A plain `apply` records this version too, but shows nothing first, and writes whatever else has changed in the entries with it; `plan` and `apply` point to `upgrade` when they meet a project an older Highlevel applied (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)).
 
 **Only Highlevel's own changes.** So that the plan holds what the new version writes differently and nothing else, `upgrade` compares the entries with the app as last applied, as [`diff`](#diff) does. When they have changed since, the two would be mixed in one plan, so it refuses, naming the entries that changed, with the ways on:
 
@@ -715,15 +735,15 @@ error: 4 entries changed since the last apply stand in the way: the plan would m
   ~ pages/Order.record  (blocks)
   ~ glossary/Order.total
 To go on, one of:
-  - apply the changes first with Highlevel 0.3.0, which applied the entries last, then run `highlevel upgrade` again: its plan then holds what Highlevel 0.6.0 writes differently, alone;
   - set the changes aside (with `git stash`, say), upgrade, then bring them back and apply them;
-  - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`.
+  - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`;
+  - if Highlevel 0.3.0, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel 0.6.0 writes differently, alone.
 Nothing was changed.
 ```
 
 With `--with-entries`, the plan holds both, and the entries that changed are listed above it.
 
-In a project this version applied last, `upgrade` says there is nothing to upgrade. So it does where nothing has been applied yet, and says to run `plan` and `apply` instead. Both exit with 0. A state written by a newer Highlevel is refused, as by every command.
+In a project this version applied last, `upgrade` says there is nothing to upgrade. So it does where nothing has been applied yet, and says to run `plan` and `apply` instead. Both exit with 0. In a project a newer Highlevel applied, it says there is nothing to upgrade to, and `--apply` is refused as every command that writes is there (see [which Highlevel wrote it](#what-highlevel-keeps-in-the-project)).
 
 | Option | Meaning |
 | --- | --- |
@@ -804,13 +824,36 @@ With `--json` each entry is given exactly as `app.json` holds it.
 
 All of it belongs in version control. Everything in `state/` is written by the tool; a hand edit there is flagged like any other escaped file.
 
-**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`. A state written by a newer Highlevel is refused by every command, which names both versions and writes nothing: use that version, or a later one, in the project. A state written by an older Highlevel is read as it is. Where that version wrote it in another format, `plan` says that applying rewrites it, and the next `apply` writes it in this one's and says so once:
+**Which Highlevel wrote it.** `files.json` records the version of Highlevel that last wrote the state, as `tool_version`, and the format the state is in, as `state_format`. The format is a number of its own, not a version: it goes up only when the state changes in a way an older Highlevel could not read. Most new versions keep the format, so a project another person applied with a newer Highlevel can still be read with yours. A state written before 0.6.0 records no format; it is read as format 0, and 0.6.0 writes format 1.
+
+A state in a format newer than this Highlevel reads is refused by every command, which names both versions and how to get the newer one, and writes nothing:
 
 ```console
-Note: highlevel/state was written by Highlevel 0.3.0; it is now in the format of Highlevel 0.6.0.
+error: highlevel/state was written by Highlevel 0.8.0 in state format 2, and this is Highlevel 0.6.0, which reads state format 1 and older: it cannot tell what that state holds. Use Highlevel 0.8.0 or later in this project. There are no prebuilt binaries yet: build Highlevel 0.8.0 from its source, as README.md's Install says. Nothing was changed.
 ```
 
-To move a project to a newer Highlevel as a step of its own, with what the newer one writes differently shown first, use [`highlevel upgrade`](#upgrade).
+A state a newer Highlevel wrote in a format this one reads is read, not written. Commands that only read, such as `check`, `status`, `doctor`, `plan`, `diff`, `routes`, `openapi`, `try`, `fn test` and `page data`, run after a warning line. Commands that write, to the entries or to the app, such as `apply`, `add`, `change`, `remove`, `rename`, `write`, `eject`, `upgrade --apply`, `state --repair`, `dev` and the console, are refused: what an older Highlevel writes would go over what the newer one wrote.
+
+```console
+$ highlevel status
+warning: highlevel/state was written by Highlevel 0.6.1, and this is Highlevel 0.6.0: this one reads it, and leaves writing to Highlevel 0.6.1 or later.
+…
+$ highlevel add field Order note:text?
+error: highlevel/state was written by Highlevel 0.6.1, and this is Highlevel 0.6.0: an older Highlevel does not write over what a newer one wrote, so `highlevel add` is left to Highlevel 0.6.1 or later. There are no prebuilt binaries yet: build Highlevel 0.6.1 from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.
+```
+
+A state an older Highlevel wrote is read as it is. `plan` says that its plan holds what this version writes differently beside any changes to the entries, and names [`highlevel upgrade`](#upgrade), which shows that on its own first. `apply` still works; the one apply that moves the project says what it did, once:
+
+```console
+$ highlevel plan
+…
+Note: shop was last applied with Highlevel 0.3.0, so this plan holds what Highlevel 0.6.0 writes differently from the same entries, beside any changes to them; applying rewrites highlevel/state in this version's format. To see what Highlevel 0.6.0 writes differently on its own first, run `highlevel upgrade`.
+$ highlevel apply
+…
+Note: shop was last applied with Highlevel 0.3.0: this apply also wrote what Highlevel 0.6.0 writes differently from the same entries, and rewrote highlevel/state in this version's format. Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.
+```
+
+With `--json`, `plan` gives the older version as `applied_with`, and `state_from` where the state is in an older format.
 
 ## Migrations
 

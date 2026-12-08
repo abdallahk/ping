@@ -130,6 +130,23 @@ fn unwritten(ctx: &Ctx, mut diags: Vec<Diagnostic>) -> Vec<Diagnostic> {
 
 /// Check the app as it would be after the edit, then write the files.
 pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
+    let app = checked(ctx, edit)?;
+    // Nothing is written over a state a newer Highlevel wrote.
+    ctx.project.writable().map_err(Failure::Usage)?;
+    for (path, content) in edit.files.iter().chain(&edit.other) {
+        ctx.project.write(path, content).map_err(Failure::Usage)?;
+    }
+    for path in &edit.delete {
+        ctx.project.remove(path).map_err(Failure::Usage)?;
+    }
+    // A new native function reserves its name in every language straight away.
+    ctx.project.ensure_stubs(&app).map_err(Failure::Usage)?;
+    Ok(())
+}
+
+/// The app as it would be after the edit, checked as `check` checks it and
+/// against what `plan` would refuse. Nothing is written.
+fn checked(ctx: &Ctx, edit: &Edit) -> Result<crate::app::AppManifest, Failure> {
     let mut files = ctx.files.clone();
     for path in &edit.delete {
         files.remove(path);
@@ -153,19 +170,11 @@ pub fn commit(ctx: &Ctx, edit: &Edit) -> Result<(), Failure> {
     }
     // What `plan` would refuse is refused now, before anything is written.
     let app = crate::app::from_source(&source).map_err(Failure::Usage)?;
-    let diags = ctx.project.plan_problems(&source, &app);
+    let diags = ctx.project.edit_problems(&source, &app, ctx.source);
     if !diags.is_empty() {
         return Err(Failure::Invalid { diags: unwritten(ctx, diags) });
     }
-    for (path, content) in edit.files.iter().chain(&edit.other) {
-        ctx.project.write(path, content).map_err(Failure::Usage)?;
-    }
-    for path in &edit.delete {
-        ctx.project.remove(path).map_err(Failure::Usage)?;
-    }
-    // A new native function reserves its name in every language straight away.
-    ctx.project.ensure_stubs(&app).map_err(Failure::Usage)?;
-    Ok(())
+    Ok(app)
 }
 
 /// Write entry files as given: each an entry or a list of entries, or
@@ -1008,7 +1017,15 @@ pub struct ScheduleArgs<'a> {
     pub timezone: Option<&'a str>,
 }
 
+/// Run a job on a schedule. The cadence comes first; the job first is taken
+/// too, as every other `add` and `remove schedule` lead with what they are
+/// about. That reading is the only one there is when the first word is a job
+/// and the second is not, or the second reads as a cadence and the first does not.
 pub fn add_schedule(ctx: &Ctx, args: &ScheduleArgs) -> Result<Edit, Failure> {
+    let job = |word: &str| ctx.source.jobs.iter().any(|j| j.name == word);
+    let cadence = |word: &str| crate::cadence::cron(word).is_ok();
+    let swapped = (job(args.cadence) && !job(args.job)) || (!cadence(args.cadence) && cadence(args.job));
+    let args = &ScheduleArgs { cadence: if swapped { args.job } else { args.cadence }, job: if swapped { args.cadence } else { args.job }, ..*args };
     let mut entry = json!({ "kind": "schedule", "when": args.cadence.trim(), "job": args.job });
     if args.sync {
         entry["run"] = json!("sync");
@@ -1628,7 +1645,71 @@ pub fn remove_model(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
     let summary = listed(&docs.removed);
     let mut edit = docs.finish(ctx, summary);
     edit.notes = by_hand(ctx, name, None);
+    // What still refers to the model, and is not taken with it, is named
+    // with the way to take it out first, not left to the check's words.
+    if let Err(Failure::Invalid { diags }) = checked(ctx, &edit) {
+        let naming = still_naming(ctx, &diags, name);
+        if !naming.is_empty() {
+            return usage(format!(
+                "`{name}` cannot be removed yet: these entries still refer to it.\n{}\n\
+                 Remove or change them first (a relation's field goes from the resources, requests and pages with it), then run `highlevel remove model {name}` again. Nothing was changed.",
+                naming.iter().map(|n| format!("  - {n}")).collect::<Vec<_>>().join("\n")
+            ));
+        }
+    }
     Ok(edit)
+}
+
+/// What still names a model once it is taken out, each with the way to
+/// take it out or change it: a relation of another model's, a notification
+/// sent to it, a parameter or a step. Found by the check of the removal, as
+/// the places that name a model there is not; what follows from those (a
+/// `customer.name` in a resource) goes with them, and is not listed.
+fn still_naming(ctx: &Ctx, diags: &[Diagnostic], name: &str) -> Vec<String> {
+    let source = ctx.source;
+    // The places that name it, by entry, in the order the check found them.
+    let mut found: Vec<(&str, &str, Vec<String>)> = Vec::new();
+    for d in diags.iter().filter(|d| d.message == format!("unknown model `{name}`") || d.message == format!("unknown type `{name}`")) {
+        let (entry, place) = d.span.at.split_once(": ").unwrap_or((d.span.at.as_str(), ""));
+        match found.iter_mut().find(|(e, f, _)| *e == entry && *f == d.span.file) {
+            Some((_, _, places)) if places.iter().any(|p| p == place) => {}
+            Some((_, _, places)) => places.push(place.to_string()),
+            None => found.push((entry, d.span.file.as_str(), vec![place.to_string()])),
+        }
+    }
+    let mut out = Vec::new();
+    for (entry, file, mut places) in found {
+        let file = if file.is_empty() { String::new() } else { format!(" in {file}") };
+        // Each relation of another model's is a field to remove.
+        if source.model(entry).is_some() {
+            places.retain(|place| match place.strip_prefix("fields.") {
+                Some(field) => {
+                    out.push(format!("{entry}.{field}, a relation to it: `highlevel remove field {entry} {field}`"));
+                    false
+                }
+                None => true,
+            });
+        }
+        if places.is_empty() {
+            continue;
+        }
+        if places == ["model"] && source.notifications.iter().any(|n| n.name == entry) {
+            out.push(format!("the notification {entry}, sent to a {name}: send it to another model (`to`{file}), or `highlevel remove notification {entry}`"));
+            continue;
+        }
+        let kind = if source.actions.iter().any(|a| a.name == entry) {
+            Some("action")
+        } else if source.jobs.iter().any(|j| j.name == entry) {
+            Some("job")
+        } else if source.pages.iter().any(|p| p.name.as_deref() == Some(entry)) {
+            Some("page")
+        } else {
+            None
+        };
+        let or = kind.map(|kind| format!(", or `highlevel remove {kind} {entry}`")).unwrap_or_default();
+        out.push(format!("{entry}, at {}{file}: change it there{or}", and_list(&places)));
+    }
+    out
 }
 
 /// Take a field out of its model and out of every request, resource,

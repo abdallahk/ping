@@ -13,10 +13,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The first version that writes the state as this one does. A state from
-/// it or later is read and written the same way; an older one is read, and
-/// the next apply writes it in this version's format.
-pub const STATE_FORMAT: &str = "0.6.0";
+/// The shape of what `highlevel/state` holds, recorded in its files.json
+/// as `state_format` beside `tool_version`. It is a number of its own, not
+/// a version, because it changes only when the state does: it is raised
+/// when a version writes the state in a way an older one cannot read. A
+/// newer Highlevel that keeps the format records the same number, so this
+/// one still reads its state; a state in a newer format is refused.
+pub const STATE_FORMAT: u64 = 1;
+/// The first version that wrote the state in format 1. Versions before it
+/// recorded no format: a state without one is format 0 when an older
+/// version wrote it, which the next apply rewrites in this version's
+/// format, and format 1 otherwise.
+const FORMAT_1_SINCE: &str = "0.6.0";
 pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
@@ -42,6 +50,9 @@ fn to_json<T: Serialize>(value: &T) -> Result<String, String> {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Manifest {
     pub tool_version: String,
+    /// The state's format, `STATE_FORMAT` as of the last apply.
+    #[serde(default)]
+    pub state_format: u64,
     pub lang: String,
     pub files: BTreeMap<String, Managed>,
     /// Files taken out of Highlevel's hands, each with the hash of what it
@@ -116,6 +127,10 @@ pub struct Plan {
     /// The older Highlevel that wrote the state in another format, which
     /// apply rewrites in this version's.
     pub state_from: Option<String>,
+    /// The older Highlevel that last wrote the state, whatever its format:
+    /// the plan holds what this one writes differently beside the changes
+    /// to the entries, which `upgrade` shows apart.
+    pub applied_with: Option<String>,
 }
 
 /// A model whose table changes while files written from it are ejected:
@@ -246,8 +261,23 @@ fn owned_action(managed: Option<&Managed>, disk: Option<&str>, new_hash: &str, f
     }
 }
 
-/// A change to the schema that cannot be made, on the model and field that ask for it.
-fn schema_diagnostic(source: &Source, app: &AppManifest, problem: &schema::Problem) -> Diagnostic {
+/// What to run in a folder with no project, as `doctor` says it: `init` in
+/// an app, to add the entries to it; `new` where there is no app either.
+fn how_to_start(folder: &Path, it: &str) -> String {
+    match crate::doctor::detect(folder) {
+        Some(kit) => format!("{it} holds {}: run `highlevel init` in it to add Highlevel's entries to that app.", kit.name),
+        None => format!(
+            "{it} holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries. \
+             To add them to an app you have, run `highlevel init` in its folder instead."
+        ),
+    }
+}
+
+/// A change to the schema that cannot be made, on the model and field that
+/// ask for it. `before` is the entries on disk when `source` is an edit not
+/// written yet: a field the edit adds is not there, so the way on is to add
+/// it again, as it may be added, not to change it.
+fn schema_diagnostic(source: &Source, app: &AppManifest, problem: &schema::Problem, before: Option<&Source>) -> Diagnostic {
     let entity = app.entities.iter().find(|e| e.table == problem.table);
     let model = entity.and_then(|e| source.model(&e.name));
     let field = match (entity, &problem.column) {
@@ -263,21 +293,24 @@ fn schema_diagnostic(source: &Source, app: &AppManifest, problem: &schema::Probl
     let file = model.map(|m| m.file.clone()).unwrap_or_else(|| format!("{STATE}/schema.json"));
     let diag = Diagnostic::new("schema", &Span::new(&file, at), problem.message.clone());
     let Some(decl) = model.zip(field).and_then(|(m, f)| m.field(&f.name)) else { return diag };
-    let change = |text: String| format!("`highlevel change field {} {text}`", model.map(|m| m.name.as_str()).unwrap_or_default());
+    let name = model.map(|m| m.name.as_str()).unwrap_or_default();
+    let unwritten = before.is_some_and(|b| b.model(name).and_then(|m| m.field(&decl.name)).is_none());
+    let verb = if unwritten { "add" } else { "change" };
+    let command = |text: String| format!("`highlevel {verb} field {name} {text}`");
     match problem.why {
         schema::Why::NewRequired => diag.help(format!(
             "make it optional, {}, or give it a default, {}",
-            change(crate::ops::field_text(decl, true, None)),
-            change(crate::ops::field_text(decl, false, Some("<value>")))
+            command(crate::ops::field_text(decl, true, None)),
+            command(crate::ops::field_text(decl, false, Some("<value>")))
         )),
         // A record to point to is not a default anyone would want.
         schema::Why::NowRequired if decl.is_relation() => {
-            diag.help(format!("keep it optional, {}", change(crate::ops::field_text(decl, true, None))))
+            diag.help(format!("keep it optional, {}", command(crate::ops::field_text(decl, true, None))))
         }
         schema::Why::NowRequired => diag.help(format!(
             "give it a default, {}, or keep it optional, {}",
-            change(crate::ops::field_text(decl, false, Some("<value>"))),
-            change(crate::ops::field_text(decl, true, None))
+            command(crate::ops::field_text(decl, false, Some("<value>"))),
+            command(crate::ops::field_text(decl, true, None))
         )),
         schema::Why::Moved | schema::Why::Retargeted => diag,
     }
@@ -294,10 +327,7 @@ impl Project {
             if root.join(DIR).is_dir() {
                 return Ok(Project { root: root.to_path_buf() });
             }
-            return Err(format!(
-                "{} has no {DIR}/ folder. Run `highlevel init` there to create one.",
-                root.display()
-            ));
+            return Err(format!("{} has no {DIR}/ folder. {}", root.display(), how_to_start(root, "It")));
         }
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         for dir in cwd.ancestors() {
@@ -305,9 +335,7 @@ impl Project {
                 return Ok(Project { root: dir.to_path_buf() });
             }
         }
-        Err(format!(
-            "no {DIR}/ folder found here or in any parent folder. Run `highlevel init` to create one."
-        ))
+        Err(format!("no {DIR}/ folder found here or in any parent folder. {}", how_to_start(&cwd, "This folder")))
     }
 
     /// Every source file: the `.json` files in `highlevel/`, outside the
@@ -394,33 +422,57 @@ impl Project {
     }
 
     pub fn manifest(&self) -> Result<Manifest, String> {
-        // Nothing is read from, or written over, a newer version's state.
-        self.state_version()?;
-        self.json(&format!("{STATE}/files.json"))
+        // Nothing is read from a state in a format this version cannot read.
+        let writer = self.writer()?;
+        let mut manifest: Manifest = self.json(&format!("{STATE}/files.json"))?;
+        // The format an older version wrote without recording it, kept as it was.
+        if let Some(writer) = writer {
+            manifest.state_format = writer.format;
+        }
+        Ok(manifest)
     }
 
-    /// The version of Highlevel that last wrote the state, when that is
-    /// older than this one and wrote it in another format: the next apply
-    /// rewrites it. A state written by a newer Highlevel is refused, naming
-    /// both versions: this one cannot tell what it holds.
-    pub fn state_version(&self) -> Result<Option<String>, String> {
+    /// Which Highlevel last wrote the state, and in which format. A state
+    /// in a format newer than this one reads is refused, naming both
+    /// versions: this one cannot tell what it holds.
+    pub fn writer(&self) -> Result<Option<Writer>, String> {
         let path = format!("{STATE}/files.json");
         let Some(text) = self.read(&path) else { return Ok(None) };
         // Read as plain JSON: a newer format may not fit this version's.
-        let Some(written) = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["tool_version"].as_str().map(String::from)) else {
-            return Ok(None);
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(None) };
+        let Some(written) = value["tool_version"].as_str() else { return Ok(None) };
+        let format = match value.get("state_format") {
+            None => match version(written) {
+                Some(was) if was < version(FORMAT_1_SINCE).unwrap_or_default() => 0,
+                _ => 1,
+            },
+            // A format this version has no number for is newer than it.
+            Some(format) => format.as_u64().unwrap_or(u64::MAX),
         };
-        let refused = || {
-            format!(
-                "{STATE} was written by Highlevel {written}, and this is Highlevel {VERSION}: an older Highlevel cannot tell what a newer one's state holds. \
-                 Use Highlevel {written} or later in this project. Nothing was changed."
-            )
-        };
-        let Some(was) = version(&written) else { return Err(refused()) };
-        if was > version(VERSION).unwrap_or_default() {
-            return Err(refused());
+        if format > STATE_FORMAT {
+            let shown = if format == u64::MAX { "a newer state format".to_string() } else { format!("state format {format}") };
+            return Err(format!(
+                "{STATE} was written by Highlevel {written} in {shown}, and this is Highlevel {VERSION}, which reads state format {STATE_FORMAT} and older: \
+                 it cannot tell what that state holds. Use Highlevel {written} or later in this project. {} Nothing was changed.",
+                Writer::how_to_get(written)
+            ));
         }
-        Ok((was < version(STATE_FORMAT).unwrap_or_default()).then_some(written))
+        Ok(Some(Writer { version: written.to_string(), format }))
+    }
+
+    /// The version of Highlevel that last wrote the state, when it wrote it
+    /// in an older format: the next apply rewrites it.
+    pub fn state_version(&self) -> Result<Option<String>, String> {
+        Ok(self.writer()?.filter(Writer::older_format).map(|w| w.version))
+    }
+
+    /// Nothing is written over a state a newer Highlevel wrote: what this
+    /// one writes is older, and would take the place of the newer code.
+    pub fn writable(&self) -> Result<(), String> {
+        match self.writer()? {
+            Some(writer) if writer.newer() => Err(writer.refusal(None)),
+            _ => Ok(()),
+        }
     }
 
     /// The app as of the last apply.
@@ -661,6 +713,17 @@ impl Project {
     /// messages are the ones `plan` gives, so `check` and every change to the
     /// entries refuse the same thing in the same words.
     pub fn plan_problems(&self, source: &Source, app: &AppManifest) -> Vec<Diagnostic> {
+        self.problems(source, app, None)
+    }
+
+    /// The same for an edit not written yet, beside the entries on disk
+    /// (`before`): a field the edit would add is not there, so its way on
+    /// is to add it again, with a default or as optional.
+    pub fn edit_problems(&self, source: &Source, app: &AppManifest, before: &Source) -> Vec<Diagnostic> {
+        self.problems(source, app, Some(before))
+    }
+
+    fn problems(&self, source: &Source, app: &AppManifest, before: Option<&Source>) -> Vec<Diagnostic> {
         let in_state = |file: &str, message: String| Diagnostic::new("state", &Span::new(&format!("{STATE}/{file}"), ""), message);
         if let Err(e) = self.manifest() {
             return vec![in_state("files.json", e)];
@@ -677,7 +740,7 @@ impl Project {
         };
         match schema::diff(&state, &schema::from_app(app), app.uses_roles(), &schema::renames(app)) {
             Ok(_) => Vec::new(),
-            Err(problems) => problems.iter().map(|p| schema_diagnostic(source, app, p)).collect(),
+            Err(problems) => problems.iter().map(|p| schema_diagnostic(source, app, p, before)).collect(),
         }
     }
 
@@ -691,7 +754,9 @@ impl Project {
                 "this build does not generate {lang}. It generates php, go and rust."
             )]);
         }
-        let state_from = self.state_version().map_err(|e| vec![e])?;
+        let writer = self.writer().map_err(|e| vec![e])?;
+        let state_from = writer.as_ref().filter(|w| w.older_format()).map(|w| w.version.clone());
+        let applied_with = writer.filter(Writer::older).map(|w| w.version);
         let manifest = self.manifest().map_err(|e| vec![e])?;
         // Nothing is planned on top of a state that does not add up.
         self.verify_state().map_err(|e| vec![e])?;
@@ -850,7 +915,7 @@ impl Project {
         // What apply goes on to change in the app's own files, worked out on a copy.
         let own = crate::wiring::preview(self, app, lang, &files);
         let behind = behind(app, &changes, &files);
-        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own, behind, state_from })
+        Ok(Plan { lang: lang.to_string(), files, changes, api_changes, state: next, own, behind, state_from, applied_with })
     }
 
     /// Classes of yours that a renamed entity takes with it. A class you
@@ -896,8 +961,10 @@ impl Project {
 
     /// Carry out a plan and record what was written.
     pub fn apply(&self, plan: &Plan) -> Result<(), String> {
+        self.writable()?;
         let mut manifest = self.manifest()?;
         manifest.tool_version = VERSION.to_string();
+        manifest.state_format = STATE_FORMAT;
         manifest.lang = plan.lang.clone();
         for file in &plan.files {
             if file.ejected {
@@ -935,6 +1002,60 @@ impl Project {
             }
         }
         self.write(&format!("{STATE}/files.json"), &to_json(&manifest)?)
+    }
+}
+
+/// Which Highlevel last wrote a project's state, as its files.json says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Writer {
+    /// `tool_version`.
+    pub version: String,
+    /// `state_format`, or, where an older version recorded none, the
+    /// format it wrote.
+    pub format: u64,
+}
+
+impl Writer {
+    /// A newer Highlevel than this one: its state is read, when this one
+    /// reads its format, but never written over. A version that cannot be
+    /// read as one is not taken for an older one.
+    pub fn newer(&self) -> bool {
+        version(&self.version).is_none_or(|was| was > version(VERSION).unwrap_or_default())
+    }
+
+    /// An older Highlevel than this one: `upgrade` moves the project on.
+    pub fn older(&self) -> bool {
+        version(&self.version).is_some_and(|was| was < version(VERSION).unwrap_or_default())
+    }
+
+    /// A state in an older format, which the next apply rewrites.
+    pub fn older_format(&self) -> bool {
+        self.format < STATE_FORMAT
+    }
+
+    /// Where a version of Highlevel comes from, for now.
+    fn how_to_get(version: &str) -> String {
+        format!("There are no prebuilt binaries yet: build Highlevel {version} from its source, as README.md's Install says.")
+    }
+
+    /// What a command that only reads says first, on a newer Highlevel's state.
+    pub fn warning(&self) -> String {
+        format!(
+            "{STATE} was written by Highlevel {v}, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel {v} or later.",
+            v = self.version
+        )
+    }
+
+    /// Why a command that writes is refused on a newer Highlevel's state,
+    /// naming the command where it is known.
+    pub fn refusal(&self, command: Option<&str>) -> String {
+        let what = command.map_or("changing this project".to_string(), |c| format!("`highlevel {c}`"));
+        format!(
+            "{STATE} was written by Highlevel {v}, and this is Highlevel {VERSION}: an older Highlevel does not write over what a newer one wrote, so {what} is left to Highlevel {v} or later. \
+             {} Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.",
+            Self::how_to_get(&self.version),
+            v = self.version,
+        )
     }
 }
 
@@ -983,10 +1104,10 @@ fn generate(app: &AppManifest, lang: &str, batches: &[Batch]) -> Vec<GenFile> {
 
 #[cfg(test)]
 mod header_tests {
-    use super::{base_of, version, without_header, Project, STATE, VERSION};
+    use super::{base_of, version, without_header, Project, Writer, STATE, STATE_FORMAT, VERSION};
 
     #[test]
-    fn a_state_from_a_newer_highlevel_is_refused_and_an_older_one_is_read() {
+    fn a_state_in_a_newer_format_is_refused_and_a_newer_highlevels_is_read_but_not_written() {
         assert_eq!(version("0.6.0"), Some((0, 6, 0)));
         assert_eq!(version("0.7"), Some((0, 7, 0)));
         assert_eq!(version("1.0.0-beta.2"), Some((1, 0, 0)));
@@ -995,20 +1116,54 @@ mod header_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(STATE)).unwrap();
         let project = Project { root: dir.clone() };
-        let written = |v: &str| std::fs::write(dir.join(STATE).join("files.json"), format!("{{\"tool_version\": \"{v}\", \"lang\": \"php\", \"files\": {{}}}}")).unwrap();
-        written("0.7.0");
-        let refused = project.state_version().unwrap_err();
-        assert!(refused.contains("Highlevel 0.7.0") && refused.contains(&format!("this is Highlevel {VERSION}")), "{refused}");
-        assert!(project.manifest().is_err());
-        written("7");
-        assert!(project.state_version().is_err());
-        written("a later one");
-        assert!(project.state_version().is_err());
-        written(VERSION);
-        assert_eq!(project.state_version(), Ok(None));
-        written("0.3.0");
-        assert_eq!(project.state_version(), Ok(Some("0.3.0".to_string())));
+        let written = |v: &str, format: Option<&str>| {
+            let format = format.map(|f| format!("\"state_format\": {f}, ")).unwrap_or_default();
+            std::fs::write(dir.join(STATE).join("files.json"), format!("{{\"tool_version\": \"{v}\", {format}\"lang\": \"php\", \"files\": {{}}}}")).unwrap()
+        };
+        let writer = |v: &str, format: u64| Some(Writer { version: v.to_string(), format });
+
+        // A newer format: nothing of it is read.
+        written("99.0.0", Some("2"));
+        let refused = project.writer().unwrap_err();
+        assert!(refused.starts_with(&format!("{STATE} was written by Highlevel 99.0.0 in state format 2, and this is Highlevel {VERSION}, which reads state format {STATE_FORMAT} and older")), "{refused}");
+        assert!(refused.contains("build Highlevel 99.0.0 from its source") && refused.ends_with("Nothing was changed."), "{refused}");
+        assert!(project.manifest().is_err() && project.state_version().is_err() && project.writable().is_err());
+        written("99.0.0", Some("\"two\""));
+        assert!(project.writer().unwrap_err().contains("in a newer state format"));
+
+        // A newer version in this format: read, and refused only to write.
+        written("99.0.0", Some("1"));
+        assert_eq!(project.writer(), Ok(writer("99.0.0", 1)));
         assert!(project.manifest().is_ok());
+        assert_eq!(project.state_version(), Ok(None));
+        let newer = project.writer().unwrap().unwrap();
+        assert!(newer.newer() && !newer.older());
+        let refusal = project.writable().unwrap_err();
+        assert_eq!(
+            refusal,
+            format!(
+                "{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: an older Highlevel does not write over what a newer one wrote, so changing this project is left to Highlevel 99.0.0 or later. \
+                 There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed."
+            )
+        );
+        assert!(newer.refusal(Some("apply")).contains(", so `highlevel apply` is left to Highlevel 99.0.0 or later."));
+        assert_eq!(newer.warning(), format!("{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 99.0.0 or later."));
+        // No format recorded: from 0.6.0 on, that is format 1.
+        written("99.1.0", None);
+        assert_eq!(project.writer(), Ok(writer("99.1.0", 1)));
+        assert!(project.writable().is_err());
+        written("a later one", None);
+        assert!(project.writer().unwrap().unwrap().newer() && project.writable().is_err());
+
+        // This version, and older ones; one before 0.6.0 wrote the format the next apply rewrites.
+        written(VERSION, Some("1"));
+        assert_eq!((project.state_version(), project.writable()), (Ok(None), Ok(())));
+        written("0.3.0", None);
+        assert_eq!(project.writer(), Ok(writer("0.3.0", 0)));
+        assert_eq!(project.state_version(), Ok(Some("0.3.0".to_string())));
+        let older = project.writer().unwrap().unwrap();
+        assert!(older.older() && older.older_format() && !older.newer() && project.writable().is_ok());
+        assert_eq!(project.manifest().map(|m| m.state_format), Ok(0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

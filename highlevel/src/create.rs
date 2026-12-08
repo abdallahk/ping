@@ -311,7 +311,11 @@ enum Outcome {
 }
 
 fn program(words: &[String], dir: &Path) -> Outcome {
-    match Command::new(&words[0]).args(&words[1..]).current_dir(dir).status() {
+    program_with(words, dir, &[])
+}
+
+fn program_with(words: &[String], dir: &Path, vars: &[(&str, String)]) -> Outcome {
+    match Command::new(&words[0]).args(&words[1..]).current_dir(dir).envs(vars.iter().map(|(k, v)| (k, v))).status() {
         Ok(status) if status.success() => Outcome::Done,
         Ok(status) => Outcome::Failed(format!("`{}` failed ({status}); its output is above.", words.join(" "))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Outcome::Failed(format!("`{}` was not found: install {}.", words[0], install_hint(&words[0]))),
@@ -319,13 +323,28 @@ fn program(words: &[String], dir: &Path) -> Outcome {
     }
 }
 
-fn highlevel(root: &Path, words: &[String]) -> Outcome {
+/// Set for the `apply` that `new` runs: the commands `new` runs after it,
+/// one to a line. That apply's `Next:` lines leave them out.
+pub const RUNS_NEXT: &str = "HIGHLEVEL_NEW_RUNS_NEXT";
+
+/// Whether a line names, in backticks, a command that is about to run:
+/// `php artisan migrate` is, when `php artisan migrate --no-interaction` is.
+pub fn runs_next(line: &str, ahead: &[String]) -> bool {
+    line.split('`').skip(1).step_by(2).any(|named| {
+        let named = named.trim();
+        !named.is_empty() && ahead.iter().any(|command| command == named || command.starts_with(&format!("{named} -")))
+    })
+}
+
+/// Highlevel itself, in the app's folder. `ahead` is what `new` runs after it.
+fn highlevel(root: &Path, words: &[String], ahead: &[String]) -> Outcome {
     match std::env::current_exe() {
         Ok(exe) => {
             // Run in the app's folder, which `-C .` names wherever `new` was run.
             let mut all = vec![exe.to_string_lossy().to_string(), "-C".into(), ".".into()];
             all.extend(words.iter().cloned());
-            match program(&all, root) {
+            let vars = if ahead.is_empty() { Vec::new() } else { vec![(RUNS_NEXT, ahead.join("\n"))] };
+            match program_with(&all, root, &vars) {
                 Outcome::Failed(_) => Outcome::Failed(format!("`highlevel {}` failed; what it said is above.", words.join(" "))),
                 other => other,
             }
@@ -334,7 +353,8 @@ fn highlevel(root: &Path, words: &[String]) -> Outcome {
     }
 }
 
-fn perform(step: &Step, parent: &Path, root: &Path, lang: &str) -> Outcome {
+/// Carry out a step. `ahead` is the programs the steps after it run.
+fn perform(step: &Step, parent: &Path, root: &Path, lang: &str, ahead: &[String]) -> Outcome {
     match &step.what {
         Do::Make(words) => program(words, parent),
         Do::Copy(from) => match copy(from, root, true) {
@@ -368,19 +388,19 @@ fn perform(step: &Step, parent: &Path, root: &Path, lang: &str) -> Outcome {
             if words[0] == "init" && root.join("highlevel/app.json").is_file() {
                 return Outcome::Skipped("highlevel/app.json is there already".into());
             }
-            highlevel(root, words)
+            highlevel(root, words, ahead)
         }
         Do::Pages => {
             let app = std::fs::read_to_string(root.join("highlevel/app.json")).unwrap_or_default();
             if !app.contains("\"apis\"") {
-                if let Outcome::Failed(why) = highlevel(root, &args(&["add", "api", "v1"])) {
+                if let Outcome::Failed(why) = highlevel(root, &args(&["add", "api", "v1"]), &[]) {
                     return Outcome::Failed(why);
                 }
             }
             if root.join("highlevel/ui.json").is_file() {
                 return Outcome::Done;
             }
-            highlevel(root, &args(&["add", "ui"]))
+            highlevel(root, &args(&["add", "ui"]), &[])
         }
         Do::Migrate(words) => {
             if lang != "php" {
@@ -604,12 +624,14 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     // A step put off until the user has done theirs: said again at the end, after it.
     let mut later: Vec<String> = Vec::new();
     let mut unmigrated = false;
-    for s in &plan {
+    for (i, s) in plan.iter().enumerate() {
         if progress.done.contains(&s.shown) {
             continue;
         }
         println!("\n==> {}", s.shown);
-        let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { perform(s, &opts.parent, &root, &lang) };
+        // What runs after this step: its own `Next:` lines need not say it.
+        let ahead: Vec<String> = plan[i + 1..].iter().filter(|s| matches!(s.what, Do::Run(_) | Do::Key(_) | Do::Migrate(_))).map(|s| s.shown.clone()).collect();
+        let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { perform(s, &opts.parent, &root, &lang, &ahead) };
         let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { outcome };
         let makes = matches!(s.what, Do::Make(_) | Do::Copy(_));
         match outcome {
@@ -830,6 +852,20 @@ mod tests {
         assert!(!shown("php", None).iter().any(|s| s.contains("--quiet")));
         let bare = steps("php", "shop", None, false).into_iter().map(|s| s.shown).collect::<Vec<_>>();
         assert!(!bare.iter().any(|s| s.contains("add ui")));
+    }
+
+    #[test]
+    fn apply_in_new_leaves_out_what_new_runs_next() {
+        let ahead: Vec<String> = ["go mod tidy", "go run . key:generate", "go run . migrate", "npm run build"].map(String::from).to_vec();
+        assert!(runs_next("Run `go mod tidy`: go.mod does not list what the generated code imports yet.", &ahead));
+        assert!(runs_next("Run `npm run build` to build the pages.", &ahead));
+        assert!(runs_next("Run `go run . migrate` to apply the schema changes.", &ahead));
+        assert!(!runs_next("Set `DATABASE_URL=sqlite://database/database.sqlite?mode=rwc` in .env.", &ahead));
+        assert!(!runs_next("Run `highlevel conform --lang go` to hold the Go app to the dry runs.", &ahead));
+        assert!(!runs_next("Run `go run .` to start it.", &ahead));
+        // A command named without the flags `new` gives it.
+        assert!(runs_next("Run `php artisan migrate` to apply the schema changes.", &["php artisan migrate --no-interaction".to_string()]));
+        assert!(!runs_next("Run `php artisan migrate` to apply the schema changes.", &[]));
     }
 
     #[test]
