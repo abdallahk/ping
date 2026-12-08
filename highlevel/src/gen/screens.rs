@@ -39,14 +39,14 @@ pub(super) fn ts(s: &str) -> String {
 }
 
 /// The app's pages in the kit's header, when it is navigated across the top.
-const HEADER_NAV: &str = include_str!("kit/header-nav.tsx");
+const HEADER_NAV: &str = include_str!("kit/react/header-nav.tsx");
 /// The light/dark button in the top bar.
-const APPEARANCE: &str = include_str!("kit/appearance.tsx");
+const APPEARANCE: &str = include_str!("kit/react/appearance.tsx");
 /// The signed-in user's menu in the top bar.
-const ACCOUNT: &str = include_str!("kit/account.tsx");
+const ACCOUNT: &str = include_str!("kit/react/account.tsx");
 /// The bell in the header, and the endpoints it reads.
-const BELL: &str = include_str!("kit/notifications.tsx");
-const NOTIFICATIONS_PHP: &str = include_str!("kit/NotificationsController.php");
+const BELL: &str = include_str!("kit/react/notifications.tsx");
+const NOTIFICATIONS_PHP: &str = include_str!("kit/php/NotificationsController.php");
 
 /// The kit formats its code at 80 columns.
 const WIDTH: usize = 80;

@@ -7,7 +7,7 @@
 
 /// Each kit file, by the name it has in `src/highlevel/`.
 pub(super) const BRIDGES: [(&str, &str); 33] = [
-    ("ascii.tsv", include_str!("kit/ascii.tsv")),
+    ("ascii.tsv", include_str!("kit/shared/ascii.tsv")),
     ("bell.rs", include_str!("kit/rust/bell.rs")),
     ("blocks.rs", include_str!("kit/rust/blocks.rs")),
     ("cell.rs", include_str!("kit/rust/cell.rs")),
@@ -16,7 +16,7 @@ pub(super) const BRIDGES: [(&str, &str); 33] = [
     ("decimal.rs", include_str!("kit/rust/decimal.rs")),
     ("email.rs", include_str!("kit/rust/email.rs")),
     ("entities.tsv", include_str!("kit/rust/entities.tsv")),
-    ("error_page.html", include_str!("kit/error_page.html")),
+    ("error_page.html", include_str!("kit/shared/error_page.html")),
     ("files.rs", include_str!("kit/rust/files.rs")),
     ("input.rs", include_str!("kit/rust/input.rs")),
     ("letter.rs", include_str!("kit/rust/letter.rs")),

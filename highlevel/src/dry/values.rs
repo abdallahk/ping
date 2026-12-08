@@ -345,7 +345,7 @@ pub fn php_format(secs: i64, format: &str) -> String {
 pub fn ascii(text: &str) -> String {
     static TABLE: std::sync::OnceLock<std::collections::HashMap<char, &'static str>> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
-        include_str!("../gen/kit/ascii.tsv")
+        include_str!("../gen/kit/shared/ascii.tsv")
             .lines()
             .filter(|line| !line.starts_with('#'))
             .filter_map(|line| line.split_once('\t'))

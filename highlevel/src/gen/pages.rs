@@ -24,20 +24,20 @@ const WIDTH: usize = 110;
 
 /// The library of components every page is drawn with.
 pub const LIBRARY: [(&str, &str); 9] = [
-    ("resources/js/components/highlevel/format.ts", include_str!("kit/format.ts")),
-    ("resources/js/components/highlevel/fields.tsx", include_str!("kit/fields.tsx")),
-    ("resources/js/components/highlevel/data.ts", include_str!("kit/data.ts")),
-    ("resources/js/components/highlevel/controls.tsx", include_str!("kit/controls.tsx")),
-    ("resources/js/components/highlevel/charts.tsx", include_str!("kit/charts.tsx")),
-    ("resources/js/components/highlevel/records.tsx", include_str!("kit/records.tsx")),
-    ("resources/js/components/highlevel/table.tsx", include_str!("kit/table.tsx")),
-    ("resources/js/components/highlevel/forms.tsx", include_str!("kit/forms.tsx")),
-    ("resources/js/components/highlevel/page.tsx", include_str!("kit/page.tsx")),
+    ("resources/js/components/highlevel/format.ts", include_str!("kit/react/format.ts")),
+    ("resources/js/components/highlevel/fields.tsx", include_str!("kit/react/fields.tsx")),
+    ("resources/js/components/highlevel/data.ts", include_str!("kit/react/data.ts")),
+    ("resources/js/components/highlevel/controls.tsx", include_str!("kit/react/controls.tsx")),
+    ("resources/js/components/highlevel/charts.tsx", include_str!("kit/react/charts.tsx")),
+    ("resources/js/components/highlevel/records.tsx", include_str!("kit/react/records.tsx")),
+    ("resources/js/components/highlevel/table.tsx", include_str!("kit/react/table.tsx")),
+    ("resources/js/components/highlevel/forms.tsx", include_str!("kit/react/forms.tsx")),
+    ("resources/js/components/highlevel/page.tsx", include_str!("kit/react/page.tsx")),
 ];
 
-const BLOCKS_PHP: &str = include_str!("kit/Blocks.php");
-const SHEET_PHP: &str = include_str!("kit/Sheet.php");
-const OPTIONS_PHP: &str = include_str!("kit/OptionsController.php");
+const BLOCKS_PHP: &str = include_str!("kit/php/Blocks.php");
+const SHEET_PHP: &str = include_str!("kit/php/Sheet.php");
+const OPTIONS_PHP: &str = include_str!("kit/php/OptionsController.php");
 
 /// Where a page is: its controller, its routes, its methods and its file.
 pub struct Place {

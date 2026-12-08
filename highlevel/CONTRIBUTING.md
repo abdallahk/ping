@@ -2,6 +2,8 @@
 
 Highlevel is one Rust crate. Build it with `cargo build`; the binary is `target/debug/highlevel`. The console's files and the kit files it writes into apps are compiled into the binary, so build again after changing them.
 
+The kit files are under `src/gen/kit/`: `php/`, `go/` and `rust/` hold each language's own, with the Rust conformance host in `rust_host/`; `react/` holds the components every app's pages are made of; `shell/` holds php-react's shell, which Highlevel writes into Go and Rust apps; and `shared/` holds what Go, Rust and the dry run take from Laravel: what `Str::ascii` makes of each letter, and its error page.
+
 The source is not run through `rustfmt`: keep to the style of the lines around a change.
 
 ## The tests

@@ -2334,7 +2334,7 @@ mod tests {
     /// An error page is read for its title and its words, whatever its markup.
     #[test]
     fn an_error_page_is_read_as_a_person_reads_it() {
-        let page = include_str!("gen/kit/error_page.html").replace("{title}", "Forbidden").replace("{code}", "403").replace("{message}", "Ada&#039;s &lt;order&gt; &amp; more");
+        let page = include_str!("gen/kit/shared/error_page.html").replace("{title}", "Forbidden").replace("{code}", "403").replace("{message}", "Ada&#039;s &lt;order&gt; &amp; more");
         assert_eq!(page_words(&page), ("Forbidden".to_string(), "403 Ada's <order> & more".to_string()));
         assert_eq!(page_words("<p>No page</p>"), (String::new(), String::new()));
     }

@@ -23,7 +23,7 @@ pub(super) const USER: &str = "User";
 
 /// The bridges, as they are copied into `internal/highlevel`.
 const BRIDGES: [(&str, &str); 34] = [
-    ("ascii.tsv", include_str!("kit/ascii.tsv")),
+    ("ascii.tsv", include_str!("kit/shared/ascii.tsv")),
     ("bell.go", include_str!("kit/go/bell.go")),
     ("blocks.go", include_str!("kit/go/blocks.go")),
     ("choices.go", include_str!("kit/go/choices.go")),
@@ -31,7 +31,7 @@ const BRIDGES: [(&str, &str); 34] = [
     ("decimal.go", include_str!("kit/go/decimal.go")),
     ("email.go", include_str!("kit/go/email.go")),
     ("entities.tsv", include_str!("kit/rust/entities.tsv")),
-    ("error_page.html", include_str!("kit/error_page.html")),
+    ("error_page.html", include_str!("kit/shared/error_page.html")),
     ("files.go", include_str!("kit/go/files.go")),
     ("input.go", include_str!("kit/go/input.go")),
     ("letter.go", include_str!("kit/go/letter.go")),
