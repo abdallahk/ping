@@ -746,9 +746,8 @@ async function main() {
   await page.fill('.dz-letters', 'Sh');
   check('letters are drawn as the mark as they are typed, in both previews', (await page.locator('.dz-preview .sh-logo.m-letters:has-text("Sh")').count()) === 2);
   await page.click('#dz-mark .pg-seg button:has-text("Icon")');
-  // Without lucide-react installed, the icon is named rather than picked.
-  await page.fill('.dz-icon-search', 'ShoppingBag');
-  await page.locator('.dz-icon-search').dispatchEvent('change');
+  await page.fill('#dz-mark .ip-search', 'ShoppingBag');
+  await page.click('#dz-mark .dz-icon-pick[data-icon-name="ShoppingBag"]');
   await page.click('#dz-mark .dz-option:has-text("Name beside it") button:has-text("Its own")');
   await page.fill('.dz-brand-name', 'Northwind');
   check('the name is drawn beside the mark, and in the browser’s tab', (await page.innerText('.dz-preview.dz-light .sh-brand')).includes('Northwind') && (await page.innerText('.dz-tab-light')).includes('Northwind'));
@@ -765,6 +764,66 @@ async function main() {
   await page.click('.dz-actions .btn.primary');
   await settled();
   check('and the kit’s again leaves nothing of them', !('brand' in ui()) && !('spacing' in (ui().tokens.theme || {})) && !Object.keys(ui().tokens.light).some((n) => n.startsWith('shadow-')));
+  // Icons: what marks each thing on the pages, lucide's or the app's own, each saved as it is chosen.
+  await page.click('.rail-link[href="#dz-icons"]');
+  const slotHow = (slot) => page.innerText(`.dz-slot[data-slot="${slot}"] .dz-slot-how`);
+  const slotIcon = (slot) => page.innerText(`.dz-slot[data-slot="${slot}"] .dz-slot-icon`);
+  const icons = () => ui().icons || {};
+  check('every icon is listed, model by model, then the domains and the notifications, with where it comes from',
+    (await slotHow('Order')) === 'set' && (await slotIcon('Order')) === 'Receipt' && (await slotHow('Order.pay')) === 'by default' && (await slotIcon('Order.pay')) === 'CreditCard'
+    && (await page.locator('.dz-slot-group[data-group="model:Order"] .dz-slot[data-slot^="Order.status="]').count()) === 3
+    && (await page.locator('.dz-slot-group[data-group="domains"] .dz-slot').count()) >= 1 && (await page.locator('.dz-slot-group[data-group="notifications"] .dz-slot').count()) >= 1);
+  await page.click('.dz-slot[data-slot="Order.pay"]');
+  await page.fill('.dz-slot-pick .ip-search', 'wallet');
+  await page.click('.dz-slot-pick .dz-icon-pick[data-icon-name="Wallet"]');
+  await settled();
+  check('an icon picked for an endpoint is written at once, and shown as set', icons()['Order.pay'] === 'Wallet' && (await slotHow('Order.pay')) === 'set' && (await slotIcon('Order.pay')) === 'Wallet' && (await page.locator('.dz-slot-pick').count()) === 0);
+  await page.click('.dz-slot[data-slot="Order.pay"]');
+  await page.fill('.dz-slot-pick .ip-search', 'Recipt');
+  await page.press('.dz-slot-pick .ip-search', 'Enter');
+  await page.waitForSelector('.ip-refused');
+  check('a name that is no icon is refused, with the nearest', (await page.innerText('.ip-refused')).includes('Did you mean `Receipt`?') && icons()['Order.pay'] === 'Wallet');
+  await page.click('.ip-near:has-text("Use Receipt")');
+  await settled();
+  check('which is taken at a click', icons()['Order.pay'] === 'Receipt');
+  await page.click('.dz-slot[data-slot="Order.pay"]');
+  await page.click('.dz-slot-pick button:has-text("Use the default")');
+  await settled();
+  check('“Use the default” gives it back the icon of its name', !('Order.pay' in icons()) && (await slotHow('Order.pay')) === 'by default' && (await slotIcon('Order.pay')) === 'CreditCard');
+  await page.click('.dz-slot.fixed[data-action="create"]');
+  const standard = await page.evaluate(() => tool('ui_icon', { slot: 'Order.create', icon: 'Star' }));
+  check('a standard action’s icon is shown as fixed, and cannot be changed', (await page.innerText('.dz-slot.fixed[data-action="create"] .dz-slot-how')) === 'fixed'
+    && (await page.locator('.dz-slot-pick').count()) === 0 && !standard.ok && JSON.stringify(standard).includes('is a standard action') && !('Order.create' in icons()));
+  // An icon of the app's own: an SVG brought in, named like lucide's.
+  const svgs = (name, body) => { const file = path.join(work, name); fs.writeFileSync(file, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' + body + '</svg>'); return file; };
+  await page.click('.dz-slot[data-slot="Order.ship_paid"]');
+  await page.setInputFiles('.dz-slot-pick .ip-file', svgs('unsafe.svg', '<script>alert(1)</script><path d="M3 7h18"/>'));
+  await page.click('.ip-adding .btn.primary');
+  await page.waitForSelector('.ip-refused');
+  check('an SVG with a script in it is refused, and says why', (await page.innerText('.ip-refused')).includes('holds a script') && !has(shop, 'icons/Unsafe.svg'));
+  await page.setInputFiles('.dz-slot-pick .ip-file', svgs('crate.svg', '<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/>'));
+  await page.waitForSelector('.ip-adding .hint:has-text("crate.svg")');
+  check('an SVG chosen is named from its file', (await page.inputValue('.ip-name')) === 'Crate' && (await page.locator('.ip-refused').count()) === 0);
+  await page.fill('.ip-name', 'Receipt');
+  await page.click('.ip-adding .btn.primary');
+  await page.waitForSelector('.ip-refused');
+  check('a name lucide has is refused, with one that is free', await page.isVisible('.ip-near:has-text("Name it")') && !has(shop, 'icons/Receipt.svg'));
+  await page.fill('.ip-name', 'Crate');
+  await page.click('.ip-adding .btn.primary');
+  await page.waitForSelector('.dz-slot-pick .dz-icon-pick[data-icon-name="Crate"]');
+  check('an SVG added is kept in highlevel/icons/, and is there to pick', has(shop, 'icons/Crate.svg') && (await page.locator('.ip-adding').count()) === 0);
+  await page.click('.dz-slot-pick .dz-icon-pick[data-icon-name="Crate"]');
+  await settled();
+  check('and is picked like lucide’s', icons()['Order.ship_paid'] === 'Crate' && (await slotIcon('Order.ship_paid')) === 'Crate, yours');
+  await page.click('.ip-current[data-model="Customer"]');
+  await page.fill('.dz-pick-row .ip-search', 'UserRound');
+  await page.click('.dz-pick-row .dz-icon-pick[data-icon-name="UserRound"]');
+  await settled();
+  check('the pages’ table picks a model’s icon the same way', icons().Customer === 'UserRound' && (await page.innerText('.ip-current[data-model="Customer"]')).includes('UserRound'));
+  await page.click('.ip-current[data-model="Customer"]');
+  await page.fill('.dz-pick-row .ip-search', 'Users');
+  await page.click('.dz-pick-row .dz-icon-pick[data-icon-name="Users"]');
+  await settled();
   await page.click('.rail-foot >> text=Storyboard');
   await page.waitForSelector('#lane-Order');
 
@@ -812,6 +871,9 @@ async function main() {
   await page.click('.pg-frame .sh-link:has-text("Orders")');
   await page.waitForSelector('.pg-frame .sh-link.on:has-text("Orders")');
   check('the page is drawn in the app’s sidebar, whose links open other pages', await page.evaluate(() => S.pg.name === 'Order.list'));
+  await page.waitForSelector('.pv-header h4 svg[data-icon="Receipt"]');
+  check('it draws the icons the pages will: the model’s in its header, an endpoint’s on its button, a value’s on its badge',
+    await page.isVisible('.pv-header .pv-btn:has-text("Ship paid") svg[data-icon="Crate"]') && (await page.locator('.pv-badge[data-slot="Order.status=paid"] svg[data-icon="CircleCheck"]').count()) > 0);
   await page.click('.pg-nav-switch');
   check('and it can be drawn alone', (await page.locator('.pg-frame .sh').count()) === 0);
   await page.click('.pg-nav-switch');
@@ -838,10 +900,13 @@ async function main() {
   check('and given its defaults back', !has(shop, 'domains/sales/pages/Customer.list.json'));
   await page.click('.rail-pages .rail-head .add');
   await page.fill('.drawer [data-focus="new:name"]', 'Reports');
+  await page.click('.drawer .ip-current');
+  await page.fill('.drawer .ip-search', 'ChartPie');
+  await page.click('.drawer .dz-icon-pick[data-icon-name="ChartPie"]');
   await page.click('.drawer-foot .btn.primary');
   await settled();
   await page.waitForSelector('.pg-title h1:text-is("Reports")');
-  check('a page is added, and opened', has(shop, 'pages/Reports.json'));
+  check('a page is added with the icon picked for it, and opened', has(shop, 'pages/Reports.json') && entry(shop, 'pages/Reports.json').icon === 'ChartPie');
   await shot('pages');
   await press('Remove page');
   await press('Remove Reports?');

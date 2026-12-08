@@ -384,8 +384,16 @@ function pvButtons(buttons) {
   return [...buttons].sort((a, c) => place(a) - place(c)).map((x) => {
     if (x.kind === 'delete' && buttons.length > 1) return h('span', { class: 'pv-btn outline', title: x.label + ' is in this menu' }, '⋯');
     const cls = x === lead ? 'primary' : x.kind === 'delete' ? 'outline danger' : 'outline';
-    return h('span', { class: 'pv-btn ' + cls }, x.kind === 'create' ? '+ ' + x.label : x.label);
+    const icon = buttonIcon(x);
+    return h('span', { class: 'pv-btn ' + cls, 'data-button': x.key }, PageIcon(icon), x.kind === 'create' && !icon ? '+ ' + x.label : x.label);
   });
+}
+
+/// The icon a button is drawn with: its endpoint's, or the standard action's.
+function buttonIcon(x) {
+  if (x.kind === 'endpoint' && x.model && x.endpoint) return slotIcon(x.model + '.' + x.endpoint);
+  if (x.kind === 'create' || x.kind === 'delete') return actionIcon(x.kind);
+  return null;
 }
 
 function blockSummary(b) {
@@ -457,6 +465,7 @@ function Inspector() {
     at: (name) => draftAt(node, name),
     effective: (name) => effectiveOf(comp, node.shown, name),
     set: (name, value, redraw) => { setDraft(node, name, value); if (redraw) render(); else touchSave(); },
+    redraw: render,
     reset: (name) => { setDraft(node, name, undefined); delete P.text[name]; P.bad[name] = false; render(); },
     text: P.text,
     bad: P.bad,
@@ -599,6 +608,9 @@ function PropControl(p, value, eff, ctx) {
       return select(value || '', [['', 'Choose an endpoint'], ...endpointsOf(ctx.pageModel, true).map((e) => [e, e])], (v) => ctx.set(p.name, v || undefined, true), { id });
     case 'tabs':
       return TabsEditor(value, ctx, p);
+    case 'icon':
+      return IconField({ key: 'block:' + ctx.key + ':' + p.name, id, current: value, redraw: ctx.redraw,
+        onpick: (name) => ctx.set(p.name, name, true), ondefault: () => ctx.set(p.name, undefined, true) });
     case 'columns':
       return ColumnsEditor(value, eff, ctx, p, id);
     case 'views':
@@ -1034,8 +1046,9 @@ function PvPairs(v) {
 /// Formatted text read as plain words, the way an excerpt shows it.
 const pvPlain = (html) => String(html).replace(/<(br|hr|\/(p|h2|h3|li|blockquote|pre))\b[^>]*>/gi, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
 
-/// One value of a record, as the kit's cell for its kind draws it.
-function Cell(row, col) {
+/// One value of a record, as the kit's cell for its kind draws it. `model`:
+/// the block's, whose enums' values are drawn with their icons.
+function Cell(row, col, model) {
   const v = dig(row, col.key);
   if (v == null || v === '' || (Array.isArray(v) && !v.length)) return h('span', { class: 'pv-none' }, '—');
   switch (col.as) {
@@ -1047,7 +1060,7 @@ function Cell(row, col) {
     case 'money': return h('span', { class: 'pv-num' }, pvNumber(v, 'money'));
     case 'number': return h('span', { class: 'pv-num' }, pvNumber(v));
     case 'percent': return h('span', { class: 'pv-num' }, pvNumber(v) + '%');
-    case 'badge': return Badge(String(v), col.values);
+    case 'badge': return Badge(String(v), col.values, valueSlot(model, col.key, v));
     case 'icon': return v ? '✓' : '–';
     case 'date': return h('span', { class: 'pv-date' }, pvDate(v, 'date'));
     default: break;
@@ -1066,7 +1079,7 @@ function Cell(row, col) {
     case 'integer': case 'decimal': return h('span', { class: 'pv-num' }, pvNumber(v));
     case 'boolean': return v ? 'Yes' : 'No';
     case 'date': case 'datetime': return h('span', { class: 'pv-date' }, pvDate(v, col.kind));
-    case 'enum': return Badge(v, col.values);
+    case 'enum': return Badge(v, col.values, valueSlot(model, col.key, v));
     default: return String(v);
   }
 }
@@ -1084,9 +1097,26 @@ function pvSince(v) {
   return 'just now';
 }
 
-function Badge(v, values) {
+/// A value of an enum, on its badge: its icon in the value's colour, where it has one.
+function Badge(v, values, slot) {
   const at = (values || []).indexOf(v);
-  return h('span', { class: 'pv-badge' }, h('i', { style: 'background:var(--t-series-' + ((at < 0 ? 0 : at) % 6 + 1) + ')' }), title(String(v)));
+  const colour = 'var(--t-series-' + ((at < 0 ? 0 : at) % 6 + 1) + ')';
+  const icon = slot && slotIcon(slot);
+  return h('span', { class: 'pv-badge', 'data-slot': slot || null }, icon ? PageIcon(icon, 'pv-badge-ico', colour) : h('i', { style: 'background:' + colour }), title(String(v)));
+}
+
+/// The slot of a value of an enum, by the path a column reads it at:
+/// `status` of an Order is `Order.status=paid`, `customer.tier` is the Customer's.
+function valueSlot(model, path, value) {
+  if (!model || !path || value == null || value === '') return null;
+  const parts = String(path).split('.');
+  let at = model;
+  for (const name of parts.slice(0, -1)) {
+    const f = fieldsOf(at).find((x) => x.name === name && x.model);
+    if (!f) return null;
+    at = f.model;
+  }
+  return at + '.' + parts[parts.length - 1] + '=' + value;
 }
 
 const Card = (head, ...body) => h('div', { class: 'pv-card' }, head && h('div', { class: 'pv-card-head' }, head), body);
@@ -1212,8 +1242,10 @@ const DRAW = {
           onclick: (e) => { e.stopPropagation(); choose(r); },
         }, RANGE_LABEL[r])))
       : select(range, offered.map((r) => [r, RANGE_NAME[r] || r]), choose, { 'aria-label': 'Range', class: 'pv-select', onclick: (e) => e.stopPropagation() });
+    // A model's pages carry its icon in their heading.
+    const icon = ctx.page.view !== 'custom' && ctx.page.model ? slotIcon(ctx.page.model) : null;
     return h('div', { class: 'pv-header' },
-      h('div', {}, h('h4', {}, fill(b.title || ctx.shown.title, ctx.record)), b.description && h('p', { class: 'pv-muted' }, fill(b.description, ctx.record))),
+      h('div', {}, h('h4', {}, PageIcon(icon, 'pv-head-ico'), fill(b.title || ctx.shown.title, ctx.record)), b.description && h('p', { class: 'pv-muted' }, fill(b.description, ctx.record))),
       h('div', { class: 'pv-row' }, control, pvButtons(b.buttons || [])));
   },
   text: (b, d, ctx) => h('div', { class: 'pv-text' }, String(fill(b.body, ctx.record)).split(/\n\s*\n/).map((p) => h('p', {}, p))),
@@ -1278,7 +1310,7 @@ const DRAW = {
           lines.push(h('div', { class: 'pv-tr pv-group' }, h('span', {}, h('b', { class: 'pv-ink' }, named === '' || named == null ? 'None' : title(String(named))), h('span', { class: 'pv-muted pv-num' }, ' ' + (g.count ?? '')))));
         }
       }
-      lines.push(h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: right(c) }, Cell(r, c), c.description && h('small', { class: 'pv-muted pv-sub' }, String(dig(r, c.description) ?? ''))))));
+      lines.push(h('div', { class: 'pv-tr' }, cols.map((c) => h('span', { class: right(c) }, Cell(r, c, b.model), c.description && h('small', { class: 'pv-muted pv-sub' }, String(dig(r, c.description) ?? ''))))));
     }
     return Card(head,
       views.length > 0 && h('div', { class: 'pv-views' },
@@ -1308,8 +1340,8 @@ const DRAW = {
     return Card(b.title && h('span', {}, b.title),
       rows.length ? h('ul', { class: 'pv-list' }, rows.map((r) => h('li', {},
         h('div', { class: 'pv-list-main' }, b.show && h('span', { class: 'pv-ink' }, String(dig(r, b.show.key) ?? '—')), b.description && h('span', { class: 'pv-muted' }, String(dig(r, b.description.key) ?? ''))),
-        b.meta && h('span', {}, Cell(r, b.meta)),
-        b.badge && Cell(r, b.badge)))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
+        b.meta && h('span', {}, Cell(r, b.meta, b.model)),
+        b.badge && Cell(r, b.badge, b.model)))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
   },
   timeline(b, d) {
     const rows = d.rows || [];
@@ -1321,13 +1353,16 @@ const DRAW = {
   kanban(b, d) {
     const lanes = d.lanes || [];
     const card = b.card || [];
+    const group = b.group && typeof b.group === 'object' ? b.group.key : b.group;
+    const icon = (l) => slotIcon(valueSlot(b.model, group, l.value));
     return h('div', { class: 'pv-board', style: '--lanes:' + Math.max(1, lanes.length) }, lanes.map((l, li) => h('div', { class: 'pv-lane' },
-      h('div', { class: 'pv-lane-head' }, h('i', { style: 'background:var(--t-series-' + (li % 6 + 1) + ')' }), h('span', {}, title(String(l.value))), h('span', { class: 'pv-num pv-muted' }, l.count)),
-      (l.rows || []).slice(0, 3).map((r) => h('div', { class: 'pv-kcard' }, card.map((c, ci) => h('span', { class: ci ? 'pv-muted' : 'pv-ink' }, Cell(r, c))))),
+      h('div', { class: 'pv-lane-head' }, icon(l) ? PageIcon(icon(l), 'pv-badge-ico', 'var(--t-series-' + (li % 6 + 1) + ')') : h('i', { style: 'background:var(--t-series-' + (li % 6 + 1) + ')' }),
+        h('span', {}, title(String(l.value))), h('span', { class: 'pv-num pv-muted' }, l.count)),
+      (l.rows || []).slice(0, 3).map((r) => h('div', { class: 'pv-kcard' }, card.map((c, ci) => h('span', { class: ci ? 'pv-muted' : 'pv-ink' }, Cell(r, c, b.model))))),
       l.count > 3 && h('span', { class: 'pv-muted pv-more' }, (l.count - Math.min(3, (l.rows || []).length)) + ' more'))));
   },
   details: (b, d, ctx) => Card(b.title && h('span', {}, b.title),
-    h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Cell(ctx.record, c) : '—')]))),
+    h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Cell(ctx.record, c, b.model || ctx.page.model) : '—')]))),
   form(b, d, ctx) {
     const values = b.mode === 'update' ? ctx.record : null;
     const fields = b.fields || [];
@@ -1341,7 +1376,7 @@ const DRAW = {
     const visible = fields.filter(shown);
     const field = (f) => h('div', { class: 'pv-field' },
       h('span', { class: 'pv-label' }, f.label, f.required && h('span', { class: 'pv-muted' }, ' *')),
-      Widget(f, valueOf(f)),
+      Widget(f, valueOf(f), b.model || ctx.page.model),
       f.help && h('span', { class: 'pv-help pv-muted' }, f.help));
     const groups = (b.sections || []).length
       ? b.sections.map((s) => ({ s, list: s.fields.map((n) => visible.find((f) => f.name === n)).filter(Boolean) })).filter((g) => g.list.length)
@@ -1354,13 +1389,16 @@ const DRAW = {
         b.mode === 'create' && b.another && h('span', { class: 'pv-btn outline' }, 'Create and add another'),
         h('span', { class: 'pv-btn primary' }, b.submit || (b.mode === 'update' ? 'Save' : 'Create'))));
   },
-  action: (b) => Card(null, h('div', { class: 'pv-action' },
+  action: (b, d, ctx) => Card(null, h('div', { class: 'pv-action' },
     h('div', {}, h('b', {}, b.title || title(String(b.endpoint || '').split('.').pop())), b.description && h('p', { class: 'pv-muted' }, b.description)),
-    h('span', { class: 'pv-btn outline' }, b.submit || title(String(b.endpoint || '').split('.').pop())))),
+    h('span', { class: 'pv-btn outline' }, PageIcon(slotIcon(String(b.endpoint || '').includes('.') ? b.endpoint : (b.model || ctx.page.model) + '.' + b.endpoint)), b.submit || title(String(b.endpoint || '').split('.').pop())))),
   unknown: (b) => h('div', { class: 'pv-ghost' }, b.type),
 };
 
-function Widget(f, v) {
+/// A field of a form, as its widget draws it. `model`: the form's, whose
+/// enums' options are drawn with their icons.
+function Widget(f, v, model) {
+  const option = (x, said) => h('span', { class: 'pv-opt' }, PageIcon(slotIcon(valueSlot(model, f.name, x))), said);
   const shown = v == null || v === '' ? null : typeof v === 'object' ? v.name || v.label || JSON.stringify(v) : String(v);
   switch (f.widget) {
     case 'richtext':
@@ -1389,7 +1427,7 @@ function Widget(f, v) {
     }
     case 'toggle':
     case 'radio':
-      return h('span', { class: 'pv-seg' }, (f.values || []).map((x) => h('span', { class: x === v ? 'on' : '' }, title(x))));
+      return h('span', { class: 'pv-seg' }, (f.values || []).map((x) => h('span', { class: x === v ? 'on' : '' }, option(x, title(x)))));
     case 'switch':
     case 'checkbox':
       return h('span', { class: 'pv-switch' + (v ? ' on' : '') }, h('i'));
@@ -1397,7 +1435,7 @@ function Widget(f, v) {
       return h('span', { class: 'pv-input tall' + (shown ? ' filled' : '') }, shown || (f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder)) || '');
     case 'combobox':
     case 'select':
-      return h('span', { class: 'pv-input' + (shown ? ' filled' : '') }, shown || 'Choose…', h('span', { class: 'pv-chev' }, '⌄'));
+      return h('span', { class: 'pv-input' + (shown ? ' filled' : '') }, shown && (f.values || []).includes(shown) ? option(shown, shown) : shown || 'Choose…', h('span', { class: 'pv-chev' }, '⌄'));
     case 'number':
       return h('span', { class: 'pv-input pv-num' + (shown != null ? ' filled' : '') }, f.prefix && h('span', { class: 'pv-muted' }, f.prefix + ' '),
         shown != null ? (f.kind === 'money' ? pvNumber(shown, 'money') : shown) : f.placeholder && h('span', { class: 'pv-muted' }, f.placeholder),
@@ -1454,9 +1492,11 @@ DRAWERS['page-new'] = (d) => {
       h('div', { class: 'row2' },
         field('Title', input(a.title, (v) => { a.title = v || undefined; }, { placeholder: a.name ? words(a.name) : 'Sales report' })),
         field('Address', input(a.path, (v) => { a.path = v || undefined; }, { placeholder: a.name ? kebab(a.name) : 'sales-report' }))),
-      h('div', { class: 'row2' },
-        field('Icon', input(a.icon, (v) => { a.icon = v || undefined; }, { placeholder: 'LayoutDashboard' }), 'A lucide-react name.'),
-        domains.length > 0 && field('Domain', select(a.domain || '', [['', 'None'], ...domains.map((x) => [x, x])], (v) => { a.domain = v || undefined; }))),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Icon'),
+        IconField({ key: 'page-new:icon', current: a.icon, placeholder: 'LayoutGrid', redraw: redrawDrawer,
+          onpick: (name) => { a.icon = name; redrawDrawer(); }, ondefault: () => { a.icon = undefined; redrawDrawer(); } }),
+        h('span', { class: 'hint' }, 'Beside its title in the sidebar: lucide’s, or one of yours.')),
+      domains.length > 0 && field('Domain', select(a.domain || '', [['', 'None'], ...domains.map((x) => [x, x])], (v) => { a.domain = v || undefined; })),
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Range'),
         Choice(a.range || '', [['', 'None'], ...PAGE_RANGES.map((r) => [r, RANGE_LABEL[r]])], (r) => { a.range = r || undefined; redrawDrawer(); }, 'Range'),
         h('span', { class: 'hint' }, 'A date control above the blocks, starting here. Blocks with the range “page” follow it.')),
@@ -1512,6 +1552,7 @@ DRAWERS['page-block'] = (d) => {
     at: (name) => (d.draft[name] !== undefined ? { set: true, value: d.draft[name] } : { set: false }),
     effective: (name) => effectiveOf(comp, null, name),
     set: (name, value, redraw) => { if (value === undefined) delete d.draft[name]; else d.draft[name] = value; if (redraw) redrawDrawer(); },
+    redraw: redrawDrawer,
     reset: (name) => { delete d.draft[name]; delete d.text[name]; d.bad[name] = false; redrawDrawer(); },
     text: d.text,
     bad: d.bad,

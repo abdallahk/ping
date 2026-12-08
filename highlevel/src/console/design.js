@@ -82,13 +82,15 @@ function stored() {
   const ref = uiRef();
   const e = ref ? ref.entry : {};
   return {
-    kit: e.kit || 'react', api: e.api || '', prefix: e.prefix || '', tokens: { ...emptyTokens(), ...copy(e.tokens || {}) }, icons: copy(e.icons || {}),
+    kit: e.kit || 'react', api: e.api || '', prefix: e.prefix || '', tokens: { ...emptyTokens(), ...copy(e.tokens || {}) },
     nav: { ...SHELL_NAV, ...copy(e.nav || {}) }, appearance: { ...SHELL_LOOK, ...copy(e.appearance || {}) },
     brand: { ...SHELL_BRAND, ...copy(e.brand || {}) }, images: {},
   };
 }
 
-const draftKey = (d) => JSON.stringify([d.kit, d.api, d.prefix.replace(/^\/+|\/+$/g, ''), tokensKey(d.tokens), sorted(d.icons),
+/// The draft, to tell whether it changed. The icons are not in it: each is
+/// saved as it is chosen (below).
+const draftKey = (d) => JSON.stringify([d.kit, d.api, d.prefix.replace(/^\/+|\/+$/g, ''), tokensKey(d.tokens),
   sorted(shellWritten(d.nav, SHELL_NAV)), sorted(shellWritten(lookFixed(d.appearance), SHELL_LOOK)), sorted(brandWritten(d.brand)),
   (d.images && d.images.light) || '', (d.images && d.images.dark) || '']);
 
@@ -259,10 +261,8 @@ async function saveDesign() {
   if (Object.keys(look).length) entry.appearance = look;
   const brand = brandWritten(d.brand);
   if (Object.keys(brand).length) entry.brand = brand;
-  const icons = Object.fromEntries(Object.entries(d.icons).filter(([, v]) => v && v.trim()).map(([k, v]) => [k, v.trim()]));
-  if (Object.keys(icons).length) entry.icons = icons;
-  // Whatever else the entry says is kept as it is.
-  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'icons', 'nav', 'appearance', 'brand'].includes(key)) entry[key] = value;
+  // Whatever else the entry says is kept as it is: the icons too, which are saved as they are chosen.
+  for (const [key, value] of Object.entries(ref.entry)) if (!(key in entry) && !['kit', 'api', 'prefix', 'tokens', 'nav', 'appearance', 'brand'].includes(key)) entry[key] = value;
   // A new image is brought in first, as SVG in highlevel/brand/, so that the
   // entry that names it is written beside it.
   const images = d.images || {};
@@ -311,6 +311,7 @@ function DesignRail() {
     h('a', { class: 'rail-link', href: '#dz-look', onclick: go('look') }, 'Light and dark', h('span', { class: 'sub' }, shellLook().dark ? 'Both' : 'Light only')),
     h('a', { class: 'rail-link', href: '#dz-mark', onclick: go('mark') }, 'Mark and name', h('span', { class: 'sub' }, { kit: 'The kit’s', letters: 'Letters', icon: 'Icon', image: 'Image' }[markOf(shellBrand())])),
     h('a', { class: 'rail-link', href: '#dz-shape', onclick: go('shape') }, 'Shape', h('span', { class: 'sub' }, densityWord())),
+    S.state.icons && h('a', { class: 'rail-link', href: '#dz-icons', onclick: go('icons') }, 'Icons', h('span', { class: 'sub' }, iconsWord())),
     h('div', { class: 'rail-head' }, 'Tokens'),
     [['presets', 'Presets'], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['type', 'Type'], ['more', 'Other tokens']]
       .map(([key, label]) => h('a', { class: 'rail-link', href: '#dz-' + key, onclick: (e) => { e.preventDefault(); designGo(key); } }, label)),
@@ -360,6 +361,7 @@ function Design() {
         LookSettings(),
         MarkSettings(),
         ShapeSettings(),
+        S.state.icons && IconsSettings(),
         ModeSwitch(),
         Presets(),
         TOKEN_GROUPS.map(TokenGroup),
@@ -596,7 +598,8 @@ function MarkSettings() {
         h('input', { type: 'text', class: 'dz-letters', maxlength: '2', value: brand.letters || '', 'aria-label': 'Letters', spellcheck: 'false', autocomplete: 'off',
           oninput: (e) => { const v = e.target.value.replace(/\s/g, ''); S.design.lastLetters = v; d.brand = { ...d.brand, letters: v || undefined }; S.design.markTab = 'letters'; repaintBrand(); } }),
         h('span', { class: 'dz-option-about' }, 'Without spaces: S, Nw, 42.')),
-      shown === 'icon' && h('div', { class: 'dz-option dz-option-body' }, IconPicker(brand.icon, (name) => { S.design.lastIcon = name; S.design.markTab = 'icon'; setBrand({ ...clear, icon: name }); })),
+      shown === 'icon' && h('div', { class: 'dz-option dz-option-body' }, IconPicker({ key: 'brand', current: brand.icon, suggest: MARK_ICONS,
+        onpick: (name) => { S.design.lastIcon = name; S.design.markTab = 'icon'; setBrand({ ...clear, icon: name }); } })),
       shown === 'image' && h('div', { class: 'dz-option dz-option-body' }, ImagePicker(brand)),
       option('Name beside it', nameKind === 'app' ? 'The app’s name, as APP_NAME sets it.' : nameKind === 'none' ? 'The mark alone, as for a logo that holds the name.' : 'A name of its own, in place of the app’s.',
         Choice(nameKind, [['app', 'The app’s'], ['own', 'Its own'], ['none', 'None']], (v) => setBrand({ name: v === 'app' ? undefined : v === 'none' ? '' : brand.name || title(appEntry().name || 'App') }), 'Name beside it')),
@@ -618,35 +621,6 @@ function BrowserTabs() {
     own ? BrandMark(brand, 'fav') : h('i', { class: 'sh-logo fav kit-fav' }),
     h('span', {}, 'Dashboard - ' + name));
   return h('div', { class: 'dz-tabs', 'aria-label': 'The browser’s tab' }, tab('light'), shellLook().dark && tab('dark'));
-}
-
-function IconPicker(current, onpick) {
-  const l = lucide();
-  if (l.names === undefined) return h('p', { class: 'muted' }, 'Reading lucide’s icons…');
-  if (l.names === null) {
-    return h('div', { class: 'dz-icons' },
-      h('input', { type: 'text', class: 'mono dz-icon-search', value: current || '', placeholder: 'ShoppingBag', 'aria-label': 'Icon',
-        onchange: (e) => { const v = e.target.value.trim(); if (/^[A-Z][A-Za-z0-9]*$/.test(v)) onpick(v); else toast('An icon is named as lucide-react exports it: ShoppingBag, Sparkles.', 'bad'); } }),
-      h('p', { class: 'hint' }, 'lucide-react is not installed in the app yet: run npm install to choose from its icons here. Until then, type a name as lucide.dev gives it.'));
-  }
-  return h('div', { class: 'dz-icons' },
-    h('input', { type: 'search', class: 'dz-icon-search', value: S.design.iconQuery || '', placeholder: `Search ${l.names.length.toLocaleString()} icons`, 'aria-label': 'Search the icons',
-      oninput: (e) => { S.design.iconQuery = e.target.value; const res = root.querySelector('.dz-icon-results'); if (res) res.replaceWith(IconResults(current, onpick)); } }),
-    IconResults(current, onpick));
-}
-
-function IconResults(current, onpick) {
-  const l = lucide();
-  const q = (S.design.iconQuery || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const found = q ? l.names.filter((n) => n.toLowerCase().includes(q)) : MARK_ICONS.filter((n) => l.names.includes(n));
-  if (!q && current && !found.includes(current)) found.unshift(current);
-  const shown = found.slice(0, 72);
-  return h('div', { class: 'dz-icon-results' },
-    h('div', { class: 'dz-icon-grid', role: 'listbox', 'aria-label': 'Icons' }, shown.map((n) => h('button', {
-      type: 'button', class: 'dz-icon-pick' + (n === current ? ' on' : ''), title: n, 'aria-label': n, role: 'option', 'aria-selected': n === current ? 'true' : 'false',
-      onclick: () => onpick(n),
-    }, LucideIcon(n)))),
-    h('p', { class: 'hint' }, !found.length ? 'No icon is called that.' : found.length > shown.length ? `${shown.length} of ${found.length.toLocaleString()}: narrow the search for the rest.` : current ? 'Chosen: ' + current + '.' : ''));
 }
 
 function ImagePicker(brand) {
@@ -680,6 +654,90 @@ function ImagePicker(brand) {
   return h('div', { class: 'dz-images' },
     slot('light', light, 'Image', 'Kept as SVG in highlevel/brand/. One that runs scripts or loads from elsewhere is refused.'),
     brand.image && slot('dark', dark, 'In dark mode', dark ? 'Drawn where the page is dark.' : 'For when the image would not show on a dark sidebar.'));
+}
+
+// ---------------------------------------------------------------- icons
+
+/// How many slots have an icon set, in a word for the rail.
+function iconsWord() {
+  const list = (S.state.icons && S.state.icons.icons) || [];
+  const set = list.filter((s) => s.set).length;
+  return set ? set + ' set' : 'By default';
+}
+
+/// Every slot an icon marks, as `ui icon` lists them, in groups: each model
+/// with its own endpoints and the values of its enums, then the domains,
+/// then the notifications.
+function slotGroups() {
+  const groups = [];
+  const group = (key, label, about) => {
+    let g = groups.find((x) => x.key === key);
+    if (!g) groups.push((g = { key, label, about, rows: [] }));
+    return g;
+  };
+  for (const s of (S.state.icons && S.state.icons.icons) || []) {
+    if (s.kind === 'domain') group('domains', 'Domains', 'Their headings in the navigation').rows.push(s);
+    else if (s.kind === 'notification') group('notifications', 'Notifications', 'Their lines in the bell').rows.push(s);
+    else { const model = s.slot.split('.')[0]; group('model:' + model, title(model), 'Its pages, its own endpoints, the values of its enums').rows.push(s); }
+  }
+  const rank = (g) => (g.key === 'domains' ? 1 : g.key === 'notifications' ? 2 : 0);
+  return groups.map((g, i) => [g, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([g]) => g);
+}
+
+/// What a slot marks, in words: `Order.ship_paid` is “Ship paid”.
+function slotWords(s) {
+  const key = s.slot;
+  if (s.kind === 'value') return title(key.slice(key.indexOf('=') + 1));
+  if (s.kind === 'endpoint') return title(key.slice(key.indexOf('.') + 1));
+  if (key.includes(':')) return title(key.slice(key.indexOf(':') + 1));
+  return title(key);
+}
+
+/// A slot's icon, set at once with `ui icon`, or given back its default.
+function setSlotIcon(slot, icon, key) {
+  iconAct({ key, redraw: render }, tool('ui_icon', icon ? { slot, icon } : { slot, reset: true }), () => closePicker());
+}
+
+function SlotRow(s) {
+  const key = 'slot:' + s.slot;
+  const open = ip().open === key;
+  const how = s.set ? 'set' : s.icon ? 'by default' : 'none';
+  return [
+    h('button', {
+      type: 'button', class: 'dz-slot' + (open ? ' open' : '') + (s.set ? ' is-set' : ''), 'data-slot': s.slot, 'aria-expanded': open ? 'true' : 'false',
+      title: s.set ? 'Chosen for it' : s.icon ? 'From the words of its name' : 'None of the words of its name is known',
+      onclick: () => openPicker(key),
+    },
+    h('span', { class: 'ip-well' + (s.icon ? '' : ' quiet') }, s.icon ? LucideIcon(s.icon) : null),
+    h('span', { class: 'dz-slot-text' }, h('span', { class: 'dz-slot-name' }, slotWords(s)), h('span', { class: 'dz-slot-key mono' }, s.slot)),
+    h('span', { class: 'dz-slot-icon mono' }, s.icon ? s.icon + (s.own ? ', yours' : '') : ''),
+    h('span', { class: 'dz-slot-how ' + how.replace(' ', '-') }, how)),
+    open && h('div', { class: 'dz-slot-pick' }, IconPicker({
+      key, current: s.icon, close: true, isDefault: !s.set,
+      onpick: (name) => setSlotIcon(s.slot, name, key),
+      ondefault: () => setSlotIcon(s.slot, null, key),
+    })),
+  ];
+}
+
+/// The standard actions: one icon each, on every model, not to be changed.
+function StandardRows() {
+  const standard = (S.state.icons && S.state.icons.standard) || {};
+  return Object.entries(standard).map(([action, icon]) => h('div', {
+    class: 'dz-slot fixed', 'data-action': action, title: 'Drawn alike on every model, so that a button means one thing wherever it is',
+  },
+  h('span', { class: 'ip-well' }, LucideIcon(icon)),
+  h('span', { class: 'dz-slot-text' }, h('span', { class: 'dz-slot-name' }, title(action)), h('span', { class: 'dz-slot-key mono' }, action)),
+  h('span', { class: 'dz-slot-icon mono' }, icon),
+  h('span', { class: 'dz-slot-how fixed' }, 'fixed')));
+}
+
+function IconsSettings() {
+  const head = (label, about) => h('div', { class: 'dz-slot-head' }, h('span', {}, label), about && h('span', { class: 'muted' }, about));
+  return section('icons', 'Icons', ['What marks each thing on the pages: a model, its own endpoints, the values of its enums, a domain, a notification. One left alone takes an icon from the words of its name. A choice is saved at once, as ', code('highlevel ui icon'), ' saves it.'],
+    h('div', { class: 'dz-slots' },
+      slotGroups().map((g) => h('div', { class: 'dz-slot-group', 'data-group': g.key }, head(g.label, g.about), g.rows.map(SlotRow))),
+      h('div', { class: 'dz-slot-group', 'data-group': 'standard' }, head('Standard actions', 'The same on every model'), StandardRows())));
 }
 
 // ---------------------------------------------------------------- shape
@@ -793,14 +851,28 @@ function PagesSettings() {
       field('API', select(d.api || apis[0] || '', apis, (v) => { d.api = v; render(); })),
       field('Served under', input(d.prefix, (v) => { d.prefix = v; refreshSaved(); }, { placeholder: 'nothing, or admin', onchange: () => render() }), 'A path in front of every page.')),
     h('table', { class: 'dz-pages' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', {}, 'Path'), h('th', {}, 'Pages'), h('th', {}, 'Buttons'), h('th', {}, 'Sidebar icon'))),
-      h('tbody', {}, ui.screens.map((s) => h('tr', {},
-        h('td', {}, s.title, h('span', { class: 'sub mono' }, s.model)),
-        h('td', { class: 'mono' }, pagePath(s)),
-        h('td', {}, s.pages.map((p) => tag(p))),
-        h('td', {}, s.endpoints.length ? s.endpoints.map((e) => tag(e.label + (e.on === 'collection' ? ' (list)' : ''))) : h('span', { class: 'muted' }, 'none')),
-        h('td', {}, input(d.icons[s.model] || '', (v) => { d.icons[s.model] = v; refreshSaved(); }, { placeholder: s.icon, class: 'mono dz-icon', title: 'A lucide-react icon, such as Receipt' })))))),
-    h('p', { class: 'hint' }, 'Icons are lucide-react names, as on lucide.dev: Receipt, Users, Package.'));
+      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', {}, 'Path'), h('th', {}, 'Pages'), h('th', {}, 'Buttons'), h('th', {}, 'Icon'))),
+      h('tbody', {}, ui.screens.map((s) => {
+        const key = 'pages:' + s.model;
+        const open = ip().open === key;
+        const slot = ((S.state.icons && S.state.icons.icons) || []).find((x) => x.slot === s.model) || { slot: s.model, icon: s.icon, set: false };
+        return [
+          h('tr', {},
+            h('td', {}, s.title, h('span', { class: 'sub mono' }, s.model)),
+            h('td', { class: 'mono' }, pagePath(s)),
+            h('td', {}, s.pages.map((p) => tag(p))),
+            h('td', {}, s.endpoints.length ? s.endpoints.map((e) => h('span', { class: 'tag dz-endpoint' }, PageIcon(slotIcon(s.model + '.' + e.name)), e.label + (e.on === 'collection' ? ' (list)' : ''))) : h('span', { class: 'muted' }, 'none')),
+            h('td', {}, h('button', { type: 'button', class: 'ip-current small', 'data-model': s.model, 'aria-expanded': open ? 'true' : 'false', title: slot.set ? 'Chosen for it' : 'By default: from the words of its name', onclick: () => openPicker(key) },
+              h('span', { class: 'ip-well' + (slot.icon ? '' : ' quiet') }, slot.icon && LucideIcon(slot.icon)),
+              h('span', { class: 'mono' + (slot.set ? '' : ' muted') }, slot.icon || 'None')))),
+          open && h('tr', { class: 'dz-pick-row' }, h('td', { colspan: 5 }, IconPicker({
+            key, current: slot.icon, close: true, isDefault: !slot.set,
+            onpick: (name) => setSlotIcon(s.model, name, key),
+            ondefault: () => setSlotIcon(s.model, null, key),
+          }))),
+        ];
+      }))),
+    h('p', { class: 'hint' }, 'A model’s icon marks it in the navigation and on its pages. Its buttons and the values of its enums have theirs: see Icons, above.'));
 }
 
 // ---------------------------------------------------------------- the preview
@@ -833,7 +905,7 @@ function sampleRows(model) {
       case 'integer': return String([12, 7, 31][i]);
       case 'decimal': case 'money': return ['42.50', '18.00', '120.75'][i];
       case 'boolean': return { badge: i % 2 ? 'No' : 'Yes' };
-      case 'enum': return { badge: (f.values || ['draft'])[i % Math.max(1, (f.values || []).length)] };
+      case 'enum': { const v = (f.values || ['draft'])[i % Math.max(1, (f.values || []).length)]; return { badge: v, slot: model + '.' + f.name + '=' + v }; }
       case 'date': return ['2026-03-14', '2026-03-12', '2026-02-28'][i];
       case 'datetime': return ['2026-03-14 09:30', '2026-03-12 16:05', '2026-02-28 11:00'][i];
       case 'email': return ['ada@example.com', 'grace@example.com', 'alan@example.com'][i];
@@ -863,11 +935,12 @@ function Preview(mode) {
       scope: mode, mode, crumb: first.title, current: first.model ? first.model + '.list' : '',
       onlook: () => { if (shellLook().dark) { S.design.mode = mode === 'light' ? 'dark' : 'light'; sessionStorage.setItem('highlevel-design-mode', S.design.mode); render(); } },
       main: h('div', { class: 'p-main' },
-        h('div', { class: 'p-head' }, h('h4', {}, first.title), h('span', { class: 'p-btn primary' }, '+ New ' + one)),
+        h('div', { class: 'p-head' }, h('h4', {}, PageIcon(first.model && slotIcon(first.model)), first.title),
+          h('span', { class: 'p-btn primary' }, actionIcon('create') ? [PageIcon(actionIcon('create')), 'New ' + one] : '+ New ' + one)),
         h('div', { class: 'p-tools' }, h('span', { class: 'p-input' }, 'Search…'), h('span', { class: 'p-input focus' }, 'Any status ▾'), h('span', { class: 'p-btn outline' }, 'Filter')),
         h('div', { class: 'p-card p-table', style: '--cols:' + cols.length },
           h('div', { class: 'p-tr p-th' }, cols.map((c) => h('span', {}, c)), h('span', {})),
-          body.map((r, i) => h('div', { class: 'p-tr' + (i === 1 ? ' hover' : '') }, r.map((cell) => h('span', {}, cell && cell.badge ? h('em', { class: 'p-badge' + (i === 1 ? ' quiet' : '') }, cell.badge) : cell)), h('span', { class: 'p-more' }, '•••')))),
+          body.map((r, i) => h('div', { class: 'p-tr' + (i === 1 ? ' hover' : '') }, r.map((cell) => h('span', {}, cell && cell.badge ? h('em', { class: 'p-badge' + (i === 1 ? ' quiet' : '') }, PageIcon(cell.slot && slotIcon(cell.slot)), cell.badge) : cell)), h('span', { class: 'p-more' }, '•••')))),
         h('div', { class: 'p-pager' }, h('span', { class: 'p-muted' }, 'Page 1 of 4'), h('span', { class: 'p-btn outline' }, 'Previous'), h('span', { class: 'p-btn outline' }, 'Next')),
         h('div', { class: 'p-split' },
           h('div', { class: 'p-card p-dialog' },
