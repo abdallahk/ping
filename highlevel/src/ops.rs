@@ -2372,13 +2372,18 @@ pub fn change_field(ctx: &Ctx, model: &str, arg: &str) -> Result<Edit, Failure> 
     Ok(edit)
 }
 
-/// Record the old name on an entry, so that the data is renamed with it.
-/// A name that was never applied leaves nothing to rename.
-fn remember(e: &mut Entry, old: &str, applied: bool) {
-    if applied {
-        e.shift_insert(e.keys().position(|k| k == "name").map_or(0, |i| i + 1), "was".to_string(), Value::from(old));
-        // `shift_insert` on a key that is already there only updates the value.
-        set(e, "was", old);
+/// Record the name an entry was last applied with, so that its data is
+/// renamed with it: none when it was never applied, or has that name again.
+fn remember(e: &mut Entry, was: Option<&str>) {
+    match was {
+        Some(old) => {
+            e.shift_insert(e.keys().position(|k| k == "name").map_or(0, |i| i + 1), "was".to_string(), Value::from(old));
+            // `shift_insert` on a key that is already there only updates the value.
+            set(e, "was", old);
+        }
+        None => {
+            e.shift_remove("was");
+        }
     }
 }
 
@@ -2405,7 +2410,10 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     if ctx.source.model(new).is_some() || new == "User" {
         return usage(format!("There is already a model `{new}`."));
     }
-    let applied = ctx.project.state().is_ok_and(|s| s.schema.tables.contains_key(&table_name(old)));
+    // The name it was last applied with: an earlier rename's, else this one.
+    let applied_as = ctx.source.model(old).and_then(|m| m.was.clone()).unwrap_or_else(|| old.to_string());
+    let applied = ctx.project.state().is_ok_and(|s| s.schema.tables.contains_key(&table_name(&applied_as)));
+    let was = (applied && applied_as != new).then_some(applied_as.as_str());
     // Entries named after the model, in the way `add` names them, follow it.
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut follow = |current: &str, was: String, now: String| {
@@ -2447,7 +2455,7 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
         renamer.entry(ctx.source, e);
         if kind == "model" && text(e, "name") == old {
             set(e, "name", new);
-            remember(e, old, applied);
+            remember(e, was);
         } else if let Some(now) = (!["model", "service", "job", "action", "notification", "page"].contains(&kind.as_str())).then(|| renamed(text(e, "name"))).flatten() {
             set(e, "name", &now);
         }
@@ -2524,13 +2532,23 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
     if m.field(new).is_some() {
         return usage(format!("`{model}` already has a field `{new}`."));
     }
-    let applied = f.column().is_some_and(|column| {
+    // The names it and its model were last applied with: an earlier
+    // rename's, else these.
+    let applied_as = f.was.clone().unwrap_or_else(|| old.to_string());
+    let table = table_name(m.was.as_deref().unwrap_or(model));
+    let column = match f.kind.as_str() {
+        "has_many" => None,
+        "belongs_to" => Some(format!("{applied_as}_id")),
+        _ => Some(applied_as.clone()),
+    };
+    let applied = column.is_some_and(|column| {
         ctx.project
             .state()
             .ok()
-            .and_then(|s| s.schema.tables.get(&table_name(model)).map(|t| t.columns.iter().any(|c| c.name == column)))
+            .and_then(|s| s.schema.tables.get(&table).map(|t| t.columns.iter().any(|c| c.name == column)))
             .unwrap_or(false)
     });
+    let was = (applied && applied_as != new).then_some(applied_as.as_str());
     let source = ctx.source;
     let renamer = steps::Rename { field: Some((model, old, new)), ..steps::Rename::default() };
     let mut docs = Docs::load(ctx)?;
@@ -2543,7 +2561,7 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
                     for field in fields.iter_mut().filter_map(Value::as_object_mut) {
                         if text(field, "name") == old {
                             set(field, "name", new);
-                            remember(field, old, applied);
+                            remember(field, was);
                         }
                     }
                 }

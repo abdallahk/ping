@@ -219,7 +219,7 @@ Renames something everywhere it is named, and keeps its data.
 | `rename notification <Old> <New>` | the `notify` steps that send it, and its glossary term |
 | `rename native <old> <new>` | every step that calls it, the glossary, and its bodies in `highlevel/native/` |
 
-A renamed model or field records its old name as `"was"`. At the next `apply` the table or column is renamed, with its rows, its indexes and its foreign keys, instead of being dropped and created. A field's name is part of the API, and so are a model's routes, so `apply` asks for `--allow-breaking`.
+A renamed model or field records its old name as `"was"`. At the next `apply` the table or column is renamed, with its rows, its indexes and its foreign keys, instead of being dropped and created. Renamed again before the `apply`, or renamed after its model was, it keeps the name it was last applied with; renamed back to that name, it has no `"was"`. A field's name is part of the API, and so are a model's routes, so `apply` asks for `--allow-breaking`.
 
 Hand-written code that names what was renamed is pointed out, not rewritten; see [`remove`](#remove).
 

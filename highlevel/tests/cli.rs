@@ -572,6 +572,15 @@ fn entries_are_removed_renamed_and_changed() {
     ok(&["rename", "job", "MailReceipt", "SendReceipt"]);
     ok(&["check"]);
     assert!(entry("highlevel/glossary.json")["terms"]["Purchase.reference"].is_string());
+    // A field of a model renamed since the last apply remembers its old name
+    // all the same; given that name back, it has nothing to rename.
+    ok(&["rename", "field", "Purchase", "status", "phase"]);
+    let field = |name: &str| entry("highlevel/domains/sales/models/Purchase.json")["fields"].as_array().unwrap().iter().find(|f| f["name"] == name).cloned().unwrap();
+    assert_eq!(field("phase")["was"], "status");
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("rename column purchases.status to phase") && !plan.contains("drop "), "{plan}");
+    ok(&["rename", "field", "Purchase", "phase", "status"]);
+    assert!(field("status").get("was").is_none(), "{}", field("status"));
 
     // The plan renames the table and the column; nothing is dropped.
     let plan = highlevel(&dir, &["plan"]).out;
@@ -3207,8 +3216,9 @@ fn icons_mark_every_slot_and_follow_what_they_mark() {
         assert_eq!(out.code, 0, "{}", out.err);
     }
     assert!(!dir.join("highlevel/icons").exists());
-    // (The renames above, made between two applies, drop a column and change the API.)
-    assert_eq!(highlevel(&dir, &["apply", "--no-app", "--allow-destructive", "--allow-breaking"]).code, 0);
+    // (The model renamed above moves its endpoints, which clients would notice.)
+    let applied = highlevel(&dir, &["apply", "--no-app", "--allow-breaking"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
     assert!(!dir.join("resources/js/components/highlevel/icons.tsx").exists());
 }
 
