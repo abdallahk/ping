@@ -102,7 +102,7 @@ fn check_plan_apply_cycle() {
         serde_json::from_str(&fs::read_to_string(dir.join("highlevel/state/app.json")).unwrap()).unwrap();
     assert_eq!(app["domains"], serde_json::json!(["Analytics", "Sales"]));
     assert_eq!(app["connections"]["analytics"], "sqlite");
-    assert_eq!(app["routes"].as_array().unwrap().len(), 30);
+    assert_eq!(app["routes"].as_array().unwrap().len(), 31);
     let guest = app["routes"].as_array().unwrap().iter().find(|r| r["path"] == "/api/v1/page-views" && r["method"] == "POST").unwrap();
     assert_eq!((guest["auth"].as_str(), guest["allowed"].as_str()), (Some("optional"), Some("public")));
     assert_eq!(app["schedules"][0]["cron"], "0 2 * * *");
@@ -158,7 +158,7 @@ fn check_plan_apply_cycle() {
     let listed = json(&highlevel(&dir, &["--json", "registry", "listeners"]));
     assert_eq!(listed["entries"][0]["entry"]["job"], "SendReceipt");
     assert_eq!(listed["entries"][0]["files"][0], "app/Domains/Sales/Listeners/SendReceiptOnOrderCreated.php");
-    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 30);
+    assert_eq!(json(&highlevel(&dir, &["--json", "registry"]))["registries"]["routes"], 31);
     assert_eq!(highlevel(&dir, &["registry", "nonsense"]).code, 1);
     let migration = dir.join("database/migrations/2026_01_01_000001_highlevel_batch_1.php");
     let first = fs::read_to_string(&migration).unwrap();
@@ -720,7 +720,7 @@ fn endpoints_values_and_domains_are_renamed() {
     let rules = entry("highlevel/domains/sales/policies/OrderPolicy.json")["rules"].clone();
     assert!(rules["settle"].is_array() && rules.get("pay").is_none(), "{rules}");
     let record = entry("highlevel/domains/sales/pages/Order.record.json");
-    assert_eq!(record["blocks"][0]["buttons"], serde_json::json!(["settle", "add_item", "delete"]));
+    assert_eq!(record["blocks"][0]["buttons"], serde_json::json!(["settle", "add_item", "receipt", "delete"]));
     assert_eq!(record["blocks"][3]["endpoint"], "Order.settle");
     assert_eq!(entry("highlevel/domains/sales/pages/Order.list.json")["blocks"][2]["actions"], serde_json::json!(["settle", "delete"]));
     let icons = entry("highlevel/ui.json")["icons"].clone();
@@ -1837,7 +1837,7 @@ fn functions_are_tested_and_called() {
     // The example's actions carry their tests, and they pass.
     let all = highlevel(&dir, &["fn", "test"]);
     assert_eq!(all.code, 0, "{}{}", all.out, all.err);
-    for said in ["PayOrder", "✓ a draft with a line is paid", "✓ an order stops at 10000, and the line is not kept", "9 passed."] {
+    for said in ["PayOrder", "✓ a draft with a line is paid", "✓ an order stops at 10000, and the line is not kept", "10 passed."] {
         assert!(all.out.contains(said), "no `{said}` in:\n{}", all.out);
     }
     let v = json(&highlevel(&dir, &["--json", "fn", "test", "Revenue"]));
@@ -3909,7 +3909,7 @@ fn apply_sums_up_and_a_refusal_names_every_way_on() {
     let first = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(first.code, 0, "{}", first.err);
     assert!(first.out.starts_with("Applied for shop (php): ") && first.out.contains(" files created, 0 unchanged.\n"), "{}", first.out);
-    assert!(first.out.contains("\nSchema, batch 1: add column users.role; create table customers; ") && first.out.contains("\nAPI: 30 changes.\n"), "{}", first.out);
+    assert!(first.out.contains("\nSchema, batch 1: add column users.role; create table customers; ") && first.out.contains("\nAPI: 31 changes.\n"), "{}", first.out);
     assert!(first.out.contains("(`highlevel apply --verbose` lists every file.)\n") && !first.out.contains("  + app/"), "{}", first.out);
     assert_eq!(highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]).code, 0);
     let verbose = highlevel(&dir, &["apply", "--verbose"]);

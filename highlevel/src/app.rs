@@ -684,6 +684,30 @@ impl AppManifest {
             .collect()
     }
 
+    /// The secrets the app's steps read with `secret.get`, by name, each once
+    /// and in order: what `.env` must set for the app.
+    pub fn secrets(&self) -> Vec<String> {
+        fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("function").and_then(|f| f.as_str()) == Some("secret.get") && map.get("kind").and_then(|k| k.as_str()) == Some("standard") {
+                        if let Some(name) = map.get("args").and_then(|a| a.get(0)).and_then(|a| a.get("value")).and_then(|v| v.as_str()) {
+                            if !out.iter().any(|seen| seen == name) {
+                                out.push(name.to_string());
+                            }
+                        }
+                    }
+                    map.values().for_each(|v| walk(v, out));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&serde_json::to_value(self).unwrap_or_default(), &mut out);
+        out
+    }
+
     /// What the glossary says about a name, if anything.
     pub fn term(&self, key: &str) -> Option<&str> {
         self.glossary.get(key).map(String::as_str)

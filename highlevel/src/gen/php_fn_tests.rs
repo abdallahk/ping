@@ -620,6 +620,15 @@ fn case_php(app: &AppManifest, action: &ActionInfo, case: &TestCase, method: &st
                 _ => literal(&value),
             };
             body.push_str(&format!("        Native::pretend({}, {given});\n", q(function)));
+        } else if function == "secret.get" {
+            // Every secret, as the dry run stood each in.
+            let secrets: Vec<String> = app.secrets().iter().map(|name| format!("{} => {}", q(name), q(&format!("<{name}>")))).collect();
+            body.push_str(&format!("        config(['highlevel.secrets' => [{}]]);\n", secrets.join(", ")));
+        } else if function == "http.send" {
+            // The reply the dry run stood in: its body, and its status when it is not 200.
+            let text = q(value["body"].as_str().unwrap_or_default());
+            let status = value["status"].as_u64().unwrap_or(200);
+            http.push(("SEND".into(), if status == 200 { text } else { format!("{text}, {status}") }));
         } else if let Some(method) = function.strip_prefix("http.") {
             let text = match &value {
                 Value::String(s) => q(s),
@@ -633,6 +642,12 @@ fn case_php(app: &AppManifest, action: &ActionInfo, case: &TestCase, method: &st
     match http.as_slice() {
         [] => {}
         [(_, text)] => {
+            uses.insert("Illuminate\\Support\\Facades\\Http".into());
+            body.push_str(&format!("        Http::fake(['*' => Http::response({text})]);\n"));
+        }
+        // A request sent with http.send may be of any method: its reply answers every one.
+        sent if sent.iter().any(|(method, _)| method == "SEND") => {
+            let text = sent.iter().find(|(method, _)| method == "SEND").map(|(_, text)| text.as_str()).unwrap_or_default();
             uses.insert("Illuminate\\Support\\Facades\\Http".into());
             body.push_str(&format!("        Http::fake(['*' => Http::response({text})]);\n"));
         }

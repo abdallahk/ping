@@ -51,6 +51,7 @@ import (
 	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
+	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 	"go.laravel.com/model"
@@ -141,6 +142,9 @@ func TestServe(t *testing.T) {
 	host := &host{client: laraveltest.New(t, options, laraveltest.Env(env)), connections: connections, log: log, told: said, started: started, failed: failed}
 	// Each job of the app's is heard as it starts, and then runs as it would.
 	queue.From(host.client.Context()).Fake(said)
+	// No request leaves the run: each one the app sends is answered with an
+	// empty 200, the reply a dry run stands in for another server's.
+	httpclienttest.New(host.client)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("PORT"))
 	if err != nil {

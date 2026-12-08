@@ -172,6 +172,10 @@ impl<'a> Writer<'a> {
     fn call(&mut self, call: &Call) -> (String, bool) {
         match call.kind.as_str() {
             "standard" => {
+                // A secret is read from the config, which carries each one by name.
+                if let (Some(name), "secret.get") = (call.args.first().and_then(|a| if let Arg::Value(Json::String(name)) = a { Some(name) } else { None }), call.function.as_str()) {
+                    return (format!("(string) config({})", q(&format!("highlevel.secrets.{name}"))), false);
+                }
                 let Some(function) = stdlib::find(&call.function) else { return ("null".to_string(), false) };
                 let operator = is_operator(function.php);
                 let args: Vec<String> = call
@@ -207,6 +211,14 @@ impl<'a> Writer<'a> {
             Arg::Ref(path) => (self.reference(path), false),
             Arg::Call(call) => self.call(call),
             Arg::Text(parts) => self.text(parts),
+            Arg::Map(entries) => {
+                let entries: Vec<String> = entries.iter().map(|(key, value)| format!("{} => {}", q(key), self.arg(value).0)).collect();
+                (format!("[{}]", entries.join(", ")), false)
+            }
+            Arg::List(items) => {
+                let items: Vec<String> = items.iter().map(|item| self.arg(item).0).collect();
+                (format!("[{}]", items.join(", ")), false)
+            }
         }
     }
 

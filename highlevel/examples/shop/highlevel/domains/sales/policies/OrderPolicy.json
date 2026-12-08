@@ -12,6 +12,7 @@
     "pay": ["owner:owner", "role:admin"],
     "ship_paid": ["role:admin"],
     "revenue": ["role:admin"],
-    "add_item": ["owner:owner", "role:admin"]
+    "add_item": ["owner:owner", "role:admin"],
+    "receipt": ["owner:owner", "role:admin"]
   }
 }

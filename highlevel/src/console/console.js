@@ -522,6 +522,15 @@ function Frame(number, label, target, body, note, kind) {
 
 const Arrow = (label) => h('div', { class: 'arrow' }, label && h('span', {}, label));
 
+/// A link to another lane of the board: it scrolls there, and the address,
+/// which names the section, stays as it is.
+function laneLink(id, text) {
+  return h('a', {
+    class: 'jobref', href: location.hash || '#',
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); const el = document.getElementById(id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
+  }, text);
+}
+
 function typeText(f) {
   if (f.type === 'belongs_to') return '→ ' + f.model;
   if (f.type === 'has_many') return '⇉ ' + f.model;
@@ -623,7 +632,7 @@ function HooksScreen(name) {
   const hooks = hooksOf(name);
   if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, 'No hooks: no job starts when a record changes.'), h('span', { class: 'link' }, 'Add a hook'));
   return h('ul', { class: 'triggers' }, hooks.map((hook) => h('li', {},
-    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#job-' + hook.job, onclick: (e) => e.stopPropagation() }, hook.job))));
+    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), laneLink('job-' + hook.job, hook.job))));
 }
 
 function EntityLane(m) {
@@ -665,7 +674,7 @@ function StartScreen(job) {
   const none = !starts.hooks.length && !starts.schedules.length && !starts.commands.length;
   return [
     h('ul', { class: 'starts' },
-      starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), 'when ', h('a', { class: 'jobref', href: '#lane-' + s.model, onclick: (e) => e.stopPropagation() }, s.model), ' is ' + s.on)),
+      starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), 'when ', laneLink('lane-' + s.model, s.model), ' is ' + s.on)),
       starts.schedules.map((s) => h('li', {}, h('i', { class: 'ic clock' }), s.when, s.timezone ? ' (' + s.timezone + ')' : '')),
       starts.commands.map((c) => h('li', {}, h('i', { class: 'ic term' }), code(commandLine(c.signature)))),
       none && h('li', { class: 'muted' }, 'Nothing starts it yet.')),

@@ -307,7 +307,7 @@ async function main() {
   await page.waitForSelector('#lane-Order');
   check('a section has an address of its own', (await page.evaluate(() => location.hash)) === '#/storyboard');
   check('five models and two jobs are drawn', (await page.locator('.lane:not(.flow)').count()) === 5 && (await page.locator('.lane.job-lane').count()) === 2);
-  check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 4 && (await page.locator('.lane.note-lane').count()) === 2);
+  check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 5 && (await page.locator('.lane.note-lane').count()) === 2);
   check('the table is drawn from the resource', (await page.locator('#lane-Order .rows th').allInnerTexts()).join(' ').toUpperCase().includes('NUMBER'));
   await shot('board');
 
@@ -437,7 +437,10 @@ async function main() {
   await settled();
   check('a query is changed in its form and keeps the rest', ship().steps[0].limit === 50 && ship().steps[0].where.status === 'paid' && ship().steps[0].sort === 'created_at');
 
-  await page.click('#lane-Order .frame >> nth=6');
+  await page.click('#lane-Order .f-endpoints a.jobref >> nth=0');
+  check('an action named on the board is a link to its lane, and the section stays', (await page.evaluate(() => location.hash)) === '#/storyboard' && await page.isVisible('#lane-Order'));
+  // A frame opens from its caption: the rows below it link to the lanes they name.
+  await page.click('#lane-Order .frame.f-endpoints .cap');
   await page.fill(labelled('Called') + ' input', 'settle');
   await page.selectOption(labelled('Runs') + ' select', 'PayOrder');
   await page.selectOption(labelled('Who may') + ' select', 'role:admin');
@@ -446,7 +449,7 @@ async function main() {
   await settled();
   check('an endpoint is added with who may call it', entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'settle' && e.action === 'PayOrder')
     && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle) === '["role:admin"]');
-  check('and is drawn on the model', (await page.locator('#lane-Order .endpoints li').count()) === 5);
+  check('and is drawn on the model', (await page.locator('#lane-Order .endpoints li').count()) === 6);
   await page.selectOption('[data-rename-endpoint] select', 'settle');
   await page.fill('[data-rename-endpoint] input', 'settle_up');
   await page.click('[data-rename-endpoint] button');
@@ -540,7 +543,7 @@ async function main() {
   const ways = await page.locator('.wf').count();
   check('every entry point is listed and drawn', ways > 30 && ways === (await page.locator('.ep-link').count()) && String(ways) === (await page.innerText('.nav-item[data-section="entry"] .nav-n')).trim());
   const kinds = await page.evaluate(() => ['http', 'schedule', 'command', 'event'].map((k) => document.querySelectorAll('.wf-' + k).length));
-  check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '36,3,1,2' && ways === 42);
+  check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '37,3,1,2' && ways === 43);
   const pay = '#ep-post-api-v1-orders-id-pay';
   await page.click('.ep-link:has-text("/orders/{id}/pay")');
   await page.waitForFunction((id) => { const r = document.querySelector(id).getBoundingClientRect(); return r.left > 200 && r.left < 400; }, pay);
@@ -773,7 +776,7 @@ async function main() {
   await page.waitForSelector('.tests-sum:not([data-passed=""])');
   const sum = async () => page.evaluate(() => { const el = document.querySelector('.tests-sum'); return [Number(el.dataset.passed), Number(el.dataset.failed)]; });
   const first = await sum();
-  check('the tests of the actions are played as the library opens', first[0] + first[1] === 9 && (await page.locator('.test-chip.is-ok, .test-chip.is-bad').count()) === 4);
+  check('the tests of the actions are played as the library opens', first[0] + first[1] === 10 && (await page.locator('.test-chip.is-ok, .test-chip.is-bad').count()) === 5);
   // Further up, a second trigger was added that starts SendReceipt when an order changes. A test of PayOrder expects it once.
   check('and one of them has caught what an earlier edit changed', first[1] === 1 && (await page.innerText('#fn-PayOrder .test-chip')).includes('1 of 3 fails'));
   await page.click('#fn-PayOrder');

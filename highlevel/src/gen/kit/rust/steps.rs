@@ -1018,3 +1018,467 @@ mod tests {
         );
     }
 }
+
+// ---------------------------------------------------------------- the standard library's own
+
+/// An object put together in a step, its values in the order written.
+pub fn object<const N: usize>(keys: &[&str; N], values: [Value; N]) -> Value {
+    Value::Object(keys.iter().map(|key| (*key).to_string()).zip(values).collect())
+}
+
+/// A list put together in a step.
+pub fn list<const N: usize>(items: [Value; N]) -> Value {
+    Value::Array(items.into())
+}
+
+/// What a value from outside holds under a name: an object's value, a list's
+/// item at a number; nothing where there is none.
+pub fn get(value: &Value, key: &str) -> Value {
+    match value {
+        Value::Object(map) => map.get(key).cloned().unwrap_or(Value::Null),
+        Value::Array(items) => key
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| items.get(i))
+            .cloned()
+            .unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+/// What is at a dot path inside a value, as `data_get` reads it.
+pub fn data_get(value: &(impl Plain + ?Sized), path: &(impl Plain + ?Sized)) -> Value {
+    let mut at = json_of(value);
+    for name in text_of(path).split('.') {
+        at = get(&at, name);
+        if at.is_null() {
+            break;
+        }
+    }
+    at
+}
+
+/// A value as JSON holds it: a whole number as one, a moment and a decimal as
+/// their texts, a record as its id.
+pub fn json_of(value: &(impl Plain + ?Sized)) -> Value {
+    whole_numbers(stored(value))
+}
+
+fn whole_numbers(value: Value) -> Value {
+    match value {
+        #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+        Value::Number(n) if !n.is_i64() && !n.is_u64() => match n.as_f64() {
+            Some(f) if f == f.trunc() && f.abs() < 9e15 => Value::from(f as i64),
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| (key, whole_numbers(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The parts of a text between each separator; each character when there is none.
+pub fn split(value: &(impl Plain + ?Sized), separator: &(impl Plain + ?Sized)) -> Value {
+    let (text, by) = (text_of(value), text_of(separator));
+    if by.is_empty() {
+        return Value::Array(text.chars().map(|c| Value::from(c.to_string())).collect());
+    }
+    Value::Array(text.split(by.as_str()).map(Value::from).collect())
+}
+
+/// A text made a length, in characters, by the pad added in front.
+///
+/// # Errors
+///
+/// Fails when the length is not a number.
+#[allow(clippy::cast_possible_truncation)]
+pub fn pad_left(
+    value: &(impl Plain + ?Sized),
+    length: &(impl Plain + ?Sized),
+    pad: &(impl Plain + ?Sized),
+) -> laravel::Result<String> {
+    let (text, with) = (text_of(value), text_of(pad).chars().collect::<Vec<char>>());
+    let short = (num(length)?.trunc() as i64).saturating_sub(i64::try_from(text.chars().count()).unwrap_or(i64::MAX));
+    if short <= 0 || with.is_empty() {
+        return Ok(text);
+    }
+    Ok(with
+        .iter()
+        .cycle()
+        .take(usize::try_from(short).unwrap_or(0))
+        .collect::<String>()
+        + &text)
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// A text as base64.
+pub fn base64_encode(value: &(impl Plain + ?Sized)) -> String {
+    let mut out = String::new();
+    for chunk in text_of(value).as_bytes().chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                BASE64[((n >> (18 - 6 * i)) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// Base64 read back, as PHP's strict `base64_decode` reads it: empty when it
+/// holds anything but base64, spaces and line breaks aside.
+pub fn base64_decode(value: &(impl Plain + ?Sized)) -> String {
+    let text = text_of(value);
+    let (mut bits, mut held, mut padding) = (0u32, 0, 0);
+    let mut out = Vec::new();
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if c == b'=' {
+            padding += 1;
+            continue;
+        }
+        let Some(digit) = BASE64.iter().position(|b| *b == c).filter(|_| padding == 0) else {
+            return String::new();
+        };
+        bits = (bits << 6) | u32::try_from(digit).unwrap_or(0);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push(u8::try_from((bits >> held) & 0xff).unwrap_or(0));
+            bits &= (1 << held) - 1;
+        }
+    }
+    if padding > 2 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Every byte but letters, digits and `-_.` (and `~`, unless as a form) as
+/// `%XX`; a space as `+` in a form.
+fn percent(text: &str, form: bool) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => out.push(char::from(b)),
+            b'~' if !form => out.push('~'),
+            b' ' if form => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// A text made safe for a URL as `rawurlencode` makes it.
+pub fn url_encode(value: &(impl Plain + ?Sized)) -> String {
+    percent(&text_of(value), false)
+}
+
+/// The whole number at or below a number.
+///
+/// # Errors
+///
+/// Fails when the value is not a number.
+#[allow(clippy::cast_possible_truncation)]
+pub fn floor(value: &(impl Plain + ?Sized)) -> laravel::Result<i64> {
+    Ok(num(value)?.floor() as i64)
+}
+
+/// The whole number at or above a number.
+///
+/// # Errors
+///
+/// Fails when the value is not a number.
+#[allow(clippy::cast_possible_truncation)]
+pub fn ceil(value: &(impl Plain + ?Sized)) -> laravel::Result<i64> {
+    Ok(num(value)?.ceil() as i64)
+}
+
+/// The first record of a list; nothing when it is empty.
+pub fn first_record<M: Clone>(list: &[M]) -> Option<M> {
+    list.first().cloned()
+}
+
+/// The last record of a list; nothing when it is empty.
+pub fn last_record<M: Clone>(list: &[M]) -> Option<M> {
+    list.last().cloned()
+}
+
+/// The first item of a list; nothing when it is empty.
+pub fn first(value: &(impl Plain + ?Sized)) -> Value {
+    items(value).into_iter().next().unwrap_or(Value::Null)
+}
+
+/// The last item of a list; nothing when it is empty.
+pub fn last(value: &(impl Plain + ?Sized)) -> Value {
+    items(value).pop().unwrap_or(Value::Null)
+}
+
+/// Whether a list has a value in it, compared as `is.equal` compares.
+pub fn contains(list: &(impl Plain + ?Sized), value: &(impl Plain + ?Sized)) -> bool {
+    let value = value.plain();
+    match list.plain() {
+        Held::List(items) => items.iter().any(|item| held_same(item, &value)),
+        Held::Pairs(pairs) => pairs.iter().any(|(_, item)| held_same(item, &value)),
+        Held::Nothing => false,
+        other => held_same(&other, &value),
+    }
+}
+
+/// The items of a list as one text, the separator between each.
+pub fn join_list(list: &(impl Plain + ?Sized), separator: &(impl Plain + ?Sized)) -> String {
+    let parts: Vec<String> = match list.plain() {
+        Held::List(items) => items.iter().map(held_text).collect(),
+        Held::Pairs(pairs) => pairs.iter().map(|(_, item)| held_text(item)).collect(),
+        Held::Nothing => Vec::new(),
+        other => vec![held_text(&other)],
+    };
+    parts.join(&text_of(separator))
+}
+
+/// One field of each item of a list, as Laravel's `pluck` reads it.
+pub fn pluck(list: &(impl Plain + ?Sized), field: &(impl Plain + ?Sized)) -> Value {
+    let field = text_of(field);
+    Value::Array(items(list).iter().map(|item| data_get(item, field.as_str())).collect())
+}
+
+/// The numbers of a list added up.
+///
+/// # Errors
+///
+/// Fails, as PHP does, when an item is not a number.
+pub fn sum(list: &(impl Plain + ?Sized)) -> laravel::Result<f64> {
+    let mut total = 0.0;
+    for item in items(list) {
+        let held = item.plain();
+        total += number_of(&held)
+            .ok_or_else(|| laravel::Error::msg(format!("list.sum was given {}, which is not a number", show(&held))))?;
+    }
+    Ok(total)
+}
+
+/// A moment moved by a number of hours.
+///
+/// # Errors
+///
+/// Fails when the value names no moment, or the hours are not a number.
+#[allow(clippy::cast_possible_truncation)]
+pub fn add_hours(value: &(impl Plain + ?Sized), hours: &(impl Plain + ?Sized)) -> laravel::Result<Moment> {
+    let at = moment_of(value)?;
+    let hours = num(hours)?.trunc() as i64;
+    Timestamp::new(at.as_second() + hours * 3_600, at.subsec_nanosecond())
+        .map(Moment::of)
+        .map_err(|_| laravel::Error::msg("highlevel: date.add_hours went past the calendar"))
+}
+
+/// A moment moved by months as Carbon moves it: a day the month has not runs
+/// on into the next, so 31 January and a month is 3 March.
+///
+/// # Errors
+///
+/// Fails when the value names no moment, or the months are not a number.
+#[allow(clippy::cast_possible_truncation)]
+pub fn add_months(value: &(impl Plain + ?Sized), months: &(impl Plain + ?Sized)) -> laravel::Result<Moment> {
+    let at = moment_of(value)?;
+    let (year, month, day, hour, minute, second) = super::moment::civil_of(at.as_second());
+    let index = year * 12 + (month - 1) + num(months)?.trunc() as i64;
+    let days = super::moment::days_from_civil(index.div_euclid(12), index.rem_euclid(12) + 1, 1) + day - 1;
+    Timestamp::new(
+        days * 86_400 + hour * 3_600 + minute * 60 + second,
+        at.subsec_nanosecond(),
+    )
+    .map(Moment::of)
+    .map_err(|_| laravel::Error::msg("highlevel: date.add_months went past the calendar"))
+}
+
+/// Midnight on the first of a moment's month.
+///
+/// # Errors
+///
+/// Fails when the value names no moment.
+pub fn start_of_month(value: &(impl Plain + ?Sized)) -> laravel::Result<Moment> {
+    let (year, month, ..) = super::moment::civil_of(moment_of(value)?.as_second());
+    Timestamp::new(super::moment::days_from_civil(year, month, 1) * 86_400, 0)
+        .map(Moment::of)
+        .map_err(|_| laravel::Error::msg("highlevel: date.start_of_month went past the calendar"))
+}
+
+/// Whether a moment is before now.
+///
+/// # Errors
+///
+/// Fails when the value names no moment.
+pub fn is_past(value: &(impl Plain + ?Sized)) -> laravel::Result<bool> {
+    Ok(moment_of(value)? < laravel::now().timestamp())
+}
+
+/// A moment as seconds since 1 January 1970.
+///
+/// # Errors
+///
+/// Fails when the value names no moment.
+pub fn timestamp(value: &(impl Plain + ?Sized)) -> laravel::Result<i64> {
+    Ok(moment_of(value)?.as_second())
+}
+
+/// A value as JSON text, as `json_encode` writes it with slashes and letters
+/// beyond ASCII as they are: the line and paragraph separators still escaped.
+pub fn json_encode(value: &(impl Plain + ?Sized)) -> String {
+    json_value_text(&json_of(value))
+}
+
+/// JSON text of a value from outside, its numbers as they were read.
+pub fn json_value_text(value: &Value) -> String {
+    serde_json::to_string(&whole_numbers(value.clone()))
+        .unwrap_or_default()
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// JSON text read back, each object in its order; nothing when it is not JSON.
+pub fn json_decode(value: &(impl Plain + ?Sized)) -> Value {
+    serde_json::from_str(&text_of(value)).unwrap_or(Value::Null)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A text's SHA-256 hash, as hex digits.
+pub fn sha256_hex(value: &(impl Plain + ?Sized)) -> String {
+    hex(&super::tokens::sha256(text_of(value).as_bytes()))
+}
+
+/// The HMAC of a text with SHA-256 and a key, as hex digits.
+pub fn hmac_sha256(value: &(impl Plain + ?Sized), key: &(impl Plain + ?Sized)) -> String {
+    let key = text_of(key);
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&super::tokens::sha256(key.as_bytes()));
+    } else {
+        block[..key.len()].copy_from_slice(key.as_bytes());
+    }
+    let padded = |with: u8, rest: &[u8]| {
+        block
+            .iter()
+            .map(|b| b ^ with)
+            .chain(rest.iter().copied())
+            .collect::<Vec<u8>>()
+    };
+    let inner = super::tokens::sha256(&padded(0x36, text_of(value).as_bytes()));
+    hex(&super::tokens::sha256(&padded(0x5c, &inner)))
+}
+
+/// A value as a form sends it, as `http_build_query` writes one: `a[b]=c`
+/// within an object, `a[0]=c` within a list, true as 1, false as 0, nothing
+/// left out.
+pub fn form_text(value: &Value) -> String {
+    fn walk(prefix: &str, value: &Value, parts: &mut Vec<String>) {
+        let named = |name: &str| {
+            if prefix.is_empty() {
+                name.to_string()
+            } else {
+                format!("{prefix}[{name}]")
+            }
+        };
+        match value {
+            Value::Object(map) => map.iter().for_each(|(key, value)| walk(&named(key), value, parts)),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .for_each(|(i, item)| walk(&named(&i.to_string()), item, parts)),
+            Value::Null => {}
+            Value::Bool(yes) => parts.push(format!("{}={}", percent(prefix, true), if *yes { "1" } else { "0" })),
+            other => parts.push(format!("{}={}", percent(prefix, true), percent(&text_of(other), true))),
+        }
+    }
+    let mut parts = Vec::new();
+    walk("", &whole_numbers(value.clone()), &mut parts);
+    parts.join("&")
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_standard_library_reads_as_php_reads_it() {
+        assert_eq!(join_list(&split("a,b,,c", ","), "|"), "a|b||c");
+        assert_eq!(join_list(&split("héllo", ""), "|"), "h|é|l|l|o");
+        assert_eq!(pad_left("7", &3_i64, "0").unwrap(), "007");
+        assert_eq!(pad_left("ab", &5_i64, "xy").unwrap(), "xyxab");
+        assert_eq!(pad_left("été", &2_i64, "0").unwrap(), "été");
+        assert_eq!(base64_encode("fo"), "Zm8=");
+        assert_eq!(base64_decode("Zm9v\nYmFy"), "foobar");
+        assert_eq!(base64_decode("Zm9v!"), "");
+        assert_eq!(url_encode("a b+c~/é"), "a%20b%2Bc~%2F%C3%A9");
+        assert_eq!(
+            text_of(&add_months("2025-01-31 10:00", &1_i64).unwrap()),
+            "2025-03-03 10:00:00"
+        );
+        assert_eq!(
+            text_of(&add_months("2024-01-31", &1_i64).unwrap()),
+            "2024-03-02 00:00:00"
+        );
+        assert_eq!(
+            text_of(&add_months("2025-03-31", &-1_i64).unwrap()),
+            "2025-03-03 00:00:00"
+        );
+        assert_eq!(
+            text_of(&add_hours("2025-12-31 23:30", &1_i64).unwrap()),
+            "2026-01-01 00:30:00"
+        );
+        assert_eq!(
+            text_of(&start_of_month("2025-02-17 13:45").unwrap()),
+            "2025-02-01 00:00:00"
+        );
+        assert_eq!(timestamp("2025-01-31 10:00:00").unwrap(), 1_738_317_600);
+        let decoded = json_decode(r#"{"z":1.50,"a":[true,null],"big":12345678901234567}"#);
+        assert_eq!(
+            json_value_text(&decoded),
+            r#"{"z":1.5,"a":[true,null],"big":12345678901234567}"#
+        );
+        assert_eq!(
+            json_value_text(&json!({"a": 5.0, "b": [2.5, -3.0], "c": "é/<x>\u{2028}"})),
+            "{\"a\":5,\"b\":[2.5,-3],\"c\":\"é/<x>\\u2028\"}"
+        );
+        assert_eq!(data_get(&json_decode(r#"{"data":[{"id":7}]}"#), "data.0.id"), json!(7));
+        assert_eq!(
+            sha256_hex("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hmac_sha256("what do ya want for nothing?", "Jefe"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        let stripe =
+            json!({"amount": 1950, "line_items": [{"price": "p_1"}], "live": false, "note": "a b&c", "none": null});
+        assert_eq!(
+            form_text(&stripe),
+            "amount=1950&line_items%5B0%5D%5Bprice%5D=p_1&live=0&note=a+b%26c"
+        );
+        assert_eq!(
+            (
+                floor(&-1.5_f64).unwrap(),
+                ceil(&-1.5_f64).unwrap(),
+                floor("19.50").unwrap()
+            ),
+            (-2, -1, 19)
+        );
+        assert!((sum(&json!([1, "2.5"])).unwrap() - 3.5).abs() < f64::EPSILON);
+        assert!(sum(&json!([1, "abc"])).is_err());
+        assert!(contains(&json!([1, 2]), "1") && !contains(&json!([1, 2]), &3_i64));
+        assert_eq!((first(&json!([])), last(&json!(["a", "b"]))), (Value::Null, json!("b")));
+        assert_eq!(pluck(&json!([{"id": 1}, {"name": "x"}]), "id"), json!([1, null]));
+    }
+}

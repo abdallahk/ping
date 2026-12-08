@@ -1,0 +1,100 @@
+{
+  "kind": "action",
+  "name": "OrderReceipt",
+  "domain": "Sales",
+  "params": [
+    {"name": "order", "type": "Order"}
+  ],
+  "returns": {"type": "text"},
+  "steps": [
+    {"call": "str.split", "args": ["$order.number", "-"], "as": "parts"},
+    {
+      "call": "json.encode",
+      "args": [
+        {
+          "number": "$order.number",
+          "total": "$order.total",
+          "status": "$order.status",
+          "tags": ["$order.status", "web"]
+        }
+      ],
+      "as": "payload"
+    },
+    {"call": "json.decode", "args": ["$payload"], "as": "back"},
+    {"call": "date.add_months", "args": ["$order.created_at", 1], "as": "renews"},
+    {
+      "call": "json.encode",
+      "args": [
+        {
+          "series": {"call": "list.first", "args": ["$parts"]},
+          "sequence": {
+            "call": "str.pad_left",
+            "args": [
+              {"call": "list.last", "args": ["$parts"]},
+              6,
+              "0"
+            ]
+          },
+          "path": {"call": "list.join", "args": ["$parts", "/"]},
+          "express": {"call": "list.contains", "args": ["$parts", "X"]},
+          "payload": "$payload",
+          "status": "$back.status",
+          "second_tag": {"call": "json.get", "args": ["$back", "tags.1"]},
+          "signature": {"call": "hash.hmac_sha256", "args": ["$payload", "receipt-key"]},
+          "digest": {"call": "hash.sha256", "args": ["$order.number"]},
+          "token": {"call": "str.base64_encode", "args": ["$payload"]},
+          "link": {
+            "call": "str.join",
+            "args": [
+              "https://shop.test/r?n=",
+              {"call": "str.url_encode", "args": ["$order.number"]}
+            ]
+          },
+          "whole": {"call": "num.floor", "args": ["$order.total"]},
+          "rounded_up": {"call": "num.ceil", "args": ["$order.total"]},
+          "doubled": {"call": "num.multiply", "args": ["$order.total", 2]},
+          "renews": {"call": "date.format", "args": ["$renews", "Y-m-d"]},
+          "month": {
+            "call": "date.format",
+            "args": [
+              {"call": "date.start_of_month", "args": ["$order.created_at"]},
+              "Y-m-d H:i"
+            ]
+          },
+          "stamp": {"call": "date.timestamp", "args": ["$order.created_at"]},
+          "lapsed": {"call": "date.is_past", "args": ["$renews"]},
+          "weights": {
+            "call": "list.sum",
+            "args": [
+              {"call": "json.decode", "args": ["[1, 2.5, 3]"]}
+            ]
+          },
+          "greeting": {"call": "str.base64_decode", "args": ["aGVsbG8="]}
+        }
+      ],
+      "as": "receipt"
+    },
+    {"return": "$receipt"}
+  ],
+  "tests": [
+    {
+      "name": "a receipt is put together and signed",
+      "given": {"order": 1},
+      "records": {
+        "Order": [
+          {
+            "id": 1,
+            "number": "A-7 X",
+            "status": "paid",
+            "total": "19.50",
+            "created_at": "2025-01-31 10:00:00"
+          }
+        ]
+      },
+      "now": "2025-03-01 09:00",
+      "expect": {
+        "returns": "{\"series\":\"A\",\"sequence\":\"0007 X\",\"path\":\"A/7 X\",\"express\":false,\"payload\":\"{\\\"number\\\":\\\"A-7 X\\\",\\\"total\\\":\\\"19.50\\\",\\\"status\\\":\\\"paid\\\",\\\"tags\\\":[\\\"paid\\\",\\\"web\\\"]}\",\"status\":\"paid\",\"second_tag\":\"web\",\"signature\":\"217e61e241923a787421bfd0385afd55b3c514a3604ef0dac6eb10845ce26802\",\"digest\":\"2a344f83b2dff87798002d77e83a1011810650d66b9806f2e4479eed0147ab25\",\"token\":\"eyJudW1iZXIiOiJBLTcgWCIsInRvdGFsIjoiMTkuNTAiLCJzdGF0dXMiOiJwYWlkIiwidGFncyI6WyJwYWlkIiwid2ViIl19\",\"link\":\"https://shop.test/r?n=A-7%20X\",\"whole\":19,\"rounded_up\":20,\"doubled\":39,\"renews\":\"2025-03-03\",\"month\":\"2025-01-01 00:00\",\"stamp\":1738317600,\"lapsed\":false,\"weights\":6.5,\"greeting\":\"hello\"}"
+      }
+    }
+  ]
+}

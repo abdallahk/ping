@@ -404,6 +404,7 @@ Wherever a value goes (an argument, a `set`, a `where`, an `id`, what is returne
 - A string that starts with `$` is a **reference** to a parameter or to an earlier step's `as`: `"$order"`, `"$removed"`. It can reach into a record: `"$order.number"`, `"$order.customer.email"`. A relation that is not set reads as nothing instead of failing.
 - `{"call": "num.add", "args": ["$order.total", 5]}` is **what a call returns**, so that a small computation does not need a step and a name of its own. Calls nest.
 - `{"text": "Order {order.number} is paid"}` is a **text** with values put in. A real brace is written twice: `{{`.
+- An object or a list is put together from values of any of these kinds, in the order it is written: `{"amount": "$order.total", "currency": "usd", "lines": ["$order.number", 1]}`. An object whose only key is `text`, `call` or `object` is read as one of those; to send such an object as it is, wrap it: `{"object": {"text": "Hello from the shop"}}`.
 - Anything else is the value itself: `30`, `true`, `null`, `"draft"`. A text that really starts with a dollar sign is written with two: `"$$9.99"`.
 
 A name given with `as` inside `then`, `else` or `do` is known only inside that block.
@@ -452,6 +453,11 @@ Built in, and the same in every target language. Their names always have a dot.
 | `str.join(first: any, second: any)` | text | Two values as one text |
 | `str.uuid()` | text | A new unique id |
 | `str.random(length: integer)` | text | Random letters and digits |
+| `str.split(text: text, separator: text)` | list of text | The parts of a text between each separator: `a,b` by `,` to `a` and `b` |
+| `str.pad_left(text: text, length: integer, pad: text)` | text | Made a length by adding the pad in front: `7` to `007` |
+| `str.base64_encode(text: text)` | text | As base64 |
+| `str.base64_decode(text: text)` | text | Base64 read back to its text; empty when it is not base64 |
+| `str.url_encode(text: text)` | text | Made safe to put in a URL: a space as `%20` |
 | `num.add(a: decimal, b: decimal)` | decimal | a + b |
 | `num.subtract(a: decimal, b: decimal)` | decimal | a - b |
 | `num.multiply(a: decimal, b: decimal)` | decimal | a * b |
@@ -460,6 +466,8 @@ Built in, and the same in every target language. Their names always have a dot.
 | `num.min(a: decimal, b: decimal)` | decimal | The smaller of two |
 | `num.max(a: decimal, b: decimal)` | decimal | The larger of two |
 | `num.abs(number: decimal)` | decimal | Without its sign |
+| `num.floor(number: decimal)` | integer | The whole number at or below |
+| `num.ceil(number: decimal)` | integer | The whole number at or above |
 | `num.format(number: decimal, places: integer)` | text | As text with thousands separators: `1,234.50` |
 | `is.equal(a: any, b: any)` | boolean | Whether two values are equal |
 | `is.empty(value: any)` | boolean | Whether a value is missing or blank |
@@ -473,12 +481,29 @@ Built in, and the same in every target language. Their names always have a dot.
 | `is.either(a: boolean, b: boolean)` | boolean | Whether at least one is true |
 | `list.count(list: list)` | integer | How many there are in a list |
 | `list.is_empty(list: list)` | boolean | Whether a list has nothing in it |
+| `list.first(list: list)` | any, or nothing | The first item of a list; nothing when it is empty |
+| `list.last(list: list)` | any, or nothing | The last item of a list; nothing when it is empty |
+| `list.contains(list: list, value: any)` | boolean | Whether a list has the value in it |
+| `list.join(list: list, separator: text)` | text | The items as one text, the separator between each |
+| `list.pluck(list: list, field: text)` | list | One field of each item: the `id` of every object |
+| `list.sum(list: list)` | decimal | The numbers of a list added up |
 | `auth.user()` | User, or nothing | The signed-in user, when the work is done for a request |
 | `date.now()` | datetime | The current moment |
 | `date.today()` | datetime | The start of today |
 | `date.add_days(date: datetime, days: integer)` | datetime | A date moved by a number of days |
 | `date.format(date: datetime, format: text)` | text | A date as text, in PHP's date format letters |
+| `date.add_hours(date: datetime, hours: integer)` | datetime | A date moved by a number of hours |
+| `date.add_months(date: datetime, months: integer)` | datetime | A date moved by a number of months; 31 January and a month is 3 March, as Carbon counts |
+| `date.start_of_month(date: datetime)` | datetime | Midnight on the first of the date's month |
+| `date.is_past(date: datetime)` | boolean | Whether the date is before now |
+| `date.timestamp(date: datetime)` | integer | Seconds since 1 January 1970, as Unix counts them |
 | `date.diff_days(from: datetime, to: datetime)` | integer | Whole days between two dates |
+| `json.encode(value: any)` | text | A value as JSON text |
+| `json.decode(text: text)` | any | JSON text read back to a value; nothing when it is not JSON |
+| `json.get(value: any, path: text)` | any | What is at a dot path inside a value: `data.0.id` |
+| `hash.sha256(text: text)` | text | The SHA-256 hash, as 64 hex digits |
+| `hash.hmac_sha256(text: text, key: text)` | text | The HMAC of a text with SHA-256 and a key, as hex digits, as webhooks are signed |
+| `secret.get(name: text)` | text | A secret the app is given in `.env`, by its name: `STRIPE_SECRET` |
 | `log.info(message: text)` |  | Write to the app log |
 | `log.warning(message: text)` |  | Write a warning to the app log |
 | `log.error(message: text)` |  | Write an error to the app log |
@@ -488,12 +513,33 @@ Built in, and the same in every target language. Their names always have a dot.
 | `cache.forget(key: text)` |  | Remove a cached value (needs the `cache` primitive) |
 | `http.get(url: text)` | text | Fetch a URL and return its body (needs the `http` primitive) |
 | `http.post(url: text, body: text)` | text | Post a body to a URL and return the reply (needs the `http` primitive) |
+| `http.send(method: text, url: text, headers: any, body: any)` | any | Send a request; its reply's `status`, `ok`, `body` and `json` (needs the `http` primitive) |
 | `storage.put(path: text, contents: text)` |  | Write a file (needs the `storage` primitive) |
 | `storage.get(path: text)` | text | Read a file (needs the `storage` primitive) |
 | `storage.exists(path: text)` | boolean | Whether a file exists (needs the `storage` primitive) |
 | `storage.delete(path: text)` |  | Delete a file (needs the `storage` primitive) |
 
 A number of any kind fits where a `decimal` is asked for; an `integer` must be a whole number. `num.add`, `num.subtract`, `num.multiply`, `num.min`, `num.max` and `num.abs` give a whole number back when everything they are given is whole, so `{"call": "num.add", "args": ["$post.likes", 1]}` can be stored in an integer field. `any` takes any value.
+
+**Objects and JSON.** `json.decode`, `json.get`, `cache.get` and `http.send` give back `any`: a value whose shape `check` cannot know. A reference reads into it by name, `"$reply.json.id"`, and reads nothing where there is nothing. `json.get` takes a dot path, and a number in it is a place in a list: `{"call": "json.get", "args": ["$reply.json", "data.0.id"]}`. An object or a list put together in a step may hold texts, numbers, booleans, dates and lists, but not a record: put in the field it is about, `"$order.id"`. `json.encode` writes a date as `2026-03-14T09:00:00.000000Z`, as Laravel does, and a money field as its text, `"19.50"`.
+
+**Calling other services.** `http.send` sends a request and gives back its reply as an object: `status` (a number), `ok` (true for a 2xx status), `body` (the text) and `json` (the body read as JSON, or nothing). `headers` is an object of header names and values, or `null`. `body` is sent as JSON when it is an object or a list; as a form when the headers say `Content-Type: application/x-www-form-urlencoded`, as Stripe asks; and as it is when it is a text. A reply that is not a 2xx status is not an error: look at `ok` or `status`.
+
+```json
+{
+  "call": "http.send",
+  "args": [
+    "POST", "https://api.example.com/v1/charges",
+    {"Authorization": {"text": "Bearer {key}"}},
+    {"amount": "$order.total", "reference": "$order.number"}
+  ],
+  "as": "reply"
+}
+```
+
+**Secrets.** `secret.get` reads a secret by its name, which is written as it is (`"STRIPE_SECRET"`, in capitals) and not worked out in a step. The app reads it from its `.env`; `apply` lists in `.env.example` every name the steps read, and `doctor` says which ones `.env` leaves empty. A dry run, the PHP tests made from the action tests and `conform` stand `<STRIPE_SECRET>` in for it.
+
+A dry run, the PHP tests and `conform` send no request: `http.send` answers with `{"status": 200, "ok": true, "body": "", "json": null}`, or with the reply a test gives it in `pretend`: `{"http.send": {"status": 402, "ok": false, "body": "", "json": {"error": {"message": "Your card was declined."}}}}`. Under `conform`, the app's own host gives every request it sends that same empty `200`, in each language.
 
 ### Native functions: the `service` entry
 

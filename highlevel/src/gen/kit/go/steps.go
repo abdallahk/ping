@@ -4,9 +4,14 @@
 package highlevel
 
 import (
+	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -830,4 +835,372 @@ func (e *FailedError) Error() string { return e.Message }
 // Fail stops the work with a message, and the status an endpoint answers with.
 func Fail(status int, message any) error {
 	return &FailedError{Status: status, Message: TextOf(message)}
+}
+
+// ---------------------------------------------------------------- the standard library's own
+
+// Split is the parts of a text between each separator; each character when
+// there is none.
+func Split(value, separator any) []any {
+	parts := strings.Split(TextOf(value), TextOf(separator))
+	list := make([]any, len(parts))
+	for i, part := range parts {
+		list[i] = part
+	}
+	return list
+}
+
+// PadLeft is a text made a length, in characters, by the pad added in front.
+func PadLeft(value, length, pad any) string {
+	text, with := TextOf(value), []rune(TextOf(pad))
+	short := int(Num(length)) - utf8.RuneCountInString(text)
+	if short <= 0 || len(with) == 0 {
+		return text
+	}
+	added := make([]rune, short)
+	for i := range added {
+		added[i] = with[i%len(with)]
+	}
+	return string(added) + text
+}
+
+// Base64Encode is a text as base64.
+func Base64Encode(value any) string {
+	return base64.StdEncoding.EncodeToString([]byte(TextOf(value)))
+}
+
+// Base64Decode is base64 read back, as PHP's strict base64_decode reads it:
+// empty when it holds anything but base64, spaces and line breaks aside.
+func Base64Decode(value any) string {
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, TextOf(value))
+	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(text, "="))
+	if err != nil || len(text)-len(strings.TrimRight(text, "=")) > 2 {
+		return ""
+	}
+	return string(decoded)
+}
+
+// URLEncode is a text made safe for a URL as rawurlencode makes it: letters,
+// digits and -_.~ kept, every other byte as %XX.
+func URLEncode(value any) string {
+	return percent(TextOf(value), false)
+}
+
+// percent writes every byte but letters, digits and -_. (and ~, unless as a
+// form) as %XX; a space as + in a form.
+func percent(text string, form bool) string {
+	var out strings.Builder
+	for _, b := range []byte(text) {
+		switch {
+		case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9', b == '-', b == '_', b == '.':
+			out.WriteByte(b)
+		case b == '~' && !form:
+			out.WriteByte(b)
+		case b == ' ' && form:
+			out.WriteByte('+')
+		default:
+			fmt.Fprintf(&out, "%%%02X", b)
+		}
+	}
+	return out.String()
+}
+
+// Floor is the whole number at or below a number.
+func Floor(value any) int64 { return int64(math.Floor(Num(value))) }
+
+// Ceil is the whole number at or above a number.
+func Ceil(value any) int64 { return int64(math.Ceil(Num(value))) }
+
+// First is the first item of a list; nothing when it is empty.
+func First(value any) any {
+	if items := Items(value); len(items) > 0 {
+		return items[0]
+	}
+	return nil
+}
+
+// Last is the last item of a list; nothing when it is empty.
+func Last(value any) any {
+	if items := Items(value); len(items) > 0 {
+		return items[len(items)-1]
+	}
+	return nil
+}
+
+// FirstRecord is the first record of a list; nothing when it is empty.
+func FirstRecord[T any](list []*T) *T {
+	if len(list) > 0 {
+		return list[0]
+	}
+	return nil
+}
+
+// LastRecord is the last record of a list; nothing when it is empty.
+func LastRecord[T any](list []*T) *T {
+	if len(list) > 0 {
+		return list[len(list)-1]
+	}
+	return nil
+}
+
+// Contains tells whether a list has a value in it, compared as Same compares.
+func Contains(list, value any) bool {
+	for _, item := range Items(list) {
+		if Same(item, value) {
+			return true
+		}
+	}
+	return false
+}
+
+// JoinList is the items of a list as one text, the separator between each.
+func JoinList(list, separator any) string {
+	items := Items(list)
+	parts := make([]string, len(items))
+	for i, item := range items {
+		parts[i] = TextOf(item)
+	}
+	return strings.Join(parts, TextOf(separator))
+}
+
+// Pluck is one field of each item of a list, as Laravel's pluck reads it.
+func Pluck(list, field any) []any {
+	items := Items(list)
+	out := make([]any, len(items))
+	for i, item := range items {
+		out[i] = DataGet(item, field)
+	}
+	return out
+}
+
+// Sum is the numbers of a list added up. A text that is not a number stops
+// the work, as it stops PHP's.
+func Sum(list any) (float64, error) {
+	sum := 0.0
+	for _, item := range Items(list) {
+		n, ok := numberOf(plain(item))
+		if !ok {
+			return 0, fmt.Errorf("list.sum was given %s, which is not a number", show(plain(item)))
+		}
+		sum += n
+	}
+	return sum, nil
+}
+
+// AddHours is a moment moved by a number of hours.
+func AddHours(value, hours any) Moment {
+	return MomentOf(momentOf(value).Add(time.Duration(int64(Num(hours))) * time.Hour))
+}
+
+// AddMonths is a moment moved by months as Carbon moves it: a day the month
+// has not runs on into the next, so 31 January and a month is 3 March.
+func AddMonths(value, months any) Moment {
+	return MomentOf(momentOf(value).AddDate(0, int(Num(months)), 0))
+}
+
+// StartOfMonth is midnight on the first of a moment's month.
+func StartOfMonth(value any) Moment {
+	at := momentOf(value)
+	return MomentOf(time.Date(at.Year(), at.Month(), 1, 0, 0, 0, 0, at.Location()))
+}
+
+// IsPast tells whether a moment is before now.
+func IsPast(ctx context.Context, value any) bool {
+	return momentOf(value).Before(date.Now(ctx))
+}
+
+// Timestamp is a moment as seconds since 1 January 1970.
+func Timestamp(value any) int64 { return momentOf(value).Unix() }
+
+// jsonValue is a value as it goes out as JSON: a moment as its text, a
+// decimal as its text, a record as its id, a number read from JSON as PHP
+// reads it (whole, or else a float: 1.50 goes out as 1.5), and an object's
+// and a list's values the same, all the way down.
+func jsonValue(value any) any {
+	switch v := value.(type) {
+	case json.Number:
+		if whole, err := v.Int64(); err == nil {
+			return whole
+		}
+		if float, err := v.Float64(); err == nil {
+			return float
+		}
+		return v
+	case Ordered:
+		out := make(Ordered, len(v))
+		for i, entry := range v {
+			out[i] = Entry{entry.Key, jsonValue(entry.Value)}
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, item := range v {
+			out[i] = jsonValue(item)
+		}
+		return out
+	}
+	switch v := plain(value).(type) {
+	case stepRecord:
+		return v.id
+	case Ordered, []any:
+		return jsonValue(v)
+	default:
+		return v
+	}
+}
+
+// JSONEncode is a value as JSON text, as json_encode writes it with slashes
+// and letters beyond ASCII as they are.
+func JSONEncode(value any) string {
+	var buffer bytes.Buffer
+	if err := writeJSON(&buffer, jsonValue(value)); err != nil {
+		return "false"
+	}
+	return buffer.String()
+}
+
+// writeJSON writes a value as jsonValue leaves it: an object in its order,
+// and <, > and & as they are, all the way down, which Ordered's own
+// MarshalJSON does not keep.
+func writeJSON(out *bytes.Buffer, value any) error {
+	switch v := value.(type) {
+	case Ordered:
+		out.WriteByte('{')
+		for i, entry := range v {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			if err := writeJSON(out, entry.Key); err != nil {
+				return err
+			}
+			out.WriteByte(':')
+			if err := writeJSON(out, entry.Value); err != nil {
+				return err
+			}
+		}
+		out.WriteByte('}')
+	case []any:
+		out.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			if err := writeJSON(out, item); err != nil {
+				return err
+			}
+		}
+		out.WriteByte(']')
+	default:
+		encoder := json.NewEncoder(out)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(v); err != nil {
+			return err
+		}
+		// The encoder ends each value with a line break.
+		out.Truncate(out.Len() - 1)
+	}
+	return nil
+}
+
+// JSONDecode is JSON text read back, each object in its order; nothing when
+// it is not JSON.
+func JSONDecode(value any) any {
+	decoder := json.NewDecoder(strings.NewReader(TextOf(value)))
+	decoded, err := decodeValue(decoder)
+	if err != nil || decoder.More() {
+		return nil
+	}
+	if _, err := decoder.Token(); err == nil {
+		return nil
+	}
+	return decoded
+}
+
+// Get is what a value holds under a name: an object's value, a list's item
+// at a number; nothing where there is none.
+func Get(value, key any) any {
+	name := TextOf(key)
+	switch v := value.(type) {
+	case Ordered:
+		found, _ := v.Get(name)
+		return found
+	case []any:
+		if i, err := strconv.Atoi(name); err == nil && i >= 0 && i < len(v) {
+			return v[i]
+		}
+		return nil
+	case map[string]any:
+		return v[name]
+	case Pairs:
+		return Get(Ordered(v), key)
+	case nil:
+		return nil
+	}
+	switch v := plain(value).(type) {
+	case Ordered, []any:
+		return Get(v, key)
+	}
+	return nil
+}
+
+// DataGet is what is at a dot path inside a value, as data_get reads it.
+func DataGet(value, path any) any {
+	at := value
+	for _, name := range strings.Split(TextOf(path), ".") {
+		if at = Get(at, name); at == nil {
+			return nil
+		}
+	}
+	return at
+}
+
+// SHA256 is a text's SHA-256 hash, as hex digits.
+func SHA256(value any) string {
+	sum := sha256.Sum256([]byte(TextOf(value)))
+	return hex.EncodeToString(sum[:])
+}
+
+// HMACSHA256 is the HMAC of a text with SHA-256 and a key, as hex digits.
+func HMACSHA256(value, key any) string {
+	mac := hmac.New(sha256.New, []byte(TextOf(key)))
+	mac.Write([]byte(TextOf(value)))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// FormText is a value as a form sends it, as http_build_query writes one:
+// `a[b]=c` within an object, `a[0]=c` within a list, true as 1, false as 0,
+// nothing left out.
+func FormText(value any) string {
+	var parts []string
+	var walk func(prefix string, value any)
+	walk = func(prefix string, value any) {
+		named := func(name string) string {
+			if prefix == "" {
+				return name
+			}
+			return prefix + "[" + name + "]"
+		}
+		switch v := value.(type) {
+		case Ordered:
+			for _, entry := range v {
+				walk(named(entry.Key), entry.Value)
+			}
+		case []any:
+			for i, item := range v {
+				walk(named(strconv.Itoa(i)), item)
+			}
+		case nil:
+		case bool:
+			parts = append(parts, percent(prefix, true)+"="+map[bool]string{true: "1", false: "0"}[v])
+		default:
+			parts = append(parts, percent(prefix, true)+"="+percent(textOf(plain(v)), true))
+		}
+	}
+	walk("", jsonValue(value))
+	return strings.Join(parts, "&")
 }

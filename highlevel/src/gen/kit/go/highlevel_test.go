@@ -377,6 +377,54 @@ func TestAStepsTextsNumbersAndDatesAreShapedAsLaravelShapesThem(t *testing.T) {
 	Num("abc")
 }
 
+func TestTheStandardLibraryReadsAsPHPReadsIt(t *testing.T) {
+	stripe := Ordered{{"amount", 1950}, {"line_items", []any{Ordered{{"price", "p_1"}}}}, {"live", false}, {"note", "a b&c"}, {"none", nil}}
+	for got, want := range map[string]string{
+		JoinList(Split("a,b,,c", ","), "|"):      "a|b||c",
+		JoinList(Split("héllo", ""), "|"):        "h|é|l|l|o",
+		PadLeft("7", 3, "0"):                     "007",
+		PadLeft("ab", 5, "xy"):                   "xyxab",
+		PadLeft("été", 2, "0"):                   "été",
+		Base64Encode("fo"):                       "Zm8=",
+		Base64Decode("Zm9v\nYmFy"):               "foobar",
+		Base64Decode("Zm9v!"):                    "",
+		URLEncode("a b+c~/é"):                    "a%20b%2Bc~%2F%C3%A9",
+		TextOf(AddMonths("2025-01-31 10:00", 1)): "2025-03-03 10:00:00",
+		TextOf(AddMonths("2024-01-31", 1)):       "2024-03-02 00:00:00",
+		TextOf(AddMonths("2025-03-31", -1)):      "2025-03-03 00:00:00",
+		TextOf(AddHours("2025-12-31 23:30", 1)):  "2026-01-01 00:30:00",
+		TextOf(StartOfMonth("2025-02-17 13:45")): "2025-02-01 00:00:00",
+		JSONEncode(JSONDecode(`{"z":1.50,"a":[true,null],"big":12345678901234567}`)):   `{"z":1.5,"a":[true,null],"big":12345678901234567}`,
+		JSONEncode(Ordered{{"a", 5.0}, {"b", []any{2.5, -3.0}}, {"c", "é/<x>\u2028"}}): `{"a":5,"b":[2.5,-3],"c":"é/<x>\u2028"}`,
+		TextOf(DataGet(JSONDecode(`{"data":[{"id":7}]}`), "data.0.id")):                "7",
+		SHA256("abc"): "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+		HMACSHA256("what do ya want for nothing?", "Jefe"): "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+		FormText(stripe): "amount=1950&line_items%5B0%5D%5Bprice%5D=p_1&live=0&note=a+b%26c",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if Floor(-1.5) != -2 || Ceil(-1.5) != -1 || Floor("19.50") != 19 {
+		t.Errorf("rounded apart")
+	}
+	if sum, err := Sum([]any{1, "2.5"}); err != nil || sum != 3.5 {
+		t.Errorf("added up to %v, %v", sum, err)
+	}
+	if _, err := Sum([]any{1, "abc"}); err == nil {
+		t.Errorf("a text that is no number was added")
+	}
+	if !Contains([]any{1, 2}, "1") || Contains([]any{1, 2}, 3) || First([]any{}) != nil || Last([]any{"a", "b"}) != "b" {
+		t.Errorf("a list read apart")
+	}
+	if got := Pluck(JSONDecode(`[{"id":1},{"name":"x"}]`), "id"); !reflect.DeepEqual(got, []any{int64(1), nil}) && !reflect.DeepEqual(JSONEncode(got), "[1,null]") {
+		t.Errorf("plucked %v", got)
+	}
+	if Timestamp("2025-01-31 10:00:00") != 1738317600 {
+		t.Errorf("counted %d seconds", Timestamp("2025-01-31 10:00:00"))
+	}
+}
+
 func TestAFailAnswersWithItsStatus(t *testing.T) {
 	err := Fail(409, "Order "+TextOf("A-1")+" is not a draft.")
 	if failed, ok := errors.AsType[*FailedError](err); !ok || failed.Status != 409 || failed.Message != "Order A-1 is not a draft." {

@@ -145,6 +145,8 @@ pub fn describe_arg(arg: &Arg) -> String {
                 .collect();
             format!("“{text}”")
         }
+        Arg::Map(entries) => format!("{{{}}}", entries.iter().map(|(key, value)| format!("{key}: {}", describe_arg(value))).collect::<Vec<_>>().join(", ")),
+        Arg::List(items) => format!("[{}]", items.iter().map(describe_arg).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -390,6 +392,20 @@ impl<'a> Run<'a> {
             Arg::Ref(path) => Ok(self.reference(path, vars)),
             Arg::Call(call) => self.call(call, vars, at),
             Arg::Text(parts) => Ok(V::text(self.text(parts, vars))),
+            Arg::Map(entries) => {
+                let mut object = serde_json::Map::new();
+                for (key, value) in entries {
+                    object.insert(key.clone(), plain(&self.eval(value, vars, at)?));
+                }
+                Ok(V::J(Value::Object(object)))
+            }
+            Arg::List(items) => {
+                let mut list = Vec::new();
+                for item in items {
+                    list.push(plain(&self.eval(item, vars, at)?));
+                }
+                Ok(V::J(Value::Array(list)))
+            }
         }
     }
 
@@ -611,6 +627,74 @@ impl<'a> Run<'a> {
                 self.told.push(json!({ "mail": true, "to": text(0), "via": ["mail"], "subject": text(1), "lines": [text(2)], "state": "sent", "at": at }));
                 self.mail.push(json!({ "to": [text(0)], "subject": text(1), "lines": text_lines(&text(2)), "action": null, "text": text(2), "html": null }));
                 V::nothing()
+            }
+            "str.split" => {
+                let (whole, by) = (text(0), text(1));
+                let parts: Vec<Value> = if by.is_empty() {
+                    whole.chars().map(|c| json!(c.to_string())).collect()
+                } else {
+                    whole.split(by.as_str()).map(|part| json!(part)).collect()
+                };
+                V::J(Value::Array(parts))
+            }
+            "str.pad_left" => {
+                let (whole, pad) = (text(0), text(2).chars().collect::<Vec<char>>());
+                let short = (num(1)?.max(0.0) as usize).saturating_sub(whole.chars().count());
+                if pad.is_empty() {
+                    V::text(whole)
+                } else {
+                    V::text(pad.iter().cycle().take(short).collect::<String>() + &whole)
+                }
+            }
+            "str.base64_encode" => V::text(base64_encode(text(0).as_bytes())),
+            "str.base64_decode" => V::text(base64_decode(&text(0)).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()),
+            "str.url_encode" => V::text(url_encode(&text(0))),
+            "num.floor" => V::num(num(0)?.floor()),
+            "num.ceil" => V::num(num(0)?.ceil()),
+            "list.first" | "list.last" | "list.contains" | "list.join" | "list.pluck" | "list.sum" => {
+                let items: Vec<V> = match arg(0) {
+                    V::List(items) => items,
+                    V::J(Value::Array(items)) => items.into_iter().map(V::J).collect(),
+                    V::J(Value::Object(map)) => map.into_iter().map(|(_, v)| V::J(v)).collect(),
+                    V::J(Value::Null) => Vec::new(),
+                    other => vec![other],
+                };
+                match name {
+                    "list.first" => items.first().cloned().unwrap_or_else(V::nothing),
+                    "list.last" => items.last().cloned().unwrap_or_else(V::nothing),
+                    "list.contains" => V::bool(items.iter().any(|item| loose_eq(item, &arg(1)))),
+                    "list.join" => V::text(items.iter().map(as_text).collect::<Vec<_>>().join(&text(1))),
+                    "list.pluck" => V::J(Value::Array(items.iter().map(|item| plain(&self.field(item, &text(1)))).collect())),
+                    _ => {
+                        let mut sum = 0.0;
+                        for item in &items {
+                            sum += number(item).ok_or_else(|| Failure::broken(format!("list.sum was given {}, which is not a number", show(item))))?;
+                        }
+                        V::num(sum)
+                    }
+                }
+            }
+            "date.add_hours" => V::text(date_text(when(0)? + num(1)? as i64 * 3_600)),
+            "date.add_months" => V::text(date_text(add_months(when(0)?, num(1)? as i64))),
+            "date.start_of_month" => V::text(date_text(start_of_month(when(0)?))),
+            "date.is_past" => V::bool(when(0)? < self.now),
+            "date.timestamp" => V::num(when(0)? as f64),
+            "json.encode" => V::text(json_text(&plain(&arg(0)))),
+            "json.decode" => V::J(serde_json::from_str(&text(0)).unwrap_or(Value::Null)),
+            "json.get" => V::J(data_get(&plain(&arg(0)), &text(1))),
+            "hash.sha256" => V::text(sha256_hex(&text(0))),
+            "hash.hmac_sha256" => V::text(hmac_sha256_hex(&text(0), &text(1))),
+            "secret.get" => {
+                let made = format!("<{}>", text(0));
+                self.note_stand_in(name, Some(&json!(made)), "A dry run never reads a secret: it stands its name in for it.");
+                V::text(made)
+            }
+            "http.send" => {
+                let args = shown(self);
+                self.other.push(json!({ "function": name, "args": args, "at": at }));
+                let reply = TypeInfo { kind: "any".to_string(), optional: false, list: false };
+                let fallback = json!({ "status": 200, "ok": true, "body": "", "json": null });
+                self.stand_in(name, Some(&reply), fallback, "A dry run reaches no other server: it stands in a reply that went well, with nothing in it.")
             }
             "cache.get" | "http.get" | "http.post" | "storage.get" | "storage.exists" => {
                 let args = shown(self);

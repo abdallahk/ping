@@ -11,7 +11,8 @@ use serde::Serialize;
 pub struct StdFn {
     pub name: &'static str,
     /// (name, type). Types: text, integer, decimal, boolean, datetime, any, list.
-    /// A returned type that ends in `?` may be nothing.
+    /// A returned type that ends in `?` may be nothing, and one that ends in
+    /// `[]` is a list of them.
     pub params: &'static [(&'static str, &'static str)],
     pub returns: Option<&'static str>,
     /// The primitive the app must declare to call it.
@@ -38,6 +39,7 @@ const I: Option<&str> = Some("integer");
 const D: Option<&str> = Some("decimal");
 const B: Option<&str> = Some("boolean");
 const DT: Option<&str> = Some("datetime");
+const A: Option<&str> = Some("any");
 
 pub const FUNCTIONS: &[StdFn] = &[
     // Text
@@ -55,6 +57,11 @@ pub const FUNCTIONS: &[StdFn] = &[
     f("str.join", &[("first", "any"), ("second", "any")], T, None, "Two values as one text", "{0} . {1}"),
     f("str.uuid", &[], T, None, "A new unique id", "(string) \\Illuminate\\Support\\Str::uuid()"),
     f("str.random", &[("length", "integer")], T, None, "Random letters and digits", "\\Illuminate\\Support\\Str::random({0})"),
+    f("str.split", &[("text", "text"), ("separator", "text")], Some("text[]"), None, "The parts of a text between each separator: `a,b` by `,` to `a` and `b`", "\\Highlevel\\split({0}, {1})"),
+    f("str.pad_left", &[("text", "text"), ("length", "integer"), ("pad", "text")], T, None, "Made a length by adding the pad in front: `7` to `007`", "\\Highlevel\\pad_left({0}, {1}, {2})"),
+    f("str.base64_encode", &[("text", "text")], T, None, "As base64", "base64_encode((string) {0})"),
+    f("str.base64_decode", &[("text", "text")], T, None, "Base64 read back to its text; empty when it is not base64", "(string) base64_decode((string) {0}, true)"),
+    f("str.url_encode", &[("text", "text")], T, None, "Made safe to put in a URL: a space as `%20`", "rawurlencode((string) {0})"),
     // Numbers
     f("num.add", &[("a", "decimal"), ("b", "decimal")], D, None, "a + b", "{0} + {1}"),
     f("num.subtract", &[("a", "decimal"), ("b", "decimal")], D, None, "a - b", "{0} - {1}"),
@@ -64,6 +71,8 @@ pub const FUNCTIONS: &[StdFn] = &[
     f("num.min", &[("a", "decimal"), ("b", "decimal")], D, None, "The smaller of two", "min({0}, {1})"),
     f("num.max", &[("a", "decimal"), ("b", "decimal")], D, None, "The larger of two", "max({0}, {1})"),
     f("num.abs", &[("number", "decimal")], D, None, "Without its sign", "abs({0})"),
+    f("num.floor", &[("number", "decimal")], I, None, "The whole number at or below", "(int) floor((float) {0})"),
+    f("num.ceil", &[("number", "decimal")], I, None, "The whole number at or above", "(int) ceil((float) {0})"),
     f("num.format", &[("number", "decimal"), ("places", "integer")], T, None, "As text with thousands separators: `1,234.50`", "number_format((float) {0}, {1})"),
     // Tests, for `when`
     f("is.equal", &[("a", "any"), ("b", "any")], B, None, "Whether two values are equal", "{0} == {1}"),
@@ -79,6 +88,12 @@ pub const FUNCTIONS: &[StdFn] = &[
     // Lists
     f("list.count", &[("list", "list")], I, None, "How many there are in a list", "collect({0})->count()"),
     f("list.is_empty", &[("list", "list")], B, None, "Whether a list has nothing in it", "collect({0})->isEmpty()"),
+    f("list.first", &[("list", "list")], Some("any?"), None, "The first item of a list; nothing when it is empty", "collect({0})->first()"),
+    f("list.last", &[("list", "list")], Some("any?"), None, "The last item of a list; nothing when it is empty", "collect({0})->last()"),
+    f("list.contains", &[("list", "list"), ("value", "any")], B, None, "Whether a list has the value in it", "\\Highlevel\\contains({0}, {1})"),
+    f("list.join", &[("list", "list"), ("separator", "text")], T, None, "The items as one text, the separator between each", "collect({0})->implode((string) {1})"),
+    f("list.pluck", &[("list", "list"), ("field", "text")], Some("any[]"), None, "One field of each item: the `id` of every object", "collect({0})->pluck((string) {1})->all()"),
+    f("list.sum", &[("list", "list")], D, None, "The numbers of a list added up", "collect({0})->sum()"),
     // Who is calling
     f("auth.user", &[], Some("User?"), None, "The signed-in user, when the work is done for a request", "\\Illuminate\\Support\\Facades\\Auth::user()"),
     // Dates
@@ -86,7 +101,21 @@ pub const FUNCTIONS: &[StdFn] = &[
     f("date.today", &[], DT, None, "The start of today", "today()"),
     f("date.add_days", &[("date", "datetime"), ("days", "integer")], DT, None, "A date moved by a number of days", "\\Illuminate\\Support\\Carbon::parse({0})->addDays({1})"),
     f("date.format", &[("date", "datetime"), ("format", "text")], T, None, "A date as text, in PHP's date format letters", "\\Illuminate\\Support\\Carbon::parse({0})->format({1})"),
+    f("date.add_hours", &[("date", "datetime"), ("hours", "integer")], DT, None, "A date moved by a number of hours", "\\Illuminate\\Support\\Carbon::parse({0})->addHours({1})"),
+    f("date.add_months", &[("date", "datetime"), ("months", "integer")], DT, None, "A date moved by a number of months; 31 January and a month is 3 March, as Carbon counts", "\\Illuminate\\Support\\Carbon::parse({0})->addMonths({1})"),
+    f("date.start_of_month", &[("date", "datetime")], DT, None, "Midnight on the first of the date's month", "\\Illuminate\\Support\\Carbon::parse({0})->startOfMonth()"),
+    f("date.is_past", &[("date", "datetime")], B, None, "Whether the date is before now", "\\Illuminate\\Support\\Carbon::parse({0})->isPast()"),
+    f("date.timestamp", &[("date", "datetime")], I, None, "Seconds since 1 January 1970, as Unix counts them", "\\Illuminate\\Support\\Carbon::parse({0})->getTimestamp()"),
     f("date.diff_days", &[("from", "datetime"), ("to", "datetime")], I, None, "Whole days between two dates", "(int) \\Illuminate\\Support\\Carbon::parse({0})->diffInDays(\\Illuminate\\Support\\Carbon::parse({1}))"),
+    // JSON
+    f("json.encode", &[("value", "any")], T, None, "A value as JSON text", "json_encode({0}, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)"),
+    f("json.decode", &[("text", "text")], A, None, "JSON text read back to a value; nothing when it is not JSON", "json_decode((string) {0})"),
+    f("json.get", &[("value", "any"), ("path", "text")], A, None, "What is at a dot path inside a value: `data.0.id`", "data_get({0}, (string) {1})"),
+    // Hashes
+    f("hash.sha256", &[("text", "text")], T, None, "The SHA-256 hash, as 64 hex digits", "hash('sha256', (string) {0})"),
+    f("hash.hmac_sha256", &[("text", "text"), ("key", "text")], T, None, "The HMAC of a text with SHA-256 and a key, as hex digits, as webhooks are signed", "hash_hmac('sha256', (string) {0}, (string) {1})"),
+    // Secrets
+    f("secret.get", &[("name", "text")], T, None, "A secret the app is given in `.env`, by its name: `STRIPE_SECRET`", "(string) config('highlevel.secrets.'.{0})"),
     // Log
     f("log.info", &[("message", "text")], None, None, "Write to the app log", "\\Illuminate\\Support\\Facades\\Log::info({0})"),
     f("log.warning", &[("message", "text")], None, None, "Write a warning to the app log", "\\Illuminate\\Support\\Facades\\Log::warning({0})"),
@@ -98,6 +127,7 @@ pub const FUNCTIONS: &[StdFn] = &[
     f("cache.forget", &[("key", "text")], None, Some("cache"), "Remove a cached value", "\\Illuminate\\Support\\Facades\\Cache::forget({0})"),
     f("http.get", &[("url", "text")], T, Some("http"), "Fetch a URL and return its body", "\\Illuminate\\Support\\Facades\\Http::get({0})->body()"),
     f("http.post", &[("url", "text"), ("body", "text")], T, Some("http"), "Post a body to a URL and return the reply", "\\Illuminate\\Support\\Facades\\Http::withBody({1})->post({0})->body()"),
+    f("http.send", &[("method", "text"), ("url", "text"), ("headers", "any"), ("body", "any")], A, Some("http"), "Send a request; its reply's `status`, `ok`, `body` and `json`", "\\Highlevel\\http_send({0}, {1}, {2}, {3})"),
     f("storage.put", &[("path", "text"), ("contents", "text")], None, Some("storage"), "Write a file", "\\Illuminate\\Support\\Facades\\Storage::put({0}, {1})"),
     f("storage.get", &[("path", "text")], T, Some("storage"), "Read a file", "\\Illuminate\\Support\\Facades\\Storage::get({0})"),
     f("storage.exists", &[("path", "text")], B, Some("storage"), "Whether a file exists", "\\Illuminate\\Support\\Facades\\Storage::exists({0})"),
@@ -131,6 +161,19 @@ const OTHER_NAMES: &[(&str, &str)] = &[
     ("num.times", "num.multiply"),
     ("list.length", "list.count"),
     ("list.size", "list.count"),
+    ("list.implode", "list.join"),
+    ("list.includes", "list.contains"),
+    ("list.has", "list.contains"),
+    ("str.explode", "str.split"),
+    ("str.base64", "str.base64_encode"),
+    ("str.urlencode", "str.url_encode"),
+    ("json.parse", "json.decode"),
+    ("json.stringify", "json.encode"),
+    ("hash.hmac", "hash.hmac_sha256"),
+    ("env.get", "secret.get"),
+    ("http.request", "http.send"),
+    ("date.add_hour", "date.add_hours"),
+    ("date.add_month", "date.add_months"),
 ];
 
 /// Help for a standard function there is not: the one meant, or how to

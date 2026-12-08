@@ -13,6 +13,7 @@
     {"name": "pay", "action": "PayOrder"},
     {"name": "ship_paid", "on": "collection", "action": "ShipPaidOrders"},
     {"name": "revenue", "method": "get", "on": "collection", "action": "Revenue"},
-    {"name": "add_item", "action": "AddItem"}
+    {"name": "add_item", "action": "AddItem"},
+    {"name": "receipt", "method": "get", "action": "OrderReceipt"}
   ]
 }

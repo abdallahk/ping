@@ -31,6 +31,7 @@ pub fn wire(files: &dyn Files, app: &AppManifest, lang: &str) -> Result<Wired, S
         "rust" => out.done = crate::gen::rust::wire(files, app)?,
         _ => out.done.extend(provider(files)?),
     }
+    out.done.extend(secrets(files, app)?);
     // The kit's own files follow the pages: wired in while there are pages,
     // and given back once they are gone.
     let kit = match (&app.ui, lang) {
@@ -42,6 +43,36 @@ pub fn wire(files: &dyn Files, app: &AppManifest, lang: &str) -> Result<Wired, S
     out.done.extend(kit.done);
     out.notes = kit.notes;
     Ok(out)
+}
+
+/// The file a new copy of the app makes its `.env` from.
+pub const ENV_EXAMPLE: &str = ".env.example";
+
+/// List the secrets the steps read with `secret.get` in `.env.example`,
+/// each with no value, so that whoever sets up a copy of the app is asked
+/// for them. A name the file has already is left as it is, and one the
+/// steps no longer read is left for the developer to take out.
+fn secrets(files: &dyn Files, app: &AppManifest) -> Result<Option<Done>, String> {
+    let names = app.secrets();
+    let Some(text) = files.read(ENV_EXAMPLE).filter(|_| !names.is_empty()) else { return Ok(None) };
+    let has: HashSet<&str> = text
+        .lines()
+        .filter_map(|line| line.trim().split_once('='))
+        .map(|(key, _)| key.trim_start_matches("export ").trim())
+        .collect();
+    let missing: Vec<&String> = names.iter().filter(|name| !has.contains(name.as_str())).collect();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let mut out = text.trim_end().to_string();
+    out.push_str("\n\n");
+    for name in &missing {
+        out.push_str(&format!("{name}=\n"));
+    }
+    files.write(ENV_EXAMPLE, &out)?;
+    let listed: Vec<String> = missing.iter().map(|name| name.to_string()).collect();
+    let said = format!("Listed the secret{} the steps read: {}", if missing.len() == 1 { "" } else { "s" }, crate::ops::and_list(&listed));
+    Ok(Some(Done::new(ENV_EXAMPLE, &said)))
 }
 
 /// Register the generated provider in the app's provider list, once, so
@@ -216,6 +247,39 @@ mod tests {
             ]
         );
         assert_eq!(done[0].to_string(), "Added the pages (a.tsx).");
+    }
+
+    #[test]
+    fn the_secrets_the_steps_read_are_listed_in_env_example_once() {
+        struct Env(RefCell<String>);
+        impl Files for Env {
+            fn read(&self, path: &str) -> Option<String> {
+                (path == ENV_EXAMPLE).then(|| self.0.borrow().clone())
+            }
+            fn write(&self, _: &str, text: &str) -> Result<(), String> {
+                *self.0.borrow_mut() = text.to_string();
+                Ok(())
+            }
+        }
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let mut app = crate::app::from_source(&source).unwrap();
+        assert!(app.secrets().is_empty());
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"call": "secret.get", "args": ["STRIPE_SECRET"], "as": "key"}),
+            serde_json::json!({"call": "secret.get", "args": ["SLACK_WEBHOOK_URL"], "as": "hook", "when": {"call": "is.present", "args": [{"call": "secret.get", "args": ["STRIPE_SECRET"]}]}}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        app.actions[0].steps = steps;
+        assert_eq!(app.secrets(), ["STRIPE_SECRET", "SLACK_WEBHOOK_URL"]);
+
+        let files = Env(RefCell::new("APP_NAME=Laravel\n# STRIPE_SECRET is asked for below\nexport SLACK_WEBHOOK_URL=\n".into()));
+        let done = secrets(&files, &app).unwrap().unwrap();
+        assert_eq!(done.to_string(), "Listed the secret the steps read: STRIPE_SECRET (.env.example).");
+        assert_eq!(*files.0.borrow(), "APP_NAME=Laravel\n# STRIPE_SECRET is asked for below\nexport SLACK_WEBHOOK_URL=\n\nSTRIPE_SECRET=\n");
+        // Once listed, a name is left as the developer has it.
+        assert!(secrets(&files, &app).unwrap().is_none());
     }
 
     #[test]

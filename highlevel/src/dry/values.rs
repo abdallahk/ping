@@ -597,3 +597,172 @@ mod moments {
         }
     }
 }
+
+// ------------------------------------------------------------------ the standard library's own
+
+/// A moment moved by months as Carbon moves it: the day kept, and a day the
+/// month has not runs on into the next (31 January and a month is 3 March).
+pub fn add_months(secs: i64, months: i64) -> i64 {
+    let (days, time) = (secs.div_euclid(DAY), secs.rem_euclid(DAY));
+    let (y, m, d) = civil(days);
+    let index = y * 12 + (m - 1) + months;
+    let (year, month) = (index.div_euclid(12), index.rem_euclid(12) + 1);
+    (days_from_civil(year, month, 1) + d - 1) * DAY + time
+}
+
+/// Midnight on the first of a moment's month.
+pub fn start_of_month(secs: i64) -> i64 {
+    let (y, m, _) = civil(secs.div_euclid(DAY));
+    days_from_civil(y, m, 1) * DAY
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Bytes as base64, padded, as PHP's `base64_encode` writes them.
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(BASE64[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Base64 read back, as PHP's strict `base64_decode` reads it: nothing when
+/// it holds anything but base64 (spaces and line breaks aside).
+pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut bits = 0u32;
+    let (mut held, mut out, mut padding) = (0, Vec::new(), 0);
+    for c in text.bytes().filter(|c| !c.is_ascii_whitespace()) {
+        if c == b'=' {
+            padding += 1;
+            continue;
+        }
+        if padding > 0 {
+            return None;
+        }
+        let value = BASE64.iter().position(|b| *b == c)? as u32;
+        bits = (bits << 6) | value;
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    (padding <= 2).then_some(out)
+}
+
+/// A text made safe for a URL as PHP's `rawurlencode` makes it: letters,
+/// digits and `-_.~` kept, every other byte as `%XX`.
+pub fn url_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 hash of a text, as hex digits.
+pub fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(text.as_bytes()))
+}
+
+/// The HMAC of a text with SHA-256 and a key, as hex digits.
+pub fn hmac_sha256_hex(text: &str, key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key.as_bytes()));
+    } else {
+        block[..key.len()].copy_from_slice(key.as_bytes());
+    }
+    let pad = |with: u8| block.iter().map(|b| b ^ with).collect::<Vec<u8>>();
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(text.as_bytes()).finalize();
+    hex(&Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize())
+}
+
+/// A value as JSON text, as `json_encode` writes it with slashes and Unicode
+/// unescaped: the line and paragraph separators are still escaped.
+pub fn json_text(value: &Value) -> String {
+    serde_json::to_string(&whole_numbers(value.clone())).unwrap_or_default().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
+/// A number with nothing after its point, as `json_encode` writes it: `5`,
+/// not `5.0`.
+fn whole_numbers(value: Value) -> Value {
+    match value {
+        #[allow(clippy::cast_possible_truncation, clippy::float_cmp)]
+        Value::Number(n) if !n.is_i64() && !n.is_u64() => match n.as_f64() {
+            Some(f) if f == f.trunc() && f.abs() < 9e15 => Value::from(f as i64),
+            _ => Value::Number(n),
+        },
+        Value::Array(items) => Value::Array(items.into_iter().map(whole_numbers).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, whole_numbers(value))).collect()),
+        other => other,
+    }
+}
+
+/// What is at a dot path inside a value, as `data_get` reads it: a name in
+/// an object, a number in a list; nothing where the path goes nowhere.
+pub fn data_get(value: &Value, path: &str) -> Value {
+    let mut at = value;
+    for part in path.split('.') {
+        let next = match at {
+            Value::Object(map) => map.get(part),
+            Value::Array(items) => part.parse::<usize>().ok().and_then(|i| items.get(i)),
+            _ => None,
+        };
+        match next {
+            Some(next) => at = next,
+            None => return Value::Null,
+        }
+    }
+    at.clone()
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_standard_library_reads_as_php_does() {
+        // 31 January and a month is 3 March, as Carbon counts; a leap year's is 2 March.
+        let at = |y, m, d| days_from_civil(y, m, d) * DAY;
+        assert_eq!(add_months(at(2025, 1, 31), 1), at(2025, 3, 3));
+        assert_eq!(add_months(at(2024, 1, 31), 1), at(2024, 3, 2));
+        assert_eq!(add_months(at(2025, 3, 15) + 3600, -14), at(2024, 1, 15) + 3600);
+        assert_eq!(start_of_month(at(2025, 2, 17) + 999), at(2025, 2, 1));
+        for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar", "é ü"] {
+            assert_eq!(base64_decode(&base64_encode(text.as_bytes())).unwrap(), text.as_bytes());
+        }
+        assert_eq!(json_text(&json!({"a": 5.0, "b": [2.5, -3.0], "c": "é/<x>\u{2028}"})), "{\"a\":5,\"b\":[2.5,-3],\"c\":\"é/<x>\\u2028\"}");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_decode("Zm9v!"), None);
+        assert_eq!(url_encode("a b&c/é~"), "a%20b%26c%2F%C3%A9~");
+        assert_eq!(sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // RFC 4231, test case 2.
+        assert_eq!(hmac_sha256_hex("what do ya want for nothing?", "Jefe"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(json_text(&json!({"url": "a/b", "name": "é", "sep": "\u{2028}"})), "{\"url\":\"a/b\",\"name\":\"é\",\"sep\":\"\\u2028\"}");
+        let value = json!({"data": [{"id": "cus_1"}, {"id": "cus_2"}]});
+        assert_eq!(data_get(&value, "data.1.id"), json!("cus_2"));
+        assert_eq!(data_get(&value, "data.9.id"), Value::Null);
+    }
+}

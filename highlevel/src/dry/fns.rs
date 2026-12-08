@@ -38,7 +38,7 @@ pub fn call(app: &AppManifest, name: &str, args: &[Value], scenario: &Scenario) 
     let (kind, params, returns): (&str, Vec<ParamInfo>, Option<TypeInfo>) = match (stdlib::find(name), app.service(name)) {
         (Some(standard), _) => {
             let param = |(name, ty): &(&str, &str)| ParamInfo { name: name.to_string(), kind: if *ty == "list" { "any".to_string() } else { ty.trim_end_matches('?').to_string() }, optional: ty.ends_with('?'), list: *ty == "list" };
-            let returns = standard.returns.map(|ty| TypeInfo { kind: ty.trim_end_matches('?').to_string(), optional: ty.ends_with('?'), list: false });
+            let returns = standard.returns.map(|ty| TypeInfo { kind: ty.trim_end_matches('?').trim_end_matches("[]").to_string(), optional: ty.ends_with('?'), list: ty.ends_with("[]") });
             ("standard", standard.params.iter().map(param).collect(), returns)
         }
         (None, Some(native)) => ("native", native.params.clone(), native.returns.clone()),

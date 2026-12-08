@@ -15,6 +15,8 @@ use laravel::storage::{self, NotFound};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::steps;
+
 /// How long a value cached for good is kept: a hundred years, as the
 /// framework's cache keeps nothing without an end.
 pub const FOREVER: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
@@ -87,6 +89,62 @@ pub async fn http_get(url: &str) -> laravel::Result<String> {
 pub async fn http_post(url: &str, body: &str) -> laravel::Result<String> {
     let response = client::post(url).body(body.to_string(), "application/json").await?;
     Ok(response.text().into_owned())
+}
+
+/// Sends a request, as `http.send` does, and is its reply: `status`, `ok` (a
+/// status in the 200s), `body`, and `json`, the body read as JSON or nothing.
+/// An object or a list for a body goes as JSON, or as a form when the headers
+/// say `application/x-www-form-urlencoded`; a text goes as it is.
+///
+/// # Errors
+///
+/// Fails when the method is not one, or the server can't be reached; a reply
+/// of any status is not a failure.
+pub async fn http_send(method: &str, url: &str, headers: &Value, body: &Value) -> laravel::Result<Value> {
+    let method = laravel::http::Method::from_bytes(method.to_uppercase().as_bytes())
+        .map_err(|_| laravel::Error::msg(format!("http.send was given {method:?}, which is not a method")))?;
+    let headers: Vec<(String, String)> = match headers {
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, value)| (name.clone(), steps::text_of(value)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let content_type = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone());
+    let typed = |fallback: &str| content_type.clone().unwrap_or_else(|| fallback.to_string());
+    let mut request = client::request(method, url).headers(headers.clone());
+    request = match body {
+        Value::Null => request,
+        Value::Object(_) | Value::Array(_)
+            if content_type
+                .as_deref()
+                .is_some_and(|t| t.to_lowercase().starts_with("application/x-www-form-urlencoded")) =>
+        {
+            request.body(steps::form_text(body), typed(""))
+        }
+        Value::Object(_) | Value::Array(_) => {
+            request.body(super::json_text(&steps::json_of(body)), typed("application/json"))
+        }
+        other => request.body(steps::text_of(other), typed("application/json")),
+    };
+    let response = request.await?;
+    let text = response.text().into_owned();
+    let json = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    Ok(
+        serde_json::json!({ "status": response.status().as_u16(), "ok": response.successful(), "body": text, "json": json }),
+    )
+}
+
+/// The app's `.env`, as it is read at start, for `secret.get`.
+static SECRETS: std::sync::LazyLock<laravel::config::Env> =
+    std::sync::LazyLock::new(laravel::config::Env::from_process);
+
+/// A secret the app is given in `.env`, by its name; empty when it is not set.
+pub fn secret(name: &str) -> String {
+    SECRETS.get::<String>(name).unwrap_or_default()
 }
 
 /// Writes a file on the app's disk.

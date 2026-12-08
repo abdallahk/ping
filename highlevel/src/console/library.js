@@ -12,7 +12,7 @@ S.tests = { rev: null, result: null, busy: false, error: null };
 
 const NAMESPACES = {
   str: 'Text', num: 'Numbers', is: 'Tests, for “only if”', list: 'Lists', date: 'Dates', auth: 'Who is calling',
-  log: 'The log', mail: 'Mail', cache: 'Cache', http: 'HTTP', storage: 'Files',
+  json: 'JSON', hash: 'Hashes and signatures', secret: 'Secrets', log: 'The log', mail: 'Mail', cache: 'Cache', http: 'HTTP', storage: 'Files',
 };
 const fnOf = (name) => functions().find((f) => f.name === name);
 const signatureOf = (f) => '(' + f.params.map((p) => p.name + ': ' + p.type).join(', ') + ')' + (f.returns ? ' → ' + f.returns : '');

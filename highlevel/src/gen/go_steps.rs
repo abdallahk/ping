@@ -406,8 +406,8 @@ fn arg_mentions(arg: &Arg, name: &str) -> bool {
     match arg {
         Arg::Ref(path) => path.split('.').next() == Some(name),
         Arg::Value(_) => false,
-        Arg::Call(call) => call.args.iter().any(|a| arg_mentions(a, name)),
         Arg::Text(parts) => parts.iter().any(|p| matches!(p, Part::Ref(path) if path.split('.').next() == Some(name))),
+        Arg::Call(_) | Arg::Map(_) | Arg::List(_) => arg.inner().iter().any(|a| arg_mentions(a, name)),
     }
 }
 
@@ -607,6 +607,19 @@ impl<'a> Writer<'a> {
             Arg::Ref(path) => self.reference(path),
             Arg::Text(parts) => self.text(parts),
             Arg::Call(call) => self.call_value(call),
+            // Put together as a literal is: an ordered object, a list of anything.
+            Arg::Map(map) => {
+                self.import("app/internal/highlevel");
+                let entries = map
+                    .iter()
+                    .map(|(key, value)| (None, G::Composite(String::new(), vec![(Some("Key".into()), G::atom(quote(key))), (Some("Value".into()), self.expr(value).g)])))
+                    .collect();
+                Expr::new(G::Composite("highlevel.Ordered".into(), entries), Ty::Any)
+            }
+            Arg::List(items) => {
+                let items = items.iter().map(|item| (None, self.expr(item).g)).collect();
+                Expr::new(G::Composite("[]any".into(), items), Ty::Any)
+            }
         }
     }
 
@@ -652,6 +665,8 @@ impl<'a> Writer<'a> {
         let (model, maybe) = match &base.ty {
             Ty::Record(model) => (model.clone(), false),
             Ty::MaybeRecord(model) => (model.clone(), true),
+            // What a value from outside holds, read by name.
+            Ty::Any => return Expr::new(self.highlevel("Get", vec![base.g, G::atom(quote(part))]), Ty::Any),
             _ => return Expr::nothing(),
         };
         if let Some((go, ty)) = self.loaded(path) {
@@ -978,10 +993,10 @@ impl<'a> Writer<'a> {
 
     fn standard(&mut self, call: &Call) -> (G, Option<Ty>, bool) {
         let mut args: Vec<Expr> = call.args.iter().map(|a| self.expr(a)).collect();
-        while args.len() < 3 {
+        while args.len() < 4 {
             args.push(Expr::nothing());
         }
-        let [a, b, c] = [args[0].clone(), args[1].clone(), args[2].clone()];
+        let [a, b, c, d] = [args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone()];
         let ok = |g: G, ty: Ty| (g, Some(ty), false);
         let hl = |w: &mut Self, function: &str, args: Vec<Expr>| -> G { w.highlevel(function, args.into_iter().map(|e| e.g).collect()) };
         match call.function.as_str() {
@@ -1097,6 +1112,36 @@ impl<'a> Writer<'a> {
             "cache.forget" => (hl(self, "CacheForget", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), None, true),
             "http.get" => (hl(self, "HTTPGet", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), Some(Ty::Text), true),
             "http.post" => (hl(self, "HTTPPost", vec![Expr::new(G::atom("ctx"), Ty::Any), a, b]), Some(Ty::Text), true),
+            "str.split" => ok(hl(self, "Split", vec![a, b]), Ty::Any),
+            "str.pad_left" => ok(hl(self, "PadLeft", vec![a, b, c]), Ty::Text),
+            "str.base64_encode" => ok(hl(self, "Base64Encode", vec![a]), Ty::Text),
+            "str.base64_decode" => ok(hl(self, "Base64Decode", vec![a]), Ty::Text),
+            "str.url_encode" => ok(hl(self, "URLEncode", vec![a]), Ty::Text),
+            "num.floor" => ok(hl(self, "Floor", vec![a]), Ty::Int),
+            "num.ceil" => ok(hl(self, "Ceil", vec![a]), Ty::Int),
+            "list.first" | "list.last" => {
+                let last = call.function == "list.last";
+                match a.ty.clone() {
+                    Ty::Records(model) => ok(hl(self, if last { "LastRecord" } else { "FirstRecord" }, vec![a]), Ty::MaybeRecord(model)),
+                    _ => ok(hl(self, if last { "Last" } else { "First" }, vec![a]), Ty::Any),
+                }
+            }
+            "list.contains" => ok(hl(self, "Contains", vec![a, b]), Ty::Bool),
+            "list.join" => ok(hl(self, "JoinList", vec![a, b]), Ty::Text),
+            "list.pluck" => ok(hl(self, "Pluck", vec![a, b]), Ty::Any),
+            "list.sum" => (hl(self, "Sum", vec![a]), Some(Ty::Float), true),
+            "date.add_hours" => ok(hl(self, "AddHours", vec![a, b]), Ty::Moment),
+            "date.add_months" => ok(hl(self, "AddMonths", vec![a, b]), Ty::Moment),
+            "date.start_of_month" => ok(hl(self, "StartOfMonth", vec![a]), Ty::Moment),
+            "date.is_past" => ok(hl(self, "IsPast", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), Ty::Bool),
+            "date.timestamp" => ok(hl(self, "Timestamp", vec![a]), Ty::Int),
+            "json.encode" => ok(hl(self, "JSONEncode", vec![a]), Ty::Text),
+            "json.decode" => ok(hl(self, "JSONDecode", vec![a]), Ty::Any),
+            "json.get" => ok(hl(self, "DataGet", vec![a, b]), Ty::Any),
+            "hash.sha256" => ok(hl(self, "SHA256", vec![a]), Ty::Text),
+            "hash.hmac_sha256" => ok(hl(self, "HMACSHA256", vec![a, b]), Ty::Text),
+            "secret.get" => ok(hl(self, "SecretGet", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), Ty::Text),
+            "http.send" => (hl(self, "HTTPSend", vec![Expr::new(G::atom("ctx"), Ty::Any), a, b, c, d]), Some(Ty::Any), true),
             "storage.put" => (hl(self, "StoragePut", vec![Expr::new(G::atom("ctx"), Ty::Any), a, b]), None, true),
             "storage.get" => (hl(self, "StorageGet", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), Some(Ty::Text), true),
             "storage.exists" => (hl(self, "StorageExists", vec![Expr::new(G::atom("ctx"), Ty::Any), a]), Some(Ty::Bool), true),

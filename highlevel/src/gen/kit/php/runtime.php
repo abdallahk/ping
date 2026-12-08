@@ -28,3 +28,73 @@ if (! function_exists('Highlevel\\not_written')) {
         );
     }
 }
+
+if (! function_exists('Highlevel\\http_send')) {
+    /**
+     * Sends a request, as `http.send` does, and is its reply: `status`, `ok`
+     * (a status in the 200s), `body`, and `json`, the body read as JSON or
+     * null. An object or a list for a body goes as JSON, or as a form when the
+     * headers say `application/x-www-form-urlencoded`; a text goes as it is.
+     * A server that cannot be reached is a failure; a reply of any status is not.
+     */
+    function http_send(mixed $method, mixed $url, mixed $headers, mixed $body): object
+    {
+        $headers = array_map(fn ($value) => is_bool($value) ? ($value ? '1' : '') : (string) $value, (array) json_decode(json_encode($headers ?? []), true));
+        $type = collect($headers)->first(fn ($value, $name) => strtolower((string) $name) === 'content-type');
+        $request = \Illuminate\Support\Facades\Http::withHeaders($headers);
+        $options = [];
+        if (is_array($body) || is_object($body)) {
+            $data = json_decode(json_encode($body), true);
+            if ($type !== null && str_starts_with(strtolower($type), 'application/x-www-form-urlencoded')) {
+                $request = $request->asForm();
+                $options['form_params'] = $data;
+            } else {
+                $options['json'] = $data;
+            }
+        } elseif ($body !== null) {
+            $request = $request->withBody(is_bool($body) ? ($body ? '1' : '') : (string) $body, $type ?? 'application/json');
+        }
+        $response = $request->send(strtoupper((string) $method), (string) $url, $options);
+
+        return (object) [
+            'status' => $response->status(),
+            'ok' => $response->successful(),
+            'body' => $response->body(),
+            'json' => json_decode($response->body()),
+        ];
+    }
+}
+
+if (! function_exists('Highlevel\\split')) {
+    /** The parts of a text between each separator; each character when there is none. */
+    function split(mixed $text, mixed $separator): array
+    {
+        $text = (string) $text;
+        $separator = (string) $separator;
+
+        return $separator === '' ? mb_str_split($text) : explode($separator, $text);
+    }
+}
+
+if (! function_exists('Highlevel\\pad_left')) {
+    /** A text made a length, in characters, by the pad added in front. */
+    function pad_left(mixed $text, mixed $length, mixed $pad): string
+    {
+        $text = (string) $text;
+        $pad = (string) $pad;
+        $short = (int) $length - mb_strlen($text);
+        if ($short <= 0 || $pad === '') {
+            return $text;
+        }
+
+        return mb_substr(str_repeat($pad, (int) ceil($short / mb_strlen($pad))), 0, $short).$text;
+    }
+}
+
+if (! function_exists('Highlevel\\contains')) {
+    /** Whether a list has a value in it, compared as `is.equal` compares. */
+    function contains(mixed $list, mixed $value): bool
+    {
+        return collect($list)->contains(fn ($item) => $item == $value);
+    }
+}

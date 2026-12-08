@@ -37,6 +37,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use {{user}};
 
@@ -75,6 +76,10 @@ $kernel->bootstrap();
 // A form is sent as a signed-in browser sends it, as Laravel's own tests
 // send one: the CSRF token is the browser's to keep, and not checked here.
 ValidateCsrfToken::except(['*']);
+
+// No request leaves the run: each one the app sends is answered with an
+// empty 200, the reply a dry run stands in for another server's.
+Http::fake();
 
 $held = is_file($state) ? (array) json_decode((string) file_get_contents($state), true) : [];
 hold($held['now'] ?? null);

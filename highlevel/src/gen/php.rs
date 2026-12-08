@@ -335,6 +335,13 @@ fn config(app: &AppManifest) -> GenFile {
             "    // Database connections declared in highlevel/app.json, beside the app's default one.\n    // Set each DB_<NAME>_* variable in .env.\n    'connections' => [\n{connections}    ],\n"
         ));
     }
+    let secrets = app.secrets();
+    if !secrets.is_empty() {
+        let lines: String = secrets.iter().map(|name| format!("        {} => env({}),\n", q(name), q(name))).collect();
+        sections.push(format!(
+            "    // The secrets the steps read with secret.get, each set in .env.\n    // Kept here so that they are still read once the config is cached.\n    'secrets' => [\n{lines}    ],\n"
+        ));
+    }
     if indexed(app).next().is_some() {
         let mut indexes = String::new();
         for e in indexed(app) {

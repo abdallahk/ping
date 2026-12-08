@@ -548,7 +548,7 @@ function ActionsScreen(name) {
   if (!rows.length) return h('div', { class: 'blank' }, h('p', {}, 'No endpoints beyond the usual: list, show, create, update, delete.'), h('span', { class: 'link' }, 'Add an endpoint'));
   return h('ul', { class: 'endpoints' }, rows.map(({ e }) => h('li', {},
     h('span', { class: 'fake-btn' }, title(e.name)),
-    h('span', { class: 'then' }, '→'), h('a', { class: 'jobref', href: '#action-' + e.action, onclick: (ev) => ev.stopPropagation() }, e.action),
+    h('span', { class: 'then' }, '→'), laneLink('action-' + e.action, e.action),
     h('span', { class: 'about' }, code((e.method || 'post').toUpperCase() + ' ' + endpointPath(name, e)), ' · ',
       (rules[e.name] || []).length ? rules[e.name].map(whoText).join(', ') : 'no one'))));
 }

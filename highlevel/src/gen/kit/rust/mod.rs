@@ -75,8 +75,8 @@ pub use self::screens::{
     toast,
 };
 pub use self::services::{
-    FOREVER, cache_forget, cache_get, cache_put, http_get, http_post, send_mail, storage_delete, storage_exists,
-    storage_get, storage_put,
+    FOREVER, cache_forget, cache_get, cache_put, http_get, http_post, http_send, secret, send_mail, storage_delete,
+    storage_exists, storage_get, storage_put,
 };
 pub use self::sheet::{ExportCell, Sheet, csv_line, csv_text};
 pub use self::table::{Filter, Grouping, Searched, Summary, TableBlock, Views, no_views, php_int, read_table};

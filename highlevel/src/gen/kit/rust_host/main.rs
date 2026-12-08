@@ -206,6 +206,9 @@ fn serve() {
         migrate(&app, "migrate --force")
             .await
             .expect("the app could not be migrated");
+        // No request leaves the run: each one the app sends is answered with an
+        // empty 200, the reply a dry run stands in for another server's.
+        let _http = app.scope(async || laravel::http::client::fake()).await;
         if RUN
             .set(Run {
                 app: app.clone(),

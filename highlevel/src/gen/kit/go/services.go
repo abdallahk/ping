@@ -7,9 +7,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
+	"sync"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
+	"go.laravel.com/config"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/mail"
 	"go.laravel.com/storage"
@@ -58,6 +62,67 @@ func HTTPPost(ctx context.Context, url, body any) (string, error) {
 		return "", err
 	}
 	return response.Text(), nil
+}
+
+// HTTPSend sends a request, as http.send does, and is its reply: status, ok
+// (a status in the 200s), body, and json, the body read as JSON or nothing.
+// An object or a list for a body goes as JSON, or as a form when the headers
+// say application/x-www-form-urlencoded; a text goes as it is. A server that
+// cannot be reached is a failure; a reply of any status is not.
+func HTTPSend(ctx context.Context, method, url, headers, body any) (Ordered, error) {
+	names := map[string]string{}
+	contentType := ""
+	if given, ok := jsonValue(headers).(Ordered); ok {
+		for _, entry := range given {
+			names[entry.Key] = TextOf(entry.Value)
+			if strings.EqualFold(entry.Key, "Content-Type") {
+				contentType = names[entry.Key]
+			}
+		}
+	}
+	client := httpclient.Headers(names)
+	typed := func(fallback string) string {
+		if contentType != "" {
+			return contentType
+		}
+		return fallback
+	}
+	switch sent := jsonValue(body).(type) {
+	case nil:
+	case Ordered, []any:
+		if strings.HasPrefix(strings.ToLower(contentType), "application/x-www-form-urlencoded") {
+			client = client.Body([]byte(FormText(sent)), contentType)
+		} else {
+			client = client.Body([]byte(JSONText(sent)), typed("application/json"))
+		}
+	default:
+		client = client.Body([]byte(TextOf(sent)), typed("application/json"))
+	}
+	response, err := client.Send(ctx, strings.ToUpper(TextOf(method)), TextOf(url))
+	if err != nil {
+		return nil, err
+	}
+	text := response.Text()
+	return Ordered{{"status", int64(response.Status)}, {"ok", response.Successful()}, {"body", text}, {"json", JSONDecode(text)}}, nil
+}
+
+// Secrets are the app's .env, as the app was started with it, for secret.get.
+type Secrets struct {
+	Env *config.Env
+}
+
+var readSecrets = sync.OnceValue(func() *config.Env { return config.ReadEnv(config.Root()) })
+
+// SecretGet is a secret the app is given in .env, by its name; empty when it
+// is not set.
+func SecretGet(ctx context.Context, name any) (secret string) {
+	key := TextOf(name)
+	defer func() {
+		if recover() != nil {
+			secret = readSecrets().String(key, "")
+		}
+	}()
+	return laravel.ServicesOf[*Secrets](ctx).Env.String(key, "")
 }
 
 // StoragePut writes a file on the app's disk.

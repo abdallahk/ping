@@ -4140,6 +4140,12 @@ fn stubs_named(l: &Loaded, lang: &str, report: &mut Value) {
     }
 }
 
+/// The secrets the steps read, each as a dry run stands it in (`<NAME>`), so
+/// that a case that reads one answers as its dry run did.
+fn stood_in_secrets(app: &AppManifest) -> Vec<(String, String)> {
+    app.secrets().into_iter().map(|name| (name.clone(), format!("<{name}>"))).collect()
+}
+
 /// PHP's conformance host, on a free port of this machine, its errors kept
 /// beside its databases.
 fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
@@ -4173,6 +4179,7 @@ fn serve_php(l: &Loaded) -> Result<(String, std::process::Child), String> {
             ("BCRYPT_ROUNDS", "4"),
         ])
         .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        .envs(stood_in_secrets(&l.app))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(log)
@@ -4207,6 +4214,7 @@ fn serve_go(l: &Loaded) -> Result<(String, std::process::Child), String> {
         .env("PORT", port.to_string())
         .env("HIGHLEVEL_DIR", &dir)
         .env("HIGHLEVEL_CONNECTIONS", named.join(","))
+        .envs(stood_in_secrets(&l.app))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
@@ -4264,6 +4272,7 @@ fn serve_rust(l: &Loaded, say: bool) -> Result<(String, std::process::Child), St
         .env("HIGHLEVEL_CONNECTIONS", named.join(","))
         // Where the app tells the jobs it starts and the events it announces, as the host reads them.
         .env("HIGHLEVEL_TOLD", dir.join("told.jsonl"))
+        .envs(stood_in_secrets(&l.app))
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)

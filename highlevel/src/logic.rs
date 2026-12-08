@@ -16,8 +16,11 @@
 //! | `return`, `stop`, `fail` | end the steps: with a value, quietly, or with an error |
 //!
 //! Wherever a value goes, an argument can be the value itself, a `$reference`,
-//! a nested call (`{"call": …}`) or a text with references in braces
-//! (`{"text": "Order {order.number}"}`).
+//! a nested call (`{"call": …}`), a text with references in braces
+//! (`{"text": "Order {order.number}"}`), or an object or a list whose values
+//! are any of these (`{"amount": "$order.total", "currency": "usd"}`). An
+//! object whose only key is `text`, `call` or `object` is written inside
+//! `{"object": …}`, so that it is not read as one of those.
 //!
 //! This module reads steps from the entries and holds them as the manifest
 //! stores them. What they mean is checked in `check::logic`, and each emitter
@@ -38,6 +41,24 @@ pub enum Arg {
     Call(Box<Call>),
     /// A text put together from fixed parts and references.
     Text(Vec<Part>),
+    /// An object put together from values, references, calls and texts, in
+    /// the order it is written. An object of values alone is a `Value`.
+    Map(Vec<(String, Arg)>),
+    /// A list put together the same way.
+    List(Vec<Arg>),
+}
+
+impl Arg {
+    /// The arguments inside this one: the values of an object or a list put
+    /// together, and the arguments of a call.
+    pub fn inner(&self) -> Vec<&Arg> {
+        match self {
+            Arg::Map(entries) => entries.iter().map(|(_, arg)| arg).collect(),
+            Arg::List(items) => items.iter().collect(),
+            Arg::Call(call) => call.args.iter().collect(),
+            Arg::Value(_) | Arg::Ref(_) | Arg::Text(_) => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -499,11 +520,37 @@ impl Parser {
             Value::Object(map) if map.len() == 1 && map.contains_key("text") => match &map["text"] {
                 Value::String(text) => Arg::Text(self.text(text, at)),
                 _ => {
-                    self.bad(at, "`text` takes a text");
+                    self.bad_help(at, "`text` takes a text", "to send an object whose only key is `text`, write it inside `object`: `{\"object\": {\"text\": …}}`");
                     Arg::Value(Value::Null)
                 }
             },
+            Value::Object(map) if map.len() == 1 && map.contains_key("object") => match &map["object"] {
+                Value::Object(inner) => self.object(inner, at),
+                _ => {
+                    self.bad_help(at, "`object` takes an object", "for example `{\"object\": {\"text\": \"$message\"}}`");
+                    Arg::Value(Value::Null)
+                }
+            },
+            Value::Object(map) => self.object(map, at),
+            Value::Array(items) => {
+                let items: Vec<Arg> = items.iter().map(|item| self.arg(item, at)).collect();
+                match items.iter().map(|item| if let Arg::Value(v) = item { Some(v.clone()) } else { None }).collect::<Option<Vec<Value>>>() {
+                    Some(values) => Arg::Value(Value::Array(values)),
+                    None => Arg::List(items),
+                }
+            }
             other => Arg::Value(other.clone()),
+        }
+    }
+
+    /// An object whose values are read as arguments: a value when every one is
+    /// a value, and put together when any is not.
+    fn object(&mut self, map: &Map<String, Value>, at: &str) -> Arg {
+        let entries: Vec<(String, Arg)> = map.iter().map(|(key, value)| (key.clone(), self.arg(value, at))).collect();
+        let plain = entries.iter().map(|(key, arg)| if let Arg::Value(v) = arg { Some((key.clone(), v.clone())) } else { None }).collect::<Option<Map<String, Value>>>();
+        match plain {
+            Some(values) => Arg::Value(Value::Object(values)),
+            None => Arg::Map(entries),
         }
     }
 
@@ -818,9 +865,9 @@ pub fn all(steps: &[Step]) -> Vec<&Step> {
 fn calls_in<'a>(arg: &'a Arg, out: &mut Vec<&'a Call>) {
     if let Arg::Call(call) = arg {
         out.push(call);
-        for arg in &call.args {
-            calls_in(arg, out);
-        }
+    }
+    for arg in arg.inner() {
+        calls_in(arg, out);
     }
 }
 
@@ -902,6 +949,24 @@ mod tests {
         );
         let Arg::Call(call) = read(json!({"call": "PlaceOrder", "args": ["$cart", {"call": "date.now"}]})) else { panic!() };
         assert_eq!((call.kind.as_str(), call.args.len()), ("action", 2));
+        // An object or a list of values alone is a value; one with a reference in it is put together.
+        assert_eq!(read(json!({"currency": "usd", "tags": ["a", "$$b"]})), Arg::Value(json!({"currency": "usd", "tags": ["a", "$b"]})));
+        assert_eq!(
+            read(json!({"amount": "$order.total", "lines": [{"call": "date.now"}, 2]})),
+            Arg::Map(vec![
+                ("amount".into(), Arg::Ref("order.total".into())),
+                ("lines".into(), Arg::List(vec![Arg::Call(Box::new(Call { function: "date.now".into(), kind: "standard".into(), args: vec![] })), Arg::Value(json!(2))])),
+            ])
+        );
+        // `object` keeps an object whose only key is `text` an object.
+        assert_eq!(
+            read(json!({"object": {"text": {"text": "Order {order.number}"}}})),
+            Arg::Map(vec![("text".into(), Arg::Text(vec![Part::Lit("Order ".into()), Part::Ref("order.number".into())]))])
+        );
+        assert_eq!(read(json!({"object": {"text": "Hello"}})), Arg::Value(json!({"text": "Hello"})));
+        // The manifest holds them as they were read.
+        let put = read(json!({"to": "$user.email", "n": [1, "$n"]}));
+        assert_eq!(serde_json::from_str::<Arg>(&serde_json::to_string(&put).unwrap()).unwrap(), put);
         assert_eq!((call_kind("str.upper"), call_kind("send_receipt")), ("standard", "native"));
     }
 

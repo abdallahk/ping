@@ -152,6 +152,7 @@ pub fn items(project: &Project, app: &AppManifest, lang: &str, run: bool) -> Vec
         "go" => go(project, app, env.as_deref(), &mut out),
         _ => rust(project, app, env.as_deref(), &mut out),
     }
+    out.extend(secrets_item(lang, app, env.as_deref()));
     if root.join("package.json").is_file() {
         out.push(Item::new("node.packages", "Node's packages (node_modules/)", root.join("node_modules").is_dir(), "Run `npm install`."));
         if pages && root.join("node_modules").is_dir() {
@@ -256,6 +257,22 @@ fn env_item(lang: &str, env: Option<&str>, root: &Path) -> Option<Item> {
         false,
         format!("Run `cp .env.example .env`, then `{}` to give it its key.", app_command(lang, "key:generate")),
     ))
+}
+
+/// The secrets the steps read with `secret.get`, each given a value in
+/// `.env`. Without a `.env` there is nothing to look in: `env_item` says so.
+fn secrets_item(lang: &str, app: &AppManifest, env: Option<&str>) -> Option<Item> {
+    let names = app.secrets();
+    if names.is_empty() || env.is_none() {
+        return None;
+    }
+    let empty: Vec<String> = names.iter().filter(|name| !env_sets(env, name)).map(|name| format!("`{name}`")).collect();
+    let fix = format!(
+        "Give {} a value in .env: the steps read {} with `secret.get`.",
+        crate::ops::and_list(&empty),
+        if empty.len() == 1 { "it" } else { "them" },
+    );
+    Some(Item::new(format!("{lang}.secrets"), "The secrets the steps read, in .env", empty.is_empty(), fix))
 }
 
 fn php(project: &Project, app: &AppManifest, env: Option<&str>, out: &mut Vec<Item>) {

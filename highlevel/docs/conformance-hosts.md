@@ -31,7 +31,7 @@ How [`highlevel conform`](conformance.md) reaches the app. You need this page to
 
 **The scheduler.** `due` is given `{"at": "2026-03-30 08:00:00"}`. It runs the scheduler as `schedule:run` runs it at that minute, and answers the app's own tasks that started, by name, and those of them that failed: `{"due": ["highlevel:PruneDrafts:2"], "failed": []}`. What their jobs set off is told as a write's is. The starter kits' own tasks, such as Go's and Rust's hourly `inspire`, are not the app's, and are not told.
 
-**Where it runs.** Without `--host`, `conform` starts the host of the language last applied (or the one `--lang` names) on a free port of this machine, and stops it after. The host runs jobs in place, keeps mail and the cache in memory, and searches with the collection engine. With `--host`, `conform` plays against a host that is already answering there.
+**Where it runs.** Without `--host`, `conform` starts the host of the language last applied (or the one `--lang` names) on a free port of this machine, and stops it after. The host runs jobs in place, keeps mail and the cache in memory, and searches with the collection engine. No request leaves it: each one the app sends to another server (`http.send`, `http.get`, `http.post`) is answered with an empty `200`, the reply a dry run stands in, through the framework's own fake (`Http::fake()` in PHP, `httpclienttest` in Go, `http::client::fake()` in Rust). Each secret the steps read is given its stand-in, `<NAME>`, as the dry run gives it. With `--host`, `conform` plays against a host that is already answering there.
 
 ## PHP
 

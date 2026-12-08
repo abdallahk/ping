@@ -78,6 +78,7 @@ type Site struct {
 func KeepSite(app *laravel.Registrar) {
 	if env := app.Env(); env != nil {
 		app.Services(&Site{URL: env.String("APP_URL", "http://localhost")})
+		app.Services(&Secrets{Env: env})
 	}
 }
 

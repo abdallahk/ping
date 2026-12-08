@@ -254,6 +254,18 @@ impl Expr {
         }
     }
 
+    /// Lent to a bridge function, whose numbers are `impl Plain`: a number
+    /// written in the steps says its type, which Rust would otherwise take
+    /// for an `i32`, which is not one.
+    fn bridged(&self) -> R {
+        match (&self.ty, &self.r) {
+            (Ty::Number(whole), R::Atom(text)) if text.parse::<f64>().is_ok() => {
+                R::borrow(R::atom(format!("{text}_{}", if *whole { "i64" } else { "f64" })))
+            }
+            _ => self.by_ref(),
+        }
+    }
+
     /// As a value of its own: cloned where another holds it.
     fn owned(&self) -> R {
         match self.hold {
@@ -601,6 +613,18 @@ impl<'a> Writer<'a> {
             Arg::Ref(path) => self.reference(path),
             Arg::Text(parts) => self.text(parts),
             Arg::Call(call) => self.call_value(call),
+            // Each value as a column is given it, in the order written.
+            Arg::Map(map) => {
+                let keys = map.iter().map(|(key, _)| R::text(key)).collect();
+                let values = map.iter().map(|(_, value)| self.expr(value)).collect::<Vec<_>>().iter().map(|e| self.stored_value(e)).collect();
+                let object = self.step("object");
+                Expr::made(R::call(object, vec![R::borrow(R::Array(keys)), R::Array(values)]), Ty::Any)
+            }
+            Arg::List(items) => {
+                let values = items.iter().map(|item| self.expr(item)).collect::<Vec<_>>().iter().map(|e| self.stored_value(e)).collect();
+                let list = self.step("list");
+                Expr::made(R::call(list, vec![R::Array(values)]), Ty::Any)
+            }
         }
     }
 
@@ -638,6 +662,11 @@ impl<'a> Writer<'a> {
         let (model, maybe) = match &base.ty {
             Ty::Record(model) => (model.clone(), false),
             Ty::MaybeRecord(model) => (model.clone(), true),
+            // What a value from outside holds, read by name.
+            Ty::Any => {
+                let get = self.step("get");
+                return Expr::made(R::call(get, vec![base.by_ref(), R::text(part)]), Ty::Any);
+            }
             _ => return Expr::nothing(),
         };
         if let Some((rust, ty)) = self.loaded(path) {
@@ -833,8 +862,13 @@ impl<'a> Writer<'a> {
 
     /// A value as a column is given it, for the values' own readers.
     fn stored(&mut self, e: &Expr) -> R {
+        R::borrow(self.stored_value(e))
+    }
+
+    /// A value as a column is given it, as a value of its own.
+    fn stored_value(&mut self, e: &Expr) -> R {
         let stored = self.step("stored");
-        R::borrow(R::call(stored, vec![e.by_ref()]))
+        R::call(stored, vec![e.by_ref()])
     }
 
     /// A value put where a type is asked for, as a value of its own.
@@ -1086,13 +1120,21 @@ impl<'a> Writer<'a> {
 
     fn standard(&mut self, call: &Call) -> (R, Option<Ty>) {
         let mut args: Vec<Expr> = call.args.iter().map(|a| self.expr(a)).collect();
-        while args.len() < 3 {
+        while args.len() < 4 {
             args.push(Expr::nothing());
         }
-        let [a, b, c] = [args[0].clone(), args[1].clone(), args[2].clone()];
+        let [a, b, c, d] = [args[0].clone(), args[1].clone(), args[2].clone(), args[3].clone()];
+        // A value as JSON holds it: one from outside as it is.
+        let json = |w: &mut Self, e: &Expr| -> R {
+            if e.ty == Ty::Any {
+                return e.by_ref();
+            }
+            let f = w.step("json_of");
+            R::borrow(R::call(f, vec![e.by_ref()]))
+        };
         let bridge = |w: &mut Self, function: &str, args: &[&Expr]| -> R {
             let f = w.step(function);
-            R::call(f, args.iter().map(|e| e.by_ref()).collect())
+            R::call(f, args.iter().map(|e| e.bridged()).collect())
         };
         let text = |w: &mut Self, e: &Expr| -> R {
             match e.ty {
@@ -1262,6 +1304,46 @@ impl<'a> Writer<'a> {
                 let (url, body) = (text(self, &a), text(self, &b));
                 let f = self.kit("http_post");
                 (R::call(f, vec![url, body]).awaited(), Some(Ty::Text))
+            }
+            "str.split" => ok(bridge(self, "split", &[&a, &b]), Ty::Any),
+            "str.pad_left" => ok(bridge(self, "pad_left", &[&a, &b, &c]).tried(), Ty::Text),
+            "str.base64_encode" => ok(bridge(self, "base64_encode", &[&a]), Ty::Text),
+            "str.base64_decode" => ok(bridge(self, "base64_decode", &[&a]), Ty::Text),
+            "str.url_encode" => ok(bridge(self, "url_encode", &[&a]), Ty::Text),
+            "num.floor" => ok(bridge(self, "floor", &[&a]).tried(), Ty::Int),
+            "num.ceil" => ok(bridge(self, "ceil", &[&a]).tried(), Ty::Int),
+            "list.first" | "list.last" => {
+                let last = call.function == "list.last";
+                match a.ty.clone() {
+                    Ty::Records(model) => ok(bridge(self, if last { "last_record" } else { "first_record" }, &[&a]), Ty::MaybeRecord(model)),
+                    _ => ok(bridge(self, if last { "last" } else { "first" }, &[&a]), Ty::Any),
+                }
+            }
+            "list.contains" => ok(bridge(self, "contains", &[&a, &b]), Ty::Bool),
+            "list.join" => ok(bridge(self, "join_list", &[&a, &b]), Ty::Text),
+            "list.pluck" => ok(bridge(self, "pluck", &[&a, &b]), Ty::Any),
+            "list.sum" => ok(bridge(self, "sum", &[&a]).tried(), Ty::Float),
+            "date.add_hours" => ok(bridge(self, "add_hours", &[&a, &b]).tried(), Ty::Moment),
+            "date.add_months" => ok(bridge(self, "add_months", &[&a, &b]).tried(), Ty::Moment),
+            "date.start_of_month" => ok(bridge(self, "start_of_month", &[&a]).tried(), Ty::Moment),
+            "date.is_past" => ok(bridge(self, "is_past", &[&a]).tried(), Ty::Bool),
+            "date.timestamp" => ok(bridge(self, "timestamp", &[&a]).tried(), Ty::Int),
+            "json.encode" if a.ty == Ty::Any => ok(bridge(self, "json_value_text", &[&a]), Ty::Text),
+            "json.encode" => ok(bridge(self, "json_encode", &[&a]), Ty::Text),
+            "json.decode" => ok(bridge(self, "json_decode", &[&a]), Ty::Any),
+            "json.get" => ok(bridge(self, "data_get", &[&a, &b]), Ty::Any),
+            "hash.sha256" => ok(bridge(self, "sha256_hex", &[&a]), Ty::Text),
+            "hash.hmac_sha256" => ok(bridge(self, "hmac_sha256", &[&a, &b]), Ty::Text),
+            "secret.get" => {
+                let name = text(self, &a);
+                let f = self.kit("secret");
+                ok(R::call(f, vec![name]), Ty::Text)
+            }
+            "http.send" => {
+                let (method, url) = (text(self, &a), text(self, &b));
+                let (headers, body) = (json(self, &c), json(self, &d));
+                let f = self.kit("http_send");
+                (R::call(f, vec![method, url, headers, body]).awaited(), Some(Ty::Any))
             }
             "storage.put" => {
                 let (path, contents) = (text(self, &a), text(self, &b));
@@ -2045,8 +2127,8 @@ fn arg_reads(arg: &Arg, name: &str) -> bool {
     match arg {
         Arg::Ref(path) => path.split('.').next() == Some(name),
         Arg::Value(_) => false,
-        Arg::Call(call) => call.args.iter().any(|a| arg_reads(a, name)),
         Arg::Text(parts) => text_reads(parts, name),
+        Arg::Call(_) | Arg::Map(_) | Arg::List(_) => arg.inner().iter().any(|a| arg_reads(a, name)),
     }
 }
 
@@ -2680,6 +2762,20 @@ mod tests {
         assert_eq!(code(&mut w, serde_json::json!({"text": "{a} costs"})), "\" costs\"");
         let used: Vec<&String> = w.uses.iter().flat_map(|(_, names)| names).collect();
         assert_eq!(used, ["compare", "same", "text_of"]);
+    }
+
+    #[test]
+    fn a_number_written_in_the_steps_says_its_type_to_the_bridge() {
+        let app = AppManifest::default();
+        let mut w = Writer::new(&app, "Job", None, &[], 1);
+        w.bind("status", R::atom("status"), Ty::Text, Hold::Local);
+        let code = |w: &mut Writer, value: serde_json::Value| w.expr(&arg(value)).r.flat();
+        // Rust would read a bare `6` as an `i32`, which the bridge does not take.
+        assert_eq!(code(&mut w, serde_json::json!({"call": "str.pad_left", "args": ["$status", 6, "0"]})), "pad_left(&status, &6_i64, \"0\")?");
+        assert_eq!(code(&mut w, serde_json::json!({"call": "str.limit", "args": ["$status", 2.5]})), "limit(&status, &2.5_f64)?");
+        // An object put together names no type, so imports nothing for one.
+        code(&mut w, serde_json::json!({"status": "$status", "tags": ["$status", "web"]}));
+        assert!(!w.uses.iter().any(|(path, _)| path == "serde_json"), "{:?}", w.uses);
     }
 
     #[test]

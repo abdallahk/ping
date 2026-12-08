@@ -43,6 +43,9 @@ impl Ty {
 
     /// As the standard functions write a type: `text`, `User?`, `list`.
     fn parse(text: &str) -> Ty {
+        if let Some(kind) = text.strip_suffix("[]") {
+            return Ty::list_of(kind);
+        }
         match text.strip_suffix('?') {
             Some(kind) => Ty::maybe(kind),
             None => Ty::of(text),
@@ -63,6 +66,11 @@ impl Ty {
             && (crate::source::SCALARS.contains(&self.kind.as_str())
                 || matches!(self.kind.as_str(), "enum" | "any" | "richtext" | "file" | "image"))
     }
+}
+
+/// A name `.env` can set and a secret can have: `STRIPE_SECRET`.
+pub fn is_secret_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_uppercase()) && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// Arithmetic that gives a whole number when everything it is given is whole.
@@ -176,6 +184,8 @@ impl<'a> Ck<'a> {
             Arg::Call(call) => format!("what `{}` returns", call.function),
             Arg::Text(_) => "a text".to_string(),
             Arg::Value(_) => "this value".to_string(),
+            Arg::Map(_) => "this object".to_string(),
+            Arg::List(_) => "this list".to_string(),
         }
     }
 
@@ -202,12 +212,24 @@ impl<'a> Ck<'a> {
                 return None;
             }
             let through = ty.optional;
+            if ty.kind == "any" && segment.parse::<usize>().is_ok() {
+                self.err_help(
+                    b.what,
+                    b.file,
+                    at,
+                    format!("`{segment}` cannot be read with a dot: it is a place in a list"),
+                    format!("call `json.get` with the path, as `{{\"call\": \"json.get\", \"args\": [\"${}\", \"{}\"]}}`", parts[0], parts[1..].join(".")),
+                );
+                return None;
+            }
             ty = match (ty.kind.as_str(), *segment) {
+                // What a value from outside holds is known only when it comes.
+                ("any", _) => Ty::of("any"),
                 (_, "id") => Ty::of("integer"),
                 (_, "created_at" | "updated_at") => Ty::of("datetime"),
                 ("User", "name") => Ty::of("text"),
                 ("User", "email") => Ty::of("email"),
-                ("User", _) | ("any", _) => Ty::of("any"),
+                ("User", _) => Ty::of("any"),
                 (model, field) => {
                     let Some(m) = self.src.model(model) else {
                         self.err(b.what, b.file, at, format!("`{segment}` cannot be read from a `{model}`; only a model has fields"));
@@ -312,8 +334,56 @@ impl<'a> Ck<'a> {
     fn call(&mut self, b: &Body, at: &str, call: &Call, scope: &Scope) -> Option<Option<Ty>> {
         let (params, returns) = self.signature(b, at, call)?;
         self.args_fit(b, at, &call.function, &params, &call.args, scope);
-        if call.kind == "standard" && WHOLE.contains(&call.function.as_str()) && call.args.iter().all(|arg| self.is_whole(b, at, arg, scope)) {
+        if call.kind != "standard" {
+            return Some(returns);
+        }
+        if WHOLE.contains(&call.function.as_str()) && call.args.iter().all(|arg| self.is_whole(b, at, arg, scope)) {
             return Some(Some(Ty::of("integer")));
+        }
+        match (call.function.as_str(), call.args.first()) {
+            // The first or the last of a list is one of its items, or nothing.
+            ("list.first" | "list.last", Some(list)) => {
+                let said = self.d.len();
+                let item = self.infer(b, at, list, scope).filter(|ty| ty.list);
+                self.d.truncate(said);
+                if let Some(item) = item {
+                    return Some(Some(Ty { list: false, optional: true, ..item }));
+                }
+            }
+            // What leaves the app as JSON is plain values.
+            ("json.encode", Some(value)) => self.plain(b, at, "the value", value, scope, true),
+            ("http.send", _) => {
+                for (place, value) in ["the headers", "the body"].into_iter().zip(call.args.iter().skip(2)) {
+                    self.plain(b, at, place, value, scope, true);
+                }
+            }
+            ("list.pluck" | "list.sum", Some(list)) => {
+                let said = self.d.len();
+                let records = self.infer(b, at, list, scope).filter(|ty| ty.list && (self.src.model(&ty.kind).is_some() || ty.kind == "User"));
+                self.d.truncate(said);
+                if let Some(ty) = records {
+                    let help = if call.function == "list.sum" {
+                        format!("a `sum` step adds up a field of the `{}` records a query finds", ty.kind)
+                    } else {
+                        "go through the list with `each`, and read the field from each record".to_string()
+                    };
+                    self.err_help(b.what, b.file, at, format!("`{}` takes a list of values, not of `{}` records", call.function, ty.kind), help);
+                }
+            }
+            // A secret is named as it is written, so that the app's config can carry it.
+            ("secret.get", Some(name)) => {
+                let named = matches!(name, Arg::Value(Value::String(text)) if is_secret_name(text));
+                if !named {
+                    self.err_help(
+                        b.what,
+                        b.file,
+                        at,
+                        "`secret.get` takes the secret's name as it is written, in capitals: `STRIPE_SECRET`",
+                        "its name is what `.env` sets; the app's config is made to carry each secret it names",
+                    );
+                }
+            }
+            _ => {}
         }
         Some(returns)
     }
@@ -344,6 +414,44 @@ impl<'a> Ck<'a> {
             Arg::Text(parts) => {
                 self.text(b, at, parts, scope);
                 Some(Ty::of("text"))
+            }
+            Arg::Map(entries) => {
+                for (key, value) in entries {
+                    self.plain(b, at, &format!("`{key}`"), value, scope, false);
+                }
+                Some(Ty::of("any"))
+            }
+            Arg::List(items) => {
+                for item in items {
+                    self.plain(b, at, "an item", item, scope, false);
+                }
+                Some(Ty::list_of("any"))
+            }
+        }
+    }
+
+    /// A value that goes into an object or a list put together, or out of the
+    /// app as JSON: a record is not one, as each language writes it its own way.
+    /// `quiet` when the value was checked already, and only this is to be said.
+    fn plain(&mut self, b: &Body, at: &str, place: &str, arg: &Arg, scope: &Scope, quiet: bool) {
+        let said = self.d.len();
+        let ty = self.infer(b, at, arg, scope);
+        if quiet {
+            self.d.truncate(said);
+        }
+        if let Some(ty) = ty {
+            if self.src.model(&ty.kind).is_some() || ty.kind == "User" {
+                let field = match arg {
+                    Arg::Ref(path) => format!("`${path}.id`"),
+                    _ => "the fields wanted, as `$order.id`".to_string(),
+                };
+                self.err_help(
+                    b.what,
+                    b.file,
+                    at,
+                    format!("{place} is {}, a record, which cannot be sent as a value", Self::describe(arg)),
+                    format!("put in {field} instead, or each field wanted"),
+                );
             }
         }
     }

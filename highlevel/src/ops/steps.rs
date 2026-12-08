@@ -167,6 +167,16 @@ impl Rename<'_> {
                 self.compared(source, types, map);
             }
             Value::Object(map) if map.len() == 1 && map.contains_key("text") => self.text(source, types, &mut map["text"]),
+            // An object or a list put together from values: each value in it.
+            // `{"object": {...}}` is an object whose own keys are kept as they are.
+            Value::Object(map) => {
+                let escaped = map.len() == 1 && map.get("object").is_some_and(Value::is_object);
+                let inner = if escaped { map.get_mut("object").and_then(Value::as_object_mut) } else { Some(map) };
+                for value in inner.into_iter().flat_map(|map| map.values_mut()) {
+                    self.arg(source, types, value);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| self.arg(source, types, item)),
             _ => {}
         }
     }
@@ -488,7 +498,8 @@ mod tests {
                 ]}
             ]},
             {"sum": "Order.total", "as": "total"},
-            {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"}
+            {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"},
+            {"call": "json.encode", "args": [{"total": "$order.total", "lines": ["$order.total", {"object": {"text": "$order.total"}}]}]}
         ]});
         let now = after(Rename { field: Some(("Order", "total", "amount")), ..Rename::default() }, entry);
         assert_eq!(
@@ -501,7 +512,9 @@ mod tests {
                     ]}
                 ]},
                 {"sum": "Order.amount", "as": "total"},
-                {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"}
+                {"call": "log.info", "args": ["$order.customer.name"], "when": "$total"},
+                // An object put together keeps its own keys: only what it reads is renamed.
+                {"call": "json.encode", "args": [{"total": "$order.amount", "lines": ["$order.amount", {"object": {"text": "$order.amount"}}]}]}
             ])
         );
         // The same name on another model is another field.
