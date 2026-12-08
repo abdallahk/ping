@@ -729,7 +729,7 @@ In a project this version applied last, `upgrade` says there is nothing to upgra
 | --- | --- |
 | `--apply` | Write the plan and record this version, as `apply` does. |
 | `--with-entries` | Upgrade although the entries have changed since the last apply: one plan holds both. |
-| `--allow-destructive`, `--allow-breaking`, `--allow-stubs`, `--force` | With `--apply`: as for [`apply`](#apply). |
+| `--allow-destructive`, `--allow-breaking`, `--allow-stubs`, `--force` | With `--apply`: as for [`apply`](#apply). Where `--apply` stops, its refusal names them in this command's terms: `highlevel upgrade --apply --force`. |
 | `--verbose`, `-v` | Each change in the changelog in full; with `--apply`, every file written. |
 
 With `--json` the answer is `plan`'s, or `apply`'s with `--apply`, with `upgrade` beside it: `from`, `to`, `needed`, `changelog` (each version's `version`, `heading`, `about` and `items`, each a `headline` and its `text`), `entries_changed` (as `diff` gives them) and `with_entries`. When it refuses, `ok` is false, and `error` and `help` say why and the ways on.

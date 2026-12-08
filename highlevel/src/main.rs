@@ -2550,7 +2550,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
                 "destructive changes"
             });
             // What stands in the way and the ways on, as the command line says them.
-            out["help"] = json!(refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken }).trim_end());
+            out["help"] = json!(in_terms_of(upgrade, refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken })).trim_end());
             upgraded_json(&mut out, upgrade);
             println!("{out}");
         } else {
@@ -2558,7 +2558,7 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
                 print_plan(l, &plan, true);
                 eprintln!();
             }
-            eprint!("{}", refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken }));
+            eprint!("{}", in_terms_of(upgrade, refusal(&plan, if destructive { &[] } else { &losing }, if unbroken { &[] } else { &broken })));
             if !verbose {
                 eprintln!("(`highlevel plan` shows the whole plan.)");
             }
@@ -4284,6 +4284,15 @@ fn ways_on(paths: &[&str], yours: impl Fn(&str) -> Option<String>) -> String {
     format!(
         "{see} Then one of:\n  - move the change where Highlevel does not write, {keep}, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: {eject};\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
     )
+}
+
+/// A refusal of `apply` as said under `upgrade --apply`, whose own command
+/// takes the same flags: `highlevel upgrade --apply --force`.
+fn in_terms_of(upgrade: Option<&Upgrade>, refusal: String) -> String {
+    match upgrade {
+        Some(_) => refusal.replace("`highlevel apply --", "`highlevel upgrade --apply --"),
+        None => refusal,
+    }
 }
 
 /// Why `apply` stops: each problem with what is in the way, one to a line,

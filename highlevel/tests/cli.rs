@@ -1726,8 +1726,11 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     let stopped = highlevel(&dir, &["upgrade", "--apply"]);
     assert_eq!(stopped.code, 1);
     assert!(stopped.err.contains(&format!("  ! {routes}   (escaped: edited by hand since it was generated)")) && stopped.err.ends_with("Nothing was changed.\n(`highlevel plan` shows the whole plan.)\n"), "{}", stopped.err);
+    // Its ways on are upgrade's own command, which takes the same flags.
+    assert!(stopped.err.contains("`highlevel upgrade --apply --force`") && !stopped.err.contains("`highlevel apply --"), "{}", stopped.err);
     let stopped = json(&highlevel(&dir, &["--json", "upgrade", "--apply"]));
     assert_eq!((stopped["error"].as_str(), stopped["upgrade"]["from"].as_str()), (Some("escaped files"), Some("0.5.0")));
+    assert!(stopped["help"].as_str().unwrap().contains("`highlevel upgrade --apply --force`"), "{stopped}");
     assert_eq!((fs::read_to_string(dir.join(model)).unwrap(), fs::read_to_string(&files).unwrap()), (older.clone(), state.clone()));
     let applied = highlevel(&dir, &["upgrade", "--apply", "--force"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
