@@ -29,11 +29,13 @@ What a module adds are entries like any others: actions written in [steps](spec.
 | `highlevel add module <name>` | Adds it. Run again when Highlevel has a newer version of it, to update it, or to put back a file that was taken out. |
 | `highlevel remove module <name>` | Takes it out, with the entries it added. |
 
-With `--json`, `modules` gives every module with its `settings`, its `entries` and, in a project, a `project` object: whether it is `added`, at which `version`, whether an `update` is out, and the files `changed` by hand or `gone` since. MCP has the same as `modules`, `add_module` and `remove` with `what: "module"`.
+With `--json`, `modules` gives every module with its `settings`, its `entries` (each action with its `params`, what it `returns` and how many `tests` it has) and, in a project, a `project` object: whether it is `added`, at which `version`, whether an `update` is out, the files `changed` by hand or `gone` since, whether there is a `.env` (`env`) and which settings it sets (`set`, names only). MCP has the same as `modules`, `add_module` and `remove` with `what: "module"`.
+
+The console's [Modules](console.md#modules) section does the same from a page, and writes a setting typed into it to `.env`.
 
 ## Settings
 
-The keys a module needs are read from the app's `.env` by name, such as `STRIPE_SECRET`. Nothing secret is written to a file: `apply` lists every name the steps read in `.env.example`, `doctor` says which ones `.env` leaves empty, and `highlevel modules <name>` says where the service gives each one.
+The keys a module needs are read from the app's `.env` by name, such as `STRIPE_SECRET`. Nothing secret is written to a file git keeps: `apply` lists every name the steps read in `.env.example`, `doctor` says which ones `.env` leaves empty, and `highlevel modules <name>` says where the service gives each one. In the console, a module's page takes each value and writes it to `.env` alone, and from then on shows only that it is set.
 
 ## Tests without the service
 

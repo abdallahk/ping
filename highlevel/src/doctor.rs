@@ -239,7 +239,8 @@ fn env_value<'a>(env: Option<&'a str>, key: &str) -> Option<&'a str> {
     env?.lines().find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('=')).map(|v| v.trim().trim_matches('"'))
 }
 
-fn env_sets(env: Option<&str>, key: &str) -> bool {
+/// Whether the env file gives the key a value that is not empty.
+pub(crate) fn env_sets(env: Option<&str>, key: &str) -> bool {
     env_value(env, key).is_some_and(|v| !v.is_empty())
 }
 

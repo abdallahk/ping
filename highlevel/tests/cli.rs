@@ -4436,6 +4436,20 @@ fn a_module_is_added_kept_and_removed() {
     assert_eq!(highlevel(&dir, &["check"]).code, 0);
     assert_eq!(json(&highlevel(&dir, &["--json", "fn", "test", "StripeRefund"]))["failed"], 0);
     assert_eq!(json(&highlevel(&dir, &["--json", "modules", "stripe"]))["module"]["project"]["added"], true);
+    // Which settings .env sets, by name: an empty one is not set, and no value is ever given back.
+    let standing = |dir: &Path| json(&highlevel(dir, &["--json", "modules", "stripe"]))["module"].clone();
+    assert_eq!(standing(&dir)["project"]["env"], false);
+    fs::write(dir.join(".env"), "APP_NAME=Shop\nSTRIPE_SECRET=\n").unwrap();
+    assert_eq!(standing(&dir)["project"]["set"], serde_json::json!([]));
+    fs::write(dir.join(".env"), "APP_NAME=Shop\nSTRIPE_SECRET=sk_test_cli\n").unwrap();
+    let now = standing(&dir);
+    assert_eq!((now["project"]["env"].clone(), now["project"]["set"].clone()), (serde_json::json!(true), serde_json::json!(["STRIPE_SECRET"])));
+    assert!(!now.to_string().contains("sk_test_cli"));
+    let entry = &now["entries"].as_array().unwrap().iter().find(|e| e["name"] == "StripeRefund").unwrap().clone();
+    assert_eq!((entry["params"].clone(), entry["returns"].clone(), entry["tests"].clone()), (serde_json::json!(["session: text"]), serde_json::json!("text"), serde_json::json!(3)));
+    let shown = highlevel(&dir, &["modules", "stripe"]).out;
+    assert!(shown.contains("STRIPE_SECRET") && shown.contains("(set)") && !shown.contains("sk_test_cli"), "{shown}");
+    fs::remove_file(dir.join(".env")).unwrap();
 
     for (args, said) in [
         (vec!["add", "module", "stripe"], "is added already"),

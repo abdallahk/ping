@@ -862,7 +862,9 @@ function BoardCanvas() {
 function drawToast() {
   let el = document.querySelector('.toast');
   if (el) el.remove();
-  if (S.toast) document.body.append(h('div', { class: 'toast ' + S.toast.kind, onclick: () => { S.toast = null; drawToast(); } }, S.toast.text));
+  // What the command line writes in backticks is code here too.
+  const said = String(S.toast ? S.toast.text : '').split(/(`[^`]+`)/).map((part) => (/^`[^`]+`$/.test(part) ? h('code', {}, part.slice(1, -1)) : part));
+  if (S.toast) document.body.append(h('div', { class: 'toast ' + S.toast.kind, onclick: () => { S.toast = null; drawToast(); } }, said));
 }
 
 /// Redraw everything but the drawer and the agent's dock, which keep what

@@ -92,6 +92,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | Storyboard | `g s` | Each model as a lane of frames (see [storyboards](#storyboards)). |
 | Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
 | Functions | `g f` | What a step can call (see [functions](#functions)). |
+| Modules | `g o` | Prebuilt, tested actions for Stripe, Slack, Claude and other services: the catalogue, a module added or taken out, and the settings each reads, typed into `.env` (see [modules](#modules)). |
 | Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
 | Git | `g g` | The app's repository: what has changed, each file's diff, a commit of the files chosen, the history, branches, and push and pull (see [Git](#git)). |
 | Deployments | `g y` | The app on Laravel Cloud: what a deploy needs, signing in, the application and its address, each deployment and its build log as it streams (see [deployments](#deployments)). |
@@ -341,6 +342,19 @@ The files are kept outside the project, in a folder under the computer's tempora
 ### Change sets
 
 Each request to the agent ends with what it changed: the entries it added, changed or removed, as one change set. **Review** shows the difference of each file. **Undo this run** puts every file it changed back as it was before the run, after asking; only the latest run can be undone, and not while the agent is at work. Code already applied from the entries stays until the next apply. Nothing the agent changes is applied unless you, or a request that asks for it, apply it.
+
+## Modules
+
+Modules is the [catalogue of modules](modules.md), by category, with the ones in the app first. A box finds one by its name, what it does or an action it adds. A module's page says what it adds, each action with what it takes and gives back and how many tests come with it, and the settings it reads from `.env`, each with where the service gives it.
+
+| | |
+| --- | --- |
+| **Add to the app** | Adds it, as [`add module`](modules.md#the-commands) does: its actions and their tests, in `highlevel/modules/<name>`. Its actions then open from its page, and are in [Functions](#functions) with the app's own. |
+| **Update** | Shown when Highlevel has a newer version. It writes the files you left alone, and asks before writing over one you changed. A file taken out is put back the same way. |
+| **Remove** | Asks, naming what goes, then takes it out. Its settings stay in `.env`. |
+| A setting | Shows whether `.env` sets it, never its value. A value typed in is written to `.env` alone, replacing the line that sets it or added at the end. With no `.env` yet, or one git tracks, the page says so and writes nothing. |
+
+The bar of sections shows how many modules the app has. **⌘K** has **Add a module**.
 
 ## Git
 

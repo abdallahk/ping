@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 21] = [
+const SCRIPTS: [(&str, &str); 22] = [
     ("/console.js", include_str!("console/console.js")),
     ("/marks.js", include_str!("console/marks.js")),
     ("/sound.js", include_str!("console/sound.js")),
@@ -39,13 +39,14 @@ const SCRIPTS: [(&str, &str); 21] = [
     ("/workspace.js", include_str!("console/workspace.js")),
     ("/deploy.js", include_str!("console/deploy.js")),
     ("/git.js", include_str!("console/git.js")),
+    ("/modules.js", include_str!("console/modules.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
 const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 89] = [
+const UI_ICONS: [&str; 95] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -54,6 +55,7 @@ const UI_ICONS: [&str; 89] = [
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
     "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
+    "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins",
 ];
 
 fn icons_script() -> String {
@@ -625,6 +627,63 @@ impl Server {
         Response::json(200, &json!({ "ok": migrated["ok"], "data": null, "text": migrated["text"] }))
     }
 
+    /// A module's setting given its value in the app's `.env`, which is kept
+    /// out of git: the key a service gives, typed into the Modules section.
+    /// Only a name a module reads, never a value read back.
+    fn set_env(&self, body: &[u8]) -> Response {
+        let said = |ok: bool, text: String| Response::json(200, &json!({ "ok": ok, "text": text }));
+        let input: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let (Some(name), Some(value)) = (input["name"].as_str(), input["value"].as_str()) else {
+            return Response::refused(400, "Give the setting's `name` and its `value`.");
+        };
+        if !crate::modules::reads(name) {
+            return said(false, format!("`{name}` is not a setting a module reads, so the console does not write it. Set it in .env yourself."));
+        }
+        if value.contains(['\n', '\r']) {
+            return said(false, format!("A value for `{name}` is one line."));
+        }
+        let _turn = self.turn.lock();
+        let path = self.root.join(".env");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return said(false, "There is no .env yet. Run `cp .env.example .env` first, as `highlevel doctor` says.".into());
+        };
+        // A .env that git keeps would carry the key to everyone who has the repository.
+        let tracked = std::process::Command::new("git")
+            .args(["ls-files", "--error-unmatch", ".env"])
+            .current_dir(&self.root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if tracked {
+            return said(false, "This .env is committed to git, so a key written to it would go wherever the repository goes. Take it out of git first (`git rm --cached .env`, and add `.env` to .gitignore).".into());
+        }
+        let line = format!("{name}={}", env_quoted(value));
+        let mut found = false;
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(|l| {
+                let named = l.trim_start().strip_prefix(name).is_some_and(|rest| rest.trim_start().starts_with('='));
+                if named && !found {
+                    found = true;
+                    line.clone()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        if !found {
+            lines.push(line);
+        }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        if let Err(e) = std::fs::write(&path, out) {
+            return said(false, format!("The console could not write .env: {e}."));
+        }
+        let text = if value.is_empty() { format!("`{name}` is empty in .env now.") } else { format!("`{name}` is saved in .env.") };
+        said(true, text)
+    }
+
     /// Several entry files written together, so that entries that name each
     /// other can arrive at once. The body maps each file to its content, or to
     /// null to delete it.
@@ -917,7 +976,7 @@ impl Server {
             return Response::refused(403, "This request did not come from the console's page.");
         }
         // While `new` makes the app, nothing else changes the folder.
-        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/") || request.path.starts_with("/api/git/");
+        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/env" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/") || request.path.starts_with("/api/git/");
         if request.method == "POST" && changes && self.make.running() {
             return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
         }
@@ -935,6 +994,7 @@ impl Server {
             ("GET", "/api/export") => self.export(&request.query),
             ("POST", "/api/write") => self.write(&request.body),
             ("POST", "/api/migrate") => self.migrate_again(),
+            ("POST", "/api/env") => self.set_env(&request.body),
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
             (_, path) if path == "/api/make" || path.starts_with("/api/make/") => self.make(request),
@@ -1344,6 +1404,15 @@ pub fn serve_asking(root: &Path, opts: &Options, ask: bool) -> Result<(), String
     Ok(())
 }
 
+/// A value as .env takes it: bare when it is plain, else in double quotes.
+fn env_quoted(value: &str) -> String {
+    if value.chars().all(|c| c.is_ascii_alphanumeric() || "_-.:/+@=,".contains(c)) {
+        value.to_string()
+    } else {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1476,6 +1545,48 @@ mod tests {
         assert_eq!(s.answer(&request("GET", "/", "evil.example:7878", "")).status, 403);
         assert_eq!(s.answer(&request("GET", "/api/state", "evil.example:7878", "secret")).status, 403);
         assert_eq!(s.answer(&request("GET", "/nothing", "localhost:7878", "")).status, 404);
+    }
+
+    #[test]
+    fn a_modules_setting_is_written_to_env_and_never_read_back() {
+        let mut s = server();
+        let root = std::env::temp_dir().join(format!("highlevel-console-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        s.root = root.clone();
+        let set = |name: &str, value: &str| {
+            let mut r = request("POST", "/api/env", "localhost:7878", "secret");
+            r.body = serde_json::to_vec(&json!({ "name": name, "value": value })).unwrap();
+            answered(s.answer(&r)).1
+        };
+        // With no .env yet, none is made: it is made from .env.example, with the app's key.
+        let none = set("STRIPE_SECRET", "sk_test_1");
+        assert_eq!(none["ok"], false);
+        assert!(none["text"].as_str().unwrap().contains("cp .env.example .env"), "{none}");
+        std::fs::write(root.join(".env"), "APP_NAME=Shop\nSTRIPE_SECRET=\n# STRIPE_SECRET=old\n").unwrap();
+        // A name no module reads is not the console's to write.
+        let other = set("APP_KEY", "base64:x");
+        assert_eq!(other["ok"], false);
+        assert!(other["text"].as_str().unwrap().contains("not a setting a module reads"), "{other}");
+        assert_eq!(set("STRIPE_SECRET", "two\nlines")["ok"], false);
+        // The line that sets it is given the value; one that is not there is added.
+        let saved = set("STRIPE_SECRET", "sk_test_51Mx");
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert!(!saved.to_string().contains("sk_test_51Mx"), "the value is not said back: {saved}");
+        assert_eq!(set("SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T0/B0/x")["ok"], true);
+        assert_eq!(set("TWILIO_FROM", "My \"Shop\" $1")["ok"], true);
+        assert_eq!(
+            std::fs::read_to_string(root.join(".env")).unwrap(),
+            "APP_NAME=Shop\nSTRIPE_SECRET=sk_test_51Mx\n# STRIPE_SECRET=old\nSLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0/B0/x\nTWILIO_FROM=\"My \\\"Shop\\\" \\$1\"\n"
+        );
+        // A .env that git keeps is not written to.
+        let git = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&root).output().map(|o| o.status.success()).unwrap_or(false);
+        if git(&["init", "-q"]) && git(&["add", ".env"]) {
+            let kept = set("STRIPE_SECRET", "sk_test_2");
+            assert_eq!(kept["ok"], false);
+            assert!(kept["text"].as_str().unwrap().contains("committed to git"), "{kept}");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn hub(root: &Path) -> Hub {

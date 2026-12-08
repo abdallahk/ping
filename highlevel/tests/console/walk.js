@@ -1296,6 +1296,43 @@ async function main() {
   check('saying where it went, and what to set', (await page.innerText('.toast')).includes('set baseUrl to where the app answers'));
   await shot('api-export');
 
+  // Modules: the catalogue, one added with its tests, a setting written to .env and never shown again, and taken out.
+  await go('modules');
+  await page.waitForSelector('.mod-tile');
+  const catalogued = fs.readdirSync(path.join(repo, 'src', 'modules')).length;
+  check('Modules shows the whole catalogue, nothing added yet', (await page.locator('.mod-tile').count()) === catalogued && (await page.locator('.mod-tile.added').count()) === 0);
+  await page.fill('#mod-filter', 'checkout');
+  await page.waitForFunction(() => document.querySelectorAll('.mod-tile').length === 1);
+  check('a word finds a module by what it adds', (await page.getAttribute('.mod-tile', 'data-module')) === 'stripe');
+  await page.click('.mod-tile[data-module="stripe"]');
+  await page.waitForSelector('.mod-add');
+  check('its page says what it adds and what it reads, with no .env to write to yet', (await page.locator('.mod-entry').count()) === 3 && (await page.isVisible('.mod-no-env')) && (await page.locator('.mod-setting-form').count()) === 0);
+  fs.writeFileSync(path.join(shop, '.env'), 'APP_NAME=Shop\n');
+  await page.click('.mod-add');
+  await page.waitForSelector('.mod-remove');
+  await settled();
+  check('Add to the app writes its actions and their tests', fs.existsSync(path.join(shop, 'highlevel', 'modules', 'stripe', 'actions', 'StripeCheckout.json')) && fs.existsSync(path.join(shop, 'highlevel', 'modules', 'stripe', 'module.json')));
+  await page.waitForSelector('.toast:has-text("StripeCheckout")');
+  check('saying what came in and what is left to set', /Set STRIPE_SECRET to use them/.test(await page.innerText('.toast')));
+  check('its actions are the app’s own, opened from here', (await page.locator('.mod-entry.open').count()) === 3 && (await page.evaluate(() => functions().some((f) => f.name === 'StripeRefund'))));
+  await page.fill('[data-setting="STRIPE_SECRET"] input', 'sk_test_walk_51M');
+  await page.click('[data-setting="STRIPE_SECRET"] button[type=submit]');
+  await page.waitForSelector('[data-setting="STRIPE_SECRET"].set');
+  check('a setting is saved to .env, beside what was there', fs.readFileSync(path.join(shop, '.env'), 'utf8') === 'APP_NAME=Shop\nSTRIPE_SECRET=sk_test_walk_51M\n');
+  check('and is never shown again: only that it is set', !(await page.content()).includes('sk_test_walk_51M') && (await page.inputValue('[data-setting="STRIPE_SECRET"] input')) === '');
+  await shot('module-stripe');
+  await page.click('.mod-page .crumb');
+  await page.waitForSelector('.mod-tile.added[data-module="stripe"]');
+  check('the catalogue lists it in this app, with nothing left to set', (await page.locator('.mod-tile.added .mod-unset').count()) === 0 && /Added/.test(await page.innerText('.mod-tile.added .mod-state')));
+  await shot('modules');
+  await page.click('.mod-tile[data-module="stripe"]');
+  await page.click('.mod-remove');
+  await page.waitForSelector('.ask');
+  check('Remove asks first, and says the setting stays', /settings stay in \.env/.test(await page.innerText('.ask')));
+  await page.click('.ask button:has-text("Remove it")');
+  await page.waitForSelector('.mod-add');
+  check('and takes its files out, leaving .env as it was', !fs.existsSync(path.join(shop, 'highlevel', 'modules', 'stripe')) && fs.readFileSync(path.join(shop, '.env'), 'utf8').includes('STRIPE_SECRET=sk_test_walk_51M'));
+
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');
   fs.cpSync(path.join(repo, 'examples', 'shop'), live, { recursive: true });

@@ -63,6 +63,36 @@ impl Packed {
         serde_json::from_value(value).expect("a module's manifest is a module")
     }
 
+    /// Its entries as `modules` lists them: kind and name, and for an action
+    /// what it takes, what it gives back and how many tests it carries.
+    pub fn described(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (_, text) in self.files {
+            let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+            let list = match value {
+                Value::Array(list) => list,
+                one => vec![one],
+            };
+            for entry in list {
+                let (Some(kind), Some(name)) = (entry["kind"].as_str(), entry["name"].as_str()) else { continue };
+                let mut one = json!({ "kind": kind, "name": name });
+                if kind == "action" {
+                    let params: Vec<String> = entry["params"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| format!("{}: {}{}", p["name"].as_str().unwrap_or_default(), p["type"].as_str().unwrap_or_default(), if p["optional"] == true { "?" } else { "" }))
+                        .collect();
+                    one["params"] = json!(params);
+                    one["returns"] = entry["returns"]["type"].clone();
+                    one["tests"] = json!(entry["tests"].as_array().map_or(0, Vec::len));
+                }
+                out.push(one);
+            }
+        }
+        out
+    }
+
     /// The names of the entries it adds, by kind: `action` → `StripeRefund`.
     pub fn entries(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -140,8 +170,14 @@ pub fn standing(source: &Source, files: &std::collections::BTreeMap<String, Stri
     json!({ "added": true, "version": added.version, "update": added.version != latest, "changed": changed, "gone": gone })
 }
 
-/// The catalogue, each module with how it stands in the project.
-pub fn list(source: Option<&Source>, files: Option<&std::collections::BTreeMap<String, String>>) -> Value {
+/// Whether a module of the catalogue reads this setting.
+pub fn reads(name: &str) -> bool {
+    CATALOGUE.iter().any(|packed| packed.decl().settings.iter().any(|s| s.name == name))
+}
+
+/// The catalogue, each module with how it stands in the project, and which
+/// of its settings the project's `.env` gives a value: their names alone.
+pub fn list(source: Option<&Source>, files: Option<&std::collections::BTreeMap<String, String>>, env: Option<&str>) -> Value {
     let modules: Vec<Value> = CATALOGUE
         .iter()
         .map(|packed| {
@@ -149,10 +185,13 @@ pub fn list(source: Option<&Source>, files: Option<&std::collections::BTreeMap<S
             let mut out = serde_json::to_value(&decl).unwrap_or(Value::Null);
             if let Some(object) = out.as_object_mut() {
                 object.remove("files");
-                let entries: Vec<Value> = packed.entries().into_iter().map(|(kind, name)| json!({ "kind": kind, "name": name })).collect();
-                object.insert("entries".into(), Value::Array(entries));
+                object.insert("entries".into(), Value::Array(packed.described()));
                 if let (Some(source), Some(files)) = (source, files) {
-                    object.insert("project".into(), standing(source, files, packed));
+                    let mut project = standing(source, files, packed);
+                    let set: Vec<&str> = decl.settings.iter().map(|s| s.name.as_str()).filter(|name| crate::doctor::env_sets(env, name)).collect();
+                    project["set"] = json!(set);
+                    project["env"] = json!(env.is_some());
+                    object.insert("project".into(), project);
                 }
             }
             out
@@ -200,8 +239,16 @@ pub fn render_one(m: &Value) -> String {
     let settings = m["settings"].as_array().cloned().unwrap_or_default();
     if !settings.is_empty() {
         out.push_str("\nIt reads from .env:\n");
+        let set: Vec<&str> = m["project"]["set"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let env = m["project"]["env"].as_bool();
         for s in &settings {
-            out.push_str(&format!("  {:<24} {}\n", s["name"].as_str().unwrap_or_default(), s["about"].as_str().unwrap_or_default()));
+            let name = s["name"].as_str().unwrap_or_default();
+            let mark = match env {
+                Some(true) if set.contains(&name) => "  (set)",
+                Some(_) => "  (not set yet)",
+                None => "",
+            };
+            out.push_str(&format!("  {:<24} {}{mark}\n", name, s["about"].as_str().unwrap_or_default()));
             if let Some(found) = s["where"].as_str() {
                 out.push_str(&format!("  {:<24} {found}\n", ""));
             }

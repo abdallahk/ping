@@ -4981,7 +4981,8 @@ fn format_cmd(cli: &Cli, l: &Loaded) -> u8 {
 /// there is one: there need not be, to see what can be added.
 fn modules_cmd(cli: &Cli, name: Option<&str>) -> u8 {
     let loaded = load(cli.project.as_deref()).ok();
-    let list = modules::list(loaded.as_ref().map(|l| &l.source), loaded.as_ref().map(|l| &l.files));
+    let env = loaded.as_ref().and_then(|l| l.project.read(".env"));
+    let list = modules::list(loaded.as_ref().map(|l| &l.source), loaded.as_ref().map(|l| &l.files), env.as_deref());
     match name {
         Some(name) => {
             let Some(one) = list["modules"].as_array().and_then(|all| all.iter().find(|m| m["name"] == name)) else {
