@@ -4,6 +4,8 @@ This page builds a small shop: customers, orders, who may do what, an API, the p
 
 You need the `highlevel` binary (see [Install](../README.md#install)), PHP 8.3 or later, Composer and Node.js. `highlevel doctor` checks them for you.
 
+The page is written for PHP. Go and Rust take the same entries and the same commands; where one differs, a note **In Go or Rust** says how. They need Go or Rust in place of PHP and Composer ([what you need](go-and-rust.md#what-you-need)).
+
 This page is a test as well: `cargo test --test tutorial` runs its commands in a temporary folder and checks what they print. How it reads the page is at the end.
 
 ## 1. Make the app
@@ -21,6 +23,8 @@ $ cd shop
 If a step fails, fix the cause and run `highlevel new shop` again: it carries on from the step that failed.
 
 To work offline, or from your own fork of the kit, give a copy of it: `highlevel new shop --from ~/code/laravel-starter-kits/php-react`.
+
+**In Go or Rust:** run `highlevel new shop --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It leaves the database's settings in `.env` to you: set them as its last lines say, then run the migrations with `go run . migrate` (`cargo run -- migrate` in Rust). [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
 
 ## 2. Describe the data
 
@@ -155,6 +159,8 @@ Next: Run `php artisan migrate` to apply the schema changes.
 
 A file marked `yours from now on`, such as `app/Models/Order.php`, is written once and then left to you: put your own code there. Files under `app/Highlevel/Generated/` are rewritten on every apply; edit them and `apply` stops until you say what to do.
 
+**In Go or Rust:** the plan says `Plan for shop (go)`, and its files are the language's own: yours is `models/order.go` in Go (`src/models/order.rs` in Rust), beside the generated `order_gen.go` (`order_gen.rs`). `apply` asks for `go run . migrate` (`cargo run -- migrate`) in place of `php artisan migrate`.
+
 ## 7. Check what the app still needs
 
 `doctor` lists what the app needs around the generated code: packages, settings in `.env`, Laravel Sanctum for the API's tokens, the migrations. Each line is done (`✓`), to do (`✗`, with the exact command or line), or not checked (`?`, with why). It changes nothing, and it exits with 1 while something is still to do.
@@ -189,6 +195,8 @@ The user you@example.com now has the role admin.
 ```
 
 Every app has this command. Given an email nobody has, it makes the user, with a password made at random that it shows once. [Users and roles](users-and-roles.md) has the rest, in each language.
+
+**In Go or Rust:** `highlevel dev` runs PHP apps only. Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` in a second terminal for the console. Changes are not applied as you make them: run `highlevel apply` after each, and the migrations when it says so. The pages have no sign-up, so make your user, an admin, before you sign in: `go run . highlevel:user you@example.com --role=admin` (`cargo run -- highlevel:user …` in Rust). It shows the password it made.
 
 ## 9. A page of your own
 
@@ -292,6 +300,8 @@ API: 1 change.
 ```console
 $ php artisan test tests/Feature/Highlevel
 ```
+
+**In Go or Rust:** no tests are written into the app. `highlevel conform --lang go` (or `--lang rust`) plays the same dry runs against the app running, and holds each answer to them ([conformance](conformance.md)).
 
 ## Where to go next
 
