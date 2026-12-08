@@ -39,7 +39,7 @@ Each model with a controller in the API gets three pages in the kit's navigation
 
 | Page | What it is |
 | --- | --- |
-| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages |
+| `/orders` (`Order.list`) | a header with the endpoints that work on the whole list as buttons, and a table: the resource's fields as columns, search, the filters and sorts the API allows, pages. A relation the resource shows by its id (`customer.id`) is shown by what its record is called, as its picker names it, and a yes or no as a tick |
 | `/orders/create` (`Order.create`) | a header and the form of the create request, with the control each type calls for; a relation is a picker that searches the records it can point to |
 | `/orders/{id}` (`Order.record`) | a header with the record's endpoints as buttons (a dialog when they take input) and delete; the form of the update request beside the record's details; a table for each list of records that belong to it |
 

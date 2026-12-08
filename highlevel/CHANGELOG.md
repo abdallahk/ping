@@ -38,6 +38,7 @@ Go and Rust, from the same entries as PHP, held to one conformance suite. The pl
 - **`try`** leads with the answer's status (`409 POST /api/v1/orders/2/pay`), and plays `command <name>` and `schedule --now <moment>`.
 - **`dev`** stops everything it started however it ends. Before, the app, the queue worker and the scheduler were left running when nothing read `dev`'s output any more (a `| tee` that was stopped) or when `dev` was killed outright, and a worker that outlived `queue:listen` could be too.
 - **`dev` and `schedule run`** say what to run instead in a Go or Rust app. Every message that told you to move `highlevel/` into an app made by `new` now says to copy it, without `state/`, into an empty folder and run `new` around it.
+- **A table left to its defaults** shows a relation by what its record is called, as its picker names it, where the resource gives its id (`Customer` reads `Ada Lovelace`, not `Customer id` reading `1`); a download still has the id. The tables on a record's page take their columns the same way, without the one that points back to the record. In every table a yes or no is a tick, or a dash for no, each named for a screen reader, unless its column says otherwise with `as`. The same in PHP, Go and Rust, and in the dry runs.
 - **The docs** are split by task under `docs/`, with a [tutorial](docs/tutorial.md) that a test runs as written, and a [glossary](docs/glossary.md).
 
 ## 0.4

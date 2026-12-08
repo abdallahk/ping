@@ -292,9 +292,14 @@ function Shown({ row, column }: { row: Row; column: Column }) {
             );
         case 'icon':
             return value ? (
-                <CheckIcon aria-label="Yes" className="inline size-4" />
+                <CheckIcon
+                    role="img"
+                    aria-label="Yes"
+                    className="inline size-4"
+                />
             ) : (
                 <MinusIcon
+                    role="img"
                     aria-label="No"
                     className="inline size-4 text-muted-foreground/60"
                 />
@@ -2935,7 +2940,9 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
                     shown={block.columns
                         .filter((c) => !hidden(c, prefs))
                         .flatMap((c) =>
-                            c.description ? [c.key, c.description] : [c.key],
+                            c.description
+                                ? [c.download ?? c.key, c.description]
+                                : [c.download ?? c.key],
                         )}
                     onClose={() => setExporting(null)}
                 />
