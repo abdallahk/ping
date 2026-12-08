@@ -1879,7 +1879,19 @@ fn provider(app: &AppManifest) -> GenFile {
     }
     let mut registers = Vec::new();
     if !app.named_connections().is_empty() {
-        registers.push("        // Add the app's named database connections to Laravel's own list.\n        foreach (config('highlevel.connections', []) as $name => $connection) {\n            config([\"database.connections.{$name}\" => $connection]);\n        }\n");
+        registers.push(
+            "        // Add the app's named database connections to Laravel's own list. While the\n        \
+             // tests run in memory, each of them does too: no test, the starter kit's\n        \
+             // among them, reaches a database .env gives it.\n        \
+             $inMemory = $this->app->runningUnitTests()\n            \
+             && config('database.connections.'.config('database.default').'.database') === ':memory:';\n        \
+             foreach (config('highlevel.connections', []) as $name => $connection) {\n            \
+             if ($inMemory) {\n                \
+             $connection = ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true];\n            \
+             }\n            \
+             config([\"database.connections.{$name}\" => $connection]);\n        \
+             }\n",
+        );
     }
     if app.entities.iter().any(|e| !e.searchable.is_empty()) {
         registers.push("        // A record goes to the search engine once its writes are kept, as in every language.\n        config(['scout.after_commit' => true]);\n");

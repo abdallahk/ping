@@ -171,6 +171,11 @@ fn check_plan_apply_cycle() {
     assert!(analytics.contains("protected $connection = 'analytics';"));
     assert!(analytics.contains("Schema::connection('analytics')->create('page_views'"));
     assert!(!first.contains("page_views"));
+    // While the tests run in memory, so does the second connection: for every
+    // test of the app, the starter kit's own too, not only Highlevel's.
+    let provider = fs::read_to_string(dir.join("app/Providers/HighlevelServiceProvider.php")).unwrap();
+    assert!(provider.contains("$inMemory = $this->app->runningUnitTests()\n            && config('database.connections.'.config('database.default').'.database') === ':memory:';"), "{provider}");
+    assert!(provider.contains("if ($inMemory) {\n                $connection = ['driver' => 'sqlite', 'database' => ':memory:'"), "{provider}");
     // A rule that lets guests in is not put behind the token check.
     let routes = fs::read_to_string(dir.join("routes/highlevel/api_v1.php")).unwrap();
     assert!(routes.contains("Route::post('page-views', [PageViewController::class, 'store'])->middleware(OptionalAuth::class.':sanctum')->name('page_views.store');"));

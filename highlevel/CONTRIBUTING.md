@@ -59,7 +59,7 @@ touch database/analytics.sqlite  # the second connection's database
 php artisan migrate
 ```
 
-Add `<env name="DB_ANALYTICS_DATABASE" value=":memory:"/>` to `phpunit.xml`, then run `php artisan test --filter=HighlevelTest`.
+Then run `php artisan test --filter=HighlevelTest`. While `phpunit.xml` keeps the default database in memory, as a new app's does, the `analytics` connection is in memory too.
 
 ## Conformance
 

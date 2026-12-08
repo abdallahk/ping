@@ -738,7 +738,7 @@ Everything Highlevel knows about the app as applied is JSON in `highlevel/state/
 
 Run them with `php artisan test tests/Feature/Highlevel`. They start from empty databases:
 
-- When the default database is in memory, as in a new Laravel app's `phpunit.xml`, the named connections are moved into memory too, so the tests never reach the databases in `.env`.
+- When the default database is in memory, as in a new Laravel app's `phpunit.xml`, the named connections are moved into memory too, so the tests never reach the databases in `.env`. The app's service provider does this for every test, the starter kit's own among them.
 - When it is not, each named connection's database is emptied before the first test, but never the one `.env` gives it. A named connection that `phpunit.xml` does not give a database of its own still reaches that one, so the tests stop before anything is emptied, and say what to add to `phpunit.xml`: `<env name="DB_ANALYTICS_DATABASE" value=":memory:"/>`, or the name of a database made for the tests. The default connection's database is Laravel's own `RefreshDatabase`'s to empty, wherever `phpunit.xml` points it: the one in `.env` when `phpunit.xml` names none.
 
 In the tests of endpoints jobs are recorded and not run; in the tests of actions they run, as the dry run runs them. Searches are answered by Scout's collection engine.
