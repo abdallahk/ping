@@ -33,8 +33,36 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
+/* Dark: when the person chose it, or when they left it to the system and the system is dark. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0e0e10;
+  --surface: #161619;
+  --sunk: #1e1e22;
+  --ink: #ececef;
+  --ink-2: #a4a4ae;
+  --ink-3: #6f6f79;
+  --line: #26262b;
+  --line-2: #36363d;
+  --accent: #7d9cff;
+  --accent-soft: #1b2340;
+  --bad: #f0766a;
+  --bad-soft: #36191a;
+  --ok: #50c486;
+  --ok-soft: #14291d;
+  --warn: #e2a54d;
+  --warn-soft: #31250f;
+  --blue: #7d9cff;
+  --blue-soft: #1b2340;
+  --violet: #ab8cf2;
+  --solid: #26262c;
+  --on-solid: #ececef;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .5);
+  --shadow-2: 0 0 0 1px rgba(255, 255, 255, .03), 0 14px 36px -10px rgba(0, 0, 0, .75);
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
     --paper: #0e0e10;
     --surface: #161619;

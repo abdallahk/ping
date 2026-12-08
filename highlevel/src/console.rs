@@ -17,8 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 12] = [
+const SCRIPTS: [(&str, &str); 19] = [
     ("/console.js", include_str!("console/console.js")),
+    ("/marks.js", include_str!("console/marks.js")),
+    ("/sound.js", include_str!("console/sound.js")),
+    ("/field.js", include_str!("console/field.js")),
     ("/editors.js", include_str!("console/editors.js")),
     ("/logic.js", include_str!("console/logic.js")),
     ("/canvas.js", include_str!("console/canvas.js")),
@@ -30,8 +33,53 @@ const SCRIPTS: [(&str, &str); 12] = [
     ("/shell.js", include_str!("console/shell.js")),
     ("/design.js", include_str!("console/design.js")),
     ("/pages.js", include_str!("console/pages.js")),
+    ("/studio.js", include_str!("console/studio.js")),
+    ("/agent.js", include_str!("console/agent.js")),
+    ("/models.js", include_str!("console/models.js")),
+    ("/workspace.js", include_str!("console/workspace.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
+const STUDIO_STYLE: &str = include_str!("console/studio.css");
+
+/// The icons the console draws its own controls with: lucide's, read once
+/// as the page loads, so that none waits for a request.
+const UI_ICONS: [&str; 76] = [
+    "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
+    "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
+    "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
+    "PanelsTopLeft", "AppWindow", "Rocket", "Check", "TriangleAlert", "CircleAlert", "CircleCheck", "Info", "Copy", "ExternalLink", "Layers",
+    "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
+    "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
+    "LayoutGrid", "Blocks", "Volume2", "VolumeX",
+];
+
+fn icons_script() -> String {
+    let icons: Map<String, Value> = UI_ICONS.iter().filter_map(|name| Some((name.to_string(), json!(crate::icons::lucide_shapes(name)?)))).collect();
+    format!("// lucide's icons, under the ISC licence, as the console draws its own controls with them.\nconst UI_ICONS = {};\n", Value::Object(icons))
+}
+
+/// The page's own files: its scripts and its sheets.
+fn asset(path: &str) -> Option<Response> {
+    if path == "/icons.js" {
+        return Some(Response::text(200, "text/javascript; charset=utf-8", &icons_script()));
+    }
+    if let Some((_, script)) = SCRIPTS.iter().find(|(name, _)| *name == path) {
+        return Some(Response::text(200, "text/javascript; charset=utf-8", script));
+    }
+    match path {
+        "/console.css" => Some(Response::text(200, "text/css; charset=utf-8", STYLE)),
+        "/studio.css" => Some(Response::text(200, "text/css; charset=utf-8", STUDIO_STYLE)),
+        _ => None,
+    }
+}
+
+/// The page, with its token, and whether it may ask the internet for
+/// anything: `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1` says it may not.
+fn page(token: &str) -> String {
+    let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
+    let offline = set("HIGHLEVEL_OFFLINE") || set("DO_NOT_TRACK");
+    INDEX.replace("__TOKEN__", token).replace("__OFFLINE__", if offline { "1" } else { "" })
+}
 
 /// The largest request body taken: far more than any set of entries.
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -48,6 +96,9 @@ pub struct Options {
     /// The consents `dev` gives each apply it makes (`allow_stubs`, …): an
     /// apply made from the console beside it gives them too.
     pub allows: Vec<&'static str>,
+    /// Serve a work directory of projects rather than one project: only
+    /// `highlevel dev` outside any project asks for this.
+    pub workspace: bool,
 }
 
 /// How the applies stand under `dev`, whoever makes them: `dev` as the
@@ -259,7 +310,7 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, Response>> {
 
 fn send(mut stream: &TcpStream, response: &Response) {
     let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\nConnection: close\r\n\r\n",
         response.status,
         reason(response.status),
         response.kind,
@@ -356,6 +407,22 @@ fn parsed(ran: Result<mcp::Ran, String>) -> Value {
 }
 
 impl Server {
+    fn new(root: &Path, token: &str, hosts: &[String], app: Option<String>, migrate: bool, allows: Vec<&'static str>) -> Server {
+        Server {
+            root: root.to_path_buf(),
+            token: token.to_string(),
+            hosts: hosts.to_vec(),
+            turn: Mutex::new(()),
+            app,
+            migrate,
+            allows,
+            applies: Arc::new(Mutex::new(Applies::default())),
+            agent: Agent::new(root),
+            make: crate::make::Make::new(root),
+        }
+    }
+
+
     fn has_project(&self) -> bool {
         self.root.join(DIR).join("app.json").is_file()
     }
@@ -565,6 +632,35 @@ impl Server {
         }
     }
 
+    /// Take back what one run of the agent changed: each file as it was
+    /// before the run. Refused, with nothing changed, when the agent is at
+    /// work or any of those files has changed since the run left it.
+    fn undo(&self, run: u64) -> Response {
+        let refused = |text: &str| Response::json(200, &json!({ "ok": false, "text": text }));
+        if self.agent.running() {
+            return refused("The agent is at work. Stop it, or wait for it to finish, then undo.");
+        }
+        let Some((before, after)) = self.agent.run_files(run) else { return refused("There is nothing of that run to undo.") };
+        let _turn = self.turn.lock();
+        let now = crate::agent::files(&self.root);
+        let touched: Vec<String> = crate::agent::changed(&before, &after).iter().filter_map(|c| c["path"].as_str().map(str::to_string)).collect();
+        if let Some(moved) = touched.iter().find(|p| now.get(*p) != after.get(*p)) {
+            return refused(&format!("{moved} has changed since the agent left it, so its changes are not taken back. Undo what changed it first, or change it back by hand."));
+        }
+        for path in &touched {
+            let at = self.root.join(path);
+            let done = match before.get(path) {
+                Some(text) => at.parent().map(std::fs::create_dir_all).unwrap_or(Ok(())).and_then(|_| std::fs::write(&at, text)),
+                None => std::fs::remove_file(&at),
+            };
+            if let Err(e) = done {
+                return refused(&format!("{path} could not be written back: {e}. The other files may be taken back already."));
+            }
+        }
+        self.agent.undone(run);
+        Response::json(200, &json!({ "ok": true, "files": touched.len() }))
+    }
+
     fn agent(&self, request: &Request) -> Response {
         let body = || serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
         let text = |key: &str| body().get(key).and_then(Value::as_str).unwrap_or("").to_string();
@@ -579,7 +675,8 @@ impl Server {
                 Response::json(200, &self.agent.events(after))
             }
             ("POST", "/send") if !self.has_project() => done(Err("There is no project here yet. Start one first.".to_string())),
-            ("POST", "/send") => done(self.agent.send(&text("prompt"))),
+            ("POST", "/send") => done(self.agent.send(&text("prompt"), &text("context"))),
+            ("POST", "/undo") => self.undo(body().get("run").and_then(Value::as_u64).unwrap_or(0)),
             ("POST", "/stop") => {
                 self.agent.stop();
                 done(Ok(()))
@@ -686,17 +783,13 @@ impl Server {
             return Response::refused(403, "This request did not come from the console's page.");
         }
         // While `new` makes the app, nothing else changes the folder.
-        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send") || request.path.starts_with("/api/tool/");
+        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/");
         if request.method == "POST" && changes && self.make.running() {
             return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
         }
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &INDEX.replace("__TOKEN__", &self.token)),
-            ("GET", path) if SCRIPTS.iter().any(|(name, _)| *name == path) => {
-                let script = SCRIPTS.iter().find(|(name, _)| *name == path).map(|(_, text)| *text).unwrap_or("");
-                Response::text(200, "text/javascript; charset=utf-8", script)
-            }
-            ("GET", "/console.css") => Response::text(200, "text/css; charset=utf-8", STYLE),
+            ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token)),
+            ("GET", path) if asset(path).is_some() => asset(path).unwrap_or_else(|| Response::refused(404, "Not found.")),
             ("GET", "/api/state") => Response::json(200, &self.state()),
             ("GET", "/api/rev") => {
                 let rev = if self.has_project() { revision(&self.root) } else { String::new() };
@@ -732,10 +825,280 @@ fn open_browser(url: &str) {
         .spawn();
 }
 
+/// What the console serves: one project, or a work directory of them.
+enum Mode {
+    /// The folder is a project, or an app to start one in: the console as `dev` serves it.
+    Project(Arc<Server>),
+    /// A work directory: each folder in it with entries is a project, opened
+    /// at `/p/<folder>/`, and new ones are made in it.
+    Workspace { root: PathBuf, projects: Mutex<std::collections::BTreeMap<String, Arc<Server>>> },
+}
+
+/// The console's front door: the page, Setup, the work directory's
+/// projects, and each project's own requests passed on to it.
+struct Hub {
+    token: String,
+    hosts: Vec<String>,
+    setup: Arc<crate::setup::Setup>,
+    mode: Mode,
+}
+
+/// A folder name a project can have: its app's name, as `init` writes it.
+fn project_name(text: &str) -> Option<String> {
+    let name = crate::wizard::app_name(text);
+    (!name.is_empty() && name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.len() <= 64).then_some(name)
+}
+
+/// Whether a folder is an app of some language already, entries or not.
+fn is_app(root: &Path) -> bool {
+    root.join("artisan").exists() || root.join("go.mod").exists() || std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust"))
+}
+
+/// A project in a work directory, as its card shows it.
+fn summary(dir: &Path, folder: &str) -> Option<Value> {
+    let app: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(DIR).join("app.json")).ok()?).ok()?;
+    let mut kinds: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut newest = 0u64;
+    fn walk(dir: &Path, kinds: &mut std::collections::BTreeMap<String, u64>, newest: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !matches!(name.as_str(), "state" | ".cache" | "skills") {
+                    walk(&path, kinds, newest);
+                }
+                continue;
+            }
+            if let Some(at) = entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+                *newest = (*newest).max(at.as_secs());
+            }
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let Ok(value) = std::fs::read_to_string(&path).map(|t| serde_json::from_str::<Value>(&t).unwrap_or(Value::Null)) else { continue };
+            let list = match value {
+                Value::Array(items) => items,
+                one => vec![one],
+            };
+            for item in list {
+                if let Some(kind) = item.get("kind").and_then(Value::as_str) {
+                    *kinds.entry(kind.to_string()).or_default() += 1;
+                }
+            }
+        }
+    }
+    walk(&dir.join(DIR), &mut kinds, &mut newest);
+    let lang = app.pointer("/targets/0").and_then(Value::as_str).unwrap_or("php").to_string();
+    let made = match lang.as_str() {
+        "go" => dir.join("go.mod").exists(),
+        "rust" => std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
+        _ => dir.join("artisan").exists(),
+    };
+    Some(json!({
+        "folder": folder,
+        "name": app.get("name").and_then(Value::as_str).unwrap_or(folder),
+        "lang": lang,
+        "database": app.pointer("/connections/default").and_then(Value::as_str).unwrap_or("sqlite"),
+        "made": made,
+        "pages": dir.join(DIR).join("ui.json").is_file(),
+        "kinds": kinds,
+        "modified": newest,
+    }))
+}
+
+impl Hub {
+    fn workspace(&self) -> Option<&Path> {
+        match &self.mode {
+            Mode::Workspace { root, .. } => Some(root),
+            Mode::Project(_) => None,
+        }
+    }
+
+    /// A project of the work directory, by its folder, with its own agent and "Make the app".
+    fn project(&self, folder: &str) -> Option<Arc<Server>> {
+        let Mode::Workspace { root, projects } = &self.mode else { return None };
+        if folder.is_empty() || folder.starts_with('.') || folder.contains(['/', '\\']) || folder.contains("..") {
+            return None;
+        }
+        let dir = root.join(folder);
+        if !dir.join(DIR).join("app.json").is_file() {
+            return None;
+        }
+        let mut open = projects.lock().unwrap_or_else(|e| e.into_inner());
+        Some(open.entry(folder.to_string()).or_insert_with(|| Arc::new(Server::new(&dir, &self.token, &self.hosts, None, false, Vec::new()))).clone())
+    }
+
+    fn servers(&self) -> Vec<Arc<Server>> {
+        match &self.mode {
+            Mode::Project(server) => vec![server.clone()],
+            Mode::Workspace { projects, .. } => projects.lock().map(|p| p.values().cloned().collect()).unwrap_or_default(),
+        }
+    }
+
+    /// The work directory's projects, newest first.
+    fn projects(&self) -> Vec<Value> {
+        let Some(root) = self.workspace() else { return Vec::new() };
+        let mut out: Vec<Value> = std::fs::read_dir(root)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.path().is_dir())
+                    .filter_map(|e| {
+                        let folder = e.file_name().to_string_lossy().to_string();
+                        if folder.starts_with('.') {
+                            return None;
+                        }
+                        summary(&e.path(), &folder)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let open = match &self.mode {
+            Mode::Workspace { projects, .. } => projects.lock().map(|p| p.clone()).unwrap_or_default(),
+            Mode::Project(_) => Default::default(),
+        };
+        for project in &mut out {
+            let server = project["folder"].as_str().and_then(|f| open.get(f));
+            project["making"] = json!(server.is_some_and(|s| s.make.running()));
+            project["agent"] = json!(server.is_some_and(|s| s.agent.running()));
+        }
+        out.sort_by(|a, b| b["modified"].as_u64().cmp(&a["modified"].as_u64()).then(a["folder"].as_str().cmp(&b["folder"].as_str())));
+        out
+    }
+
+    fn hub(&self) -> Value {
+        match &self.mode {
+            Mode::Project(server) => {
+                let folder = server.root.canonicalize().unwrap_or_else(|_| server.root.clone());
+                json!({ "mode": "project", "version": env!("CARGO_PKG_VERSION"), "root": folder.display().to_string() })
+            }
+            Mode::Workspace { root, .. } => {
+                let folder = root.canonicalize().unwrap_or_else(|_| root.clone());
+                json!({
+                    "mode": "workspace",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "root": folder.display().to_string(),
+                    "folder": folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                    "projects": self.projects(),
+                })
+            }
+        }
+    }
+
+    /// A new project in the work directory: its folder, its entries as `init`
+    /// writes them from the answers, and then, if asked, its app made around them.
+    fn create(&self, body: &[u8]) -> Response {
+        let Some(root) = self.workspace() else { return Response::json(200, &json!({ "ok": false, "text": "This console is a project's: new projects are made in a work directory." })) };
+        let body = serde_json::from_slice::<Value>(body).unwrap_or(Value::Null);
+        let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let refused = |text: String| Response::json(200, &json!({ "ok": false, "text": text }));
+        let asked = text("name");
+        let Some(name) = project_name(&asked) else {
+            return refused(format!("`{asked}` is not a name a project can have: it begins with a letter, then letters, digits and _."));
+        };
+        let lang = match text("lang").as_str() {
+            "" => "php".to_string(),
+            l if ["php", "go", "rust"].contains(&l) => l.to_string(),
+            other => return refused(format!("`{other}` is not a language Highlevel makes apps in: php, go or rust.")),
+        };
+        let database = match text("database").as_str() {
+            "" => "sqlite".to_string(),
+            d if crate::check::DB_DRIVERS.contains(&d) => d.to_string(),
+            other => return refused(format!("`{other}` is not a database Laravel knows: {}.", crate::check::DB_DRIVERS.join(", "))),
+        };
+        let admin = text("admin");
+        if !admin.is_empty() && !crate::dry::users::is_email(&admin) {
+            return refused(format!("`{admin}` is not an email address."));
+        }
+        let dir = root.join(&name);
+        if dir.exists() && std::fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+            return refused(format!("There is a folder named {name} here already. Give the project another name."));
+        }
+        let made_folder = !dir.exists();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return refused(format!("Cannot make the folder {name}: {e}."));
+        }
+        let mut args = vec!["init".to_string(), "--name".into(), name.clone(), "--lang".into(), lang, "--database".into(), database];
+        if body.get("pages").and_then(Value::as_bool).unwrap_or(true) {
+            args.push("--pages".into());
+        }
+        let inited = mcp::run_command(Some(&dir), &args);
+        let ok = matches!(&inited, Ok(ran) if ran.ok);
+        if !ok {
+            let why = match inited {
+                Ok(ran) => serde_json::from_str::<Value>(&ran.out).ok().and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string)).unwrap_or(if ran.err.is_empty() { ran.out } else { ran.err }),
+                Err(e) => e,
+            };
+            if made_folder {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            return refused(format!("The project was not made: {}", why.trim().trim_start_matches("error: ")));
+        }
+        let Some(server) = self.project(&name) else { return refused("The project was made, and cannot be opened.".to_string()) };
+        let make = body.get("make").and_then(Value::as_bool).unwrap_or(false);
+        let making = make && server.make.start(Some(&admin)).is_ok();
+        Response::json(200, &json!({ "ok": true, "folder": name, "making": making }))
+    }
+
+    fn setup(&self, request: &Request) -> Response {
+        let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+        match (request.method.as_str(), &request.path["/api/setup".len()..]) {
+            ("GET", "") => Response::json(200, &crate::setup::tools()),
+            ("GET", "/log") => {
+                let after = request.query.split('&').find_map(|pair| pair.strip_prefix("after=")).and_then(|n| n.parse().ok()).unwrap_or(0);
+                Response::json(200, &self.setup.log(after))
+            }
+            ("POST", "/install") => match self.setup.install(body.get("tool").and_then(Value::as_str).unwrap_or("")) {
+                Ok(()) => Response::json(200, &json!({ "ok": true })),
+                Err(message) => Response::json(200, &json!({ "ok": false, "text": message })),
+            },
+            ("POST", "/stop") => {
+                self.setup.stop();
+                Response::json(200, &json!({ "ok": true }))
+            }
+            _ => Response::refused(405, "That is not something the console does."),
+        }
+    }
+
+    fn answer(&self, request: &Request) -> Response {
+        if !self.hosts.contains(&request.host) {
+            return Response::refused(403, "This address is not the console's.");
+        }
+        let api = request.path.starts_with("/api/") || request.path.starts_with("/p/");
+        if api && request.token != self.token {
+            return Response::refused(403, "This request did not come from the console's page.");
+        }
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/api/hub") => return Response::json(200, &self.hub()),
+            (_, path) if path == "/api/setup" || path.starts_with("/api/setup/") => return self.setup(request),
+            ("POST", "/api/projects") => return self.create(&request.body),
+            _ => {}
+        }
+        match &self.mode {
+            Mode::Project(server) => server.answer(request),
+            Mode::Workspace { .. } => {
+                if let Some(rest) = request.path.strip_prefix("/p/") {
+                    let (folder, path) = rest.split_once('/').unwrap_or((rest, ""));
+                    let Some(server) = self.project(folder) else { return Response::refused(404, "There is no such project in this work directory.") };
+                    let passed = Request { method: request.method.clone(), path: format!("/{path}"), query: request.query.clone(), host: request.host.clone(), token: request.token.clone(), body: request.body.clone() };
+                    return server.answer(&passed);
+                }
+                match (request.method.as_str(), request.path.as_str()) {
+                    ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token)),
+                    ("GET", path) if asset(path).is_some() => asset(path).unwrap_or_else(|| Response::refused(404, "Not found.")),
+                    (_, path) if path.starts_with("/api/") => Response::refused(404, "Open a project first: this console serves a work directory."),
+                    _ => Response::refused(404, "Not found."),
+                }
+            }
+        }
+    }
+}
+
 /// A console that is listening and not yet answering.
 pub struct Console {
     listener: TcpListener,
-    server: Arc<Server>,
+    hub: Arc<Hub>,
     pub url: String,
 }
 
@@ -747,41 +1110,41 @@ pub fn bind(root: &Path, opts: &Options) -> Result<Console, String> {
     if ["127.0.0.1", "::1", "localhost", "0.0.0.0"].contains(&opts.host.as_str()) {
         hosts.extend([format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")]);
     }
-    let server = Arc::new(Server {
-        root: root.to_path_buf(),
-        token: new_token(),
-        hosts,
-        turn: Mutex::new(()),
-        app: opts.app.clone(),
-        migrate: opts.migrate,
-        allows: opts.allows.clone(),
-        applies: Arc::new(Mutex::new(Applies::default())),
-        agent: Agent::new(root),
-        make: crate::make::Make::new(root),
-    });
+    let token = new_token();
+    // A work directory only when asked for and the folder is not itself a project.
+    let project = !opts.workspace || opts.app.is_some() || root.join(DIR).exists() || is_app(root);
+    let mode = if project {
+        Mode::Project(Arc::new(Server::new(root, &token, &hosts, opts.app.clone(), opts.migrate, opts.allows.clone())))
+    } else {
+        Mode::Workspace { root: root.to_path_buf(), projects: Mutex::new(Default::default()) }
+    };
+    let hub = Arc::new(Hub { token, hosts, setup: crate::setup::Setup::new(), mode });
     let url = format!("http://{shown}:{port}/");
     if opts.open {
         open_browser(&url);
     }
-    Ok(Console { listener, server, url })
+    Ok(Console { listener, hub, url })
 }
 
 impl Console {
     /// How the applies stand, for `dev` to say how its own go.
     pub fn applies(&self) -> Arc<Mutex<Applies>> {
-        self.server.applies.clone()
+        match &self.hub.mode {
+            Mode::Project(server) => server.applies.clone(),
+            Mode::Workspace { .. } => Arc::new(Mutex::new(Applies::default())),
+        }
     }
 
     /// Answer requests until the program ends.
     pub fn run(&self) {
         for stream in self.listener.incoming() {
             let Ok(stream) = stream else { continue };
-            let server = self.server.clone();
+            let hub = self.hub.clone();
             std::thread::spawn(move || {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
                 match read_request(&stream) {
-                    Some(Ok(request)) => send(&stream, &server.answer(&request)),
+                    Some(Ok(request)) => send(&stream, &hub.answer(&request)),
                     Some(Err(response)) => send(&stream, &response),
                     None => {}
                 }
@@ -789,28 +1152,55 @@ impl Console {
         }
     }
 
-    /// Stop what the console started: an agent at work, a sign-in left open.
+    /// Stop what the console started: agents at work, a sign-in left open,
+    /// an app being made, an install.
     pub fn shutdown(&self) {
-        self.server.agent.shutdown();
-        self.server.make.shutdown();
+        for server in self.hub.servers() {
+            server.agent.shutdown();
+            server.make.shutdown();
+        }
+        self.hub.setup.stop();
     }
 }
 
 /// The console on its own, without the app running beside it.
 pub fn serve(root: &Path, opts: &Options) -> Result<(), String> {
+    serve_asking(root, opts, false)
+}
+
+/// The same, and with `ask`, asked at the terminal whether to open it in the browser.
+pub fn serve_asking(root: &Path, opts: &Options, ask: bool) -> Result<(), String> {
     let console = Arc::new(bind(root, opts).map_err(|e| format!("{e}. Pass --port to use another port, or --port 0 for any free one."))?);
     // Whoever started the console may stop reading what it prints; it serves on regardless.
     {
         use std::io::Write;
-        let _ = writeln!(std::io::stdout(), "Highlevel console: {}\nPress Ctrl-C to stop.", console.url);
+        let mut out = std::io::stdout();
+        if let Mode::Workspace { root, .. } = &console.hub.mode {
+            let shown = root.canonicalize().unwrap_or_else(|_| root.clone());
+            let _ = writeln!(out, "Highlevel {}\n\nYour projects are kept in {}.", env!("CARGO_PKG_VERSION"), shown.display());
+        }
+        let _ = writeln!(out, "Highlevel console: {}\nPress Ctrl-C to stop.", console.url);
+        let _ = out.flush();
     }
-    let _ = std::io::stdout().flush();
     {
         let console = console.clone();
         let _ = ctrlc::set_handler(move || {
             console.shutdown();
             std::process::exit(130);
         });
+    }
+    if ask {
+        let serving = console.clone();
+        let server = std::thread::spawn(move || serving.run());
+        let stdin = std::io::stdin();
+        let mut input = stdin.lock();
+        let mut out = std::io::stdout();
+        let open = crate::wizard::Ask::new(&mut input, &mut out).yes("\nOpen it in your browser?", true).unwrap_or(false);
+        if open {
+            open_browser(&console.url);
+        }
+        let _ = server.join();
+        return Ok(());
     }
     console.run();
     Ok(())
@@ -946,6 +1336,95 @@ mod tests {
         assert_eq!(s.answer(&request("GET", "/", "evil.example:7878", "")).status, 403);
         assert_eq!(s.answer(&request("GET", "/api/state", "evil.example:7878", "secret")).status, 403);
         assert_eq!(s.answer(&request("GET", "/nothing", "localhost:7878", "")).status, 404);
+    }
+
+    fn hub(root: &Path) -> Hub {
+        let hosts = vec!["127.0.0.1:7878".to_string(), "localhost:7878".to_string()];
+        Hub { token: "secret".into(), hosts, setup: crate::setup::Setup::new(), mode: Mode::Workspace { root: root.to_path_buf(), projects: Mutex::new(Default::default()) } }
+    }
+
+    fn answered(response: Response) -> (u16, Value) {
+        (response.status, serde_json::from_slice(&response.body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn a_work_directory_lists_its_projects_and_opens_each_on_its_own() {
+        let root = std::env::temp_dir().join(format!("highlevel-console-hub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (folder, app) in [
+            ("shop", r#"{"name": "Shop", "targets": ["go"], "connections": {"default": "pgsql"}}"#),
+            ("blog", r#"{"name": "Blog"}"#),
+        ] {
+            std::fs::create_dir_all(root.join(folder).join(DIR).join("models")).unwrap();
+            std::fs::write(root.join(folder).join(DIR).join("app.json"), app).unwrap();
+        }
+        std::fs::write(root.join("shop").join(DIR).join("models/Order.json"), r#"{"kind": "model", "name": "Order"}"#).unwrap();
+        std::fs::write(root.join("shop").join(DIR).join("ui.json"), r#"{"kind": "ui"}"#).unwrap();
+        // A folder without entries, and a hidden one, are not projects.
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::create_dir_all(root.join(".trash").join(DIR)).unwrap();
+        std::fs::write(root.join(".trash").join(DIR).join("app.json"), "{}").unwrap();
+        let h = hub(&root);
+        let (status, listed) = answered(h.answer(&request("GET", "/api/hub", "localhost:7878", "secret")));
+        assert_eq!((status, listed["mode"].clone()), (200, json!("workspace")));
+        let mut folders: Vec<&str> = listed["projects"].as_array().unwrap().iter().filter_map(|p| p["folder"].as_str()).collect();
+        folders.sort();
+        assert_eq!(folders, ["blog", "shop"]);
+        let shop = listed["projects"].as_array().unwrap().iter().find(|p| p["folder"] == "shop").unwrap();
+        assert_eq!((shop["name"].clone(), shop["lang"].clone(), shop["database"].clone()), (json!("Shop"), json!("go"), json!("pgsql")));
+        assert_eq!((shop["made"].clone(), shop["pages"].clone(), shop["kinds"]["model"].clone()), (json!(false), json!(true), json!(1)));
+        let blog = listed["projects"].as_array().unwrap().iter().find(|p| p["folder"] == "blog").unwrap();
+        assert_eq!((blog["lang"].clone(), blog["database"].clone(), blog["pages"].clone()), (json!("php"), json!("sqlite"), json!(false)));
+        // The work directory's own page and its API ask what a project's do.
+        assert_eq!(h.answer(&request("GET", "/", "localhost:7878", "")).status, 200);
+        assert_eq!(h.answer(&request("GET", "/api/hub", "localhost:7878", "")).status, 403);
+        assert_eq!(h.answer(&request("GET", "/api/hub", "evil.example:7878", "secret")).status, 403);
+        assert_eq!(h.answer(&request("GET", "/p/shop/api/state", "localhost:7878", "")).status, 403);
+        assert_eq!(h.answer(&request("GET", "/p/shop/api/state", "evil.example:7878", "secret")).status, 403);
+        // A project is reached by its folder, and only a project.
+        let (status, state) = answered(h.answer(&request("GET", "/p/shop/api/state", "localhost:7878", "secret")));
+        assert_eq!((status, state["project"].clone()), (200, json!(true)));
+        for folder in ["notes", "nothing", ".trash", "..", "shop%2F..", ""] {
+            assert_eq!(h.answer(&request("GET", &format!("/p/{folder}/api/state"), "localhost:7878", "secret")).status, 404, "{folder}");
+        }
+        // Each is its own: a project's API is not the work directory's.
+        assert_eq!(h.answer(&request("GET", "/api/state", "localhost:7878", "secret")).status, 404);
+        assert!(h.servers().iter().all(|s| s.root.ends_with("shop")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_new_project_is_refused_in_words_before_anything_is_made() {
+        let root = std::env::temp_dir().join(format!("highlevel-console-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("taken")).unwrap();
+        std::fs::write(root.join("taken/README.md"), "mine").unwrap();
+        let h = hub(&root);
+        let create = |body: Value| {
+            let mut r = request("POST", "/api/projects", "localhost:7878", "secret");
+            r.body = body.to_string().into_bytes();
+            answered(h.answer(&r)).1
+        };
+        let said = |body: Value| create(body)["text"].as_str().unwrap_or("").to_string();
+        assert!(said(json!({ "name": "9lives" })).contains("is not a name a project can have"));
+        assert!(said(json!({ "name": "" })).contains("is not a name a project can have"));
+        assert!(said(json!({ "name": "shop", "lang": "ruby" })).contains("`ruby` is not a language"));
+        assert!(said(json!({ "name": "shop", "database": "oracle" })).contains("`oracle` is not a database"));
+        assert!(said(json!({ "name": "shop", "admin": "not-an-email" })).contains("is not an email address"));
+        assert!(said(json!({ "name": "taken" })).contains("There is a folder named taken here already"));
+        assert_eq!(create(json!({ "name": "shop", "lang": "ruby" }))["ok"], false);
+        // Nothing was made for any of them, and the folder that was there is as it was.
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["taken"]);
+        assert_eq!(std::fs::read_to_string(root.join("taken/README.md")).unwrap(), "mine");
+        // A project's console makes no projects.
+        let one = Hub { token: "secret".into(), hosts: vec!["localhost:7878".into()], setup: crate::setup::Setup::new(), mode: Mode::Project(Arc::new(server())) };
+        let mut r = request("POST", "/api/projects", "localhost:7878", "secret");
+        r.body = br#"{"name": "shop"}"#.to_vec();
+        assert!(answered(one.answer(&r)).1["text"].as_str().unwrap().contains("new projects are made in a work directory"));
+        assert_eq!(answered(one.answer(&request("GET", "/api/hub", "localhost:7878", "secret"))).1["mode"], "project");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

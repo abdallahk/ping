@@ -104,17 +104,30 @@ impl Make {
 
     /// Start `highlevel new` in the folder.
     pub fn start(self: &Arc<Self>, admin: Option<&str>) -> Result<(), String> {
-        let mut inner = self.inner();
+        let inner = self.inner();
         if inner.child.is_some() {
             return Err("The app is being made already.".to_string());
         }
         if let Some(email) = admin.map(str::trim).filter(|e| !e.is_empty() && !crate::dry::users::is_email(e)) {
             return Err(format!("`{email}` is not an email address."));
         }
+        drop(inner);
         let exe = std::env::current_exe().map_err(|e| format!("cannot find highlevel itself: {e}"))?;
         let args = args(&self.root, admin);
         let mut command = Command::new(exe);
         command.arg("-C").arg(&self.root).args(&args).current_dir(&self.root);
+        self.spawn(command, format!("highlevel {}", args.join(" ")), "`highlevel new`")
+    }
+
+    /// Run a command, its output shown line by line as it comes. `shown` is
+    /// the command as a person would type it; `named` names it in a refusal.
+    pub fn spawn(self: &Arc<Self>, mut command: Command, shown: String, named: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        if inner.child.is_some() {
+            return Err(format!("{named} is running already."));
+        }
+        // Where the tools Setup installs are found, whether or not this console's own PATH has them yet.
+        command.env("PATH", crate::setup::path());
         command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // A group of its own: Stop reaches the step's own program, Composer or npm, too.
         #[cfg(unix)]
@@ -122,11 +135,11 @@ impl Make {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = command.spawn().map_err(|e| format!("cannot start `highlevel new`: {e}"))?;
+        let mut child = command.spawn().map_err(|e| format!("cannot start {named}: {e}"))?;
         let (out, err) = (child.stdout.take(), child.stderr.take());
         inner.run += 1;
         let run = inner.run;
-        inner.command = format!("highlevel {}", args.join(" "));
+        inner.command = shown;
         inner.lines = vec![format!("$ {}", inner.command)];
         inner.dropped = 0;
         inner.ok = None;

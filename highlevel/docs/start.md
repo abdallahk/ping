@@ -10,6 +10,8 @@ These commands start the entries, make the app the code is generated into, add H
 
 ## Two ways to start
 
+The quickest start is the browser's: `highlevel dev` in a folder for your projects. It asks your stack, installs what it needs, and makes each project in a folder of its own (see [a work directory](console.md#a-work-directory)). The same steps are commands, as below.
+
 **The entries first.** In an empty folder, describe the app before making it. `highlevel console` opens as a wizard that asks the language first (PHP, Go or Rust), then the services, the API, the models, their policies and the pages. From the terminal, `highlevel init` asks the app's name, its language, its database and whether it has pages, then writes the entries, and `highlevel add …` changes them; given as flags (`--lang go`), they are not asked. Nothing else is installed yet: no PHP, Go or Rust, no packages. Dry runs (`highlevel try`) play the app's requests, jobs and actions in memory before any code exists.
 
 ```console

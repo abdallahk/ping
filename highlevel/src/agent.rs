@@ -31,9 +31,58 @@ Answer briefly and plainly: the person sees every tool call you make beside your
 /// The longest a tool's result is shown at.
 const SHOWN: usize = 4000;
 
+/// The project's own files as a run of the agent found them: everything
+/// under highlevel/ but what Highlevel keeps for itself, by path.
+pub type Files = std::collections::BTreeMap<String, String>;
+
+/// The files of a project the agent may change, as they are now.
+pub fn files(root: &Path) -> Files {
+    fn walk(root: &Path, dir: &Path, out: &mut Files) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !matches!(name.as_str(), "state" | ".cache" | "skills") {
+                    walk(root, &path, out);
+                }
+            } else if entry.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
+                if let (Ok(text), Ok(at)) = (std::fs::read_to_string(&path), path.strip_prefix(root)) {
+                    out.insert(at.to_string_lossy().replace('\\', "/"), text);
+                }
+            }
+        }
+    }
+    let mut out = Files::new();
+    walk(root, &root.join(crate::project::DIR), &mut out);
+    out
+}
+
+/// What a run changed: each file it added, changed or removed, as it was and as it is.
+pub fn changed(before: &Files, after: &Files) -> Vec<Value> {
+    let mut out = Vec::new();
+    for path in before.keys().chain(after.keys().filter(|p| !before.contains_key(*p))) {
+        let (was, now) = (before.get(path), after.get(path));
+        if was == now {
+            continue;
+        }
+        let status = match (was, now) {
+            (None, Some(_)) => "added",
+            (Some(_), None) => "removed",
+            _ => "changed",
+        };
+        out.push(json!({ "path": path, "status": status, "before": was, "after": now }));
+    }
+    out
+}
+
 #[derive(Default)]
 struct Inner {
     events: Vec<Value>,
+    /// What the agent is writing now, before its message is whole.
+    partial: String,
+    /// Each run's files as they were before it, and as it left them, by run.
+    runs: std::collections::BTreeMap<u64, (Files, Files)>,
     /// The conversation so far, as Claude Code names it, to carry on from.
     session: Option<String>,
     child: Option<Child>,
@@ -133,6 +182,14 @@ pub fn events_of(line: &str) -> (Vec<Value>, Option<String>) {
                 .unwrap_or("unknown");
             out.push(json!({ "kind": "start", "model": message.get("model"), "tools": tools.unwrap_or(0), "server": server }));
         }
+        Some("stream_event") => {
+            let event = message.get("event").unwrap_or(&Value::Null);
+            if event.get("type").and_then(Value::as_str) == Some("content_block_delta") && event.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") {
+                if let Some(text) = event.pointer("/delta/text").and_then(Value::as_str) {
+                    out.push(json!({ "kind": "delta", "text": text }));
+                }
+            }
+        }
         Some("assistant") => {
             for block in blocks() {
                 match block.get("type").and_then(Value::as_str) {
@@ -196,12 +253,13 @@ impl Agent {
     /// Which agents can be connected, and whether Claude Code is installed and signed in.
     pub fn status(&self) -> Value {
         let program = program();
-        let version = Command::new(&program).arg("--version").stdin(Stdio::null()).output();
+        let version = Command::new(&program).arg("--version").env("PATH", crate::setup::path()).stdin(Stdio::null()).output();
         let mut claude = json!({ "installed": false, "program": program });
         if let Ok(out) = version {
             if out.status.success() {
                 let auth = Command::new(&program)
                     .args(["auth", "status", "--json"])
+                    .env("PATH", crate::setup::path())
                     .stdin(Stdio::null())
                     .output()
                     .ok()
@@ -240,6 +298,7 @@ impl Agent {
             "events": inner.events[from..],
             "next": inner.events.len(),
             "running": inner.child.is_some(),
+            "partial": inner.partial,
             "login": {
                 "running": inner.login.is_some(),
                 "text": inner.login_text,
@@ -248,9 +307,24 @@ impl Agent {
         })
     }
 
+    /// The files a run found and left, to show what it changed and to take it back.
+    pub fn run_files(&self, run: u64) -> Option<(Files, Files)> {
+        self.inner().runs.get(&run).cloned()
+    }
+
+    /// Say that a run's changes were taken back.
+    pub fn undone(&self, run: u64) {
+        let mut inner = self.inner();
+        inner.runs.remove(&run);
+        inner.events.push(json!({ "kind": "undone", "run": run }));
+    }
+
     /// Give the agent something to do. Its answer arrives as events.
-    pub fn send(self: &Arc<Self>, prompt: &str) -> Result<(), String> {
+    /// `context` is what the person is looking at in the console: the agent
+    /// is told it, and the conversation shows it beside what was asked.
+    pub fn send(self: &Arc<Self>, prompt: &str, context: &str) -> Result<(), String> {
         let prompt = prompt.trim();
+        let context = context.trim();
         if prompt.is_empty() {
             return Err("Say what the agent should do.".to_string());
         }
@@ -258,13 +332,16 @@ impl Agent {
         if inner.child.is_some() {
             return Err("The agent is still working. Stop it, or wait for it to finish.".to_string());
         }
+        // The files as they are before the agent starts, to say what it changed.
+        let before = files(&self.root);
         let exe = std::env::current_exe().map_err(|e| format!("cannot find highlevel itself: {e}"))?;
         let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
         let servers = json!({ "mcpServers": { "highlevel": { "command": exe, "args": ["-C", root, "mcp"] } } });
         let mut command = Command::new(program());
         command
             .current_dir(&self.root)
-            .args(["-p", "--output-format", "stream-json", "--verbose"])
+            .env("PATH", crate::setup::path())
+            .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
             // Highlevel's tools and no other server's.
             .args(["--strict-mcp-config", "--mcp-config", &servers.to_string()])
             // Of Claude Code's own tools: reading, and writing files. No shell.
@@ -279,14 +356,16 @@ impl Agent {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         grouped(&mut command);
         let mut child = command.spawn().map_err(|e| format!("cannot start `{}`: {e}. Is Claude Code installed?", program()))?;
+        let asked = if context.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n(In Highlevel's console, the person is looking at {context}.)") };
         if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(prompt.as_bytes());
+            let _ = stdin.write_all(asked.as_bytes());
         }
         let (out, err) = (child.stdout.take(), child.stderr.take());
         inner.run += 1;
         inner.finished = false;
+        inner.partial.clear();
         let run = inner.run;
-        inner.events.push(json!({ "kind": "user", "text": prompt }));
+        inner.events.push(json!({ "kind": "user", "text": prompt, "context": if context.is_empty() { Value::Null } else { json!(context) }, "run": run }));
         inner.child = Some(child);
         drop(inner);
 
@@ -312,12 +391,30 @@ impl Agent {
                         inner.session = session;
                     }
                     inner.finished |= events.iter().any(|e| e["kind"] == "done");
-                    inner.events.extend(events);
+                    for event in events {
+                        match event["kind"].as_str() {
+                            Some("delta") => inner.partial.push_str(event["text"].as_str().unwrap_or("")),
+                            Some(_) => {
+                                // A whole message, or a tool at work: what was being written is in it, or done.
+                                inner.partial.clear();
+                                inner.events.push(event);
+                            }
+                            None => {}
+                        }
+                    }
                 }
             }
             let mut inner = agent.inner();
             if inner.run != run {
                 return;
+            }
+            inner.partial.clear();
+            // What the run changed, to be shown and, while nothing else has changed those files, taken back.
+            let after = files(&agent.root);
+            let changes = changed(&before, &after);
+            if !changes.is_empty() {
+                inner.events.push(json!({ "kind": "changes", "run": run, "files": changes }));
+                inner.runs.insert(run, (before, after));
             }
             let status = inner.child.take().and_then(|mut child| child.wait().ok());
             if !inner.finished {
@@ -351,6 +448,8 @@ impl Agent {
         }
         inner.run += 1;
         inner.events.clear();
+        inner.partial.clear();
+        inner.runs.clear();
         inner.session = None;
     }
 
@@ -362,7 +461,7 @@ impl Agent {
             return Ok(());
         }
         let mut command = Command::new(program());
-        command.args(["auth", "login", "--claudeai"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.args(["auth", "login", "--claudeai"]).env("PATH", crate::setup::path()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         grouped(&mut command);
         let mut child = command
             .spawn()
@@ -459,6 +558,25 @@ mod tests {
 
         assert!(events_of("not json").0.is_empty());
         assert!(events_of(r#"{"type":"stream_event"}"#).0.is_empty());
+    }
+
+    #[test]
+    fn what_the_agent_is_writing_comes_as_it_is_written() {
+        let (delta, _) = events_of(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Add"}}}"#);
+        assert_eq!(delta, vec![json!({ "kind": "delta", "text": "Add" })]);
+        let (other, _) = events_of(r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}}"#);
+        assert!(other.is_empty());
+    }
+
+    #[test]
+    fn a_run_s_changes_are_each_file_it_added_changed_or_removed() {
+        let before: Files = [("highlevel/a.json".to_string(), "1".to_string()), ("highlevel/b.json".to_string(), "2".to_string())].into();
+        let after: Files = [("highlevel/a.json".to_string(), "1".to_string()), ("highlevel/b.json".to_string(), "3".to_string()), ("highlevel/c.json".to_string(), "4".to_string())].into();
+        let changes = changed(&before, &after);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0], json!({ "path": "highlevel/b.json", "status": "changed", "before": "2", "after": "3" }));
+        assert_eq!(changes[1], json!({ "path": "highlevel/c.json", "status": "added", "before": null, "after": "4" }));
+        assert_eq!(changed(&after, &before)[1]["status"], "removed");
     }
 
     #[test]

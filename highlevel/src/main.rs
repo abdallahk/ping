@@ -25,6 +25,7 @@ mod ops;
 mod pages;
 mod project;
 mod schema;
+mod setup;
 mod source;
 mod stdlib;
 mod textdiff;
@@ -1395,6 +1396,8 @@ fn command(cli: &Cli) -> u8 {
         Cmd::Functions { prefix } => with(cli, |l| functions(cli, l, prefix.as_deref())),
         Cmd::Schedule(ScheduleCmd::List) => with(cli, |l| schedule_list(cli, l)),
         Cmd::Schedule(ScheduleCmd::Run { job, queue }) => with(cli, |l| schedule_run(cli, l, job, *queue)),
+        // Outside any project, `dev` serves the work directory: its projects, and new ones made in it.
+        Cmd::Dev(args) if Project::locate(cli.project.as_deref()).is_err() && !cli.project.as_deref().is_some_and(|d| d.join(project::DIR).exists()) => workspace_cmd(cli, args),
         Cmd::Dev(args) => with(cli, |l| dev_cmd(cli, l, args)),
         Cmd::Console(args) => console_cmd(cli, args),
         Cmd::Mcp => mcp::serve(cli.project.as_deref()),
@@ -5115,6 +5118,32 @@ fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
     }
 }
 
+/// `dev` outside a project: the console of a work directory, where the
+/// projects are listed and new ones made. Run in the home folder, the work
+/// directory is ~/Highlevel rather than the home folder itself.
+fn workspace_cmd(cli: &Cli, args: &DevArgs) -> u8 {
+    let here = match &cli.project {
+        Some(dir) if dir.is_dir() => dir.clone(),
+        Some(dir) => return fail(cli, &format!("{} is not a folder.", dir.display())),
+        None => match std::env::current_dir() {
+            Ok(dir) => dir,
+            Err(e) => return fail(cli, &e.to_string()),
+        },
+    };
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+    let at_home = home.as_ref().is_some_and(|h| h.canonicalize().ok() == here.canonicalize().ok());
+    let root = if at_home { here.join("Highlevel") } else { here };
+    if let Err(e) = std::fs::create_dir_all(&root) {
+        return fail(cli, &format!("cannot make the work directory {}: {e}", root.display()));
+    }
+    let opts = console::Options { host: "127.0.0.1".into(), port: args.console_port, open: args.open, app: None, migrate: false, allows: Vec::new(), workspace: true };
+    let ask = !args.open && !cli.json && wizard::terminal();
+    match console::serve_asking(&root, &opts, ask) {
+        Ok(()) => OK,
+        Err(e) => fail(cli, &e),
+    }
+}
+
 fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
     // The console also starts a project: a folder without one is where its wizard begins.
     let root = match Project::locate(cli.project.as_deref()) {
@@ -5133,7 +5162,7 @@ fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
             },
         },
     };
-    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false, allows: Vec::new() };
+    let opts = console::Options { host: args.host.clone(), port: args.port, open: args.open, app: None, migrate: false, allows: Vec::new(), workspace: false };
     match console::serve(&root, &opts) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),

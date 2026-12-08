@@ -398,7 +398,6 @@ function EntryCanvas() {
   nodeSeq = 0;
   const groups = entryGroups();
   return [
-    Notices(),
     h('h1', { class: 'section' }, 'Entry points', h('span', {}, 'Every way into the app, and what happens then: who gets in, what is checked, what runs, what it sets off and what comes back. ' + LEGEND_PLAY)),
     h('div', { class: 'legend' }, LEGEND.map(([kind, words]) => h('span', { class: 'node-' + kind }, h('i', { class: 'glyph' }), words)),
       h('span', {}, h('i', { class: 'line solid' }), 'then'), h('span', {}, h('i', { class: 'line dashed' }), 'sets off')),

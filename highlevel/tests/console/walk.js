@@ -24,7 +24,7 @@ function check(what, ok) {
 /// Start `highlevel console` in a folder and give back its address.
 function consoleIn(dir, env) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, ['console', '--port', '0'], { cwd: dir, env: { ...process.env, ...(env || {}) } });
+    const child = spawn(bin, ['console', '--port', '0'], { cwd: dir, env: { ...process.env, HIGHLEVEL_OFFLINE: '1', ...(env || {}) } });
     started.push(child);
     let said = '';
     child.stdout.on('data', (data) => {
@@ -41,7 +41,7 @@ function consoleIn(dir, env) {
 function devIn(dir, env) {
   return new Promise((resolve, reject) => {
     const args = ['dev', '--port', '18765', '--console-port', '0', '--no-queue', '--no-schedule'];
-    const child = spawn(bin, args, { cwd: dir, env: { ...process.env, ...(env || {}) } });
+    const child = spawn(bin, args, { cwd: dir, env: { ...process.env, HIGHLEVEL_OFFLINE: '1', ...(env || {}) } });
     started.push(child);
     let said = '';
     child.stderr.on('data', (data) => { said += data; });
@@ -49,6 +49,24 @@ function devIn(dir, env) {
       said += data;
       const found = said.match(/Console\s+(http:\/\/\S+)/);
       // Stopped as Ctrl-C stops it, which stops what it started too.
+      const stop = () => new Promise((done) => { child.once('exit', done); child.kill('SIGINT'); });
+      if (found) resolve({ url: found[1], said: () => said, stop });
+    });
+    child.on('exit', () => reject(new Error('dev stopped: ' + said)));
+  });
+}
+
+/// Start `highlevel dev` in a folder with no project: a work directory of
+/// projects. Gives back its console's address, and a way to stop it.
+function workspaceIn(dir, env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(bin, ['dev', '--console-port', '0'], { cwd: dir, env: { ...process.env, HIGHLEVEL_OFFLINE: '1', ...(env || {}) } });
+    started.push(child);
+    let said = '';
+    child.stderr.on('data', (data) => { said += data; });
+    child.stdout.on('data', (data) => {
+      said += data;
+      const found = said.match(/Highlevel console: (http:\/\/\S+)/);
       const stop = () => new Promise((done) => { child.once('exit', done); child.kill('SIGINT'); });
       if (found) resolve({ url: found[1], said: () => said, stop });
     });
@@ -94,6 +112,96 @@ async function main() {
   const press = (label) => page.click('button:has-text("' + label + '")');
   const labelled = (label) => '.drawer .field:has(.field-label:text-is("' + label + '"))';
   const settled = () => page.waitForFunction(() => !document.body.classList.contains('busy'));
+  // A section of the studio, from the bar down the side.
+  const go = (section) => page.click('.nav-item[data-section="' + section + '"]');
+
+  console.log('A work directory: highlevel dev in a folder with no project');
+  // A home of its own, where the stand-in for the Laravel CLI's installer puts it.
+  const home = path.join(work, 'home');
+  const projects = path.join(work, 'projects');
+  const laravelAt = path.join(home, '.local', 'bin', 'laravel');
+  fs.mkdirSync(path.dirname(laravelAt), { recursive: true });
+  fs.mkdirSync(projects);
+  const asked = [];
+  page.on('request', (r) => asked.push(r.url()));
+  const ws = await workspaceIn(projects, {
+    HOME: home,
+    HIGHLEVEL_CLAUDE: fake,
+    HIGHLEVEL_SETUP_LARAVEL: `echo "==> Installing the Laravel CLI"; printf '#!/bin/sh\\necho "Laravel CLI 5.20.0"\\n' > '${laravelAt}'; chmod +x '${laravelAt}'; echo "Installed."`,
+  });
+  check('dev says where the projects are kept', ws.said().includes('Your projects are kept in ' + fs.realpathSync(projects)));
+  await page.goto(ws.url);
+  await page.waitForSelector('.welcome');
+  check('the first visit greets, and says what Highlevel is', (await page.innerText('.welcome h1')).includes('Describe it high level.') && (await page.innerText('.welcome .lead')).includes('Highlevel generates the app'));
+  check('and where the projects are kept', (await page.innerText('.welcome')).includes(fs.realpathSync(projects)));
+  check('the level lines are drawn behind it', await page.isVisible('canvas.field') || !(await page.evaluate(() => !!document.createElement('canvas').getContext('webgl'))));
+  await shot('ws-1-welcome');
+  const sounding = () => page.getAttribute('.ws-top .sound-toggle', 'aria-pressed');
+  check('sounds are on until turned off', (await sounding()) === 'true');
+  await page.click('.ws-top .sound-toggle');
+  check('the switch turns them off, and they stay off', (await sounding()) === 'false' && (await page.evaluate(() => localStorage.getItem('highlevel-sound'))) === 'off');
+  await page.click('.ws-top .sound-toggle');
+  check('and on again', (await sounding()) === 'true');
+  check('the header links to the repository to star it', (await page.getAttribute('.ws-top .gh-star', 'href')) === 'https://github.com/hlorg/highlevel');
+  check('and, offline, never asks GitHub for its count', !asked.some((u) => u.includes('api.github.com')) && (await page.innerText('.ws-top .gh-count')) === '');
+
+  await press('Choose a stack');
+  await page.waitForSelector('.stack-state.ok, .stack-state.warn', { timeout: 30000 });
+  check('it asks which stack to build in: PHP, Go or Rust', (await page.$$eval('.stack-card', (cards) => cards.map((c) => c.dataset.stack))).join() === 'php,go,rust');
+  check('each with its mark', (await page.locator('.stack-card .stack-logo svg.brand-mark').count()) === 3);
+  await page.click('.stack-card[data-stack="go"]');
+  check('a stack picked is the one kept', await page.isVisible('.stack-card[data-stack="go"].on') && (await page.evaluate(() => localStorage.getItem('highlevel-stack'))) === 'go');
+  check('an agent is offered, optional and recommended, Claude Code first', (await page.innerText('.agent-pick .rec')) === 'Optional, recommended' && (await page.getAttribute('.agent-option:has-text("Claude Code")', 'aria-checked')) === 'true');
+  check('and it can be skipped', await page.isVisible('.agent-option.none:has-text("Skip for now")'));
+  await shot('ws-2-stack');
+  await press('Continue');
+  await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
+  check('then the tools Laravel for Go needs, with the one missing to install', (await page.innerText('.tools-step h1')) === 'Install what Laravel for Go needs' && await page.isVisible('.tool-row.missing:has-text("Laravel CLI")'));
+  check('and the agent’s, already here', await page.isVisible('.tool-row.ok:has-text("Claude Code")'));
+  await shot('ws-3-tools');
+  await page.click('.tool-row.missing:has-text("Laravel CLI") button:has-text("Install")');
+  await page.waitForSelector('.tools-step h1:text-is("Laravel for Go is ready on this machine")', { timeout: 30000 });
+  const installed = await page.innerText('.setup-log');
+  check('installing shows what the installer says, as it says it', installed.includes('==> Installing the Laravel CLI') && installed.includes('Installed.'));
+  check('and the tool is found once it is in', fs.existsSync(laravelAt) && await page.isVisible('.tool-row.ok:has-text("Laravel CLI")') && (await page.locator('.tool-row.missing').count()) === 0);
+  await shot('ws-3-installed');
+  await press('On to projects');
+  await page.waitForSelector('.projects-empty');
+  check('the projects are listed, none yet, with a way to make the first', (await page.innerText('.projects-empty')).includes('A project is one app in one folder'));
+  await shot('ws-4-projects');
+
+  await page.click('.projects-empty .btn');
+  await page.waitForSelector('.modal');
+  check('a new project asks for a name, in the stack chosen', (await page.getAttribute('.modal .choice:has-text("Laravel for Go")', 'aria-checked')) === 'true');
+  await page.fill('.modal .name-input', '9 lives');
+  await press('Create project');
+  check('a name that cannot be a folder is refused before anything is made', (await page.innerText('.modal .refused')).includes('begins with a letter') && fs.readdirSync(projects).length === 0);
+  await page.fill('.modal .name-input', 'Yoga Studio');
+  check('the folder it goes in is shown as the name is typed', (await page.innerText('.modal .folder-hint')).includes('yoga_studio'));
+  await page.fill('.modal textarea', 'A booking app for a yoga studio');
+  if (await page.isChecked('.modal .make-now input')) await page.uncheck('.modal .make-now input');
+  await shot('ws-5-new');
+  await press('Create project');
+  await page.waitForSelector('.studio .home', { timeout: 30000 });
+  const made = JSON.parse(fs.readFileSync(path.join(projects, 'yoga_studio', 'highlevel', 'app.json'), 'utf8'));
+  check('created, its entries are written in a folder of its own, for Go', made.name === 'yoga_studio' && JSON.stringify(made.targets) === '["go"]');
+  check('and without making the app, as asked', !fs.existsSync(path.join(projects, 'yoga_studio', 'go.mod')));
+  check('the project opens at its own address, at its home', page.url().endsWith('/#/p/yoga_studio') || page.url().includes('/p/yoga_studio'));
+  check('with the agent first', await page.isVisible('.home .ask-hero'));
+  await page.waitForSelector('.dock .msg.you:has-text("A booking app for a yoga studio")', { timeout: 20000 });
+  check('which is asked at once what the app is, as it was described', true);
+  await page.waitForSelector('.dock .turn-end, .dock .msg.note.bad', { timeout: 30000 });
+  await shot('ws-6-project');
+  await page.click('.project-switch');
+  await page.waitForSelector('.project-menu');
+  check('the switcher lists the work directory’s projects, by name', (await page.innerText('.project-menu')).includes('Yoga Studio'));
+  await page.keyboard.press('Escape');
+  await page.goto(ws.url.replace(/\/?$/, '/') + '#/');
+  await page.waitForSelector('.project-card:not(.add)');
+  check('and the project is listed in the work directory', (await page.locator('.project-card:not(.add)').count()) === 1 && /Yoga Studio/i.test(await page.innerText('.project-card:not(.add)')));
+  await shot('ws-7-projects');
+  await page.goto('about:blank');
+  await ws.stop();
 
   console.log('The wizard, from an empty folder');
   await page.goto(await consoleIn(empty, { PATH: tools + path.delimiter + process.env.PATH }));
@@ -123,7 +231,7 @@ async function main() {
   check('each step shows the command that does the same', (await page.locator('.plan .plan-cmd').allInnerTexts()).includes('highlevel add policy Customer list,show=authenticated create,update,delete=role:admin'));
   check('starting the project names the language', (await page.locator('.plan .plan-cmd').allInnerTexts()).includes('highlevel init --name bookshop --lang go'));
   await press('Create the app');
-  await page.waitForSelector('button:has-text("Open the storyboard")');
+  await page.waitForSelector('button:has-text("Open the project")');
   await shot('wizard-6-create');
   const app = entry(empty, 'app.json');
   check('the app entry has the name, the language, the mail service and the API', app.name === 'bookshop' && app.targets[0] === 'go' && app.primitives.mail === 'log' && app.apis[0].register === true);
@@ -147,18 +255,24 @@ async function main() {
   check('pressed, it runs `highlevel new` here and shows what each step says', log.includes('$ highlevel new') && log.includes('==> laravel new bookshop --go') && log.includes('could not reach the network'));
   check('and when the kit cannot be made, the folder is as it was', log.includes('Nothing was made: this folder is as it was.') && fs.readdirSync(empty).join() === 'highlevel');
   await shot('wizard-7-make-failed');
-  await press('Open the storyboard');
+  await press('Open the project');
+  await page.waitForSelector('.home .make-card');
+  const makeCard = await page.innerText('.make-card');
+  check('the project opens at its home, which says the app was not made, why, and how to make it again',
+    (await page.innerText('.home h1')) === 'Bookshop' && makeCard.includes('Did not finish') && makeCard.includes('could not reach the network') && await page.isVisible('.make-card button:has-text("Make the app again")'));
+  check('and asks the agent first', await page.isVisible('.home .ask-hero'));
+  await shot('wizard-7-home');
+  await go('storyboard');
   await page.waitForSelector('#lane-Order');
   check('the storyboard shows a lane for each model', (await page.locator('.lane').count()) === 2);
-  check('and says how to make the app around it', (await page.innerText('.notice')).includes('make the Laravel for Go app around it, in this folder') && await page.isVisible('.notice summary:has-text("Make the app")'));
   // Nothing is wrong yet: the header says there is no app, once, and in no colour of a problem.
   const top = async () => (await page.innerText('.top-mid')) + ' | ' + (await page.innerText('.top-end'));
   check('the header says “No app yet”, as no problem', (await page.innerText('.top-mid .pill.noapp')) === 'No app yet' && !(await page.isVisible('.top-mid .pill.bad')));
-  check('and neither it nor the storyboard says the apply is blocked', !/Blocked|blocked/.test(await top()) && !(await page.innerText('.notice')).includes('not a Laravel for Go app yet'));
+  check('and neither it nor the storyboard says the apply is blocked', !/Blocked|blocked/.test(await top()) && !/blocked/i.test(await page.innerText('.stage')));
   await shot('wizard-7-storyboard');
 
   // Not an app yet: apply is refused, says why and how on, and goes ahead once told to.
-  await page.click('.top-mid .pill.noapp');
+  await page.click('.top-end .btn >> nth=0');
   await page.waitForSelector('.drawer-review');
   check('the review says the folder is not an app yet', (await page.innerText('.drawer-review')).includes('This folder is not a Laravel for Go app yet'));
   check('once, with the consent, and not as a blocked apply', !/Apply is blocked/.test(await page.innerText('.drawer-review')) && await page.isVisible('.drawer-review label.check:has-text("Write the code here all the same")'));
@@ -181,7 +295,11 @@ async function main() {
 
   console.log('The storyboards of the example app');
   await page.goto(await consoleIn(shop, { HIGHLEVEL_CLAUDE: fake }));
+  await page.waitForSelector('.home');
+  check('a project opens at its home', (await page.innerText('.home h1')) === 'Shop' && await page.isVisible('.nav-item.on[data-section="home"]'));
+  await go('storyboard');
   await page.waitForSelector('#lane-Order');
+  check('a section has an address of its own', (await page.evaluate(() => location.hash)) === '#/storyboard');
   check('five models and two jobs are drawn', (await page.locator('.lane:not(.flow)').count()) === 5 && (await page.locator('.lane.job-lane').count()) === 2);
   check('the actions and the notifications have lanes of their own', (await page.locator('.lane.action-lane').count()) === 4 && (await page.locator('.lane.note-lane').count()) === 2);
   check('the table is drawn from the resource', (await page.locator('#lane-Order .rows th').allInnerTexts()).join(' ').toUpperCase().includes('NUMBER'));
@@ -411,10 +529,10 @@ async function main() {
   await shot('artboard');
 
   // Entry points: every way in, and what happens then.
-  await page.click('.seg button:has-text("Entry points")');
+  await go('entry');
   await page.waitForSelector('.wf');
   const ways = await page.locator('.wf').count();
-  check('every entry point is listed and drawn', ways > 30 && ways === (await page.locator('.ep-link').count()) && String(ways) === (await page.innerText('.seg .n')).trim());
+  check('every entry point is listed and drawn', ways > 30 && ways === (await page.locator('.ep-link').count()) && String(ways) === (await page.innerText('.nav-item[data-section="entry"] .nav-n')).trim());
   const kinds = await page.evaluate(() => ['http', 'schedule', 'command', 'event'].map((k) => document.querySelectorAll('.wf-' + k).length));
   check('by what lets them in: the API, the clock, the terminal, a record', String(kinds) === '36,3,1,2' && ways === 42);
   const pay = '#ep-post-api-v1-orders-id-pay';
@@ -637,7 +755,7 @@ async function main() {
   await press('Create it');
   check('a name that is taken is refused, and nothing is made', (await page.innerText('.drawer .refused')).includes('already is an action called CancelOrder'));
   await page.keyboard.press('Escape');
-  await page.click('.seg button:has-text("Storyboard")');
+  await go('storyboard');
   await page.waitForSelector('#lane-Order');
   check('the storyboard is where it was left', (await at())[1] > 400);
 
@@ -740,7 +858,7 @@ async function main() {
   check('a raw entry the app is not valid with is refused', entry(shop, 'app.json').name === 'shop');
 
   // Design: the look of the app's own pages, as tokens over the kit's, seen in light and dark.
-  await page.click('.top .seg button:has-text("Design")');
+  await go('design');
   await page.waitForSelector('.design .dz-preview.dz-dark');
   const ui = () => entry(shop, 'ui.json');
   const previewVar = (mode, name) => page.evaluate(([m, n]) => getComputedStyle(document.querySelector('.dz-preview.dz-' + m)).getPropertyValue('--t-' + n).trim(), [mode, name]);
@@ -900,7 +1018,7 @@ async function main() {
   await page.waitForSelector('#lane-Order');
 
   // Pages: each page as its blocks, set from the catalog's props, drawn with what they read from sample records.
-  await page.click('.top .seg button:has-text("Pages")');
+  await go('pages');
   await page.waitForSelector('.pv-page .is-stat .pv-big');
   const overview = () => entry(shop, 'pages/Overview.json');
   const findBlock = (blocks, id) => {
@@ -1004,7 +1122,7 @@ async function main() {
   await press('Remove Reports?');
   await settled();
   check('and removed', !has(shop, 'pages/Reports.json'));
-  await page.click('.top .seg button:has-text("Storyboard")');
+  await go('storyboard');
   await page.waitForSelector('#lane-Order');
 
   // Review and apply.
@@ -1045,12 +1163,15 @@ async function main() {
   await page.waitForSelector('.top-end .btn:text-is("Applied")');
 
   // The agent: Claude Code, with Highlevel's operations as its tools.
+  check('the agent is docked beside the section', await page.isVisible('.dock .agent-input'));
   await page.click('.agent-btn');
-  await page.waitForSelector('.agent-input');
+  check('and its button puts it away', await page.isHidden('.dock'));
+  await page.click('.agent-btn');
+  await page.waitForSelector('.dock .agent-input:not([disabled])');
   await shot('agent-connected');
   await page.fill('.agent-input', 'Add an optional phone number to Customer');
-  await press('Send');
-  await page.waitForSelector('.msg.note:has-text("Done")', { timeout: 30000 });
+  await page.click('.dock .send');
+  await page.waitForSelector('.dock .turn-end:has-text("Done")', { timeout: 30000 });
   check('the agent changed the app through the operations', entry(shop, 'domains/sales/models/Customer.json').fields.some((f) => f.name === 'phone' && f.optional));
   check('its tool call is shown', (await page.locator('.toolcall.ok').count()) >= 1);
   await page.waitForSelector('#lane-Customer .fields:has-text("phone")');

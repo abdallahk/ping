@@ -386,7 +386,7 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
             if opts.destructive {
                 allows.push("allow_destructive");
             }
-            let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate, allows };
+            let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate, allows, workspace: false };
             let console = crate::console::bind(root, &asked)
                 .map_err(|e| format!("{e}. Pass --console-port to serve the console on another port, or --no-console to leave it out."))?;
             Some(Arc::new(console))

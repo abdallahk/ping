@@ -10,7 +10,7 @@ Highlevel console: http://127.0.0.1:7878/
 Press Ctrl-C to stop.
 ```
 
-The app composed in the browser: everything the command line does, drawn. `highlevel dev` serves the same console, with a PHP app running beside it (see [running](run.md#dev)).
+The app composed in the browser: everything the command line does, drawn. `highlevel dev` serves the same console, with a PHP app running beside it (see [running](run.md#dev)). Run in a folder with no project, `highlevel dev` serves a [work directory](#a-work-directory) of projects instead, each opened on its own.
 
 The page is built into the binary; nothing is installed or downloaded. It reads the entries and changes them only through the same operations as the command line, each run exactly as its command would be. So every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
 
@@ -28,13 +28,78 @@ It follows the computer's light or dark. Its look is neutral greys, hairlines an
 
 The console's nouns are the entries' own: model, job, action, hook (a job started when a record is created, updated or deleted), resource, policy, endpoint, schedule, command, notification and page.
 
+- [A work directory](#a-work-directory): the first visit, the tools, the projects
+- [The studio](#the-studio): the sections, ⌘K and the agent beside them
 - [The wizard](#the-wizard)
 - [Storyboards](#storyboards), and [the art board](#the-art-board)
 - [Entry points](#entry-points), [composing](#composing) and [play](#play)
 - [Functions](#functions)
 - [Design](#design) and [Pages](#pages)
 - [Review and apply](#review-and-apply)
-- [The agent panel](#the-agent-panel)
+- [The agent panel](#the-agent-panel), and [its change sets](#change-sets)
+- [Sounds, and what the page fetches](#sounds-and-what-the-page-fetches)
+- [Extending the console](#extending-the-console)
+
+## A work directory
+
+```console
+$ mkdir ~/Projects && cd ~/Projects
+$ highlevel dev
+Highlevel 0.1.1
+
+Your projects are kept in /home/ada/Projects.
+Highlevel console: http://127.0.0.1:7878/
+Press Ctrl-C to stop.
+
+Open it in your browser? [Y/n]:
+```
+
+`highlevel dev` in a folder that is not a project, and not an app of any language, makes that folder a work directory: each folder in it with a `highlevel/app.json` is a project. Run in your home folder, it keeps them in `~/Highlevel` instead. At a terminal it asks whether to open the browser; with `--open` it opens it, and in a script it asks nothing.
+
+**The first visit** says what Highlevel is, with an entry and the plan made from it, then asks three things, each once:
+
+1. **The stack**: PHP (Laravel), Go (Laravel for Go) or Rust (Laravel for Rust). The same entries build all three. This is the default for new projects; each project can choose its own.
+2. **An agent**, optional and recommended: Claude Code, or none. The agent works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)). Cursor's and OpenCode's agents are shown, and marked as not offered yet.
+3. **The tools** the stack and the agent need, as this computer has them: each with the version found, or the button that installs it. Each installer is the tool's official one, into your home folder, with no administrator password; **What runs** shows the command before it runs, and its output is shown line by line as it comes. Tools are installed one after the other. **Check again** looks for them anew, for one installed in another terminal.
+
+The first visit can be skipped (**Open my projects**), and the tools are at **Tools** in the header at any time.
+
+**The projects** are listed newest first, each with its stack, its database, whether its app is made, and how many models, pages and jobs it has. **New project** asks for:
+
+| | |
+| --- | --- |
+| Name | The project's folder is made from it (`Yoga Studio` is `yoga_studio`) and shown as it is typed. A folder of that name with anything in it is refused. |
+| Stack | PHP, Go or Rust, with whether this computer has its tools. |
+| Database | SQLite, MySQL, MariaDB, PostgreSQL or SQL Server. |
+| Pages | With pages (the starter kit's React pages) or an API alone. |
+| Describe the app | Optional. Once the project opens, it is the agent's first request. |
+| Your email | Optional. The app's first admin, whose password is shown once, when the app is made. |
+| Generate the app now | Runs `highlevel new` in the project's folder as soon as it is made, with its output shown as it comes (see [the wizard](#the-wizard)). Off, the project starts with its entries alone. |
+
+Creating it runs `highlevel init` in the new folder with those answers. A name, a database or an email that will not do is refused before anything is made.
+
+**Each project is its own.** It opens at its own address, `/p/<folder>/`, with its own entries, code, database, agent conversation and "Make the app". Nothing is shared between projects. The project's name at the top of the [studio](#the-studio) opens the switcher: the work directory's projects, **All projects** and **New project**.
+
+## The studio
+
+A project opens in the studio: a bar of sections down the side, the section in the middle, and the agent docked at the right.
+
+| Section | Keys | What it is |
+| --- | --- | --- |
+| Home | `g h` | The agent first ("What is this app?"), Make the app until the app is made, what the app holds, its health, and the steps of getting started. |
+| Models | `g m` | Each model as a table of its fields, with tabs for who may do what, its endpoints, its hooks and the screens made from it. **Schema** draws every model and how they relate; a table can be moved, and opens its model when clicked. |
+| API | `g a` | Every endpoint, with its model, what it does and who may call it. |
+| Storyboard | `g s` | Each model as a lane of frames (see [storyboards](#storyboards)). |
+| Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
+| Functions | `g f` | What a step can call (see [functions](#functions)). |
+| Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
+| Settings | `g ,` | The project, the agent, the console's own look and sounds, the tools on this computer. |
+
+Where the page is lives in its address (`#/models/Order/access`), so the browser's back and forward work, and a link opens the console where it points.
+
+**⌘K** (Ctrl K) finds anything: a section, a model, a job, an action, a notification, an endpoint or a function, and the commands (add a model, review and apply, a new conversation, the theme). Words that match nothing well are sent to the agent as a request. **⌘J** (Ctrl J) shows and hides the agent.
+
+The header carries the project's state ("No app yet", problems, what is not applied) and **Review and apply**, with how many changes wait.
 
 ## The wizard
 
@@ -221,7 +286,7 @@ Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-
 
 ## The agent panel
 
-The console's Agent button opens a conversation with a coding agent. It works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is Claude, through Claude Code; an OpenAI agent is planned (see the [changelog](../CHANGELOG.md)).
+The agent is docked at the right of the studio, and the Agent button (⌘J, or Ctrl J) shows and hides it. It is a conversation with a coding agent, which works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is Claude, through Claude Code; an OpenAI agent is planned (see the [changelog](../CHANGELOG.md)).
 
 Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the **Claude Code installed on this computer**, run without its screen:
 
@@ -240,3 +305,21 @@ For each request the console runs `claude -p` in the project with:
 Each tool call is shown as it happens, with what it was given and what came back. A conversation carries on from one request to the next until you start a new one. Stop ends the agent where it is; what it already changed stays, and is checked like any other change.
 
 `HIGHLEVEL_CLAUDE` names another program to run as Claude Code, for one installed somewhere unusual. For the tools themselves, see [agents](agents.md).
+
+### Change sets
+
+Each request to the agent ends with what it changed: the entries it added, changed or removed, as one change set. **Review** shows the difference of each file. **Undo this run** puts every file it changed back as it was before the run, after asking; only the latest run can be undone, and not while the agent is at work. Code already applied from the entries stays until the next apply. Nothing the agent changes is applied unless you, or a request that asks for it, apply it.
+
+## Sounds, and what the page fetches
+
+The console clicks softly as a button is pressed, ticks as a choice is made, and chimes when something long is done: a tool installed, the app made, the agent finished. The sounds are made in the page as they play, from tones; there are no sound files. The speaker in the header, or Settings, turns them off, and they stay off in that browser.
+
+The page loads nothing from elsewhere: its scripts, styles and icons are in the binary. The one request it makes off this computer is for the number of stars of Highlevel's repository, from `api.github.com`, at most once an hour, for the **Star** link in the header. With `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1` set when the console starts, it is never made, and the link shows no number.
+
+## Extending the console
+
+The studio's sections are registered with `addSection()`, the way its own are: an id, a label, an icon, an order, its `main()` and, if it has one, its `rail()`, with an optional `count()` for the number beside it and `keys` for its `g` shortcut. A section registered with an id already taken replaces that section's parts. The ⌘K palette lists every section registered.
+
+```js
+addSection({ id: 'deploys', label: 'Deploys', icon: 'Rocket', order: 70, keys: 'y', main: () => h('main', {}, 'Deploys') });
+```

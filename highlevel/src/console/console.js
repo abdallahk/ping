@@ -61,7 +61,14 @@ function field(label, control, hint) {
 
 // ---------------------------------------------------------------- server
 
+/// A call to the console's API. In a work directory, a project's own calls
+/// go to it under `/p/<folder>`; the work directory's (`/api/hub`, Setup,
+/// new projects) are made with `hubApi`.
 async function api(method, path, body) {
+  return hubApi(method, (S.base || '') + path, body);
+}
+
+async function hubApi(method, path, body) {
   const response = await fetch(path, {
     method,
     headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/json' },
@@ -458,10 +465,11 @@ function migrationFailed() {
 // ---------------------------------------------------------------- the frame
 
 function openPanel(type, more, clicked) {
+  // The agent is docked beside every section, not a panel of its own.
+  if (type === 'agent') { openDock(true); return; }
   S.drawer = { type, ...(more || {}) };
   redrawDrawer();
   render();
-  if (type === 'agent') { agentStatus(); agentPoll(true); }
   // Keep what is being changed in view beside the drawer: the card that was clicked, or the frame it is about.
   const shown = (clicked && document.getElementById(clicked)) || root.querySelector('.frame.on');
   if (shown) focusOn(shown, 'nearest');
@@ -471,54 +479,6 @@ function closeDrawer() {
   S.drawer = null;
   redrawDrawer();
   render();
-}
-
-function TopBar() {
-  const st = S.state;
-  const bad = diagnostics().length;
-  const stuck = blockers();
-  const pending = pendingCount();
-  const live = !!st.app;
-  const blocked = blockedNow();
-  const applying = live && !stuck.length && !!(st.dev && st.dev.applying);
-  // Applied, but the database did not follow: never "Applied" and "No problems".
-  const unmigrated = !stuck.length && !blocked ? migrationFailed() : null;
-  // Not an app of its language yet: nothing is wrong, and the header says it once.
-  const noApp = !madeHere();
-  // The first problem itself, so the header says what is wrong and not only that something is.
-  const said = stuck.length ? h('span', { class: 'said' }, stuck[0].text) : '';
-  return h('header', { class: 'top' },
-    h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel'), h('span', { class: 'app-name' }, appEntry().name || st.folder)),
-    h('div', { class: 'seg' }, VIEWS.map(([view, label]) => h('button', { class: view === S.view ? 'on' : '', onclick: () => switchView(view) },
-      label, view === 'entry' && h('span', { class: 'n' }, entryCount()), view === 'library' && h('span', { class: 'n' }, functions().length)))),
-    h('div', { class: 'top-mid' },
-      stuck.length
-        ? h('button', { class: 'pill bad', title: stuck[0].text, onclick: () => openPanel('review') },
-          bad ? (bad === 1 ? '1 problem' : bad + ' problems') : 'The plan cannot be made', said)
-        : blocked
-          ? h('button', { class: 'pill bad blocked', title: blocked.reason, onclick: () => openPanel('review') },
-            blocked.last ? 'Not applied' : 'Apply blocked', h('span', { class: 'said' }, blocked.reason))
-          : unmigrated
-            ? h('button', { class: 'pill bad unmigrated', title: unmigrated.reason, onclick: () => openPanel('review') },
-              'Not migrated', h('span', { class: 'said' }, unmigrated.reason))
-            : noApp
-              ? h('button', { class: 'pill noapp', title: 'This folder is not ' + (LANGS[appLang()] || LANGS.php).an + ' app yet. Review says how to make it, or writes the code here all the same.', onclick: () => openPanel('review') }, 'No app yet')
-              : h('span', { class: 'pill ok' }, 'No problems'),
-      live
-        ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
-        : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
-    h('div', { class: 'top-end' },
-      stuck.length
-        ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Cannot apply')
-        : blocked
-          ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Blocked ', h('b', { class: 'count' }, pending))
-          : unmigrated
-            ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Migration failed')
-            // Under `dev`, applying lasts until the database has followed.
-            : h('button', { class: 'btn ' + (pending && !applying ? 'primary' : ''), onclick: () => openPanel('review') },
-              !pending ? (applying ? 'Applying' : 'Applied') : applying ? 'Applying ' : live ? 'Apply ' : 'Review and apply ', pending ? h('b', { class: 'count' }, pending) : ''),
-      h('button', { class: 'btn agent-btn' + (S.drawer && S.drawer.type === 'agent' ? ' on' : ''), onclick: () => openPanel('agent') },
-        h('i', { class: 'spark' + (S.agent && S.agent.running ? ' working' : '') }), 'Agent')));
 }
 
 function Rail() {
@@ -713,22 +673,6 @@ function StartScreen(job) {
   ];
 }
 
-function Notices() {
-  const st = S.state;
-  const out = [];
-  const lang = LANGS[appLang()] || LANGS.php;
-  if (!madeHere()) {
-    // The header says there is no app yet; this says what to do about it.
-    out.push(h('div', { class: 'notice quiet' }, 'What you compose here is saved under ', code('highlevel/'), '. To run it, make the ' + lang.framework + ' app around it, in this folder, from the starter kit.',
-      h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))));
-  } else if (!st.app && appLang() === 'php') {
-    out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
-  } else if (!st.app) {
-    out.push(h('div', { class: 'notice quiet' }, 'To run the app, apply the entries, then run ', code(commandLine('migrate')), ' and ', code('npm run dev'), ' in the app’s folder: its server, queue worker and pages’ build.'));
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------- the app around the entries
 
 /// The languages an app is generated in, each on its framework and its starter kit.
@@ -770,12 +714,16 @@ S.make = { run: null, lines: [], next: 0, running: false, ok: null, command: '',
 async function makePoll(force) {
   const m = S.make;
   if (!force && !m.running) return;
+  const from = m.next;
   let got;
-  try { got = await api('GET', '/api/make?after=' + m.next); } catch (e) { return; }
+  try { got = await api('GET', '/api/make?after=' + from); } catch (e) { return; }
+  // Another poll got there first: its lines are in already.
+  if (from !== m.next) return;
   if (got.run !== m.run) {
     // A run this page has not followed from its first line.
     m.run = got.run; m.lines = []; m.next = 0; m.stopping = false;
     try { got = await api('GET', '/api/make?after=0'); } catch (e) { return; }
+    if (m.next !== 0 || m.lines.length) return;
     if (got.running && !m.started) m.started = Date.now();
   }
   const was = m.running;
@@ -786,6 +734,7 @@ async function makePoll(force) {
   m.command = got.command;
   m.stopping = got.stopping;
   if (was && !m.running) {
+    Sound.play(m.ok ? 'done' : m.stopping ? 'click' : 'error');
     await reload();
     render();
     if (m.ok) toast('The app is made, in this folder.');
@@ -819,6 +768,7 @@ async function startMake() {
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('`' + email + '` is not an email address.', 'bad'); return; }
   const r = await api('POST', '/api/make', { admin: email });
   if (!r.ok) { toast(r.text, 'bad'); return; }
+  sessionStorage.setItem('highlevel-making', S.folder || '');
   m.started = Date.now();
   m.running = true;
   m.ok = null;
@@ -883,7 +833,6 @@ function BoardCanvas() {
   const ms = models();
   const js = jobs();
   return [
-    Notices(),
     h('h1', { class: 'section' }, 'Models', h('span', {}, 'Each one with what is made from it: the table and the forms its resource and requests draw, its policy, the jobs its hooks start and its endpoints.')),
     ms.map(EntityLane),
     h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Model'),
@@ -907,51 +856,28 @@ function drawToast() {
   if (S.toast) document.body.append(h('div', { class: 'toast ' + S.toast.kind, onclick: () => { S.toast = null; drawToast(); } }, S.toast.text));
 }
 
-/// Redraw everything but the drawer, which keeps what is being typed in it.
+/// Redraw everything but the drawer and the agent's dock, which keep what
+/// is being typed in them.
 function render() {
+  if (!S.state) {
+    if (S.ws) renderWorkspace();
+    return;
+  }
   if (S.wizard) {
     root.className = 'in-wizard';
     root.replaceChildren(Wizard());
     return;
   }
-  keepScroll();
-  const rail = root.querySelector('.rail');
-  const railAt = rail ? rail.scrollTop : 0;
-  const filtering = document.activeElement && document.activeElement.classList.contains('rail-filter');
-  let drawer = root.querySelector('.drawer');
-  root.className = S.drawer ? 'with-drawer' : '';
-  const library = S.view === 'library';
-  const design = S.view === 'design';
-  const pages = S.view === 'pages';
-  const shelf = root.querySelector('.library, .design');
-  const shelfAt = shelf ? shelf.scrollTop : 0;
-  const kept = pages ? keepPages() : null;
-  const rail2 = library ? LibraryRail() : design ? DesignRail() : pages ? PagesRail() : S.view === 'entry' ? EntryRail() : Rail();
-  const main = library ? Library() : design ? Design() : pages ? Pages() : Stage();
-  const next = [TopBar(), h('div', { class: 'work' }, rail2, main, drawer || h('aside', { class: 'drawer', hidden: true }))];
-  root.replaceChildren(...next);
-  root.querySelector('.rail').scrollTop = railAt;
-  if (design) {
-    root.querySelector('.design').scrollTop = shelfAt;
-  } else if (library) {
-    root.querySelector('.library').scrollTop = shelfAt;
-    filterLibrary();
-  } else if (pages) {
-    settlePages(kept);
-  } else if (S.view === 'entry') {
-    filterEntries();
-  }
-  if (filtering && root.querySelector('.rail-filter')) root.querySelector('.rail-filter').focus();
-  settleStage();
+  renderStudio();
 }
 
 function redrawDrawer() {
   const el = root.querySelector('.drawer');
   if (!el) return;
-  if (!S.drawer) { el.hidden = true; el.replaceChildren(); root.className = ''; return; }
+  if (!S.drawer) { el.hidden = true; el.replaceChildren(); root.classList.remove('with-drawer'); return; }
   const made = (DRAWERS[S.drawer.type] || DRAWERS.missing)(S.drawer);
   el.hidden = false;
-  root.className = 'with-drawer';
+  root.classList.add('with-drawer');
   const body = el.querySelector('.drawer-body');
   const at = body ? body.scrollTop : 0;
   el.className = 'drawer drawer-' + S.drawer.type;
@@ -997,8 +923,8 @@ async function start() {
     root.replaceChildren(h('p', { class: 'loading' }, 'The console is not answering. Start it again with `highlevel console`.'));
     return;
   }
-  const skipped = sessionStorage.getItem('highlevel-wizard-skipped');
-  if (!S.state.project || (!models().length && !skipped)) startWizard();
+  // A folder with no entries yet is started by the wizard; a project, however new, opens on its home.
+  if (!S.state.project) startWizard();
   render();
   // A run of `highlevel new` begun before this page was opened is followed from its first line.
   makePoll(true);

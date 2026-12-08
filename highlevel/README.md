@@ -63,7 +63,10 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 
 ## The console
 
-`highlevel console` serves it, also in a folder with nothing in it yet; `highlevel dev` serves it beside a running PHP app. It uses the entries' own nouns: model, job, hook, resource, policy, endpoint, schedule, command. See [the console](docs/console.md).
+`highlevel dev` in a folder with no project serves a work directory: the first visit asks your stack and installs its tools from the page, then lists your projects, each an app in its own folder, opened on its own. In a project, `highlevel dev` serves the console beside the running app, and `highlevel console` serves it alone, also in a folder with nothing in it yet. It uses the entries' own nouns: model, job, hook, resource, policy, endpoint, schedule, command. See [the console](docs/console.md).
+
+- **Work directory**: the projects, **New project**, and the tools each stack needs, installed from their official installers with their output shown as it comes.
+- **Studio**: a bar of sections (Home, Models, API, Storyboard, Entry points, Functions, Pages, Design, Settings), ⌘K for anything, and the agent docked beside them.
 
 - **Wizard**: six steps from an empty folder to an app with models, policies and an API, then **Make the app**, which makes the app around them in the folder and shows each step as it runs.
 - **Storyboards**: each model as a lane of the screens it implies (its fields, table, forms, policy, hooks and endpoints). Click a frame to change it.

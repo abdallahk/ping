@@ -58,8 +58,10 @@ function startWizard() {
 function leaveWizard() {
   sessionStorage.setItem('highlevel-wizard-skipped', '1');
   S.wizard = null;
-  render();
-  redrawDrawer();
+  // The wizard showed its own run of `highlevel new`: home shows the project, not that run again.
+  sessionStorage.removeItem('highlevel-making');
+  history.replaceState(null, '', hashFor('home'));
+  onRoute();
 }
 
 const wizardEntities = (w) => w.entities.filter((e) => (e.name || '').trim());
@@ -259,7 +261,7 @@ function Wizard() {
       h('p', { class: 'tagline' }, 'Compose the app. The code is generated.'),
       h('ol', { class: 'wizard-steps' }, WIZARD_STEPS.map(([name, about], i) => h('li', { class: i === w.step ? 'on' : i < w.step ? 'done' : '', onclick: () => { if (i < w.step && !w.running) go(i); } },
         h('span', { class: 'n' }, i < w.step ? '✓' : i + 1), h('span', {}, h('strong', {}, name), h('span', { class: 'hint' }, about))))),
-      S.state.project && h('button', { class: 'skip', onclick: leaveWizard }, 'Skip to the storyboard →')),
+      S.state.project && h('button', { class: 'skip', onclick: leaveWizard }, 'Skip to the project →')),
     h('main', { class: 'wizard-main' },
       h('div', { class: 'wizard-card' },
         h('span', { class: 'over' }, 'Step ' + (w.step + 1) + ' of ' + WIZARD_STEPS.length),
@@ -271,188 +273,5 @@ function Wizard() {
           h('span', { class: 'grow' }),
           !last && button('Continue', () => go(w.step + 1), 'primary'),
           last && !w.finished && button(w.running ? 'Writing…' : w.failed ? 'Create again' : 'Create the app', () => runWizard(w), 'primary', { disabled: w.running }),
-          last && w.finished && button('Open the storyboard', leaveWizard, 'primary')))));
+          last && w.finished && button('Open the project', leaveWizard, 'primary')))));
 }
-
-// ---------------------------------------------------------------- agent
-
-S.agent = { status: null, events: [], next: 0, running: false, login: null, input: '', checking: false };
-
-async function agentStatus() {
-  S.agent.checking = true;
-  redrawAgent();
-  try { S.agent.status = await api('GET', '/api/agent'); } catch (e) { S.agent.status = null; }
-  S.agent.checking = false;
-  redrawAgent();
-}
-
-function redrawAgent() {
-  if (S.drawer && S.drawer.type === 'agent') redrawDrawer();
-}
-
-/// Text with the little formatting an answer uses: paragraphs, lists, code.
-function Prose(text) {
-  const out = [];
-  const inline = (line) => line.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part) => (part.startsWith('`') && part.length > 2 ? code(part.slice(1, -1)) : part.startsWith('**') && part.length > 4 ? h('strong', {}, part.slice(2, -2)) : part));
-  String(text).split(/```[a-z]*\n?/).forEach((block, i) => {
-    if (i % 2) { out.push(h('pre', {}, block.replace(/\n$/, ''))); return; }
-    for (const para of block.split(/\n{2,}/)) {
-      const lines = para.split('\n').filter((l) => l.trim());
-      if (!lines.length) continue;
-      if (lines.every((l) => /^\s*([-*]|\d+\.)\s+/.test(l))) out.push(h('ul', {}, lines.map((l) => h('li', {}, inline(l.replace(/^\s*([-*]|\d+\.)\s+/, ''))))));
-      else out.push(h('p', {}, lines.map((l, k) => [k ? h('br') : '', inline(l.replace(/^#+\s*/, ''))])));
-    }
-  });
-  return out;
-}
-
-function AgentLog() {
-  const a = S.agent;
-  const results = Object.fromEntries(a.events.filter((e) => e.kind === 'result').map((e) => [e.id, e]));
-  const brief = (value) => {
-    const text = Object.values(value || {}).map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join(' ');
-    return text.length > 70 ? text.slice(0, 70) + '…' : text;
-  };
-  const rows = a.events.map((e) => {
-    if (e.kind === 'user') return h('div', { class: 'msg you' }, e.text);
-    if (e.kind === 'text') return h('div', { class: 'msg agent' }, Prose(e.text));
-    if (e.kind === 'tool') {
-      const r = results[e.id];
-      return h('details', { class: 'toolcall ' + (r ? (r.ok ? 'ok' : 'bad') : 'now') },
-        h('summary', {}, h('i', { class: 'state' }, r ? (r.ok ? '✓' : '✕') : ''), h('strong', {}, e.name), h('span', { class: 'muted' }, brief(e.input))),
-        h('pre', {}, JSON.stringify(e.input, null, 2)), r && h('pre', { class: 'said' }, r.text));
-    }
-    if (e.kind === 'start' && e.server !== 'connected') return h('div', { class: 'msg note bad' }, 'Highlevel’s tools did not reach the agent (' + e.server + ').');
-    if (e.kind === 'done' && !e.ok) return h('div', { class: 'msg note bad' }, e.text || 'The agent stopped.');
-    if (e.kind === 'done') return h('div', { class: 'msg note' }, 'Done' + (e.turns ? ' in ' + e.turns + (e.turns === 1 ? ' turn' : ' turns') : '') + (e.ms ? ', ' + Math.round(e.ms / 1000) + ' s' : '') + '.');
-    return null;
-  });
-  if (a.running) rows.push(h('div', { class: 'msg note working' }, h('i', { class: 'spark working' }), 'Working…'));
-  return rows;
-}
-
-function AgentBar() {
-  const a = S.agent;
-  return a.running
-    ? button('Stop', () => api('POST', '/api/agent/stop'), 'danger')
-    : button('Send', sendToAgent, 'primary');
-}
-
-async function sendToAgent() {
-  const a = S.agent;
-  const prompt = a.input.trim();
-  if (!prompt || a.running) return;
-  const sent = await api('POST', '/api/agent/send', { prompt });
-  if (!sent.ok) { toast(sent.text || 'The agent could not be started.', 'bad'); return; }
-  a.input = '';
-  a.running = true;
-  const box = document.querySelector('.agent-input');
-  if (box) box.value = '';
-  await agentPoll(true);
-}
-
-function LoginCard() {
-  const a = S.agent;
-  const login = a.login || {};
-  const text = login.text || '';
-  const link = (text.match(/https:\/\/\S+/) || [])[0];
-  return h('div', { class: 'connect' },
-    h('h4', {}, 'Sign in to Claude'),
-    para('The agent is the Claude Code installed on this computer. It signs in itself; Highlevel never sees or stores the sign-in, or any key.'),
-    h('div', { class: 'stack' },
-      !login.running && button('Sign in with a Claude subscription', async () => { const r = await api('POST', '/api/agent/login'); if (!r.ok) toast(r.text, 'bad'); await agentPoll(true); }, 'primary'),
-      login.running && [
-        para('Claude Code has opened the sign-in page in your browser. If it did not open, use this link:'),
-        link && h('a', { class: 'login-link', href: link, target: '_blank', rel: 'noreferrer' }, link),
-        h('div', { class: 'inline' },
-          input(a.code || '', (v) => { a.code = v; }, { placeholder: 'Paste the code here, if the page gives you one' }),
-          button('Continue', async () => { const r = await api('POST', '/api/agent/login/answer', { text: a.code || '' }); if (!r.ok) toast(r.text, 'bad'); a.code = ''; })),
-        button('Cancel', async () => { await api('POST', '/api/agent/login/cancel'); await agentPoll(true); }),
-      ],
-      login.ok === false && para('The sign-in did not finish. Try again, or run ', code('claude auth login'), ' in a terminal.')),
-    h('h4', {}, 'Or use an API key'),
-    para('Set ', code('ANTHROPIC_API_KEY'), ' in the terminal before starting Highlevel, and Claude Code uses it. ', a.status && a.status.api_key ? 'One is set, but Claude Code does not accept it as it is.' : 'None is set now.'),
-    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus)));
-}
-
-DRAWERS.agent = () => {
-  const a = S.agent;
-  const st = a.status;
-  const claude = st && st.claude;
-  const providers = h('div', { class: 'providers' },
-    h('span', { class: 'provider on' }, 'Claude', claude && claude.signed_in ? h('i', { class: 'dot' }) : ''),
-    h('span', { class: 'provider off', title: 'The same panel driving OpenAI’s agent is planned next.' }, 'OpenAI', h('em', {}, 'next')));
-  if (!st) return { over: 'Agent', title: 'Connect an agent', body: [providers, para(a.checking ? 'Looking for Claude Code…' : 'The console is not answering.')] };
-  if (!claude.installed) {
-    return {
-      over: 'Agent', title: 'Connect an agent',
-      body: [providers,
-        h('div', { class: 'connect' },
-          h('h4', {}, 'Claude Code is not installed'),
-          para('The console’s agent is Claude Code, run on this computer with Highlevel’s operations as its tools. It works with a Claude subscription or an API key.'),
-          para('Install it, then check again:'), h('pre', {}, 'npm install -g @anthropic-ai/claude-code'),
-          para('If it is installed somewhere unusual, start Highlevel with ', code('HIGHLEVEL_CLAUDE'), ' set to its path.'),
-          h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')))],
-    };
-  }
-  if (!claude.signed_in) return { over: 'Agent', title: 'Connect an agent', body: [providers, LoginCard()] };
-  const ideas = models().length
-    ? ['Explain what this app does', 'Who may delete the records of each model?', 'Add an optional phone number to ' + modelNames()[0]]
-    : ['Add a Product model with a name, a price and a stock count', 'Set up a small blog: posts and comments'];
-  return {
-    over: 'Agent',
-    title: 'Claude',
-    body: [
-      providers,
-      h('p', { class: 'agent-how' }, claude.version, claude.method ? ' · signed in ' + claude.method : '', ' · ',
-        h('button', { class: 'linkbtn', onclick: async () => { await api('POST', '/api/agent/reset'); a.events = []; a.next = 0; a.running = false; redrawAgent(); } }, 'New conversation')),
-      h('div', { class: 'agent-log' }, AgentLog(),
-        !a.events.length && h('div', { class: 'agent-empty' },
-          para('Ask for a change in plain words. The agent makes it with the same operations as this console, so the storyboard changes as it works and every refusal applies to it too.'),
-          h('div', { class: 'stack' }, ideas.map((idea) => button(idea, () => { a.input = idea; sendToAgent(); }, 'idea'))))),
-    ],
-    foot: h('div', { class: 'composer' },
-      h('textarea', { class: 'agent-input', rows: '2', placeholder: S.state.project ? 'What should change?' : 'Start a project first.', oninput: (e) => { a.input = e.target.value; }, onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendToAgent(); } } }, a.input),
-      h('span', { class: 'agent-bar' }, AgentBar())),
-    after: (el) => { const log = el.querySelector('.agent-log'); if (log) log.scrollTop = log.scrollHeight; },
-  };
-};
-
-/// Fetch what the agent has done since last asked, and draw it without
-/// disturbing what is being typed.
-async function agentPoll(force) {
-  const a = S.agent;
-  const open = S.drawer && S.drawer.type === 'agent';
-  if (!force && !open && !a.running) return;
-  let got;
-  try { got = await api('GET', '/api/agent/events?after=' + a.next); } catch (e) { return; }
-  if (got.next < a.next) { a.events = []; a.next = 0; return; }
-  const was = { running: a.running, login: JSON.stringify(a.login) };
-  a.events.push(...got.events);
-  a.next = got.next;
-  a.running = got.running;
-  a.login = got.login;
-  const signedIn = was.login !== JSON.stringify(a.login) && got.login.ok === true;
-  if (signedIn) { await agentStatus(); return; }
-  if (!open) { if (was.running !== a.running) render(); return; }
-  if (was.login !== JSON.stringify(a.login)) { redrawAgent(); return; }
-  if (!got.events.length && was.running === a.running) return;
-  const log = document.querySelector('.agent-log');
-  const bar = document.querySelector('.agent-bar');
-  if (!log || !bar) { redrawAgent(); return; }
-  const opened = [...log.querySelectorAll('details')].map((d) => d.open);
-  log.replaceChildren(...AgentLog().filter(Boolean));
-  [...log.querySelectorAll('details')].forEach((d, i) => { if (opened[i]) d.open = true; });
-  log.scrollTop = log.scrollHeight;
-  bar.replaceChildren(AgentBar());
-  if (was.running !== a.running) render();
-}
-
-const openDrawer = open;
-open = function (type, more) {
-  openDrawer(type, more);
-  if (type === 'agent') { agentStatus(); agentPoll(true); }
-};
-
-setInterval(agentPoll, 800);
-start().then(() => agentPoll(true));

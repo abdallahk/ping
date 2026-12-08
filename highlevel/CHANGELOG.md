@@ -12,6 +12,17 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
+## Unreleased
+
+The console becomes the place to start: a work directory of projects, the tools each needs installed from the page, and a studio around each project with the agent beside it.
+
+- **A work directory of projects.** `highlevel dev` in a folder that is no project, and no app, serves the folder as a work directory, in `~/Highlevel` when run in your home folder, and asks at a terminal whether to open the browser. The first visit says what Highlevel is, asks the stack (PHP, Go or Rust) and an optional agent, then installs what they need. The projects are listed with their stack, database and what they hold, and **New project** asks the name, stack, database, pages, a description for the agent and the first admin's email, then runs `init`, and `new` if asked. Each project opens at its own address, `/p/<folder>/`, with its own agent and its own app, and a switcher between them. See [`docs/console.md`](docs/console.md#a-work-directory).
+- **The tools, installed from the page.** Each tool the stack and the agent need is shown with the version found or the button that installs it, from the tool's official installer, into your home folder, with no administrator password. The command is shown before it runs and its output line by line as it comes. Settings shows the same for each project.
+- **The studio.** A project opens with a bar of sections down the side (Home, Models, API, Storyboard, Entry points, Functions, Pages, Design, Settings), each with its own address, so back, forward and links work. Models shows each model as a table of its fields with tabs for its access, endpoints, hooks and screens, and **Schema** draws how the models relate. API lists every endpoint with who may call it. ⌘K finds any section, entry, endpoint or command, and sends to the agent what matches nothing; `g` and a letter goes to a section.
+- **The agent at the centre.** The agent is docked beside every section, and Home asks it first. A project's description, given when it is made, is its first request. Each run ends as a change set: the files it changed, each difference, and **Undo this run**, which puts them back as they were.
+- **Sounds, and an offline switch.** A soft click as a button is pressed and a chime when something long is done, made in the page from tones; the speaker in the header turns them off. The header links to Highlevel's repository with its stars, fetched from GitHub at most once an hour, and never with `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1`.
+- **Extending the console.** Sections are registered with `addSection()`, as the console's own are, and the ⌘K palette lists each one registered.
+
 ## 0.1.1 (8 December 2026)
 
 Start with the entries, and make the app around them when you want to run it: from a terminal, which asks what it needs, or from the console.

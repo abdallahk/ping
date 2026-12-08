@@ -35,6 +35,15 @@ THE SOFTWARE.
 
 `src/icons/lucide.txt` holds the names and shapes of the icons of [lucide-react](https://lucide.dev) 0.475.0, under the ISC licence. Its text is in [`src/icons/lucide.LICENSE`](src/icons/lucide.LICENSE).
 
+## Simple Icons, and the marks of others
+
+`src/console/marks.js` holds the marks the console draws for the stacks and the agents it names (PHP, Go, Rust, Laravel, Claude, Cursor, OpenCode and GitHub), as [Simple Icons](https://simpleicons.org) 16.40.0 draws them. Simple Icons' data is under CC0 1.0. Two of the marks are under licences of their own, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
+
+- the PHP logo, by Colin Viebrock, from [php.net](https://www.php.net/download-logos.php);
+- the Rust logo, by the Rust Foundation, as its [media guide](https://www.rust-lang.org/policies/media-guide) gives it.
+
+Every mark is its owner's trademark, used to name what it stands for. None of them says its owner endorses Highlevel.
+
 ## Rust crates
 
 The binary is linked with the crates listed in `Cargo.lock`: clap, serde, serde_json, sha2, ctrlc and libc, and the crates they use. Each is under the licence its own source gives, as crates.io serves it.
