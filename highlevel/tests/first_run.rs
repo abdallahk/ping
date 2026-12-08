@@ -278,6 +278,30 @@ fn doctor_and_status_speak_the_apps_language() {
     assert!(applied.out.contains("Next: Run `go mod tidy`"), "{}", applied.out);
     assert!(applied.out.contains("Next: Run `go run . migrate` to apply the schema changes."), "{}", applied.out);
 
+    // Once the app can run, its own `migrate:status` says what has not run.
+    write(
+        &dir,
+        &[
+            (".env", "APP_KEY=x\nDATABASE_URL=sqlite:database/database.sqlite\n"),
+            ("database/database.sqlite", ""),
+            ("go.mod", "module app\n\ngo 1.27\n\nrequire (\n\tgo.laravel.com v0.2.0\n\tmodernc.org/sqlite v1.40.0\n)\n"),
+        ],
+    );
+    let table = "Migration                             Batch  Status\n0001_01_01_000000_create_users_table  1      ran\n2026_01_01_000001_highlevel_batch_1          pending\n2026_01_01_000002_highlevel_batch_2          pending, out of order\n";
+    let migrate = |status: &str| {
+        let go = format!("case \"$*\" in \"env GOVERSION\") echo go1.27.0;; \"env GOTOOLCHAIN\") echo auto;; \"run . migrate:status\") {status};; esac");
+        let bin = fake_bin(&dir, &[("go", go.as_str())]);
+        let said = json(&run_in(&dir, &["--json", "doctor"], Some(&with_path(&bin))));
+        said["languages"][0]["items"].as_array().unwrap().iter().find(|i| i["key"] == "go.migrate").cloned().unwrap()
+    };
+    let pending = migrate(&format!("printf '{table}'"));
+    assert_eq!(pending["state"], "todo", "{pending}");
+    assert_eq!(pending["fix"], "Run `go run . migrate`: 2 migrations are not run yet.");
+    assert_eq!(migrate("echo '0001_01_01_000000_create_users_table  1  ran'")["state"], "done");
+    let broken = migrate("echo '# app/models' >&2; echo 'models/order_gen.go:3:2: undefined: Money' >&2; exit 1");
+    assert_eq!(broken["state"], "unknown");
+    assert_eq!(broken["fix"], "Not checked: `go run . migrate:status` said: models/order_gen.go:3:2: undefined: Money");
+
     let status = highlevel(&dir, &["status"]);
     assert!(status.out.contains("Go app in this folder          yes: the go-react kit"), "{}", status.out);
     assert!(status.out.contains("wired into bootstrap/app.go"), "{}", status.out);

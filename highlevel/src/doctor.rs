@@ -159,7 +159,8 @@ pub fn items(project: &Project, app: &AppManifest, lang: &str, run: bool) -> Vec
         }
     }
     if run {
-        out.push(migrated(project, app, lang, env.as_deref()));
+        let item = migrated(project, app, lang, env.as_deref(), &out);
+        out.push(item);
     }
     out
 }
@@ -422,56 +423,128 @@ fn newest(dir: &Path) -> Option<std::time::SystemTime> {
     out
 }
 
-/// Whether the database has every migration. PHP's migrator says; Go's and
-/// Rust's would have to build the app first, so only a missing SQLite file
-/// is seen there.
-fn migrated(project: &Project, app: &AppManifest, lang: &str, env: Option<&str>) -> Item {
+/// Whether the database has every migration, as the app's own
+/// `migrate:status` says. Go's and Rust's build the app before they answer,
+/// which takes minutes the first time: one that has not answered in the time
+/// given is stopped, and the item is not checked.
+fn migrated(project: &Project, app: &AppManifest, lang: &str, env: Option<&str>, before: &[Item]) -> Item {
     let root = &project.root;
+    let key = format!("{lang}.migrate");
     let command = app_command(lang, "migrate");
+    let status = app_command(lang, "migrate:status");
     let fix = format!("Run `{command}`.");
     let what = "The database, migrated";
     let default = app.connections.get("default").map(String::as_str).unwrap_or("sqlite");
-    if lang != "php" {
+    let (program, args, waited): (&str, &[&str], u64) = match lang {
+        "go" => ("go", &["run", ".", "migrate:status"], 60),
+        "rust" => ("cargo", &["run", "--quiet", "--", "migrate:status"], 60),
+        _ => ("php", &["artisan", "migrate:status", "--no-ansi", "--no-interaction"], 20),
+    };
+    if lang == "php" {
+        if !root.join("vendor/autoload.php").is_file() {
+            return Item::unknown(key, what, "Not checked until Composer's packages are installed.");
+        }
+    } else {
         let file = env_value(env, "DATABASE_URL")
             .and_then(|url| url.strip_prefix("sqlite:"))
             .map(|path| path.trim_start_matches("//").split('?').next().unwrap_or_default().to_string());
         if default == "sqlite" {
             if let Some(file) = file.filter(|f| !f.is_empty()) {
                 if !root.join(&file).is_file() {
-                    return Item::new(format!("{lang}.migrate"), what, false, fix).after_changes();
+                    return Item::new(key, what, false, fix).after_changes();
                 }
             }
         }
-        return Item::unknown(
-            format!("{lang}.migrate"),
-            what,
-            format!(
-                "Not checked: Highlevel would have to build the app to ask it. `{}` lists what has run, and `{command}` runs the rest; `apply` says when a change needs it.",
-                app_command(lang, "migrate:status")
-            ),
-        );
+        // The app is asked once it can run: its toolchain, its settings and its modules.
+        let needed = |item: &Item| {
+            let own = item.key.strip_prefix(lang).and_then(|k| k.strip_prefix('.')).unwrap_or_default();
+            matches!(own, "toolchain" | "env" | "database" | "modules") || own.starts_with("db.")
+        };
+        if before.iter().any(|item| item.state == State::Todo && needed(item)) {
+            return Item::unknown(key, what, "Not checked until the steps above are done.");
+        }
     }
-    if !root.join("vendor/autoload.php").is_file() {
-        return Item::unknown("php.migrate", what, "Not checked until Composer's packages are installed.");
-    }
-    let ran = Command::new("php").args(["artisan", "migrate:status", "--no-ansi", "--no-interaction"]).current_dir(root).stdin(Stdio::null()).output();
-    match ran {
-        Ok(out) if out.status.success() => {
+    let mut asked = Command::new(program);
+    asked.args(args).current_dir(root).env("NO_COLOR", "1");
+    match within(asked, std::time::Duration::from_secs(waited)) {
+        Ran::Ended(out) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
-            let pending = text.lines().filter(|l| l.trim_end().ends_with("Pending")).count();
-            let fix = if pending > 0 { format!("Run `php artisan migrate`: {} not run yet.", count(pending, "migration is", "migrations are")) } else { fix };
-            Item::new("php.migrate", what, pending == 0, fix).after_changes()
+            // PHP's migrator says `Pending`; Go's and Rust's say `pending`, or `pending, out of order`.
+            let pending = text.lines().map(str::trim_end).filter(|l| l.ends_with("Pending") || l.ends_with("pending") || l.ends_with("pending, out of order")).count();
+            let fix = if pending > 0 { format!("Run `{command}`: {} not run yet.", count(pending, "migration is", "migrations are")) } else { fix };
+            Item::new(key, what, pending == 0, fix).after_changes()
         }
-        Ok(out) => {
+        Ran::Ended(out) => {
             let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            if said.contains("table not found") || said.contains("does not exist") || said.contains("Migration table not found") {
-                return Item::new("php.migrate", what, false, fix).after_changes();
+            // No table of migrations yet, or no database, which `migrate` makes.
+            if ["table not found", "does not exist", "doesn't exist", "Migration table not found"].iter().any(|s| said.contains(s)) {
+                return Item::new(key, what, false, fix).after_changes();
             }
-            let first = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed").to_string();
-            Item::unknown("php.migrate", what, format!("Not checked: `php artisan migrate:status` said: {first}"))
+            // Go names the package before a build error: the error is on the line after.
+            let first = said.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("# ")).unwrap_or("it failed").to_string();
+            Item::unknown(key, what, format!("Not checked: `{status}` said: {first}"))
         }
-        Err(e) => Item::unknown("php.migrate", what, format!("Not checked: php could not be started ({e}).")),
+        Ran::Late => {
+            let build = if lang == "php" { "" } else { ", as it builds the app first, which takes minutes the first time" };
+            Item::unknown(key, what, format!("Not checked: `{status}` had not answered after {waited} seconds{build}. Run it yourself: it lists what has run, and `{command}` runs the rest."))
+        }
+        Ran::Unstarted(e) => Item::unknown(key, what, format!("Not checked: {program} could not be started ({e}).")),
     }
+}
+
+/// How a command given a time to end in ended.
+enum Ran {
+    Ended(std::process::Output),
+    /// It had not ended in the time, and was stopped, with what it started.
+    Late,
+    Unstarted(std::io::Error),
+}
+
+/// Run a command, and stop it, with the processes it started, if it has not
+/// ended in the time given.
+fn within(mut command: Command, time: std::time::Duration) -> Ran {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => return Ran::Unstarted(e),
+    };
+    // Both are read as they are written, so that a full pipe does not hold the command up.
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let until = std::time::Instant::now() + time;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout.join().unwrap_or_default();
+                let stderr = stderr.join().unwrap_or_default();
+                return Ran::Ended(std::process::Output { status, stdout, stderr });
+            }
+            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
+            _ => {
+                #[cfg(unix)]
+                crate::dev::signal(&child, true);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ran::Late;
+            }
+        }
+    }
+}
+
+/// What a pipe gives until it closes, read on a thread of its own.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut read = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut read);
+        }
+        read
+    })
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -687,6 +760,20 @@ mod tests {
         assert!(at_least("v22.23.5", "18"));
         assert_eq!(php_constraint("{\"require\": {\"php\": \"^8.3\"}}").as_deref(), Some("8.3"));
         assert_eq!(php_constraint("{\"require\": {\"php\": \">=8.2 <9\"}}").as_deref(), Some("8.2"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_does_not_end_in_time_is_stopped_with_what_it_started() {
+        let started = std::time::Instant::now();
+        let mut slow = Command::new("sh");
+        slow.args(["-c", "sleep 30 & sleep 30"]);
+        assert!(matches!(within(slow, std::time::Duration::from_millis(200)), Ran::Late));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        let mut quick = Command::new("sh");
+        quick.args(["-c", "echo said; echo told >&2; exit 3"]);
+        let Ran::Ended(out) = within(quick, std::time::Duration::from_secs(10)) else { panic!("it did not end") };
+        assert_eq!((out.status.code(), out.stdout.as_slice(), out.stderr.as_slice()), (Some(3), &b"said\n"[..], &b"told\n"[..]));
     }
 
     #[test]

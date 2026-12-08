@@ -1,0 +1,31 @@
+Shop: https://shop.test
+
+# Hello!
+
+[ﬁle]: https://shop.test/file
+
+[ſtore]: https://shop.test/store
+
+[ᏸ]: https://shop.test/cherokee
+
+[Ꭰ]: https://shop.test/capital
+
+[µ]: https://shop.test/micro
+
+[ᾈ]: https://shop.test/iota
+
+[İ]: https://shop.test/dotted
+
+[straße]: https://shop.test/street
+
+See [FILE], [STORE], [Ᏸ], [ꭰ], [μ], [ἀι], [i̇] and [STRAẞE].
+
+See the order: https://shop.test/orders/1
+
+Regards,
+Shop
+
+If you're having trouble clicking the "See the order" button, copy and paste the URL below
+into your web browser: [https://shop.test/orders/1](https://shop.test/orders/1)
+
+© 2026 Shop. All rights reserved.

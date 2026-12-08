@@ -56,7 +56,7 @@ $ php artisan highlevel:user margaret@example.com --role=owner
 
 **The password.** It is hashed as the app's sign-in checks it: with Laravel's `Hash::make` in PHP, the framework's `hash.Make` in Go, and the `PasswordHash` column of the User model in Rust, each a bcrypt hash that the others read. A user made in one language signs in to the app of another on the same database.
 
-The three say the same words and exit with the same codes. [`highlevel conform`](conformance.md#commands-and-the-scheduler) holds each app to it: an admin made with a password, who then signs in to the API; a sample user given another role; a user made with a password at random; and a role the policies do not name, refused. An option the command does not take, or a second email, is refused by each framework in its own words: exit code 1 in PHP, 2 in Go and Rust.
+The three say the same words and exit with the same codes. [`highlevel conform`](conformance.md#commands-and-the-scheduler) holds each app to it: an admin made with a password, who then signs in to the API; a sample user given another role; a user made with a password at random; and a role the policies do not name, refused. An option the command does not take, or a second email, is refused as artisan refuses it (`The "--x" option does not exist.`), with exit code 1, in PHP and Rust. Go's framework refuses it before the command runs, in its own words (``unexpected argument `--x` ``), with exit code 2.
 
 ## Becoming admin
 

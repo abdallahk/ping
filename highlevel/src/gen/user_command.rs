@@ -74,6 +74,15 @@ pub fn unknown_role(app: &AppManifest, role: &str) -> String {
 /// Where the policies name no role.
 pub const NO_ROLES: &str = "The app's policies name no roles, so a user has none: leave out --role.";
 
+/// What artisan says of an option the command does not take, `--x` or `-x`,
+/// on its own: nothing is changed, and it exits with 1.
+pub fn no_option(option: &str) -> String {
+    format!("The \"{option}\" option does not exist.")
+}
+
+/// What artisan says of a second argument, after the email.
+pub const TOO_MANY: &str = "Too many arguments to \"highlevel:user\" command, expected arguments \"email\".";
+
 /// A password too short, or longer than bcrypt reads.
 pub const SHORT: &str = "A password has 8 characters at least.";
 pub const LONG: &str = "A password has 72 bytes at most, as much as bcrypt reads.";
@@ -522,6 +531,7 @@ pub fn rust(app: &AppManifest) -> GenFile {
     let (role_fill, role_said, role_shown) = role_made;
     // Words too long for the call that says them, as consts.
     let mut consts = consts + &rust_const("What a password too long is told.", "TOO_LONG", LONG);
+    consts += &rust_const("What artisan says of a second argument.", "TOO_MANY", TOO_MANY);
     if !app.uses_roles() {
         consts += &rust_const("What a role is told, where the policies name none.", "NO_ROLES", NO_ROLES);
     }
@@ -541,18 +551,26 @@ use crate::models::User;
 #[command("highlevel:user")]
 async fn highlevel_user(
     /// {email_help}
+    #[arg(allow_hyphen_values = true)]
     email: Option<String>,
     /// {name_help}
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1)]
     name: Option<String>,
     /// {role_help}
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1)]
     role: Option<String>,
     /// {password_help}
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1)]
     password: Option<String>,
+    /// What else is given, which is refused as artisan refuses it.
+    #[arg(hide = true, allow_hyphen_values = true)]
+    more: Vec<String>,
     console: &mut Console,
 ) -> laravel::Result<u8> {{
+    if let Some(refused) = not_taken(email.iter().chain(&more)) {{
+        console.error(refused);
+        return Ok(1);
+    }}
     let given = |value: Option<String>| value.filter(|value| !value.is_empty());
     let (name, role, password) = (given(name), given(role), given(password));
     let Some(email) = given(email) else {{
@@ -617,6 +635,24 @@ fn refuse(console: &mut Console, why: &str) -> u8 {{
     console.line(format!("{{why}}{unchanged}"));
     1
 }}
+
+/// What artisan says of the first word the command does not take, where clap would refuse it otherwise: an option it
+/// does not have (of `-qx`, the first letter that is not one of artisan's own), or an argument after the email.
+fn not_taken<'a>(words: impl Iterator<Item = &'a String>) -> Option<String> {{
+    words.enumerate().find_map(|(at, word)| {{
+        let option = if let Some(long) = word.strip_prefix("--") {{
+            format!("--{{}}", long.split('=').next().unwrap_or_default())
+        }} else if let Some(letters) = word.strip_prefix('-').filter(|letters| !letters.is_empty()) {{
+            let letter = letters.chars().find(|letter| !"hqVnv".contains(*letter));
+            format!("-{{}}", letter.or(letters.chars().next()).unwrap_or_default())
+        }} else if at > 0 {{
+            return Some(TOO_MANY.to_string());
+        }} else {{
+            return None;
+        }};
+        Some(format!({no_option}))
+    }})
+}}
 "#,
         about = ABOUT,
         email_help = EMAIL_HELP,
@@ -631,6 +667,7 @@ fn refuse(console: &mut Console, why: &str) -> u8 {{
         random_said = RANDOM_SAID,
         shown_once = lit(SHOWN_ONCE),
         unchanged = UNCHANGED,
+        no_option = lit(&no_option("{option}")),
         options = if app.uses_roles() { "--name, --role or --password" } else { "--name or --password" },
     );
     GenFile::new("src/highlevel/users.rs", content)
@@ -695,6 +732,20 @@ mod tests {
         }
         assert_eq!(admin_role(&renamed).as_deref(), Some("manager"));
         assert_eq!(run_in("rust").join(" "), "cargo run -- highlevel:user");
+    }
+
+    #[test]
+    fn rust_refuses_what_it_does_not_take_as_artisan_does() {
+        // Clap would exit with 2: the command takes the words itself, and says artisan's words with 1.
+        // An option given no value is not given, as artisan's `--role=` is.
+        let file = rust(&shop()).content;
+        assert!(file.contains("    #[arg(long, num_args = 0..=1)]\n    role: Option<String>,"), "{file}");
+        assert!(file.contains("    #[arg(allow_hyphen_values = true)]\n    email: Option<String>,"), "{file}");
+        assert!(file.contains("    #[arg(hide = true, allow_hyphen_values = true)]\n    more: Vec<String>,"), "{file}");
+        assert!(file.contains("if let Some(refused) = not_taken(email.iter().chain(&more)) {\n        console.error(refused);\n        return Ok(1);\n    }"), "{file}");
+        assert!(file.contains(r#"Some(format!("The \"{option}\" option does not exist."))"#), "{file}");
+        assert!(file.contains(r#"const TOO_MANY: &str = "Too many arguments to \"highlevel:user\" command, expected arguments \"email\".";"#), "{file}");
+        assert_eq!(no_option("--x"), r#"The "--x" option does not exist."#);
     }
 
     #[test]
