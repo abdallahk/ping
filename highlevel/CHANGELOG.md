@@ -25,7 +25,7 @@ Go and Rust, from the same entries as PHP, held to one conformance suite. The pl
 - **`highlevel:user`** in every app, in each language (`php artisan`, `go run .`, `cargo run --`): makes a user, or gives one a name, a role or a password, and refuses a role the policies do not name. [`docs/users-and-roles.md`](docs/users-and-roles.md) says how users sign in in each kit and how to become admin.
 - **`highlevel doctor`**: what the app still needs around its generated code, per language, each with the command or the line that does it.
 - **`highlevel init --lang`** and **`highlevel target add|remove`**: the languages an app is generated in. `init` finds the kit in the folder and takes its language.
-- **`status`** reports each language: whether its app is in the folder, which kit, and whether the code is wired in.
+- **`status`** reports each language: whether its app is in the folder, which kit, and whether the code is wired in. For a generated file edited by hand it names every way on, in the words `apply` uses when it stops there (`escaped_help` in its JSON; tool calls over MCP).
 - **Refusals as early as `check`.** A change that `plan` would refuse, such as a new required field with no default on a table that has rows, is refused by `check`, every `add`, `write` and the console when it is made. An unknown key, or a file that is not JSON, is reported with its line and the key it may have meant, beside every other problem.
 - **`add field`** puts the field in the model's resource, both requests and its table, as the console's form does (`--no-show`, `--no-ask` to leave it out). `add resource` on a model that the API serves already changes what is there.
 - **`plan`** lists the edits `apply` makes to files of yours, marked `≈`, each with what it changes.

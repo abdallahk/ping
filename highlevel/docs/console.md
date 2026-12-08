@@ -198,7 +198,7 @@ When the entries have a problem, or the plan cannot be made, the header says wha
 
 | Refused for | Ways on in Review |
 | --- | --- |
-| a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does; "Overwrite it" with what Highlevel writes, as `apply --force` does |
+| a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does (with `--base` for a generated base under a class of yours); "Overwrite it" with what Highlevel writes, as `apply --force` does |
 | a change that loses data, a change that breaks clients, a stub | the tick box for that consent, then Apply |
 | no app here | as below |
 

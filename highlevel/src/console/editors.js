@@ -714,10 +714,12 @@ function Blocked(blocked, { live, applyNow, d }) {
                 redrawDrawer();
               }, 'small', { title: 'highlevel diff ' + f.path }),
               button('Eject it', () => {
-                if (!confirm('Eject ' + f.path + '? Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.')) return;
+                // A generated base under a class of yours is ejected only when asked for by name.
+                const base = f.yours ? ' It is the generated base that keeps ' + f.yours + ' in step with the entries; ejected, it stops following them.' : '';
+                if (!confirm('Eject ' + f.path + '? Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.' + base)) return;
                 // Under `dev` the apply follows at once, as it would have.
-                act(tool('eject', { target: f.path }).then((r) => (r.ok && live ? tool('apply', d.allow) : r)), () => { d.diffs = {}; });
-              }, 'small', { title: 'highlevel eject ' + f.path }))),
+                act(tool('eject', f.yours ? { target: f.path, base: true } : { target: f.path }).then((r) => (r.ok && live ? tool('apply', d.allow) : r)), () => { d.diffs = {}; });
+              }, 'small', { title: 'highlevel eject ' + f.path + (f.yours ? ' --base' : '') }))),
           w.kind === 'edited'
             ? h('span', { class: 'hint' }, 'Or move the change ', f.yours ? ['into ', code(f.yours), ', the class of yours over it, '] : 'into the entries or a native function, ', 'where Highlevel does not write, and apply again.')
             : h('span', { class: 'hint' }, f.note || ''),
