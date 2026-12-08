@@ -178,7 +178,9 @@ Each token has its value and the kit's beside it, a colour picker that writes `o
 
 Changes are a draft: they are seen at once in both previews, and `Save` writes `highlevel/ui.json` with only what differs from the kit. `Import a shadcn theme` takes a registry item, its `cssVars`, or the CSS tweakcn and ui.shadcn.com/themes give (`:root { … } .dark { … }`), into the draft. `Export as a registry item` shows the item to copy.
 
-Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. Before the pages are on, the view turns them on, and says that they need an app made from the starter kit, as `highlevel new` makes one, and that `highlevel doctor` says whether this app has what they need. The tokens can be tried on the kit's own look until then, and what was tried is kept.
+Then the icons (see [pages](pages.md#icons)): what marks each thing on the pages, model by model with its own endpoints and the values of its enums, then the domains, then the notifications. Each shows its icon, its key (`Order.pay`) and whether it was set or comes by default from the words of its name. A click opens the picker: a search over lucide's icons and the app's own, `Add an icon…` to bring in an SVG file under a name of yours, and `Use the default` to give the slot back the icon of its name. A name typed and Enter pressed that is no icon is refused with the nearest one, to take at a click. An icon is saved as it is chosen, as `highlevel ui icon` saves it, not with the draft. The standard actions (create, edit, delete, export, import) are listed with their icons as fixed: each is one icon on every model.
+
+Under it, the pages: which models, at which paths, with which buttons, the icon of each, the API they are drawn from and the path they are served under. A model's icon is chosen there with the same picker. Before the pages are on, the view turns them on, and says that they need an app made from the starter kit, as `highlevel new` makes one, and that `highlevel doctor` says whether this app has what they need. The tokens can be tried on the kit's own look until then, and what was tried is kept.
 
 ## Pages
 
@@ -186,9 +188,9 @@ The fifth view is the app's pages, block by block. The rail lists the pages of t
 
 In the middle, the outline: the page's blocks as a tree. A block is dragged before, after or into another, or moved with Alt+↑ and Alt+↓. Under it, the chosen block's props, each as its type calls for: a switch, a choice of its values, a field of the model or a path through a relation, fields in order as chips, a measure, a sort, tab labels, JSON for `where`. A prop left alone shows what the block does without it, and one that was set can be given back to the default. `Save` is one [`change block`](pages.md#change-block).
 
-On the right, the page as the app draws it, inside the app's own sidebar or header, in its tokens, light or dark, with the data [`page data`](pages.md#page-data) reads from sample records. The sidebar's or header's links open the other pages, and it can be turned off to see the page alone. Its range control, the record of a record's page and who opens it change what is read. A block hidden from that user, or refused, says why in place.
+On the right, the page as the app draws it, inside the app's own sidebar or header, in its tokens, light or dark, with the data [`page data`](pages.md#page-data) reads from sample records, and with the icons it will have: the model's in its header, an endpoint's on its button, a value's on its badge. The sidebar's or header's links open the other pages, and it can be turned off to see the page alone. Its range control, the record of a record's page and who opens it change what is read. A block hidden from that user, or refused, says why in place.
 
-A block clicked in the page is chosen in the outline. Blocks are added from a palette of the components, where they were asked for. A page of its own is added and removed here, and a model's page can be given its default blocks back.
+A block clicked in the page is chosen in the outline. Blocks are added from a palette of the components, where they were asked for. A page of its own is added and removed here, and a model's page can be given its default blocks back. A block's `icon` and a new page's are chosen with the icon picker of the Design view.
 
 ## Review and apply
 

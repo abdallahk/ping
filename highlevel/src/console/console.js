@@ -159,9 +159,10 @@ function ask(question, more) {
   });
 }
 
-/// Run an operation. A refusal is shown where the person is working; a success
-/// redraws the app from the entries as they now are.
-async function act(promise, done) {
+/// Run an operation. A refusal is shown where the person is working, or
+/// given to `refused` to show; a success redraws the app from the entries
+/// as they now are.
+async function act(promise, done, refused) {
   if (S.busy) return false;
   // What was pressed: a refusal is shown beside it.
   S.pressed = document.activeElement;
@@ -176,7 +177,8 @@ async function act(promise, done) {
   const settle = () => { S.busy = false; document.body.classList.remove('busy'); };
   if (!result.ok) {
     settle();
-    showError(problems(result));
+    if (refused) refused(result);
+    else showError(problems(result));
     return false;
   }
   showError(null);

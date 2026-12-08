@@ -399,7 +399,12 @@ impl Server {
         out.insert("routes".into(), self.command(&["routes"]));
         // The pages and their design tokens, when the app has them.
         let ui = self.command(&["ui", "show"]);
+        let pages = ui.get("ui").is_some_and(Value::is_object);
         out.insert("ui".into(), ui.get("ui").cloned().unwrap_or(Value::Null));
+        // Every slot an icon marks, with its icon and where it comes from,
+        // the app's own icons and the standard actions': as `ui icon` lists them.
+        let icons = if pages { self.command(&["ui", "icon"]) } else { Value::Null };
+        out.insert("icons".into(), if icons["ok"] == json!(true) { icons } else { Value::Null });
         // The kit's own tokens, to try a look on before the pages are on.
         out.insert("kit_tokens".into(), crate::ui::effective(&crate::ui::Tokens::default()));
         Value::Object(out)
@@ -593,7 +598,9 @@ impl Server {
 
     /// lucide-react's icons, as the app has it installed, else as Highlevel
     /// holds them: every name, with the names of the app's own icons beside
-    /// them, or the lines of those asked for (`?names=ShoppingBag,Sparkles`).
+    /// them, or the lines of those asked for (`?names=ShoppingBag,Sparkles`),
+    /// and the app's own among them taken apart to be drawn as the pages
+    /// draw them. One of its own that the app could not keep is not drawn.
     fn lucide(&self, query: &str) -> Response {
         let asked: Vec<String> = query
             .split('&')
@@ -616,7 +623,16 @@ impl Server {
             Some(_) => crate::brand::lucide_icons(&self.root, &names),
             None => names.iter().filter_map(|n| Some((n.to_string(), crate::icons::lucide_shapes(n)?))).collect(),
         };
-        Response::json(200, &json!({ "icons": icons }))
+        let own: Map<String, Value> = crate::icons::own(&self.root)
+            .into_iter()
+            .filter(|(name, svg)| asked.contains(name) && crate::icons::own_problem(svg).is_none())
+            .filter_map(|(name, svg)| {
+                let parts = crate::icons::own_parts(&svg)?;
+                let paint: Map<String, Value> = parts.paint.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                Some((name, json!({ "viewBox": parts.view_box, "paint": paint, "body": parts.body })))
+            })
+            .collect();
+        Response::json(200, &json!({ "icons": icons, "own": own }))
     }
 
     /// An image of the brand's, as SVG text, to be drawn in the previews.
@@ -857,6 +873,15 @@ mod tests {
         };
         assert_eq!(read("/api/lucide", "").1["names"], json!(["ShoppingBag"]));
         assert_eq!(read("/api/lucide", "names=ShoppingBag,Nope").1["icons"], json!({ "ShoppingBag": "<path d=\"M6 2 3 6\"/>" }));
+        // The app's own icons are drawn from their parts, as the pages draw them; one it could not keep is not.
+        std::fs::create_dir_all(root.join("highlevel/icons")).unwrap();
+        let ledger = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"currentColor\">\n<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/>\n</svg>\n";
+        std::fs::write(root.join("highlevel/icons/Ledger.svg"), ledger).unwrap();
+        std::fs::write(root.join("highlevel/icons/Styled.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"><style>body{}</style></svg>").unwrap();
+        assert_eq!(read("/api/lucide", "").1["own"], json!(["Ledger", "Styled"]));
+        let drawn = read("/api/lucide", "names=ShoppingBag,Ledger,Styled").1;
+        assert_eq!(drawn["own"], json!({ "Ledger": { "viewBox": "0 0 24 24", "paint": { "fill": "currentColor" }, "body": "<rect x=\"4\" y=\"4\" width=\"16\" height=\"16\"/>" } }));
+        assert_eq!(drawn["icons"].as_object().map(|o| o.len()), Some(1));
         assert!(read("/api/brand/mark.svg", "").1["svg"].as_str().unwrap().starts_with("<svg"));
         assert_eq!(read("/api/brand/..%2Fui.json", "").0, 404);
         assert_eq!(read("/api/brand/other.svg", "").0, 404);
