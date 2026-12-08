@@ -45,6 +45,11 @@ pub fn add_ui(ctx: &Ctx, args: &UiArgs) -> Result<Edit, Failure> {
             entry.insert("kind".into(), json!("ui"));
             entry.insert("kit".into(), json!("react"));
             set(&mut entry);
+            // The app's own name beside the kit's mark, as the sidebar heads its
+            // pages, in place of `APP_NAME`, which a new app has as `Laravel`.
+            if let Some(name) = ctx.source.app.as_ref().map(|app| app.name.trim()).filter(|n| !n.is_empty()) {
+                entry.insert("brand".into(), json!({ "name": crate::names::words(name) }));
+            }
             create(ctx, file(), Value::Object(entry))?
         }
     };

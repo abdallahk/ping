@@ -48,7 +48,7 @@ $ highlevel new shop --from kits/go-react
 ==> highlevel init --lang go
 …
 ==> highlevel apply
-Applied for shop (go): 116 files created, 0 unchanged.
+Applied for shop (go): 121 files created, 0 unchanged.
 …
 ==> go mod tidy
 

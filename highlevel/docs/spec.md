@@ -824,7 +824,7 @@ With none of them, the kit's own mark. Beside it:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `name` | the app's name (`APP_NAME`) | the name beside the mark; `""` for the mark alone, as for a logo that holds the name |
+| `name` | the app's name (`APP_NAME`) | the name beside the mark; `""` for the mark alone, as for a logo that holds the name. `highlevel add ui` sets it to the name in `app.json`, in words (`Shop`), as `APP_NAME` is `Laravel` in a new app |
 | `tile` | `true` | the mark on a tile of the brand colour (`sidebar-primary`), rounded as the `radius` token says, as the kit draws its own; `false` for the mark alone |
 | `favicon` | `true` | the browser's icon drawn from the mark, in light and dark as the visitor's system is, in place of the kit's three icons. A lucide icon is drawn into it once lucide-react is installed (`npm install`) |
 
