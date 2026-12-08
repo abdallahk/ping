@@ -1130,7 +1130,12 @@ mod tests {
         let files = kit();
         let before = files.0.borrow().clone();
         let first = wire(&files, &ui("header")).unwrap();
-        assert!(first.notes.is_empty(), "{:?}", first.notes);
+        // Without the kit's stylesheet at hand, wiring says to import the tokens' own.
+        if before.contains_key(CSS) {
+            assert!(first.notes.is_empty(), "{:?}", first.notes);
+        } else {
+            assert!(first.notes.iter().all(|note| note.contains("highlevel.css")), "{:?}", first.notes);
+        }
         let wired = files.0.borrow().clone();
         let sidebar = &wired[SIDEBAR];
         assert!(sidebar.contains("<HighlevelNav />") && sidebar.contains("from '@/components/highlevel/nav'"));
