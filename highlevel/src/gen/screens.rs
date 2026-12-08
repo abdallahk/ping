@@ -731,17 +731,16 @@ fn list_icon(app: &AppManifest, ui: &UiInfo, model: &str) -> String {
 }
 
 /// The navigation, for the console: each link with its group, its icon and
-/// the page it opens. `group_icon` is the icon beside the group's heading,
-/// when the navigation is grouped and its domain has one.
+/// the page it opens. `group` and `group_icon` are its domain's heading and
+/// the icon beside it, when it has one, drawn while the navigation is
+/// grouped by domain: given either way, so that a preview of the other
+/// setting draws them too.
 pub fn menu(app: &AppManifest) -> Value {
     let Some(ui) = &app.ui else { return json!([]) };
     let screens = screens(app, ui);
     let items: Vec<Value> = menu_items(app, ui, &screens)
         .into_iter()
-        .map(|i| {
-            let group_icon = i.group_icon.filter(|_| ui.nav.groups);
-            json!({ "group": i.group, "group_icon": group_icon, "title": i.title, "icon": i.icon, "page": i.page, "url": i.url })
-        })
+        .map(|i| json!({ "group": i.group, "group_icon": i.group_icon, "title": i.title, "icon": i.icon, "page": i.page, "url": i.url }))
         .collect();
     Value::Array(items)
 }
@@ -939,7 +938,7 @@ mod tests {
         let (_, app) = shop();
         let file = registry(&app);
         assert!(
-            file.contains("import type { LucideIcon } from 'lucide-react';\nimport {\n    ChartLine,\n    CircleCheck,\n    CreditCard,\n    FilePen,\n    Package,\n    Plus,\n    Receipt,\n    Truck,\n    Users,\n} from 'lucide-react';\n"),
+            file.contains("import type { LucideIcon } from 'lucide-react';\nimport {\n    ChartLine,\n    CircleCheck,\n    CreditCard,\n    FilePen,\n    LayoutDashboard,\n    Package,\n    Plus,\n    Receipt,\n    Truck,\n    Users,\n} from 'lucide-react';\n"),
             "{file}"
         );
         assert!(file.contains("export const icons: Record<string, LucideIcon> = {\n    ChartLine,\n    CircleCheck,\n"), "{file}");
@@ -952,12 +951,15 @@ mod tests {
     #[test]
     fn the_registry_holds_only_the_icons_drawn() {
         let (source, mut app) = shop();
-        // The navigation imports its own icons, and the kit draws create,
-        // edit, delete, export and import with fixed ones: none is held here.
+        // The navigation imports its own icons (a domain's beside its
+        // heading), and the kit draws create, edit, delete, export and import
+        // with fixed ones: none is held here.
         let file = registry(&app);
-        for unused in ["LayoutDashboard", "Trash2", "Pencil", "Download", "Upload"] {
+        for unused in ["BadgeDollarSign", "Trash2", "Pencil", "Download", "Upload"] {
             assert!(!file.contains(unused), "{unused}: {file}");
         }
+        // A custom page's header draws its icon, as the navigation does.
+        assert!(file.contains("    LayoutDashboard,\n"), "{file}");
         // A value drawn with another icon takes its old one out.
         let ui = app.ui.as_mut().unwrap();
         ui.icons.insert("Order.status=paid".into(), Icon { name: "BadgeCheck".into(), own: false, set: true });
@@ -985,7 +987,22 @@ mod tests {
         app.pages = crate::pages::build(&source, &app);
         let file = registry(&app);
         assert!(file.contains("    Users,\n} from 'lucide-react';\nimport { Ledger } from './icons';\n"), "{file}");
-        assert!(file.contains("    FilePen,\n    Ledger,\n    Package,\n"), "{file}");
+        assert!(file.contains("    FilePen,\n    LayoutDashboard,\n    Ledger,\n    Package,\n"), "{file}");
         assert!(!file.contains("CircleCheck") && !file.contains("CreditCard"), "{file}");
+    }
+
+    #[test]
+    fn the_menu_gives_each_domains_icon_grouped_or_not() {
+        let (_, mut app) = shop();
+        let heading = |app: &AppManifest, group: &str| {
+            let menu = menu(app);
+            menu.as_array().unwrap().iter().find(|i| i["group"] == json!(group)).unwrap()["group_icon"].clone()
+        };
+        assert_eq!(heading(&app, "Sales"), json!("BadgeDollarSign"));
+        // The pages of no domain are under the app's name, which has none.
+        assert_eq!(heading(&app, "Shop"), Value::Null);
+        // A preview of the navigation grouped draws them before it is saved so.
+        app.ui.as_mut().unwrap().nav.groups = false;
+        assert_eq!(heading(&app, "Sales"), json!("BadgeDollarSign"));
     }
 }

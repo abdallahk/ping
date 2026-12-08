@@ -518,16 +518,24 @@ function NotificationLane(ref) {
       ])]));
 }
 
+/// The colour of a notice's tone, on its line in the bell.
+const BELL_TONES = { info: 'var(--blue)', success: 'var(--ok)', warning: 'var(--warn)', danger: 'var(--bad)' };
+
 /// What the bell in the app's header shows of a stored notification: what
-/// its notice says, else the mail's subject and lines.
+/// its notice says, else the mail's subject and lines. Its line starts with
+/// the notification's icon in its tone's colour, as the bell draws it for
+/// one kept for the app's users; else with its tone.
 function BellNotice(n) {
   const notice = n.notice || {};
   const greets = (line) => /,\s*$/.test(line) && !line.includes('.');
   const lines = (n.lines || []).filter((line, i) => !(i === 0 && greets(line)));
   const body = notice.body != null ? notice.body : lines.join(' ');
   const leads = notice.url || (n.action && n.action.url);
+  const icon = (n.to || 'User') === 'User' ? slotIcon('notification:' + n.name) : null;
+  const mark = icon ? PageIcon(icon, 'bell-ico', BELL_TONES[notice.tone] || 'var(--ink-3)')
+    : notice.tone && h('span', { class: 'tone-dot tone-' + notice.tone, title: notice.tone });
   return h('div', { class: 'mail bell-notice' },
-    h('div', { class: 'mail-subject' }, notice.tone && h('span', { class: 'tone-dot tone-' + notice.tone, title: notice.tone }), templateText(notice.title || n.subject || title(words(n.name).toLowerCase()))),
+    h('div', { class: 'mail-subject' }, mark, h('span', {}, templateText(notice.title || n.subject || title(words(n.name).toLowerCase())))),
     body && h('p', {}, templateText(body)),
     h('p', { class: 'muted' }, leads ? ['Opens ', templateText(leads)] : 'Opens the page of the record it is given, when it has one'));
 }

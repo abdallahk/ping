@@ -889,7 +889,11 @@ export function ActionBlock({ block }: { block: ActionBlockSpec }) {
                                 variant="outline"
                                 disabled={processing}
                             >
-                                {processing && <Busy />}
+                                {processing ? (
+                                    <Busy />
+                                ) : (
+                                    <NamedIcon name={block.submit_icon} />
+                                )}
                                 {block.submit}
                             </Button>
                         </div>

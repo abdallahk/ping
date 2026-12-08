@@ -2,8 +2,9 @@
 //
 // The navigation is the kit's sidebar down the side, or its header across
 // the top, with the app's own pages in it as `apply` writes them: a group
-// for each domain, or every page a link of its own. The switch between light
-// and dark sits at the foot of the sidebar, or among the header's buttons.
+// for each domain, with the domain's icon beside its heading, or every page
+// a link of its own. The switch between light and dark sits at the foot of
+// the sidebar, or among the header's buttons.
 
 const SHELL_NAV = { layout: 'sidebar', variant: 'inset', collapsible: 'icon', groups: true };
 const SHELL_LOOK = { default: 'system', dark: true, toggle: true };
@@ -419,12 +420,14 @@ function shellMenu() {
   return models().map((m) => ({ group: m.entry.domain ? title(m.entry.domain) : appEntry().name || 'App', title: title(plural(lower(m.entry.name))), icon: 'Table2', page: m.entry.name + '.list', url: '' }));
 }
 
+/// The links in their groups: a domain's under its heading, with the
+/// domain's icon beside it, when the navigation is grouped by domain.
 function shellGroups(nav) {
   const groups = [];
   for (const item of shellMenu()) {
     const label = nav.groups ? item.group : '';
     let g = groups.find((x) => x.label === label);
-    if (!g) groups.push((g = { label, items: [] }));
+    if (!g) groups.push((g = { label, icon: (label && item.group_icon) || null, items: [] }));
     g.items.push(item);
   }
   return groups;
@@ -502,7 +505,7 @@ function AppShell(opts) {
           groups.map((g) => (g.label && g.items.length > 1
             ? h('span', { class: 'sh-menu' + (open === g.label ? ' open' : '') },
               h('button', { type: 'button', class: 'sh-tab' + (g.items.some(isOn) ? ' on' : ''), 'aria-expanded': open === g.label ? 'true' : 'false',
-                onclick: (e) => { e.stopPropagation(); S.shellOpen = open === g.label ? null : scope + ':' + g.label; render(); } }, g.label, ShellIcon('ChevronDown', 'sh-chev')),
+                onclick: (e) => { e.stopPropagation(); S.shellOpen = open === g.label ? null : scope + ':' + g.label; render(); } }, g.icon && ShellIcon(g.icon), g.label, ShellIcon('ChevronDown', 'sh-chev')),
               open === g.label && h('div', { class: 'sh-drop' }, g.items.map((item) => h('a', { href: '#', class: 'sh-drop-link' + (isOn(item) ? ' on' : ''), onclick: pick(item) }, ShellIcon(item.icon), item.title))))
             : g.items.map(tab)))),
         h('span', { class: 'sh-grow' }),
@@ -518,7 +521,7 @@ function AppShell(opts) {
     h('aside', { class: 'sh-bar' },
       ShellBrand(),
       h('div', { class: 'sh-group' }, h('span', { class: 'sh-label' }, 'Platform'), h('a', { href: '#', class: 'sh-link', onclick: (e) => e.preventDefault() }, ShellIcon('LayoutGrid'), h('span', {}, 'Dashboard'))),
-      groups.map((g) => h('div', { class: 'sh-group' }, g.label && h('span', { class: 'sh-label' }, g.label), g.items.map(link))),
+      groups.map((g) => h('div', { class: 'sh-group' }, g.label && h('span', { class: 'sh-label' }, g.icon && ShellIcon(g.icon), g.label), g.items.map(link))),
       h('div', { class: 'sh-foot' },
         toggle && h('button', { type: 'button', class: 'sh-link', title: shut ? 'Appearance' : null, onclick: onlook }, ShellIcon(opts.mode === 'dark' ? 'Moon' : 'Sun'), h('span', {}, 'Appearance'), h('span', { class: 'sh-val' }, look.default === 'system' ? 'System' : lookNow)),
         h('div', { class: 'sh-user' }, h('i', { class: 'sh-avatar' }, 'AL'), h('span', {}, 'Ada Lovelace')))),

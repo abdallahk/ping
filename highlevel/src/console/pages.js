@@ -1121,6 +1121,14 @@ function valueSlot(model, path, value) {
 
 const Card = (head, ...body) => h('div', { class: 'pv-card' }, head && h('div', { class: 'pv-card-head' }, head), body);
 
+/// A block's title, with its own icon before it when it has one, as the
+/// pages draw it. With no title there is nothing, its icon neither: an icon
+/// alone reads as nothing in particular.
+function Titled(b, text) {
+  if (!text) return null;
+  return h('span', { class: 'pv-titled' }, PageIcon(b.icon, 'pv-title-ico'), text);
+}
+
 /** The menu of a block that offers ranges of its own, at the one it starts on. */
 function OwnRange(b, d) {
   if (!b.ranges || !b.ranges.length) return null;
@@ -1242,15 +1250,15 @@ const DRAW = {
           onclick: (e) => { e.stopPropagation(); choose(r); },
         }, RANGE_LABEL[r])))
       : select(range, offered.map((r) => [r, RANGE_NAME[r] || r]), choose, { 'aria-label': 'Range', class: 'pv-select', onclick: (e) => e.stopPropagation() });
-    // A model's pages carry its icon in their heading.
-    const icon = ctx.page.view !== 'custom' && ctx.page.model ? slotIcon(ctx.page.model) : null;
+    // The page's icon heads it, as its header gives it: a model's pages carry the model's.
     return h('div', { class: 'pv-header' },
-      h('div', {}, h('h4', {}, PageIcon(icon, 'pv-head-ico'), fill(b.title || ctx.shown.title, ctx.record)), b.description && h('p', { class: 'pv-muted' }, fill(b.description, ctx.record))),
+      h('div', {}, h('h4', {}, PageIcon(b.icon, 'pv-head-ico'), fill(b.title || ctx.shown.title, ctx.record)), b.description && h('p', { class: 'pv-muted' }, fill(b.description, ctx.record))),
       h('div', { class: 'pv-row' }, control, pvButtons(b.buttons || [])));
   },
   text: (b, d, ctx) => h('div', { class: 'pv-text' }, String(fill(b.body, ctx.record)).split(/\n\s*\n/).map((p) => h('p', {}, p))),
+  // Its own icon, in its tone's colour, or its tone's.
   callout: (b) => h('div', { class: 'pv-callout tone-' + (b.tone || 'info') },
-    svg('svg', { viewBox: '0 0 16 16', width: 15, height: 15, 'aria-hidden': 'true' },
+    b.icon ? PageIcon(b.icon, 'pv-callout-ico') : svg('svg', { viewBox: '0 0 16 16', width: 15, height: 15, 'aria-hidden': 'true' },
       svg('circle', { cx: 8, cy: 8, r: 6.25, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' }),
       svg('path', { d: b.tone === 'success' ? 'M5.5 8.2 7.2 9.8 10.5 6.4' : b.tone === 'danger' ? 'M6 6l4 4M10 6l-4 4' : b.tone === 'warning' ? 'M8 5v3.5M8 10.8v.01' : 'M8 7.4v3.6M8 5.2v.01', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' })),
     h('div', {}, h('b', {}, b.title), b.body && h('p', { class: 'pv-muted' }, b.body))),
@@ -1263,7 +1271,7 @@ const DRAW = {
   grid: (b, d, ctx) => h('div', { class: 'pv-grid', style: '--cols:' + (b.columns || 2) }, (b.blocks || []).map((x) => Block(x, ctx)),
     !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, 'An empty grid: add blocks into it.')),
   section: (b, d, ctx) => h('div', { class: 'pv-section' },
-    h('div', {}, h('h5', {}, b.title), b.description && h('p', { class: 'pv-muted' }, b.description)),
+    h('div', {}, h('h5', {}, Titled(b, b.title)), b.description && h('p', { class: 'pv-muted' }, b.description)),
     (b.blocks || []).map((x) => Block(x, ctx)),
     !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, 'An empty section: add blocks into it.')),
   tabs(b, d, ctx) {
@@ -1277,17 +1285,17 @@ const DRAW = {
   },
   stat: (b, d) => Card(null,
     h('div', { class: 'pv-stat' },
-      h('div', { class: 'pv-row spread' }, h('span', { class: 'pv-muted' }, b.label), OwnRange(b, d)),
+      h('div', { class: 'pv-row spread' }, h('span', { class: 'pv-muted' }, Titled(b, b.label)), OwnRange(b, d)),
       h('div', { class: 'pv-stat-row' }, h('b', { class: 'pv-big pv-num' }, pvNumber(d.value, b.format)), b.trend && Spark(d.trend)),
       Delta(d.value, d.previous, d.range, b.up))),
   progress(b, d) {
     const pct = d.target ? Math.min(100, (d.value / d.target) * 100) : 0;
     return Card(null, h('div', { class: 'pv-stat' },
-      h('div', { class: 'pv-row spread' }, h('span', {}, b.label), OwnRange(b, d) || h('span', { class: 'pv-num pv-muted' }, Math.round(pct) + '%')),
+      h('div', { class: 'pv-row spread' }, h('span', {}, Titled(b, b.label)), OwnRange(b, d) || h('span', { class: 'pv-num pv-muted' }, Math.round(pct) + '%')),
       h('div', { class: 'pv-track' }, h('i', { style: 'width:' + pct + '%' })),
       h('span', { class: 'pv-muted' }, h('b', { class: 'pv-num pv-ink' }, pvNumber(d.value, b.format)), ' of ', h('span', { class: 'pv-num' }, pvNumber(d.target, b.format)))));
   },
-  chart: (b, d) => Card(h('span', { class: 'pv-row spread' }, h('span', {}, b.title), OwnRange(b, d)), Chart(b, d)),
+  chart: (b, d) => Card(h('span', { class: 'pv-row spread' }, Titled(b, b.title), OwnRange(b, d)), Chart(b, d)),
   table(b, d) {
     const cols = (b.columns || []).filter((c) => !c.hidden);
     const rows = d.rows || [];
@@ -1297,7 +1305,7 @@ const DRAW = {
     const tools = (b.search && b.search.length) || (b.filters && b.filters.length) || (b.groups && b.groups.length) || cols.length;
     const group = d.group ? (b.groups || []).find((g) => g.name === d.group) : null;
     const summed = cols.some((c) => c.summary);
-    const head = b.title ? h('span', {}, b.title) : null;
+    const head = Titled(b, b.title);
     const lines = [];
     let last;
     for (const r of rows.slice(0, 8)) {
@@ -1319,9 +1327,10 @@ const DRAW = {
         b.search && b.search.length > 0 && h('span', { class: 'pv-input' }, 'Search…'),
         (b.filters || []).map((f) => h('span', { class: 'pv-btn outline dashed' }, '+ ' + (f.label || title(f.key || f.name || f)))),
         h('span', { class: 'pv-grow' }),
-        b.import && h('span', { class: 'pv-btn outline', title: 'Makes ' + (b.model || 'records') + ' records from the rows of a CSV file, matching its columns to ' + b.import.fields.length + ' fields' }, 'Import'),
-        Array.isArray(b.export) && b.export.length > 0 && rows.length > 0 && h('span', { class: 'pv-btn outline', title: 'Downloads the rows as a CSV or an Excel file, with ' + b.export.length + ' columns to pick from' }, 'Export'),
-        h('span', { class: 'pv-btn outline' }, 'View')),
+        // With the icons the kit draws them with: import and export the standard actions', View its own.
+        b.import && h('span', { class: 'pv-btn outline', title: 'Makes ' + (b.model || 'records') + ' records from the rows of a CSV file, matching its columns to ' + b.import.fields.length + ' fields' }, PageIcon(actionIcon('import')), 'Import'),
+        Array.isArray(b.export) && b.export.length > 0 && rows.length > 0 && h('span', { class: 'pv-btn outline', title: 'Downloads the rows as a CSV or an Excel file, with ' + b.export.length + ' columns to pick from' }, PageIcon(actionIcon('export')), 'Export'),
+        h('span', { class: 'pv-btn outline' }, PageIcon('SlidersHorizontal'), 'View')),
       h('div', { class: 'pv-table', style: '--cols:' + Math.max(1, cols.length) },
         h('div', { class: 'pv-tr pv-th' }, cols.map((c) => h('span', { class: right(c) }, c.label, c.sort && d.sort && d.sort.replace(/^-/, '') === c.key ? (d.sort.startsWith('-') ? ' ↓' : ' ↑') : ''))),
         lines,
@@ -1337,7 +1346,7 @@ const DRAW = {
   },
   list(b, d) {
     const rows = d.rows || [];
-    return Card(b.title && h('span', {}, b.title),
+    return Card(Titled(b, b.title),
       rows.length ? h('ul', { class: 'pv-list' }, rows.map((r) => h('li', {},
         h('div', { class: 'pv-list-main' }, b.show && h('span', { class: 'pv-ink' }, String(dig(r, b.show.key) ?? '—')), b.description && h('span', { class: 'pv-muted' }, String(dig(r, b.description.key) ?? ''))),
         b.meta && h('span', {}, Cell(r, b.meta, b.model)),
@@ -1345,7 +1354,7 @@ const DRAW = {
   },
   timeline(b, d) {
     const rows = d.rows || [];
-    return Card(b.title && h('span', {}, b.title),
+    return Card(Titled(b, b.title),
       rows.length ? h('ol', { class: 'pv-timeline' }, rows.map((r) => h('li', {},
         h('div', {}, b.show && h('span', { class: 'pv-ink' }, String(dig(r, b.show.key) ?? '—')), b.description && h('span', { class: 'pv-muted' }, ' · ' + String(dig(r, b.description.key) ?? ''))),
         b.date && h('span', { class: 'pv-muted pv-date' }, pvDate(dig(r, b.date.key), b.date.kind))))) : h('div', { class: 'pv-empty' }, 'Nothing yet.'));
@@ -1355,13 +1364,15 @@ const DRAW = {
     const card = b.card || [];
     const group = b.group && typeof b.group === 'object' ? b.group.key : b.group;
     const icon = (l) => slotIcon(valueSlot(b.model, group, l.value));
-    return h('div', { class: 'pv-board', style: '--lanes:' + Math.max(1, lanes.length) }, lanes.map((l, li) => h('div', { class: 'pv-lane' },
+    // Its title above the lanes, when it has one.
+    return [b.title && h('div', { class: 'pv-kanban-head' }, Titled(b, b.title)),
+      h('div', { class: 'pv-board', style: '--lanes:' + Math.max(1, lanes.length) }, lanes.map((l, li) => h('div', { class: 'pv-lane' },
       h('div', { class: 'pv-lane-head' }, icon(l) ? PageIcon(icon(l), 'pv-badge-ico', 'var(--t-series-' + (li % 6 + 1) + ')') : h('i', { style: 'background:var(--t-series-' + (li % 6 + 1) + ')' }),
         h('span', {}, title(String(l.value))), h('span', { class: 'pv-num pv-muted' }, l.count)),
       (l.rows || []).slice(0, 3).map((r) => h('div', { class: 'pv-kcard' }, card.map((c, ci) => h('span', { class: ci ? 'pv-muted' : 'pv-ink' }, Cell(r, c, b.model))))),
-      l.count > 3 && h('span', { class: 'pv-muted pv-more' }, (l.count - Math.min(3, (l.rows || []).length)) + ' more'))));
+      l.count > 3 && h('span', { class: 'pv-muted pv-more' }, (l.count - Math.min(3, (l.rows || []).length)) + ' more'))))];
   },
-  details: (b, d, ctx) => Card(b.title && h('span', {}, b.title),
+  details: (b, d, ctx) => Card(Titled(b, b.title),
     h('dl', { class: 'pv-dl' }, (b.columns || []).map((c) => [h('dt', {}, c.label), h('dd', {}, ctx.record ? Cell(ctx.record, c, b.model || ctx.page.model) : '—')]))),
   form(b, d, ctx) {
     const values = b.mode === 'update' ? ctx.record : null;
@@ -1381,7 +1392,7 @@ const DRAW = {
     const groups = (b.sections || []).length
       ? b.sections.map((s) => ({ s, list: s.fields.map((n) => visible.find((f) => f.name === n)).filter(Boolean) })).filter((g) => g.list.length)
       : [{ s: {}, list: visible }];
-    return Card(b.title && h('span', {}, b.title),
+    return Card(Titled(b, b.title),
       h('div', { class: 'pv-form' }, groups.map(({ s, list }) => h('div', { class: 'pv-sect' },
         s.title && h('div', { class: 'pv-sect-head' }, h('b', {}, s.collapsed ? '▸ ' + s.title : s.title), s.description && h('span', { class: 'pv-muted' }, s.description)),
         !s.collapsed && list.map(field)))),
@@ -1389,9 +1400,10 @@ const DRAW = {
         b.mode === 'create' && b.another && h('span', { class: 'pv-btn outline' }, 'Create and add another'),
         h('span', { class: 'pv-btn primary' }, b.submit || (b.mode === 'update' ? 'Save' : 'Create'))));
   },
-  action: (b, d, ctx) => Card(null, h('div', { class: 'pv-action' },
-    h('div', {}, h('b', {}, b.title || title(String(b.endpoint || '').split('.').pop())), b.description && h('p', { class: 'pv-muted' }, b.description)),
-    h('span', { class: 'pv-btn outline' }, PageIcon(slotIcon(String(b.endpoint || '').includes('.') ? b.endpoint : (b.model || ctx.page.model) + '.' + b.endpoint)), b.submit || title(String(b.endpoint || '').split('.').pop())))),
+  // Its button wears its endpoint's icon, as the page gives it.
+  action: (b) => Card(null, h('div', { class: 'pv-action' },
+    h('div', {}, h('b', {}, Titled(b, b.title || title(String(b.endpoint || '').split('.').pop()))), b.description && h('p', { class: 'pv-muted' }, b.description)),
+    h('span', { class: 'pv-btn outline' }, PageIcon(b.submit_icon), b.submit || title(String(b.endpoint || '').split('.').pop())))),
   unknown: (b) => h('div', { class: 'pv-ghost' }, b.type),
 };
 

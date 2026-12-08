@@ -726,6 +726,8 @@ async function main() {
   await page.click('.drawer-foot >> text=Close');
   // The app's shell: the sidebar or the header, and light and dark.
   check('the previews draw the page in the kit’s sidebar, with a heading for each domain', (await page.locator('.dz-preview.dz-light .sh-side.v-inset .sh-label:text-is("Sales")').count()) === 1);
+  await page.waitForSelector('.dz-preview.dz-light .sh-label:text-is("Sales") svg[data-icon="BadgeDollarSign"]');
+  check('and the domain’s icon beside its heading, as the app draws it', (await page.locator('.dz-preview.dz-light .sh-label:text-is("Analytics") svg[data-icon="ChartLine"]').count()) === 1);
   await page.click('.dz-pane.on .sh-trigger');
   check('its button closes it to its icons', (await page.locator('.dz-preview.dz-light .sh-side.shut-icon').count()) + (await page.locator('.dz-preview.dz-dark .sh-side.shut-icon').count()) === 1);
   await page.click('.dz-layout:has-text("Header")');
@@ -846,9 +848,16 @@ async function main() {
   check('a block chosen in the page is chosen in the outline', await page.isVisible('.pg-row.on[data-id="sales"]'));
   await page.click('.pg-prop[data-prop="kind"] button:has-text("Area")');
   await page.locator('.pg-prop[data-prop="title"] input').fill('Orders, day by day');
+  await page.click('.pg-prop[data-prop="icon"] .ip-current');
+  await page.fill('.pg-prop[data-prop="icon"] .ip-search', 'ChartColumn');
+  await page.click('.pg-prop[data-prop="icon"] .dz-icon-pick[data-icon-name="ChartColumn"]');
   await page.click('.pg-commit');
   await settled();
   check('props set in the inspector are written to the page', findBlock(overview().blocks, 'sales').kind === 'area' && findBlock(overview().blocks, 'sales').title === 'Orders, day by day');
+  // The page is read again once it is saved: wait for the block to be drawn anew.
+  await page.waitForSelector('.pv-block[data-block="sales"] .pv-titled svg[data-icon="ChartColumn"]');
+  check('a block’s own icon is drawn beside its title, as the page will draw it', findBlock(overview().blocks, 'sales').icon === 'ChartColumn'
+    && (await page.innerText('.pv-block[data-block="sales"] .pv-titled')).includes('Orders, day by day'));
   await page.click('.pv-seg.live button:has-text("90D")');
   await page.waitForFunction(() => S.pg.data && S.pg.data.range === '90d');
   check('the range above the page reads the blocks again', (await page.innerText('.pv-block[data-block="revenue"]')).includes('90 days before'));

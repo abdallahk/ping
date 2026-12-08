@@ -72,7 +72,7 @@ export type HeaderBlock = Base & {
     title: string;
     description?: string;
     buttons: Button[];
-    /** On a model's page, its model's icon. */
+    /** Its page's icon: on a model's page, its model's. */
     icon?: string;
 };
 export type TextBlock = Base & { type: 'text'; body?: string };
@@ -334,6 +334,8 @@ export type ActionBlockSpec = Base & {
     on: string;
     fields: Field[];
     submit: string;
+    /** Its endpoint's icon, on its button, when it has one. */
+    submit_icon?: string;
 };
 
 export type Block =

@@ -853,9 +853,9 @@ pub fn endpoint_icon(app: &AppManifest, model: &str, endpoint: &str) -> Option<S
 }
 
 /// The icons a block draws, by name: its own beside its title, the one its
-/// header or its empty table shows of its model, its endpoints' on their
-/// buttons, and its values' wherever an enum is shown or chosen. The
-/// standard actions are not here: the library draws each with its own.
+/// header or its empty table shows of its model or its page, its endpoints'
+/// on their buttons, and its values' wherever an enum is shown or chosen.
+/// The standard actions are not here: the library draws each with its own.
 pub fn block_icons(b: &Value) -> BTreeSet<String> {
     /// What one thing names: its `icon`, and its values' `icons`.
     fn marks(item: &Value, out: &mut BTreeSet<String>) {
@@ -867,8 +867,16 @@ pub fn block_icons(b: &Value) -> BTreeSet<String> {
     if ty(b) == "custom" {
         return out;
     }
-    marks(b, &mut out);
-    out.extend(b["model_icon"].as_str().map(str::to_string));
+    // A block's own icon is drawn beside its title, so one with no title
+    // draws none. A header always has its title, a stat and a meter their
+    // label, and a callout draws its icon in place of its tone's.
+    let titled = matches!(ty(b), "header" | "callout" | "stat" | "progress") || b["title"].as_str().is_some_and(|t| !t.is_empty());
+    let values = json!({ "icons": b["icons"] });
+    marks(if titled { b } else { &values }, &mut out);
+    // Its model's in an empty table, and its endpoint's on an action's button.
+    for key in ["model_icon", "submit_icon"] {
+        out.extend(b[key].as_str().map(str::to_string));
+    }
     // Columns, filters, groups, buttons, actions and fields, each with its
     // own, and the fields a button or an action asks for.
     for key in ["columns", "card", "filters", "groups", "buttons", "actions", "fields"] {
@@ -911,7 +919,8 @@ struct Ctx<'a> {
     /// The model of a model's page.
     model: Option<&'a str>,
     title: String,
-    /// The icon its header shows: its model's, on a model's page.
+    /// The icon its header shows: its model's, on a model's page; a custom
+    /// page's own.
     icon: Option<String>,
     ids: Vec<String>,
 }
@@ -1303,6 +1312,10 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
             put(&mut out, "on", json!(e.on));
             put(&mut out, "fields", Value::Array(with_widgets(endpoint_fields(app, &e), b.get("widgets"))));
             put(&mut out, "submit", b.get("submit").cloned().unwrap_or_else(|| json!(words(&e.name))));
+            // Its button carries its endpoint's icon, as the header's button for it does.
+            if let Some(icon) = endpoint_icon(app, &model, &e.name) {
+                put(&mut out, "submit_icon", json!(icon));
+            }
         }
         _ => return None,
     }
@@ -1862,8 +1875,10 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             d.allow.iter().filter_map(|w| crate::check::parse_who(w).ok()).collect()
         };
         let path = d.path.clone().map(|p| p.trim_matches('/').to_string()).unwrap_or_else(|| crate::names::snake(name).replace('_', "-"));
+        // Its icon heads it, the one it has in the navigation, as a model's heads the model's pages.
+        let icon = d.icon.clone().unwrap_or_else(|| crate::icons::PAGE.into());
         pages.push(PageInfo {
-            blocks: build_page(app, name, title.clone(), "custom", None, None, &d.blocks),
+            blocks: build_page(app, name, title.clone(), "custom", None, Some(icon.clone()), &d.blocks),
             name: name.clone(),
             title,
             view: "custom".into(),
@@ -1871,7 +1886,7 @@ pub fn build(source: &Source, app: &AppManifest) -> Vec<PageInfo> {
             domain: d.domain.clone(),
             path,
             allow,
-            icon: Some(d.icon.clone().unwrap_or_else(|| crate::icons::PAGE.into())),
+            icon: Some(icon),
             nav: d.nav.unwrap_or(true),
             written: true,
             range: d.range.clone(),
@@ -2007,7 +2022,30 @@ mod tests {
         let order = pages.iter().find(|p| p.name == "Order.list").unwrap();
         let drawn: Vec<String> = page_icons(order).into_iter().collect();
         assert_eq!(drawn, ["CircleCheck", "CreditCard", "FilePen", "Plus", "Receipt", "Truck"]);
-        // A custom page's header is its own: no model's icon is put on it.
-        assert_eq!(block(&pages, "Overview", "header").get("icon"), None);
+        // A custom page's header shows its own icon, the one in the navigation.
+        assert_eq!(block(&pages, "Overview", "header")["icon"], json!("LayoutDashboard"));
+    }
+
+    #[test]
+    fn an_action_wears_its_endpoints_icon_and_a_page_with_none_heads_with_the_default() {
+        let (mut source, app) = shop();
+        let overview = source.pages.iter_mut().find(|e| e.decl.name.as_deref() == Some("Overview")).unwrap();
+        overview.decl.icon = None;
+        overview.decl.blocks.extend([
+            json!({"type": "action", "id": "ship", "endpoint": "Order.ship_paid", "icon": "Send"}),
+            json!({"type": "table", "id": "untitled", "model": "Customer", "icon": "Star"}),
+        ]);
+        let pages = build(&source, &app);
+        // The action's button carries its endpoint's icon, as the header's button for it does.
+        let ship = block(&pages, "Overview", "ship");
+        assert_eq!((ship["icon"].as_str(), ship["submit_icon"].as_str()), (Some("Send"), Some("Truck")));
+        // With no icon of its own, a page heads with the one the navigation gives it.
+        let overview = pages.iter().find(|p| p.name == "Overview").unwrap();
+        assert_eq!(block(&pages, "Overview", "header")["icon"], json!(crate::icons::PAGE));
+        assert_eq!(overview.icon.as_deref(), Some(crate::icons::PAGE));
+        // An icon is drawn beside a title, so a block with none draws it not, and the app holds it not.
+        let drawn = page_icons(overview);
+        assert!(drawn.contains("Send") && drawn.contains("Truck") && drawn.contains(crate::icons::PAGE), "{drawn:?}");
+        assert!(!drawn.contains("Star"), "{drawn:?}");
     }
 }

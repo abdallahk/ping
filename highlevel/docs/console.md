@@ -78,7 +78,7 @@ The frames are drawn from the entries: a column is a resource field, and an inpu
 
 The seven frames are laid out in one row, or in two or three: whichever is the first the window shows at nine tenths of their size or more. A job's or an action's steps wrap at the same width. Zooming by hand keeps the rows as they are. A role is named as a role (`admin role`), as the policy names it.
 
-**Jobs, actions and notifications.** Every job is a lane: what starts it (a hook, a schedule, a command), then one frame per step, in words: `orders = all Orders where status = "paid"`, `for each order in orders` with the steps inside it, `tell order.owner: OrderShipped(order)`. Every action is a lane of the same kind: what calls it (the endpoints that serve it, the steps that call it), what it is given and gives back, then its steps. Every notification is drawn as what it is: who sends it, the mail as it will read, and what is kept in the app.
+**Jobs, actions and notifications.** Every job is a lane: what starts it (a hook, a schedule, a command), then one frame per step, in words: `orders = all Orders where status = "paid"`, `for each order in orders` with the steps inside it, `tell order.owner: OrderShipped(order)`. Every action is a lane of the same kind: what calls it (the endpoints that serve it, the steps that call it), what it is given and gives back, then its steps. Every notification is drawn as what it is: who sends it, the mail as it will read, and what is kept in the app, as its line under the bell reads, with the notification's icon in its tone's colour.
 
 **Steps.** Steps are added, changed, reordered and removed in the job's or the action's panel. Each kind of step has a form of its own:
 
@@ -170,7 +170,7 @@ The fourth view is the look of the app's own pages (see [pages](pages.md#design-
 
 On the left, in order:
 
-- the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); and whether pages are grouped by domain;
+- the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); and whether pages are grouped by domain, each domain's heading with its icon beside it;
 - light and dark: whether there is a dark mode, which mode the app opens in, and whether its switch is in the navigation. Without a dark mode the dark preview is set aside, and a switch with nothing to switch cannot be turned on;
 - every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the type.
 
@@ -188,7 +188,7 @@ The fifth view is the app's pages, block by block. The rail lists the pages of t
 
 In the middle, the outline: the page's blocks as a tree. A block is dragged before, after or into another, or moved with Alt+↑ and Alt+↓. Under it, the chosen block's props, each as its type calls for: a switch, a choice of its values, a field of the model or a path through a relation, fields in order as chips, a measure, a sort, tab labels, JSON for `where`. A prop left alone shows what the block does without it, and one that was set can be given back to the default. `Save` is one [`change block`](pages.md#change-block).
 
-On the right, the page as the app draws it, inside the app's own sidebar or header, in its tokens, light or dark, with the data [`page data`](pages.md#page-data) reads from sample records, and with the icons it will have: the model's in its header, an endpoint's on its button, a value's on its badge. The sidebar's or header's links open the other pages, and it can be turned off to see the page alone. Its range control, the record of a record's page and who opens it change what is read. A block hidden from that user, or refused, says why in place.
+On the right, the page as the app draws it, inside the app's own sidebar or header, in its tokens, light or dark, with the data [`page data`](pages.md#page-data) reads from sample records, and with the icons it will have, as `page show` and `ui show` give them: the page's in its header (on a model's page, the model's), an endpoint's on its button and on an action's, a value's on its badge, a block's beside its title (a callout's in place of its tone's), a domain's beside its heading in the navigation, and the kit's own on a table's Import, Export and View. The sidebar's or header's links open the other pages, and it can be turned off to see the page alone. Its range control, the record of a record's page and who opens it change what is read. A block hidden from that user, or refused, says why in place.
 
 A block clicked in the page is chosen in the outline. Blocks are added from a palette of the components, where they were asked for. A page of its own is added and removed here, and a model's page can be given its default blocks back. A block's `icon` and a new page's are chosen with the icon picker of the Design view.
 
