@@ -225,10 +225,14 @@ Go and Rust. Held to one suite.
         let all = between("0.0.0", VERSION).unwrap();
         assert!(all.iter().any(|s| s.version == VERSION), "CHANGELOG.md has no section for {VERSION}");
         assert!(all.iter().all(|s| !s.items.is_empty() && s.items.iter().all(|i| !i.headline.is_empty())));
-        // No headline is a bare name, such as `status` or "The docs".
-        let this = all.iter().find(|s| s.version == VERSION).unwrap();
-        let headlines: Vec<&str> = this.items.iter().map(|i| i.headline.as_str()).collect();
-        assert!(headlines.iter().all(|h| !(h.starts_with('`') && h.ends_with('`') && h.matches('`').count() == 2) && *h != "The docs"), "{headlines:#?}");
+        // No headline of any version is a bare name, such as `status` or "The docs".
+        for section in &all {
+            let headlines: Vec<&str> = section.items.iter().map(|i| i.headline.as_str()).collect();
+            assert!(headlines.iter().all(|h| !(h.starts_with('`') && h.ends_with('`') && h.matches('`').count() == 2) && *h != "The docs"), "{}: {headlines:#?}", section.version);
+        }
+        // The first release's, as `upgrade` shows them.
+        let first = all.iter().find(|s| s.version == "0.1.0").expect("the first release's section");
+        let headlines: Vec<&str> = first.items.iter().map(|i| i.headline.as_str()).collect();
         assert!(headlines.contains(&"Go and Rust"), "{headlines:#?}");
         for begun in ["`highlevel conform` plays the dry runs", "`highlevel new` makes the app", "The docs are split by task"] {
             assert!(headlines.iter().any(|h| h.starts_with(begun)), "{begun}: {headlines:#?}");

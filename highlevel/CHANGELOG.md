@@ -12,7 +12,9 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
-## Unreleased
+## 0.1.1 (8 December 2026)
+
+Start with the entries, and make the app around them when you want to run it: from a terminal, which asks what it needs, or from the console.
 
 - **`highlevel new` makes the app in the folder it is run in.** With no name, in a folder that is empty, but for a `.git` folder, or that holds only Highlevel's entries, as `highlevel init` leaves it. The kit is made in `.highlevel-new/`, inside the folder, and moved up into it, so nothing is written outside the folder, the folder and its repository are never removed, and a kit that cannot be made leaves the folder as it was. What said to run `highlevel new <folder>` in the folder above now says `highlevel new`.
 - **The console makes the app.** Where the folder holds no app yet, the wizard ends with **Make the app**, and the storyboard's notice, Review and the Pages view hold it too: it runs `highlevel new` in the folder and shows each step's output as it comes, with the first admin's email beside it. Stop ends the step that runs, as Ctrl-C does, and the next run, from the console or a terminal, carries on from there. Until the run is done the console changes nothing else.

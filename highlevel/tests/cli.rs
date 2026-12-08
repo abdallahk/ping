@@ -2217,8 +2217,11 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     assert_eq!(answer["applied_with"].as_str(), Some("0.0.9"));
     let upgrade = &answer["upgrade"];
     assert_eq!((upgrade["from"].as_str(), upgrade["to"].as_str(), upgrade["needed"].as_bool()), (Some("0.0.9"), Some(version), Some(true)));
-    assert_eq!((upgrade["changelog"][0]["version"].as_str(), upgrade["changelog"][0]["items"][0]["headline"].as_str()), (Some("0.1.0"), Some("The entries and the command line")));
-    assert!(upgrade["changelog"][0]["items"][3]["text"].as_str().unwrap().contains("555 cases"), "{upgrade}");
+    // Newest first, as the changelog lists them.
+    assert_eq!(upgrade["changelog"][0]["version"].as_str(), Some(version));
+    let first = upgrade["changelog"].as_array().unwrap().iter().find(|s| s["version"] == "0.1.0").expect("the first release's notes");
+    assert_eq!(first["items"][0]["headline"].as_str(), Some("The entries and the command line"));
+    assert!(first["items"][3]["text"].as_str().unwrap().contains("555 cases"), "{upgrade}");
     assert_eq!(upgrade["entries_changed"], serde_json::json!([]));
     // None of it changed anything.
     assert_eq!((fs::read_to_string(dir.join(model)).unwrap(), fs::read_to_string(&files).unwrap()), (older.clone(), state.clone()));
