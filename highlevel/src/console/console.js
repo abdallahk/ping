@@ -101,9 +101,11 @@ function problems(result) {
   return [{ text: String(text).replace(/^error: /, '') }];
 }
 
+/// Problems, under a heading that says already that nothing was changed:
+/// the command line's own closing words would say it twice.
 function Problems(list) {
   return h('ul', { class: 'problems' }, list.map((p) => h('li', {},
-    h('strong', {}, p.text), p.at && h('span', { class: 'at' }, p.at), p.help && h('span', { class: 'help' }, p.help))));
+    h('strong', {}, String(p.text || '').replace(/ Nothing was changed\.$/, '')), p.at && h('span', { class: 'at' }, p.at), p.help && h('span', { class: 'help' }, p.help))));
 }
 
 function toast(text, kind) {
