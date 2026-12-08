@@ -62,3 +62,15 @@ Add `<env name="DB_ANALYTICS_DATABASE" value=":memory:"/>` to `phpunit.xml`, the
 ## Conformance
 
 `highlevel conform --lang php|go|rust` plays every dry run of an app against that app running, over HTTP, and holds each answer, write, mail, job and event to it. Run it in an app generated from `examples/shop/highlevel/` (with its native functions copied in for Rust): every case must pass in all three languages. See [conformance](docs/conformance.md) and [the conformance hosts](docs/conformance-hosts.md).
+
+## Continuous integration
+
+`.github/workflows/ci.yml`, at the root of the repository, runs on every push and pull request:
+
+- **Build and test**: `cargo build --all-targets` with warnings as errors, then `cargo test`;
+- **The console in a browser**: `tests/console/walk.js`, with Playwright's Chromium;
+- **A PHP app from `highlevel new`**: `new` run from nothing, with Composer, npm and the kit's own source from the network; `doctor` with nothing left to do; the app's tests; then the example's entries applied to it, its tests, and `conform --lang php`.
+
+## Releases
+
+`.github/workflows/release.yml` builds the binaries and publishes them on a tag that names the version in `Cargo.toml`: for version 0.7.0, push the tag `v0.7.0`. A tag that names another version is refused before anything is built. The release's notes are that version's section of the changelog, so write it first.

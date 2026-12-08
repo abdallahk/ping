@@ -3,6 +3,7 @@ name = "highlevel"
 version = "0.6.0"
 edition = "2021"
 description = "Describe an app at a high level; generate the Laravel code for it."
+license = "MIT"
 default-run = "highlevel"
 
 [[bin]]

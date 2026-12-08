@@ -1,0 +1,137 @@
+# Highlevel's tests, the console in a browser, and a PHP app made by
+# `highlevel new` from nothing, with the example's entries held to the
+# conformance suite. The crate is in highlevel/.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch stops the runs it makes stale.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The version Highlevel is built and tested with (see README.md).
+  RUST_VERSION: "1.97"
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: highlevel
+    env:
+      # No warnings, in the build and the tests alike (the same flags keep one build).
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: highlevel
+      - name: Build, with no warnings
+        run: cargo build --all-targets --locked
+      - name: Test
+        run: cargo test --locked
+
+  console:
+    name: The console in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: highlevel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: highlevel
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build
+        run: cargo build --locked
+      - name: Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.63
+          npx playwright install --with-deps chromium
+      - name: Walk the console
+        run: node tests/console/walk.js
+
+  php-new:
+    name: A PHP app from highlevel new
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SHOP: ${{ github.workspace }}/../shop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: highlevel
+      - name: Build Highlevel
+        working-directory: highlevel
+        run: |
+          cargo build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: sqlite3, pdo_sqlite, intl, zip, gd
+          tools: composer
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # Every step of `new`, from the kit's own source: Composer, the UI's
+      # files, npm, the entries, the code, the key, the database, the build.
+      - name: highlevel new shop
+        working-directory: ${{ github.workspace }}/..
+        run: highlevel new shop
+      - name: Nothing is left to do
+        working-directory: ${{ env.SHOP }}
+        run: highlevel doctor
+      - name: The app's tests, the kit's and Highlevel's
+        working-directory: ${{ env.SHOP }}
+        run: php artisan test
+
+      # The example: models, policies, the API, jobs, actions, notifications,
+      # search, a second database and the pages, applied to the app `new` made.
+      - name: The example's entries
+        working-directory: ${{ env.SHOP }}
+        run: |
+          cp -r "$GITHUB_WORKSPACE/highlevel/examples/shop/highlevel/." highlevel/
+          highlevel check
+          composer require --no-interaction laravel/scout meilisearch/meilisearch-php
+          touch database/analytics.sqlite
+          highlevel apply
+          php artisan migrate --no-interaction
+          npm run build
+      - name: What the example still needs
+        working-directory: ${{ env.SHOP }}
+        # Shown, not held: the example asks for Meilisearch, which runs nowhere here.
+        run: highlevel doctor || true
+      - name: The tests Highlevel writes for the example
+        working-directory: ${{ env.SHOP }}
+        run: php artisan test
+      - name: Conformance
+        working-directory: ${{ env.SHOP }}
+        run: highlevel conform --lang php

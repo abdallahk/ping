@@ -144,9 +144,10 @@ struct Running {
 /// `dev` end without doing so itself, killed outright or aborted, when no
 /// handler and no `Drop` runs. That is tied to the thread that starts it,
 /// which is the one `run` runs on, for as long as `dev` does.
-fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
+fn start(command: Command, label: &'static str, paint: &Paint) -> std::io::Result<Running> {
     #[cfg(target_os = "linux")]
-    {
+    let command = {
+        let mut command = command;
         use std::os::unix::process::CommandExt;
         // SAFETY: `getpid` has no memory effects.
         let parent = unsafe { libc::getpid() };
@@ -165,7 +166,8 @@ fn start(mut command: Command, label: &'static str, paint: &Paint) -> std::io::R
                 Ok(())
             });
         }
-    }
+        command
+    };
     start_kept(command, label, paint, None)
 }
 
