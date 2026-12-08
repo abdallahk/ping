@@ -72,6 +72,16 @@ enum Do {
     Highlevel(Vec<String>),
     /// An API and the pages on it, unless the entries have them.
     Pages,
+    /// Laravel Sanctum, which issues the API's tokens, where the entries'
+    /// API uses token auth and the app has no Sanctum yet.
+    Sanctum(Vec<String>),
+    /// The HasApiTokens trait on App\Models\User, where the API uses token
+    /// auth, written in as the kit's file has its traits.
+    Tokens,
+    /// The database line of `.env` in Go and Rust, for the app's default
+    /// connection: written where it is missing or the kit's placeholder.
+    /// What is shown after "set".
+    Database(&'static str),
     /// The app's migrations, once its settings name the app's database.
     Migrate(Vec<String>),
 }
@@ -85,12 +95,14 @@ struct Step {
 fn step(what: Do) -> Step {
     let words = |args: &[String]| args.join(" ");
     let shown = match &what {
-        Do::Make(args) | Do::Run(args) | Do::Key(args) | Do::Migrate(args) => words(args),
+        Do::Make(args) | Do::Run(args) | Do::Key(args) | Do::Migrate(args) | Do::Sanctum(args) => words(args),
         Do::Copy(from) => format!("copy {}", from.display()),
         Do::Script(name) => format!("composer run-script {name}"),
         Do::Env => "cp .env.example .env".to_string(),
         Do::Highlevel(args) => format!("highlevel {}", words(args)),
         Do::Pages => "highlevel add api v1 && highlevel add ui".to_string(),
+        Do::Tokens => format!("add HasApiTokens to {USER}"),
+        Do::Database(keys) => format!("set {keys} in .env"),
     };
     Step { shown, what }
 }
@@ -211,6 +223,16 @@ fn steps(lang: &str, name: &str, from: Option<&Path>, pages: bool) -> Vec<Step> 
     if pages {
         out.push(step(Do::Pages));
     }
+    // What the entries ask of the app around the code, before it is written,
+    // so that `apply` finds it done and does not ask for it.
+    match lang {
+        "php" => {
+            out.push(step(Do::Sanctum(args(&["php", "artisan", "install:api", "--without-migration-prompt", "--no-interaction"]))));
+            out.push(step(Do::Tokens));
+        }
+        "go" => out.push(step(Do::Database("DATABASE_URL"))),
+        _ => out.push(step(Do::Database("DB_CONNECTION and DATABASE_URL"))),
+    }
     out.push(step(Do::Highlevel(args(&["apply"]))));
     match lang {
         "go" => {
@@ -246,6 +268,7 @@ fn install_hint(program: &str) -> &'static str {
         "go" => "Go 1.27 or later: https://go.dev/dl/",
         "cargo" => "Rust, with rustup: https://rustup.rs",
         "laravel" => "the Laravel CLI: `curl -fsSL https://laravel.com/install.sh | sh`",
+        "pnpm" => "pnpm, which the starter kit's `shadcn add` installs packages with: `npm install -g pnpm`",
         _ => "it",
     }
 }
@@ -404,20 +427,127 @@ fn perform(step: &Step, parent: &Path, root: &Path, lang: &str, ahead: &[String]
         }
         Do::Migrate(words) => {
             if lang != "php" {
-                let app = std::fs::read_to_string(root.join("highlevel/app.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
-                let default = app["connections"]["default"].as_str().unwrap_or("sqlite").to_string();
-                let scheme = match default.as_str() {
-                    "sqlite" => "sqlite:",
-                    "mysql" | "mariadb" => "mysql://",
-                    _ => "postgres://",
-                };
-                if !env_value(root, "DATABASE_URL").is_some_and(|url| url.starts_with(scheme)) {
+                let default = default_connection(root);
+                if !doctor::database_set(std::fs::read_to_string(root.join(".env")).ok().as_deref(), &default) {
                     return Outcome::Skipped(format!("DATABASE_URL in .env is not a {default} database yet, as the app's default connection is"));
                 }
             }
             program(words, root)
         }
+        Do::Sanctum(words) => {
+            if !token_api(root) {
+                return Outcome::Skipped("the entries have no API with token auth".into());
+            }
+            let composer = std::fs::read_to_string(root.join("composer.json")).unwrap_or_default();
+            if composer.contains("\"laravel/sanctum\"") {
+                return Outcome::Skipped("Laravel Sanctum is in the app already".into());
+            }
+            program(words, root)
+        }
+        Do::Tokens => {
+            if !token_api(root) {
+                return Outcome::Skipped("the entries have no API with token auth".into());
+            }
+            let Ok(user) = std::fs::read_to_string(root.join(USER)) else {
+                return Outcome::Skipped(format!("there is no {USER}"));
+            };
+            if user.contains("HasApiTokens") {
+                return Outcome::Skipped("App\\Models\\User has it already".into());
+            }
+            let Some(text) = doctor::with_tokens(&user) else {
+                return Outcome::Skipped(format!("{USER} is not as the kit has it, so it is left as it is, and what to change in it is listed at the end"));
+            };
+            if let Err(e) = (crate::project::Project { root: root.to_path_buf() }).write(USER, &text) {
+                return Outcome::Failed(format!("could not write {USER}: {e}"));
+            }
+            for line in text.lines().filter(|l| l.contains("HasApiTokens")) {
+                println!("    {}", line.trim());
+            }
+            Outcome::Done
+        }
+        Do::Database(_) => {
+            let default = default_connection(root);
+            let Ok(env) = std::fs::read_to_string(root.join(".env")) else {
+                return Outcome::Skipped("there is no .env".into());
+            };
+            if doctor::database_set(Some(&env), &default) {
+                return Outcome::Skipped(format!("DATABASE_URL in .env is a {default} database already"));
+            }
+            let lines = doctor::database_lines(lang, &default);
+            if lines.is_empty() {
+                return Outcome::Skipped(format!("the app's default connection is {default}, whose server is yours to name: the line to set is listed at the end"));
+            }
+            let example = std::fs::read_to_string(root.join(".env.example")).unwrap_or_default();
+            let Some((text, written)) = env_with(&env, &example, lines) else {
+                return Outcome::Skipped("DATABASE_URL in .env is set to another database, and is left as it is: the line the app's default connection needs is listed at the end".into());
+            };
+            if let Err(e) = (crate::project::Project { root: root.to_path_buf() }).write(".env", &text) {
+                return Outcome::Failed(format!("could not write .env: {e}"));
+            }
+            for line in written {
+                println!("    {line}");
+            }
+            Outcome::Done
+        }
     }
+}
+
+/// The app's model of users, which issues the API's tokens.
+const USER: &str = "app/Models/User.php";
+
+/// Whether the entries' API uses token auth, which Laravel Sanctum serves.
+fn token_api(root: &Path) -> bool {
+    app_of(root).is_some_and(|app| app.apis.iter().any(|api| api.auth == "token"))
+}
+
+/// The driver of the app's default connection, as the entries give it.
+fn default_connection(root: &Path) -> String {
+    let app = std::fs::read_to_string(root.join("highlevel/app.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    app["connections"]["default"].as_str().unwrap_or("sqlite").to_string()
+}
+
+/// `.env` with each line given, where its key is missing, empty, or holds
+/// the kit's placeholder (its value in `.env.example`): changed where it
+/// is, or put beside the other keys given. With the lines written, each
+/// with what it replaced. `None` where `DATABASE_URL` holds a value of the
+/// person's own, which is never written over; another key of theirs is
+/// left as it is, and so is every other line.
+fn env_with(env: &str, example: &str, lines: &[(&str, &str)]) -> Option<(String, Vec<String>)> {
+    let value_in = |text: &str, key: &str| -> Option<(usize, String)> {
+        text.lines().enumerate().find_map(|(i, line)| line.trim().strip_prefix(key)?.strip_prefix('=').map(|v| (i, v.trim().trim_matches('"').to_string())))
+    };
+    let mut out: Vec<String> = env.lines().map(String::from).collect();
+    let mut written = Vec::new();
+    // Where the last key given is, for the next one that is missing.
+    let mut beside: Option<usize> = None;
+    for (n, (key, value)) in lines.iter().enumerate() {
+        let wanted = format!("{key}={value}");
+        let placeholder = value_in(example, key).map(|(_, v)| v).filter(|v| !v.is_empty());
+        match value_in(&out.join("\n"), key) {
+            Some((at, now)) if now == *value => beside = Some(at),
+            Some((at, now)) if now.is_empty() || placeholder.as_deref() == Some(now.as_str()) => {
+                let was = if now.is_empty() { String::new() } else { format!("   (was {now}, the kit's)") };
+                written.push(format!("{wanted}{was}"));
+                out[at] = wanted;
+                beside = Some(at);
+            }
+            Some((at, _)) if *key != "DATABASE_URL" => beside = Some(at),
+            Some(_) => return None,
+            None => {
+                // Beside the key given before it, or else before the next one given, or else at the end.
+                let later = lines[n + 1..].iter().find_map(|(k, _)| value_in(&out.join("\n"), k).map(|(at, _)| at));
+                let at = beside.map(|b| b + 1).or(later).unwrap_or(out.len());
+                written.push(wanted.clone());
+                out.insert(at, wanted);
+                beside = Some(at);
+            }
+        }
+    }
+    let mut text = out.join("\n");
+    if env.ends_with('\n') || env.is_empty() {
+        text.push('\n');
+    }
+    Some((text, written))
 }
 
 fn elapsed(start: Instant) -> String {
@@ -533,7 +663,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     if progress.done.is_empty() {
         let mut needed: Vec<&str> = Vec::new();
         for s in &plan {
-            if let Do::Make(words) | Do::Run(words) | Do::Key(words) | Do::Migrate(words) = &s.what {
+            if let Do::Make(words) | Do::Run(words) | Do::Key(words) | Do::Migrate(words) | Do::Sanctum(words) = &s.what {
                 if !needed.contains(&words[0].as_str()) {
                     needed.push(&words[0]);
                 }
@@ -541,6 +671,10 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         }
         if lang == "php" && progress.from.is_some() {
             needed.push("composer");
+        }
+        // Laravel's React starter kit has pnpm's files, so `shadcn add` installs the UI SDK's packages with pnpm.
+        if lang == "php" && progress.from.is_none() {
+            needed.push("pnpm");
         }
         let missing: Vec<&str> = needed.iter().copied().filter(|p| *p != "laravel" && !found(p)).collect();
         if !missing.is_empty() {
@@ -630,7 +764,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         }
         println!("\n==> {}", s.shown);
         // What runs after this step: its own `Next:` lines need not say it.
-        let ahead: Vec<String> = plan[i + 1..].iter().filter(|s| matches!(s.what, Do::Run(_) | Do::Key(_) | Do::Migrate(_))).map(|s| s.shown.clone()).collect();
+        let ahead: Vec<String> = plan[i + 1..].iter().filter(|s| matches!(s.what, Do::Run(_) | Do::Key(_) | Do::Migrate(_) | Do::Sanctum(_))).map(|s| s.shown.clone()).collect();
         let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { perform(s, &opts.parent, &root, &lang, &ahead) };
         let outcome = if stopped.load(Ordering::SeqCst) { Outcome::Failed("stopped.".into()) } else { outcome };
         let makes = matches!(s.what, Do::Make(_) | Do::Copy(_));
@@ -852,6 +986,65 @@ mod tests {
         assert!(!shown("php", None).iter().any(|s| s.contains("--quiet")));
         let bare = steps("php", "shop", None, false).into_iter().map(|s| s.shown).collect::<Vec<_>>();
         assert!(!bare.iter().any(|s| s.contains("add ui")));
+    }
+
+    #[test]
+    fn what_the_entries_ask_of_the_app_is_done_after_the_pages_and_before_the_apply() {
+        let shown = |lang, from: Option<&Path>| steps(lang, "shop", from, true).into_iter().map(|s| s.shown).collect::<Vec<_>>();
+        let after_pages = |steps: &[String]| steps.iter().position(|s| s == "highlevel add api v1 && highlevel add ui").unwrap() + 1;
+        for from in [None, Some(Path::new("/kits/php-react"))] {
+            let php = shown("php", from);
+            let at = after_pages(&php);
+            assert_eq!(
+                php[at..at + 3],
+                ["php artisan install:api --without-migration-prompt --no-interaction", "add HasApiTokens to app/Models/User.php", "highlevel apply"],
+                "{php:?}"
+            );
+        }
+        let go = shown("go", None);
+        assert_eq!(go[after_pages(&go)..after_pages(&go) + 2], ["set DATABASE_URL in .env", "highlevel apply"]);
+        let rust = shown("rust", Some(Path::new("/kits/rust-react")));
+        assert_eq!(rust[after_pages(&rust)..after_pages(&rust) + 2], ["set DB_CONNECTION and DATABASE_URL in .env", "highlevel apply"]);
+        // Without pages, after `init`; and Go and Rust take no Sanctum, PHP no line in .env.
+        let bare = steps("php", "shop", None, false).into_iter().map(|s| s.shown).collect::<Vec<_>>();
+        let init = bare.iter().position(|s| s == "highlevel init --lang php").unwrap();
+        assert_eq!(bare[init + 1..init + 3], ["php artisan install:api --without-migration-prompt --no-interaction", "add HasApiTokens to app/Models/User.php"]);
+        assert!(!go.iter().chain(&rust).any(|s| s.contains("install:api") || s.contains("HasApiTokens")) && !bare.iter().any(|s| s.contains(".env")));
+    }
+
+    #[test]
+    fn the_database_line_is_written_where_it_is_missing_or_the_kits_and_never_over_yours() {
+        let example = "APP_KEY=\nDB_CONNECTION=postgres\nDATABASE_URL=postgres://postgres@127.0.0.1/laravel\nSESSION_DRIVER=database\n";
+        let go = doctor::database_lines("go", "sqlite");
+        let rust = doctor::database_lines("rust", "sqlite");
+
+        // The kit's placeholder: changed where it is, and said with what it was.
+        let (text, said) = env_with(example, example, rust).unwrap();
+        assert_eq!(text, "APP_KEY=\nDB_CONNECTION=sqlite\nDATABASE_URL=sqlite://database/database.sqlite?mode=rwc\nSESSION_DRIVER=database\n");
+        assert_eq!(said, ["DB_CONNECTION=sqlite   (was postgres, the kit's)", "DATABASE_URL=sqlite://database/database.sqlite?mode=rwc   (was postgres://postgres@127.0.0.1/laravel, the kit's)"]);
+        let (text, _) = env_with("APP_KEY=base64:k\nDATABASE_URL=\"postgres://postgres@127.0.0.1/laravel\"\n", example, go).unwrap();
+        assert_eq!(text, "APP_KEY=base64:k\nDATABASE_URL=sqlite:database/database.sqlite\n");
+        assert!(doctor::database_set(Some(&text), "sqlite"));
+
+        // Missing, or empty: written beside the other key given, or at the end.
+        let (text, said) = env_with("APP_KEY=x\nDB_CONNECTION=postgres\nMAIL_MAILER=log", example, rust).unwrap();
+        assert_eq!(text, "APP_KEY=x\nDB_CONNECTION=sqlite\nDATABASE_URL=sqlite://database/database.sqlite?mode=rwc\nMAIL_MAILER=log");
+        assert_eq!(said[1], "DATABASE_URL=sqlite://database/database.sqlite?mode=rwc");
+        let (text, _) = env_with("APP_KEY=x\nDATABASE_URL=\n", example, rust).unwrap();
+        assert_eq!(text, "APP_KEY=x\nDB_CONNECTION=sqlite\nDATABASE_URL=sqlite://database/database.sqlite?mode=rwc\n");
+        assert_eq!(env_with("APP_KEY=x\n", "", go).unwrap().0, "APP_KEY=x\nDATABASE_URL=sqlite:database/database.sqlite\n");
+
+        // Yours: a database of your own is never written over, nor is anything else in the file.
+        for yours in ["DATABASE_URL=postgres://me@db.example.com/shop\n", "DB_CONNECTION=postgres\nDATABASE_URL=mysql://root@127.0.0.1/shop\n"] {
+            assert_eq!(env_with(yours, example, rust), None, "{yours}");
+            assert_eq!(env_with(yours, example, go), None, "{yours}");
+        }
+        // A connection name of yours stays, beside the line the kit had.
+        let (text, said) = env_with("DB_CONNECTION=primary\nDATABASE_URL=postgres://postgres@127.0.0.1/laravel\n# DATABASE_URL=mine\n", example, rust).unwrap();
+        assert_eq!(text, "DB_CONNECTION=primary\nDATABASE_URL=sqlite://database/database.sqlite?mode=rwc\n# DATABASE_URL=mine\n");
+        assert_eq!(said.len(), 1);
+        // A server's address is never guessed: no line is given for one.
+        assert!(doctor::database_lines("go", "pgsql").is_empty() && doctor::database_lines("rust", "mysql").is_empty() && doctor::database_lines("php", "sqlite").is_empty());
     }
 
     #[test]

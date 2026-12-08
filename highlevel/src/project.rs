@@ -28,6 +28,12 @@ const FORMAT_1_SINCE: &str = "0.6.0";
 pub const DIR: &str = "highlevel";
 /// Everything the tool writes about the project lives here, as JSON.
 pub const STATE: &str = "highlevel/state";
+/// The app entry, which holds the pin.
+const APP: &str = "highlevel/app.json";
+/// The key of the app entry that pins the project to a minor version of
+/// Highlevel: `"highlevel": "0.6"`. It is in the entries, not the state, so
+/// it goes where the project goes, and the team works with one Highlevel.
+pub const PIN: &str = "highlevel";
 /// Folders under `highlevel/` that hold something other than source entries.
 const NOT_SPEC: [&str; 9] =
     ["skills", "templates", "native", "ui", "plugins", "state", ".cache", "brand", "icons"];
@@ -467,12 +473,58 @@ impl Project {
     }
 
     /// Nothing is written over a state a newer Highlevel wrote: what this
-    /// one writes is older, and would take the place of the newer code.
+    /// one writes is older, and would take the place of the newer code. Nor
+    /// to a project pinned to another minor version of Highlevel.
     pub fn writable(&self) -> Result<(), String> {
-        match self.writer()? {
-            Some(writer) if writer.newer() => Err(writer.refusal(None)),
-            _ => Ok(()),
+        match self.hold()? {
+            Some(hold) => Err(hold.refusal(None)),
+            None => Ok(()),
         }
+    }
+
+    /// What keeps this Highlevel from writing to the project, if anything:
+    /// a pin to a newer minor version, a state a newer Highlevel wrote, or
+    /// a pin to an older minor version, which `upgrade --apply` moves. A
+    /// state in a format this one cannot read is the `Err`.
+    pub fn hold(&self) -> Result<Option<Hold>, String> {
+        let writer = self.writer()?;
+        let pin = self.pin().and_then(Result::ok);
+        let this = this_minor();
+        if let Some(pin) = pin.filter(|p| *p > this) {
+            return Ok(Some(Hold::Pin(pin)));
+        }
+        if let Some(writer) = writer.filter(Writer::newer) {
+            return Ok(Some(Hold::State(writer)));
+        }
+        Ok(pin.filter(|p| *p < this).map(Hold::Pin))
+    }
+
+    /// The minor version of Highlevel the project is pinned to, as
+    /// `highlevel` in highlevel/app.json gives it: `None` with no pin, and
+    /// the text of one that is not a minor version as the `Err`, which
+    /// `check` refuses.
+    pub fn pin(&self) -> Option<Result<(u64, u64), String>> {
+        let text = self.read(APP)?;
+        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let pin = app_entry(&value)?.get(PIN)?;
+        Some(pin.as_str().and_then(minor).ok_or_else(|| pin.as_str().map_or_else(|| pin.to_string(), String::from)))
+    }
+
+    /// Pin the project to this minor version of Highlevel, in place of the
+    /// pin it has, if any. The app entry keeps its other keys as they are,
+    /// with the pin after its name.
+    pub fn set_pin(&self) -> Result<(), String> {
+        let text = self.read(APP).ok_or_else(|| format!("{APP} is missing."))?;
+        let mut value: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{APP}: {e}"))?;
+        let entry = app_entry_mut(&mut value).ok_or_else(|| format!("{APP} holds no app entry."))?;
+        let pin = serde_json::Value::from(shown_minor(this_minor()));
+        if let Some(was) = entry.get_mut(PIN) {
+            *was = pin;
+        } else {
+            let at = entry.keys().position(|k| k == "name").map_or(entry.len(), |i| i + 1);
+            entry.shift_insert(at, PIN.to_string(), pin);
+        }
+        self.write(APP, &crate::source::pretty(&value))
     }
 
     /// The app as of the last apply.
@@ -980,9 +1032,14 @@ impl Project {
         generate(&app, &manifest.lang, &batches).into_iter().find(|f| f.path == path).map(|f| f.content).filter(|content| hash(content) == recorded.hash)
     }
 
-    /// Carry out a plan and record what was written.
-    pub fn apply(&self, plan: &Plan) -> Result<(), String> {
-        self.writable()?;
+    /// Carry out a plan and record what was written. `upgrade` is for
+    /// `upgrade --apply`, which writes to a project pinned to an older
+    /// Highlevel, and then moves the pin.
+    pub fn apply(&self, plan: &Plan, upgrade: bool) -> Result<(), String> {
+        match self.hold()? {
+            Some(hold) if !(upgrade && hold.moved_by_upgrade()) => return Err(hold.refusal(None)),
+            _ => {}
+        }
         let mut manifest = self.manifest()?;
         manifest.tool_version = VERSION.to_string();
         manifest.state_format = STATE_FORMAT;
@@ -1064,28 +1121,123 @@ impl Writer {
 
     /// Where a version of Highlevel comes from, for now.
     fn how_to_get(version: &str) -> String {
-        format!("There are no prebuilt binaries yet: build Highlevel {version} from its source, as README.md's Install says.")
+        format!("Install Highlevel {version}: a release's binary, or built from its source, as README.md's Install says.")
+    }
+}
+
+/// What keeps this Highlevel from writing to a project. Commands that only
+/// read run, after a line that says so; those that write are refused.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Hold {
+    /// The state a newer Highlevel wrote, in a format this one reads.
+    State(Writer),
+    /// A pin to another minor version of Highlevel than this one. To a
+    /// newer one, as a newer state is; to an older one until `upgrade
+    /// --apply` moves it.
+    Pin((u64, u64)),
+}
+
+impl Hold {
+    /// A pin to an older minor version, which `upgrade --apply` moves to this one.
+    pub fn moved_by_upgrade(&self) -> bool {
+        matches!(self, Hold::Pin(pin) if *pin < this_minor())
     }
 
-    /// What a command that only reads says first, on a newer Highlevel's state.
+    /// What holds the project, at the start of what is said about it.
+    fn what(&self) -> String {
+        match self {
+            Hold::State(writer) => format!("{STATE} was written by Highlevel {}", writer.version),
+            Hold::Pin(pin) => format!("this project is pinned to Highlevel {} (`{PIN}` in {APP})", shown_minor(*pin)),
+        }
+    }
+
+    /// The Highlevel that writes to the project.
+    fn writes(&self) -> String {
+        match self {
+            Hold::State(writer) => writer.version.clone(),
+            Hold::Pin(pin) => shown_minor(*pin),
+        }
+    }
+
+    /// What a command that only reads says first.
     pub fn warning(&self) -> String {
-        format!(
-            "{STATE} was written by Highlevel {v}, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel {v} or later.",
-            v = self.version
-        )
+        let v = self.writes();
+        if self.moved_by_upgrade() {
+            return format!(
+                "{}, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel {v} until `highlevel upgrade --apply` moves the pin to {}.",
+                self.what(),
+                shown_minor(this_minor())
+            );
+        }
+        format!("{}, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel {v} or later.", self.what())
     }
 
-    /// Why a command that writes is refused on a newer Highlevel's state,
-    /// naming the command where it is known.
+    /// Why a command that writes is refused, naming the command where it is known.
     pub fn refusal(&self, command: Option<&str>) -> String {
         let what = command.map_or("changing this project".to_string(), |c| format!("`highlevel {c}`"));
+        let v = self.writes();
+        let reads = "Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.";
+        if self.moved_by_upgrade() {
+            let this = shown_minor(this_minor());
+            return format!(
+                "{}, and this is Highlevel {VERSION}: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, so {what} is left to Highlevel {v}. \
+                 Run `highlevel upgrade` to see what Highlevel {VERSION} writes differently, then `highlevel upgrade --apply` to write it and move the pin to {this}; \
+                 or work on this project with Highlevel {v}: a release's binary, or built from its source, as README.md's Install says. {reads}",
+                self.what()
+            );
+        }
+        let why = match self {
+            Hold::State(_) => "an older Highlevel does not write over what a newer one wrote",
+            Hold::Pin(_) => "an older Highlevel does not write to a project pinned to a newer one",
+        };
         format!(
-            "{STATE} was written by Highlevel {v}, and this is Highlevel {VERSION}: an older Highlevel does not write over what a newer one wrote, so {what} is left to Highlevel {v} or later. \
-             {} Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.",
-            Self::how_to_get(&self.version),
-            v = self.version,
+            "{}, and this is Highlevel {VERSION}: {why}, so {what} is left to Highlevel {v} or later. {} {reads}",
+            self.what(),
+            Writer::how_to_get(&v)
         )
     }
+}
+
+/// The app entry in what highlevel/app.json holds: the file itself, or the
+/// one of its entries that is the app.
+fn app_entry(value: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    let is_app = |v: &&serde_json::Value| v.get("kind").and_then(serde_json::Value::as_str) == Some("app");
+    match value {
+        serde_json::Value::Array(entries) => entries.iter().find(is_app)?.as_object(),
+        entry => entry.as_object(),
+    }
+}
+
+fn app_entry_mut(value: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    match value {
+        serde_json::Value::Array(entries) => entries.iter_mut().find(|v| v.get("kind").and_then(serde_json::Value::as_str) == Some("app"))?.as_object_mut(),
+        entry => entry.as_object_mut(),
+    }
+}
+
+/// A pin as written: `0.6` is (0, 6). Anything else, a patch version
+/// among it, is not one.
+pub fn minor(text: &str) -> Option<(u64, u64)> {
+    let (major, minor) = text.split_once('.')?;
+    let number = |part: &str| (!part.is_empty() && part.chars().all(|c| c.is_ascii_digit())).then(|| part.parse::<u64>().ok()).flatten();
+    Some((number(major)?, number(minor)?))
+}
+
+/// This Highlevel's minor version, which a project is pinned to: patch
+/// versions within it are free.
+pub fn this_minor() -> (u64, u64) {
+    let (major, minor, _) = version(VERSION).unwrap_or_default();
+    (major, minor)
+}
+
+/// A minor version as a pin writes it: `0.6`.
+pub fn shown_minor((major, minor): (u64, u64)) -> String {
+    format!("{major}.{minor}")
+}
+
+/// What a writer that gave the project its first pin says.
+pub fn pinned_line() -> String {
+    format!("Pinned this project to Highlevel {} (`{PIN}` in {APP}).", shown_minor(this_minor()))
 }
 
 /// A version as numbers to compare: `0.6.0` is (0, 6, 0). A pre-release
@@ -1155,7 +1307,7 @@ mod header_tests {
         written("99.0.0", Some("2"));
         let refused = project.writer().unwrap_err();
         assert!(refused.starts_with(&format!("{STATE} was written by Highlevel 99.0.0 in state format 2, and this is Highlevel {VERSION}, which reads state format {STATE_FORMAT} and older")), "{refused}");
-        assert!(refused.contains("build Highlevel 99.0.0 from its source") && refused.ends_with("Nothing was changed."), "{refused}");
+        assert!(refused.contains("Install Highlevel 99.0.0: a release's binary") && refused.ends_with("Nothing was changed."), "{refused}");
         assert!(project.manifest().is_err() && project.state_version().is_err() && project.writable().is_err());
         written("99.0.0", Some("\"two\""));
         assert!(project.writer().unwrap_err().contains("in a newer state format"));
@@ -1172,11 +1324,11 @@ mod header_tests {
             refusal,
             format!(
                 "{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: an older Highlevel does not write over what a newer one wrote, so changing this project is left to Highlevel 99.0.0 or later. \
-                 There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed."
+                 Install Highlevel 99.0.0: a release's binary, or built from its source, as README.md's Install says. Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed."
             )
         );
-        assert!(newer.refusal(Some("apply")).contains(", so `highlevel apply` is left to Highlevel 99.0.0 or later."));
-        assert_eq!(newer.warning(), format!("{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 99.0.0 or later."));
+        assert!(project.hold().unwrap().unwrap().refusal(Some("apply")).contains(", so `highlevel apply` is left to Highlevel 99.0.0 or later."));
+        assert_eq!(project.hold().unwrap().unwrap().warning(), format!("{STATE} was written by Highlevel 99.0.0, and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 99.0.0 or later."));
         // No format recorded: from 0.6.0 on, that is format 1.
         written("99.1.0", None);
         assert_eq!(project.writer(), Ok(writer("99.1.0", 1)));
@@ -1193,6 +1345,63 @@ mod header_tests {
         let older = project.writer().unwrap().unwrap();
         assert!(older.older() && older.older_format() && !older.newer() && project.writable().is_ok());
         assert_eq!(project.manifest().map(|m| m.state_format), Ok(0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_is_pinned_to_a_minor_version_and_written_to_by_that_one_alone() {
+        use super::{minor, shown_minor, this_minor, Hold};
+        assert_eq!((minor("0.6"), minor("12.30")), (Some((0, 6)), Some((12, 30))));
+        for wrong in ["0.6.3", "zero", "0", "0.", ".6", "v0.6", "0.6-beta", " 0.6"] {
+            assert_eq!(minor(wrong), None, "{wrong}");
+        }
+        let dir = std::env::temp_dir().join(format!("highlevel-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("highlevel")).unwrap();
+        let project = Project { root: dir.clone() };
+        let app = |pin: &str| std::fs::write(dir.join("highlevel/app.json"), format!("{{\n  \"kind\": \"app\",\n  \"name\": \"shop\",{pin}\n  \"targets\": [\"php\"]\n}}\n")).unwrap();
+        let this = shown_minor(this_minor());
+
+        // None yet: nothing holds the project, and the first pin goes after the name.
+        app("");
+        assert_eq!((project.pin(), project.hold()), (None, Ok(None)));
+        project.set_pin().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("highlevel/app.json")).unwrap(), format!("{{\n  \"kind\": \"app\",\n  \"name\": \"shop\",\n  \"highlevel\": \"{this}\",\n  \"targets\": [\"php\"]\n}}\n"));
+        assert_eq!((project.pin(), project.writable()), (Some(Ok(this_minor())), Ok(())));
+
+        // An older one: read, and written to only by the upgrade that moves it.
+        app("\n  \"highlevel\": \"0.5\",");
+        let hold = project.hold().unwrap().unwrap();
+        assert_eq!(hold, Hold::Pin((0, 5)));
+        assert!(hold.moved_by_upgrade());
+        assert_eq!(
+            hold.warning(),
+            format!("this project is pinned to Highlevel 0.5 (`highlevel` in highlevel/app.json), and this is Highlevel {VERSION}: this one reads it, and leaves writing to Highlevel 0.5 until `highlevel upgrade --apply` moves the pin to {this}.")
+        );
+        assert!(hold.refusal(Some("add")).contains(", so `highlevel add` is left to Highlevel 0.5. Run `highlevel upgrade` to see what"), "{}", hold.refusal(Some("add")));
+        assert_eq!(project.writable(), Err(hold.refusal(None)));
+        project.set_pin().unwrap();
+        assert_eq!(project.pin(), Some(Ok(this_minor())));
+        assert!(std::fs::read_to_string(dir.join("highlevel/app.json")).unwrap().contains(&format!("\"name\": \"shop\",\n  \"highlevel\": \"{this}\",\n  \"targets\"")));
+
+        // A newer one, as a newer Highlevel's state: left to that version or a later one.
+        app("\n  \"highlevel\": \"99.0\",");
+        let hold = project.hold().unwrap().unwrap();
+        assert!(!hold.moved_by_upgrade());
+        assert_eq!(
+            hold.refusal(Some("apply")),
+            format!(
+                "this project is pinned to Highlevel 99.0 (`highlevel` in highlevel/app.json), and this is Highlevel {VERSION}: an older Highlevel does not write to a project pinned to a newer one, \
+                 so `highlevel apply` is left to Highlevel 99.0 or later. Install Highlevel 99.0: a release's binary, or built from its source, as README.md's Install says. \
+                 Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed."
+            )
+        );
+
+        // One that is not a version holds nothing: `check` refuses it. In a list of entries, the app's is read.
+        app("\n  \"highlevel\": 0.6,");
+        assert_eq!((project.pin(), project.hold()), (Some(Err("0.6".to_string())), Ok(None)));
+        std::fs::write(dir.join("highlevel/app.json"), "[{\"kind\": \"term\", \"name\": \"x\"}, {\"kind\": \"app\", \"name\": \"shop\", \"highlevel\": \"0.5\"}]").unwrap();
+        assert_eq!(project.pin(), Some(Ok((0, 5))));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

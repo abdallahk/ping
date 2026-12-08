@@ -222,6 +222,22 @@ impl<'a> Ck<'a> {
         if !is_lower_name(&app.name) {
             self.err("name", file, "name", "the app name is lowercase with underscores");
         }
+        if let Some(pin) = app.highlevel.as_ref().filter(|pin| !pin.as_str().is_some_and(|p| crate::project::minor(p).is_some())) {
+            let said = match pin.as_str() {
+                Some(text) => format!("`{text}` is not a minor version of Highlevel"),
+                None => format!("`{pin}` is not a string: the minor version of Highlevel is written in quotes"),
+            };
+            self.err_help(
+                "app",
+                file,
+                crate::project::PIN,
+                said,
+                format!(
+                    "`highlevel` is the minor version of Highlevel the project is pinned to, its two first numbers as a string: `\"highlevel\": \"{}\"` for this one",
+                    crate::project::shown_minor(crate::project::this_minor())
+                ),
+            );
+        }
         for target in &app.targets {
             if !LANGUAGES.contains(&target.as_str()) {
                 self.err_help("app", file, "targets", format!("unknown target language `{target}`"), "targets: php, go, rust");

@@ -1203,29 +1203,62 @@ fn writes(command: &Cmd) -> Option<&'static str> {
     })
 }
 
-/// A state a newer Highlevel wrote, in a format this one reads: a command
-/// that only reads runs, after a line that says so; one that writes is
-/// refused, as it would write this version's older code over the newer
-/// one's. A state this one cannot read is refused as the project is read.
-fn newer_state(cli: &Cli) -> Option<u8> {
+/// A state a newer Highlevel wrote, in a format this one reads, or a pin to
+/// another minor version of Highlevel: a command that only reads runs,
+/// after a line that says so; one that writes is refused, as it would write
+/// this version's code over what the project is kept to. `upgrade --apply`
+/// writes over a pin to an older Highlevel, as that is what moves it. A
+/// state this one cannot read is refused as the project is read.
+fn held(cli: &Cli) -> Option<u8> {
     // These make a project, or serve tools that each run as a command of their own.
     if matches!(cli.command, Cmd::New { .. } | Cmd::Init { .. } | Cmd::Mcp | Cmd::Components { .. } | Cmd::Deploy(_)) {
         return None;
     }
-    let writer = Project::locate(cli.project.as_deref()).ok()?.writer().ok().flatten().filter(project::Writer::newer)?;
+    let hold = Project::locate(cli.project.as_deref()).ok()?.hold().ok().flatten()?;
+    if hold.moved_by_upgrade() && matches!(&cli.command, Cmd::Upgrade(args) if args.apply) {
+        return None;
+    }
     match writes(&cli.command) {
-        Some(command) => Some(fail(cli, &writer.refusal(Some(command)))),
+        Some(command) => Some(fail(cli, &hold.refusal(Some(command)))),
         None => {
-            eprintln!("warning: {}", writer.warning());
+            eprintln!("warning: {}", hold.warning());
             None
         }
     }
 }
 
+/// A project with no pin is pinned to this minor version of Highlevel by
+/// the first command that writes to it, once that command has done so, and
+/// it says so in a line: on standard error beside an answer in JSON.
+/// `dev` and the console write through the commands they run, which pin;
+/// leaving Highlevel takes no pin.
+fn pin_first(cli: &Cli) {
+    if writes(&cli.command).is_none() || matches!(cli.command, Cmd::Dev(_) | Cmd::Console(_) | Cmd::Eject { all: true, .. }) {
+        return;
+    }
+    let Ok(project) = Project::locate(cli.project.as_deref()) else { return };
+    if project.pin().is_some() || !project.dir().join("app.json").is_file() {
+        return;
+    }
+    match project.set_pin() {
+        Ok(()) if cli.json => eprintln!("{}", project::pinned_line()),
+        Ok(()) => println!("{}", project::pinned_line()),
+        Err(e) => eprintln!("warning: the project could not be pinned to Highlevel {}: {e}", project::shown_minor(project::this_minor())),
+    }
+}
+
 fn run(cli: &Cli) -> u8 {
-    if let Some(refused) = newer_state(cli) {
+    if let Some(refused) = held(cli) {
         return refused;
     }
+    let code = command(cli);
+    if code == OK {
+        pin_first(cli);
+    }
+    code
+}
+
+fn command(cli: &Cli) -> u8 {
     match &cli.command {
         Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
         Cmd::Init { name, lang } => {
@@ -2049,6 +2082,7 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
     let app = json!({
         "kind": "app",
         "name": name,
+        project::PIN: project::shown_minor(project::this_minor()),
         "targets": [target],
         "timezone": "UTC",
         "connections": { "default": "sqlite" },
@@ -2066,7 +2100,7 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
         }
     }
     println!("Created {DIR}/ in {}", root.display());
-    println!("  {DIR}/app.json         the app, its targets, connections and primitives");
+    println!("  {DIR}/app.json         the app, its targets, connections and primitives, pinned to Highlevel {}", project::shown_minor(project::this_minor()));
     println!("  {DIR}/skills/spec.md   the entry reference, for people and agents");
     println!("  {DIR}/.gitignore       keeps {DIR}/.cache/ out of version control");
     match &found {
@@ -2164,8 +2198,12 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
     }
     if cli.json {
         let list: Vec<Value> = reports.iter().map(|(lang, items)| doctor::json(lang, found.as_ref(), items)).collect();
-        println!("{}", json!({ "ok": todo == 0, "languages": list }));
+        let pin = if entries { pinned_to(&project) } else { Value::Null };
+        println!("{}", json!({ "ok": todo == 0, "version": VERSION, "pin": pin, "languages": list }));
     } else {
+        if entries {
+            println!("Highlevel {VERSION}; pinned: {}.\n", pin_said(&project));
+        }
         let name = if app.name.is_empty() { "this folder".to_string() } else { app.name.clone() };
         for (lang, items) in &reports {
             println!("{name} ({lang})");
@@ -2474,8 +2512,13 @@ fn print_applied(l: &Loaded, plan: &Plan, verbose: bool, upgrade: Option<&Upgrad
 /// to this one, and by the apply that upgrades it.
 fn print_state_from(l: &Loaded, plan: &Plan, upgrade: Option<&Upgrade>) {
     match (upgrade, &plan.applied_with, &plan.state_from) {
-        (Some(u), _, Some(_)) => println!("Upgraded {} from Highlevel {} to {VERSION}, and rewrote {} in this version's format.", app_name(l), u.from, project::STATE),
-        (Some(u), _, None) => println!("Upgraded {} from Highlevel {} to {VERSION}.", app_name(l), u.from),
+        (Some(u), _, rewritten) => {
+            let rewritten = if rewritten.is_some() { format!(", and rewrote {} in this version's format", project::STATE) } else { String::new() };
+            println!("Upgraded {} from Highlevel {} to {VERSION}{rewritten}.", app_name(l), u.from);
+            if let Some(pin) = &u.pin {
+                println!("{}", pin_moved(pin));
+            }
+        }
         // A plain apply did the upgrade's work too: said once, as it is the one that moves the project.
         (None, Some(was), rewritten) => {
             let rewritten = if rewritten.is_some() { format!(", and rewrote {} in this version's format", project::STATE) } else { String::new() };
@@ -2815,7 +2858,11 @@ fn apply(cli: &Cli, l: &Loaded, target: &Target, consent: Consent, verbose: bool
         }
         return FAILED;
     }
-    if let Err(e) = l.project.apply(&plan) {
+    if let Err(e) = l.project.apply(&plan, upgrade.is_some()) {
+        return fail(cli, &e);
+    }
+    // Written: a pin to an older Highlevel moves to this one.
+    if let Some(Err(e)) = upgrade.filter(|u| u.pin.is_some()).map(|_| l.project.set_pin()) {
         return fail(cli, &e);
     }
     if lang == "go" {
@@ -2964,39 +3011,72 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
 struct Upgrade {
     from: String,
     json: Value,
+    /// The pin to an older Highlevel that the upgrade moves to this one.
+    pin: Option<String>,
+}
+
+/// What the move of a pin to an older Highlevel says, once made.
+fn pin_moved(was: &str) -> String {
+    format!(
+        "Pinned this project to Highlevel {}, from {was} (`{}` in {DIR}/app.json).",
+        project::shown_minor(project::this_minor()),
+        project::PIN
+    )
 }
 
 /// `highlevel upgrade`: the Highlevel that last wrote the project's state
 /// and this one, what arrived between them, and the plan of what this one
 /// writes differently from the same entries. With --apply, it writes the
-/// plan as `apply` does, which records this version in the state.
+/// plan as `apply` does, which records this version in the state, and
+/// moves a pin to an older Highlevel to this one.
 fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
     let manifest = match l.project.manifest() {
         Ok(m) => m,
         Err(e) => return fail(cli, &e),
     };
-    // Nothing applied yet: no Highlevel wrote anything to move from.
-    if manifest.files.is_empty() {
+    let this = project::shown_minor(project::this_minor());
+    // A pin to an older Highlevel, which the upgrade moves here.
+    let pin = match l.project.pin() {
+        Some(Ok(pin)) if pin < project::this_minor() => Some(project::shown_minor(pin)),
+        _ => None,
+    };
+    // Nothing applied yet, or applied by this version or a newer one: there
+    // is no code to move, and at most the pin.
+    let applied = (!manifest.files.is_empty()).then(|| manifest.tool_version.clone());
+    let newer = applied.as_ref().is_some_and(|from| project::Writer { version: from.clone(), format: manifest.state_format }.newer());
+    if applied.as_ref().is_none_or(|from| newer || project::version(from) == project::version(VERSION)) {
+        let said = match &applied {
+            None => "nothing has been applied in this project yet".to_string(),
+            Some(from) if newer => format!("{} was last applied with Highlevel {from}, which is newer than this one", app_name(l)),
+            Some(from) => format!("{} was last applied with Highlevel {from}, this version", app_name(l)),
+        };
+        // A newer Highlevel's state is not written to, so its pin is not moved here either.
+        let moves = pin.filter(|_| !newer);
+        if let (Some(_), true) = (&moves, args.apply) {
+            if let Err(e) = l.project.set_pin() {
+                return fail(cli, &e);
+            }
+        }
         if cli.json {
-            println!("{}", json!({ "ok": true, "upgrade": { "from": null, "to": VERSION, "needed": false } }));
-        } else {
-            println!("Nothing to upgrade: nothing has been applied in this project yet. `highlevel plan` shows what Highlevel {VERSION} would write, and `highlevel apply` writes it.");
+            let mut upgrade = json!({ "from": applied, "to": VERSION, "needed": moves.is_some() });
+            if let Some(was) = &moves {
+                upgrade["pin"] = json!({ "from": was, "to": this });
+            }
+            println!("{}", json!({ "ok": true, "upgrade": upgrade }));
+            return OK;
+        }
+        match &moves {
+            Some(was) if args.apply => println!("{}", pin_moved(was)),
+            Some(was) => println!(
+                "Nothing to upgrade in the code: {said}. The project is pinned to Highlevel {was} (`{}` in {DIR}/app.json): run `highlevel upgrade --apply` to pin it to Highlevel {this}.",
+                project::PIN
+            ),
+            None if applied.is_none() => println!("Nothing to upgrade: {said}. `highlevel plan` shows what Highlevel {VERSION} would write, and `highlevel apply` writes it."),
+            None => println!("Nothing to upgrade: {said}."),
         }
         return OK;
     }
-    let from = manifest.tool_version.clone();
-    // This version, or a newer one, which `upgrade --apply` is refused to write over.
-    let newer = project::Writer { version: from.clone(), format: manifest.state_format }.newer();
-    if newer || project::version(&from) == project::version(VERSION) {
-        if cli.json {
-            println!("{}", json!({ "ok": true, "upgrade": { "from": from, "to": VERSION, "needed": false } }));
-        } else if newer {
-            println!("Nothing to upgrade: {} was last applied with Highlevel {from}, which is newer than this one.", app_name(l));
-        } else {
-            println!("Nothing to upgrade: {} was last applied with Highlevel {from}, this version.", app_name(l));
-        }
-        return OK;
-    }
+    let from = applied.unwrap_or_default();
     if let Err(code) = plannable(cli, l) {
         return code;
     }
@@ -3010,7 +3090,7 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
         Ok(sections) => sections,
         Err(e) => return fail(cli, &e),
     };
-    let info = json!({
+    let mut info = json!({
         "from": from,
         "to": VERSION,
         "needed": true,
@@ -3018,6 +3098,9 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
         "entries_changed": changed,
         "with_entries": args.with_entries && !changed.is_empty(),
     });
+    if let Some(was) = &pin {
+        info["pin"] = json!({ "from": was, "to": this });
+    }
     if !changed.is_empty() && !args.with_entries {
         let help = entries_in_the_way(&from, &changed);
         if cli.json {
@@ -3029,7 +3112,7 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
     }
     // In the language the state was written for, while the app is still generated in it.
     let target = Target { lang: Some(manifest.lang.clone()).filter(|lang| l.app.targets.contains(lang)) };
-    let upgrade = Upgrade { from: from.clone(), json: info };
+    let upgrade = Upgrade { from: from.clone(), json: info, pin: pin.clone() };
     if args.apply {
         let consent = Consent {
             destructive: args.allow_destructive,
@@ -3060,8 +3143,17 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
     }
     show_plan(l, &plan, true);
     let both = if changed.is_empty() { "" } else { " --with-entries" };
-    let what = if plan.is_empty() { "" } else { "write it and " };
-    println!("\nRun `highlevel upgrade --apply{both}` to {what}record Highlevel {VERSION} in {}/files.json.", project::STATE);
+    let mut what: Vec<String> = Vec::new();
+    if !plan.is_empty() {
+        what.push("write it".into());
+    }
+    what.push(format!("record Highlevel {VERSION} in {}/files.json", project::STATE));
+    if let Some(was) = &pin {
+        what.push(format!("move the pin in {DIR}/app.json from Highlevel {was} to {this}"));
+    }
+    let last = what.pop().unwrap_or_default();
+    let what = if what.is_empty() { last } else { format!("{} and {last}", what.join(", ")) };
+    println!("\nRun `highlevel upgrade --apply{both}` to {what}.");
     OK
 }
 
@@ -3149,6 +3241,33 @@ fn print_escaped(escaped: &[String], help: Option<&str>) {
     }
     for line in help.unwrap_or_default().lines() {
         println!("  {line}");
+    }
+}
+
+/// The minor version of Highlevel the project is pinned to, as written:
+/// null with none.
+fn pinned_to(p: &Project) -> Value {
+    match p.pin() {
+        Some(Ok(pin)) => json!(project::shown_minor(pin)),
+        Some(Err(text)) => json!(text),
+        None => Value::Null,
+    }
+}
+
+/// The pin, as `status` and `doctor` say it.
+fn pin_said(p: &Project) -> String {
+    let this = project::this_minor();
+    let at = format!("(`{}` in {DIR}/app.json)", project::PIN);
+    match p.pin() {
+        Some(Ok(pin)) if pin == this => format!("Highlevel {} {at}", project::shown_minor(pin)),
+        Some(Ok(pin)) if pin < this => format!(
+            "Highlevel {} {at}, an older one than this: `highlevel upgrade` shows what moving it to {} changes",
+            project::shown_minor(pin),
+            project::shown_minor(this)
+        ),
+        Some(Ok(pin)) => format!("Highlevel {} {at}, a newer one than this", project::shown_minor(pin)),
+        Some(Err(text)) => format!("`{text}` {at} is not a minor version of Highlevel: `highlevel check` says what it should be"),
+        None => format!("not yet (the next command that writes to the project pins it to Highlevel {})", project::shown_minor(this)),
     }
 }
 
@@ -3290,6 +3409,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "ok": true,
                 "app": app_name(l),
                 "version": VERSION,
+                "pin": pinned_to(p),
                 "root": p.root.display().to_string(),
                 "targets": targets,
                 "counts": {
@@ -3320,6 +3440,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
 
     println!("{} (Highlevel {VERSION})", app_name(l));
     println!("  folder     {}", p.root.display());
+    println!("  pinned     {}", pin_said(p));
     println!(
         "  app        {}, {}, {}, {}, {}{}",
         count(s.entities.len(), "model", "models"),

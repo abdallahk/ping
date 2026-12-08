@@ -1828,7 +1828,7 @@ fn state_is_checked_and_can_be_rebuilt() {
         assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
         let said = format!(
             "error: highlevel/state was written by Highlevel 99.0.0, and this is Highlevel {this}: an older Highlevel does not write over what a newer one wrote, \
-             so `highlevel {command}` is left to Highlevel 99.0.0 or later. There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, as README.md's Install says. \
+             so `highlevel {command}` is left to Highlevel 99.0.0 or later. Install Highlevel 99.0.0: a release's binary, or built from its source, as README.md's Install says. \
              Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.\n"
         );
         assert_eq!(refused.err, said, "{args:?}");
@@ -1848,7 +1848,7 @@ fn state_is_checked_and_can_be_rebuilt() {
         assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
         let said = format!(
             "error: highlevel/state was written by Highlevel 99.0.0 in state format 2, and this is Highlevel {this}, which reads state format 1 and older: \
-             it cannot tell what that state holds. Use Highlevel 99.0.0 or later in this project. There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, \
+             it cannot tell what that state holds. Use Highlevel 99.0.0 or later in this project. Install Highlevel 99.0.0: a release's binary, or built from its source, \
              as README.md's Install says. Nothing was changed.\n"
         );
         assert_eq!(refused.err, said, "{args:?}");
@@ -1867,6 +1867,166 @@ fn state_is_checked_and_can_be_rebuilt() {
     assert!(applied.out.contains(&note), "{}", applied.out);
     assert!(fs::read_to_string(&files).unwrap().contains(&format!("{version},\n  \"state_format\": 1,\n")));
     assert!(!highlevel(&dir, &["apply", "--no-app"]).out.contains("last applied with"));
+}
+
+#[test]
+fn a_project_is_pinned_to_a_minor_version_of_highlevel() {
+    let this = env!("CARGO_PKG_VERSION");
+    let minor = this.rsplit_once('.').unwrap().0;
+    let at = "(`highlevel` in highlevel/app.json)";
+    let reads = "Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.";
+
+    // `init` pins the project it makes, after its name.
+    let made = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pin-init");
+    let _ = fs::remove_dir_all(&made);
+    fs::create_dir_all(&made).unwrap();
+    let init = highlevel(&made, &["init", "--name", "made"]);
+    assert_eq!(init.code, 0, "{}", init.err);
+    assert!(init.out.contains(&format!("connections and primitives, pinned to Highlevel {minor}\n")), "{}", init.out);
+    let entry = fs::read_to_string(made.join("highlevel/app.json")).unwrap();
+    assert!(entry.starts_with(&format!("{{\n  \"kind\": \"app\",\n  \"name\": \"made\",\n  \"highlevel\": \"{minor}\",\n")), "{entry}");
+    let _ = fs::remove_dir_all(&made);
+
+    // A project from before there were pins is pinned by the first command that writes to it, once it has written, and says so.
+    let dir = project("pin");
+    let entry = dir.join("highlevel/app.json");
+    let pinned = fs::read_to_string(&entry).unwrap();
+    let pin = format!("  \"highlevel\": \"{minor}\",\n");
+    assert!(pinned.contains(&format!("  \"name\": \"shop\",\n{pin}")), "{pinned}");
+    let unpinned = pinned.replace(&pin, "");
+    fs::write(&entry, &unpinned).unwrap();
+    let status = highlevel(&dir, &["status"]);
+    assert!(status.out.contains(&format!("\n  pinned     not yet (the next command that writes to the project pins it to Highlevel {minor})\n")), "{}", status.out);
+    assert_eq!(highlevel(&dir, &["add", "field", "Nobody", "late:text?"]).code, 1);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), unpinned);
+    let applied = highlevel(&dir, &["apply", "--no-app"]);
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    let said = format!("Pinned this project to Highlevel {minor} {at}.\n");
+    assert!(applied.out.ends_with(&said), "{}", applied.out);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
+    assert!(!highlevel(&dir, &["apply", "--no-app"]).out.contains("Pinned"));
+    // Beside an answer in JSON, the line is on standard error.
+    fs::write(&entry, &unpinned).unwrap();
+    let added = highlevel(&dir, &["--json", "add", "field", "Order", "late:text?"]);
+    assert_eq!((json(&added)["ok"].as_bool(), added.err.as_str()), (Some(true), said.as_str()));
+    assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
+    assert_eq!(highlevel(&dir, &["apply", "--no-app"]).code, 0);
+
+    // `status` and `doctor` show it.
+    assert!(highlevel(&dir, &["status"]).out.contains(&format!("\n  pinned     Highlevel {minor} {at}\n")));
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["pin"], minor);
+    let doctor = highlevel(&dir, &["doctor"]);
+    assert!(doctor.out.starts_with(&format!("Highlevel {this}; pinned: Highlevel {minor} {at}.\n\n")), "{}", doctor.out);
+    assert_eq!(json(&highlevel(&dir, &["doctor", "--json"]))["pin"], minor);
+
+    // Pinned to an older Highlevel: read after a warning line, and written to only by `upgrade --apply`, which moves the pin.
+    let older = pinned.replace(&pin, "  \"highlevel\": \"0.5\",\n");
+    fs::write(&entry, &older).unwrap();
+    let warning = format!(
+        "warning: this project is pinned to Highlevel 0.5 {at}, and this is Highlevel {this}: this one reads it, and leaves writing to Highlevel 0.5 until `highlevel upgrade --apply` moves the pin to {minor}.\n"
+    );
+    for args in [&["status"][..], &["plan"], &["check"], &["doctor"], &["upgrade"]] {
+        let read = highlevel(&dir, args);
+        assert!(read.err.starts_with(&warning), "{args:?}: {}", read.err);
+    }
+    for (args, command) in [(&["apply", "--no-app"][..], "apply"), (&["add", "field", "Order", "later:text?"], "add"), (&["ui", "brand", "--name", "Shop"], "ui brand")] {
+        let refused = highlevel(&dir, args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
+        let said = format!(
+            "error: this project is pinned to Highlevel 0.5 {at}, and this is Highlevel {this}: a newer Highlevel does not write to a project pinned to an older one until the pin is moved, \
+             so `highlevel {command}` is left to Highlevel 0.5. Run `highlevel upgrade` to see what Highlevel {this} writes differently, then `highlevel upgrade --apply` to write it and move the pin to {minor}; \
+             or work on this project with Highlevel 0.5: a release's binary, or built from its source, as README.md's Install says. {reads}\n"
+        );
+        assert_eq!(refused.err, said, "{args:?}");
+    }
+    assert_eq!(fs::read_to_string(&entry).unwrap(), older);
+    // With nothing in the code to upgrade, `upgrade` says it would move the pin, and `--apply` moves it.
+    let shown = highlevel(&dir, &["upgrade"]);
+    assert_eq!(shown.code, 0, "{}", shown.err);
+    assert_eq!(
+        shown.out,
+        format!("Nothing to upgrade in the code: shop was last applied with Highlevel {this}, this version. The project is pinned to Highlevel 0.5 {at}: run `highlevel upgrade --apply` to pin it to Highlevel {minor}.\n")
+    );
+    let moved = highlevel(&dir, &["upgrade", "--apply"]);
+    assert_eq!((moved.code, moved.err.as_str()), (0, ""));
+    assert_eq!(moved.out, format!("Pinned this project to Highlevel {minor}, from 0.5 {at}.\n"));
+    assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
+    // Beside an older state, the pin moves with it.
+    let files = dir.join("highlevel/state/files.json");
+    let state = fs::read_to_string(&files).unwrap();
+    fs::write(&files, state.replace(&format!("\"tool_version\": \"{this}\""), "\"tool_version\": \"0.5.2\"")).unwrap();
+    fs::write(&entry, &older).unwrap();
+    let shown = highlevel(&dir, &["upgrade"]);
+    assert!(
+        shown.out.ends_with(&format!(
+            "Run `highlevel upgrade --apply` to record Highlevel {this} in highlevel/state/files.json and move the pin in highlevel/app.json from Highlevel 0.5 to {minor}.\n"
+        )),
+        "{}",
+        shown.out
+    );
+    let upgrade = json(&highlevel(&dir, &["--json", "upgrade"]))["upgrade"].clone();
+    assert_eq!((upgrade["from"].as_str(), upgrade["pin"].clone()), (Some("0.5.2"), serde_json::json!({ "from": "0.5", "to": minor })));
+    let moved = highlevel(&dir, &["upgrade", "--apply"]);
+    assert_eq!(moved.code, 0, "{}", moved.err);
+    assert!(moved.out.contains(&format!("Upgraded shop from Highlevel 0.5.2 to {this}.\nPinned this project to Highlevel {minor}, from 0.5 {at}.\n")), "{}", moved.out);
+    assert_eq!(fs::read_to_string(&entry).unwrap(), pinned);
+    assert_eq!(fs::read_to_string(&files).unwrap(), state);
+
+    // Pinned to a newer Highlevel: read after a warning line; every write is refused, `upgrade --apply` and the console too.
+    let newer = pinned.replace(&pin, "  \"highlevel\": \"99.0\",\n");
+    fs::write(&entry, &newer).unwrap();
+    let warning = format!("warning: this project is pinned to Highlevel 99.0 {at}, and this is Highlevel {this}: this one reads it, and leaves writing to Highlevel 99.0 or later.\n");
+    for args in [&["status"][..], &["plan"], &["check"], &["doctor"]] {
+        let read = highlevel(&dir, args);
+        assert!(read.err.starts_with(&warning), "{args:?}: {}", read.err);
+    }
+    for (args, command) in [(&["apply", "--no-app"][..], "apply"), (&["add", "field", "Order", "later:text?"], "add"), (&["upgrade", "--apply"], "upgrade --apply"), (&["console"], "console")] {
+        let refused = highlevel(&dir, args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
+        let said = format!(
+            "error: this project is pinned to Highlevel 99.0 {at}, and this is Highlevel {this}: an older Highlevel does not write to a project pinned to a newer one, \
+             so `highlevel {command}` is left to Highlevel 99.0 or later. Install Highlevel 99.0: a release's binary, or built from its source, as README.md's Install says. {reads}\n"
+        );
+        assert_eq!(refused.err, said, "{args:?}");
+    }
+    // An agent is told the same: beside the answer of a tool that reads, and as the refusal of one that writes.
+    let told = over_mcp(
+        &dir,
+        "2025-06-18",
+        &[
+            ("status", serde_json::json!({})),
+            ("doctor", serde_json::json!({})),
+            ("add_field", serde_json::json!({ "model": "Order", "field": "later:text?" })),
+            ("apply", serde_json::json!({ "no_app": true })),
+        ],
+    );
+    for r in &told[1..3] {
+        assert_eq!(r["isError"], false, "{r}");
+        assert!(r["content"][0]["text"].as_str().unwrap().contains(warning.trim_end()), "{r}");
+    }
+    for r in &told[3..] {
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert_eq!(r["isError"], true, "{r}");
+        assert!(text.contains(&format!("this project is pinned to Highlevel 99.0 {at}, and this is Highlevel {this}")) && text.contains("Nothing was changed."), "{text}");
+    }
+    assert_eq!(fs::read_to_string(&entry).unwrap(), newer);
+    let order = fs::read_to_string(dir.join("highlevel/domains/sales/models/Order.json")).unwrap();
+    assert!(!order.contains("later"));
+
+    // A pin that is not a minor version is refused by `check`, which says what it should be.
+    for (value, said) in [
+        ("\"zero\"", "`zero` is not a minor version of Highlevel".to_string()),
+        ("0.6", "`0.6` is not a string: the minor version of Highlevel is written in quotes".to_string()),
+    ] {
+        fs::write(&entry, pinned.replace(&pin, &format!("  \"highlevel\": {value},\n"))).unwrap();
+        let checked = json(&highlevel(&dir, &["--json", "check"]));
+        assert_eq!(checked["ok"], false);
+        let problem = &checked["diagnostics"][0];
+        assert_eq!((problem["message"].as_str(), problem["at"].as_str()), (Some(said.as_str()), Some("highlevel")), "{checked}");
+        let help = format!("`highlevel` is the minor version of Highlevel the project is pinned to, its two first numbers as a string: `\"highlevel\": \"{minor}\"` for this one");
+        assert_eq!(problem["help"].as_str(), Some(help.as_str()));
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

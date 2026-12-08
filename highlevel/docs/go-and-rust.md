@@ -47,6 +47,9 @@ $ highlevel new shop --from kits/go-react
 …
 ==> highlevel init --lang go
 …
+==> set DATABASE_URL in .env
+    DATABASE_URL=sqlite:database/database.sqlite   (was postgres://postgres@127.0.0.1/laravel, the kit's)
+
 ==> highlevel apply
 Applied for shop (go): 121 files created, 0 unchanged.
 …
@@ -56,15 +59,10 @@ Applied for shop (go): 121 files created, 0 unchanged.
 Application key set.
 
 ==> go run . migrate
-    (skipped: DATABASE_URL in .env is not a sqlite database yet, as the app's default connection is)
-
+…
 ==> npm run build
 …
 Made ./shop from the go-react kit, with its entries in ./shop/highlevel and the pages on, in 19s.
-
-Still to do (`highlevel doctor` checks these again):
-  - Set `DATABASE_URL=sqlite:database/database.sqlite` in .env: the app's default connection is SQLite.
-  - Then run `go run . migrate` to make the database's tables.
 
 To see the app:
   cd ./shop
@@ -73,14 +71,14 @@ Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves
 `go run . serve` runs the app alone, with no queue worker or Vite.
 ```
 
-The database is the one setting `new` leaves to you: it names the line to add to `.env`, and the migration to run after.
+The kit's `.env` names a PostgreSQL database, and the app's default connection is SQLite, so `new` sets the line in `.env` before it applies the entries, and the migrations make the SQLite database. It sets it only where the line is missing, empty or still the kit's: a `DATABASE_URL` you set to another database is left as it is, and `new` ends with the line the default connection needs and the migration to run after. Where the default connection is a server's, PostgreSQL or MySQL, `new` writes no line: the address is yours to give, as `doctor` says.
 
 **In an app you have.** In a folder made from the go-react or rust-react kit, `highlevel init` finds the kit and generates the app in its language. `--lang` says it outright. The entries are the same in every language, down to the app's primitives (its infrastructure services, such as the queue, mail and storage):
 
 ```console
 $ highlevel init
 Created highlevel/ in .
-  highlevel/app.json         the app, its targets, connections and primitives
+  highlevel/app.json         the app, its targets, connections and primitives, pinned to Highlevel 0.6
   highlevel/skills/spec.md   the entry reference, for people and agents
   highlevel/.gitignore       keeps highlevel/.cache/ out of version control
 
@@ -90,7 +88,7 @@ Found the go-react kit here, so the app is generated in go.
 
 ## The settings in `.env`
 
-`new` makes `.env` from `.env.example` and gives the app its key. Go and Rust read the database from `DATABASE_URL`, where PHP reads `DB_CONNECTION` and `DB_DATABASE`. `apply` and `doctor` say the exact line to set for the app's default connection:
+`new` makes `.env` from `.env.example`, gives the app its key, and sets the line for SQLite, where the line is missing or the kit's. Go and Rust read the database from `DATABASE_URL`, where PHP reads `DB_CONNECTION` and `DB_DATABASE`. `apply` and `doctor` say the exact line to set for the app's default connection:
 
 | | SQLite (the default) | PostgreSQL | MySQL or MariaDB |
 | --- | --- | --- | --- |
@@ -101,6 +99,8 @@ Each further connection has its own line, `DB_<NAME>_URL`. A further SQLite conn
 
 ```console
 $ highlevel doctor
+Highlevel 0.6.0; pinned: Highlevel 0.6 (`highlevel` in highlevel/app.json).
+
 shop (go)
   ✓ A Laravel for Go app in this folder: the go-react kit
   ✓ Go 1.27 or later: go1.24.7 is installed, and go fetches 1.27 by itself (GOTOOLCHAIN=auto)

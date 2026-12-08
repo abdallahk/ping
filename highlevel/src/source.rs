@@ -130,6 +130,9 @@ impl Assets {
 #[serde(deny_unknown_fields)]
 pub struct AppDecl {
     pub name: String,
+    /// The minor version of Highlevel the project is pinned to: `"0.6"`.
+    /// Kept as written, so that `check` can say what it should be.
+    pub highlevel: Option<Value>,
     /// The languages the app can be generated in.
     #[serde(default)]
     pub targets: Vec<String>,
