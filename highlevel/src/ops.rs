@@ -2418,9 +2418,13 @@ pub fn rename_model(ctx: &Ctx, old: &str, new: &str) -> Result<Edit, Failure> {
     if ctx.source.model(new).is_some() || new == "User" {
         return usage(format!("There is already a model `{new}`."));
     }
-    // The name it was last applied with: an earlier rename's, else this one.
-    let applied_as = ctx.source.model(old).and_then(|m| m.was.clone()).unwrap_or_else(|| old.to_string());
-    let applied = ctx.project.state().is_ok_and(|s| s.schema.tables.contains_key(&table_name(&applied_as)));
+    // The name it was last applied with: an earlier rename's while that is
+    // still to be applied, else this one. A `was` left from a rename that
+    // was applied names a table that is gone.
+    let state = ctx.project.state().ok();
+    let has_table = |name: &str| state.as_ref().is_some_and(|s| s.schema.tables.contains_key(&table_name(name)));
+    let applied_as = ctx.source.model(old).and_then(|m| m.was.clone()).filter(|w| has_table(w)).unwrap_or_else(|| old.to_string());
+    let applied = has_table(&applied_as);
     let was = (applied && applied_as != new).then_some(applied_as.as_str());
     // Entries named after the model, in the way `add` names them, follow it.
     let mut names: BTreeMap<String, String> = BTreeMap::new();
@@ -2541,21 +2545,24 @@ pub fn rename_field(ctx: &Ctx, model: &str, old: &str, new: &str) -> Result<Edit
         return usage(format!("`{model}` already has a field `{new}`."));
     }
     // The names it and its model were last applied with: an earlier
-    // rename's, else these.
-    let applied_as = f.was.clone().unwrap_or_else(|| old.to_string());
-    let table = table_name(m.was.as_deref().unwrap_or(model));
-    let column = match f.kind.as_str() {
+    // rename's while that is still to be applied, else these. A `was` left
+    // from a rename that was applied names a table or column that is gone.
+    let state = ctx.project.state().ok();
+    let columns: Vec<String> = state
+        .as_ref()
+        .and_then(|s| {
+            let table = m.was.as_deref().map(table_name).filter(|t| s.schema.tables.contains_key(t)).unwrap_or_else(|| table_name(model));
+            s.schema.tables.get(&table).map(|t| t.columns.iter().map(|c| c.name.clone()).collect())
+        })
+        .unwrap_or_default();
+    let column = |name: &str| match f.kind.as_str() {
         "has_many" => None,
-        "belongs_to" => Some(format!("{applied_as}_id")),
-        _ => Some(applied_as.clone()),
+        "belongs_to" => Some(format!("{name}_id")),
+        _ => Some(name.to_string()),
     };
-    let applied = column.is_some_and(|column| {
-        ctx.project
-            .state()
-            .ok()
-            .and_then(|s| s.schema.tables.get(&table).map(|t| t.columns.iter().any(|c| c.name == column)))
-            .unwrap_or(false)
-    });
+    let has_column = |name: &str| column(name).is_some_and(|c| columns.contains(&c));
+    let applied_as = f.was.clone().filter(|w| has_column(w)).unwrap_or_else(|| old.to_string());
+    let applied = has_column(&applied_as);
     let was = (applied && applied_as != new).then_some(applied_as.as_str());
     let source = ctx.source;
     let renamer = steps::Rename { field: Some((model, old, new)), ..steps::Rename::default() };

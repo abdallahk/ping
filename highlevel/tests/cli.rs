@@ -599,6 +599,16 @@ fn entries_are_removed_renamed_and_changed() {
     // Once applied, the old names ask for nothing more.
     assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["summary"]["create"], 0);
 
+    // Renamed again once that is applied, the `was` left behind names a table
+    // and a column that are gone: the rename is from the names as applied.
+    ok(&["rename", "field", "Purchase", "reference", "code"]);
+    ok(&["rename", "model", "Purchase", "Sale"]);
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("rename table purchases to sales") && plan.contains("rename column sales.reference to code") && !plan.contains("drop "), "{plan}");
+    ok(&["rename", "model", "Sale", "Purchase"]);
+    ok(&["rename", "field", "Purchase", "code", "reference"]);
+    assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["summary"]["create"], 0);
+
     // A field's definition changes in place. Narrowing it needs consent.
     ok(&["change", "field", "Purchase", "note:text=none"]);
     let plan = highlevel(&dir, &["plan"]).out;
