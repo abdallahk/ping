@@ -14,6 +14,8 @@ The app composed in the browser: everything the command line does, drawn. `highl
 
 The page is built into the binary; nothing is installed or downloaded. It reads the entries and changes them only through the same operations as the command line, each run exactly as its command would be. So every check and every refusal is the same. What a refusal says is shown where you are working, and nothing is written.
 
+What cannot be taken back, such as removing a model or a field, ejecting a file or overwriting one edited by hand, is asked first, in a dialog of the console's own. Focus starts on the button that goes ahead, and Tab moves between its two buttons; Enter presses the one that has focus, and Escape answers no.
+
 It follows the computer's light or dark. Its look is neutral greys, hairlines and spacing. Colour is kept for state (valid, failing, waiting, running) and for the data, and its one accent marks what is selected or has focus.
 
 | Option | Meaning |
@@ -56,7 +58,7 @@ npm run dev
 
 `highlevel new` makes the app from the language's starter kit around the `highlevel/` folder the wizard wrote (see [starting](start.md#new)). It adds `--no-pages` when the app has no pages. The last line is `highlevel dev` for PHP, and the kit's `npm run dev` for Go and Rust. Offline, or from a fork of the kit, add `--from <path>` with a copy of the kit.
 
-The storyboard's notice gives the same commands until the app is there. The wizard can be opened again from the storyboard.
+Until the app is there, the header says "No app yet", in no colour of a problem, and the storyboard's notice gives the same commands. The wizard can be opened again from the storyboard.
 
 ## Storyboards
 
@@ -192,21 +194,31 @@ A block clicked in the page is chosen in the outline. Blocks are added from a pa
 
 One button shows what [`plan`](change.md#plan) shows: the database changes, the API changes and the files, with a tick box for each consent `apply` would ask for. Under `highlevel dev`, changes are applied as they are made, and the button lists only what is waiting.
 
-When the entries have a problem, or the plan cannot be made, the header says what it is and the button says "Cannot apply". The panel lists the reasons and offers nothing to apply.
+The header says how things stand, beside the button that opens Review:
 
-**Blocked.** When `apply` would refuse what is waiting, the header says "Apply blocked" with the reason in a few words, and the button says "Blocked". Under `dev`, once its apply was refused, the header says "Not applied": never "Applying", and never "No problems". Review says why as the refusal does, what the refusal said under "What it said", and each way on that it names:
+| The header | When |
+| --- | --- |
+| No problems | the entries are valid and nothing stands in the way of an apply |
+| "1 problem" (or how many), or "The plan cannot be made", with the first reason | the entries have a problem, or the plan cannot be made; the button says "Cannot apply" |
+| Apply blocked | `apply` would refuse what is waiting, pressed in Review or run in a terminal; the button says "Blocked" |
+| Not applied | under `dev`, once its apply, or one from Review, was refused; never "Applying", and never "No problems" |
+| Not migrated | under `dev`, once the migration after an apply failed; the button says "Migration failed" |
+| No app yet | the folder is not an app of the app's language yet: nothing is wrong, and it has no colour of a problem |
+
+When the entries have a problem, or the plan cannot be made, the panel lists the reasons and offers nothing to apply.
+
+**Blocked.** "Apply blocked" and "Not applied" come with the reason in a few words. Review says why as the refusal does, what the refusal said under "What it said", and each way on that it names:
 
 | Refused for | Ways on in Review |
 | --- | --- |
 | a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does (with `--base` for a generated base under a class of yours); "Overwrite it" with what Highlevel writes, as `apply --force` does |
 | a change that loses data, a change that breaks clients, a stub | the tick box for that consent, then Apply |
-| no app here | as below |
 
-Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-stubs`, `--allow-breaking`, and `--allow-destructive` when it was started with it), and the button is "Apply again": what was refused is applied with the next change to the entries, or from here. An apply made from Review is printed in `dev`'s terminal under `apply`, as its own are.
+Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-stubs`, `--allow-breaking`, and `--allow-destructive` when it was started with it), and the button is "Apply again": what was refused is applied with the next change to the entries, or from here. An apply made from Review is printed in `dev`'s terminal under `apply`, as its own are, and the database is migrated after it, so its list of what is done never asks you to run `php artisan migrate`.
 
 **Not migrated.** Under `dev`, each apply is followed by `php artisan migrate`, and the button says "Applying" until both are done. When the migration fails, the code is applied and the database is not: the header says "Not migrated", with the migrator's message, and the button says "Migration failed". Review shows what the migrator said, cut to the migration that failed and the error, and the two ways on: put the cause right and press "Migrate again", which runs `php artisan migrate` and is printed in `dev`'s terminal; or change the entries, which `dev` applies and migrates again. A migration run by hand in another terminal is seen here at the next apply.
 
-**No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them.
+**No app here yet.** When the folder holds no app of the app's language, the header says "No app yet", and Review says why apply would write nothing under "No app here yet", with the commands that make the app around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them. Once the code is written, Review says how many files were written and that `highlevel new`, in the folder above, makes the app around them, and lists no step for an app that is not there yet.
 
 **Live.** The page follows the files. An entry changed by an editor, the command line or an agent is redrawn within two seconds.
 

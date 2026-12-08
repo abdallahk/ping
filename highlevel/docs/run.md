@@ -56,7 +56,7 @@ apply |   drop column orders.gift
 apply | `highlevel dev` asks first. To go ahead, in the console's Review (http://127.0.0.1:7878/), tick "Drop the tables and columns listed, and the data in them" and press Apply, which migrates the database too; or run `highlevel apply --allow-destructive`, then `php artisan migrate`, in another terminal. Or restart dev with --allow-destructive to allow it as you go.
 ```
 
-The console that `dev` serves knows where the app runs and links to it. A change made there is applied like any other. An apply made from its Review gives the consents `dev` gives, and is printed here as `dev`'s own are:
+The console that `dev` serves knows where the app runs and links to it. A change made there is applied like any other. An apply made from its Review gives the consents `dev` gives, is followed by `php artisan migrate` as `dev`'s own are (unless `dev` was started with `--no-migrate`), and is printed here as they are:
 
 ```console
 apply | Applied from the console's Review: 2 files created, 8 updated.

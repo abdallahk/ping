@@ -162,9 +162,8 @@ DRAWERS.entity = (d) => {
       button(d.edit === '+' ? 'Add field' : 'Save field', saveField, 'primary'),
       button('Cancel', () => { d.edit = null; d.draft = null; redraw(); }),
       d.edit !== '+' && button('Remove', () => {
-        if (confirm('Remove ' + d.model + '.' + d.edit + '? It is taken out of the forms and the table too. Its column and the values in it are dropped at the next apply.')) {
-          act(tool('remove', { what: 'field', names: [d.model, d.edit] }), () => { d.edit = null; d.draft = null; });
-        }
+        ask('Remove ' + d.model + '.' + d.edit + '?', { yes: 'Remove it', detail: 'It is taken out of the forms and the table too. Its column and the values in it are dropped at the next apply.' })
+          .then((yes) => yes && act(tool('remove', { what: 'field', names: [d.model, d.edit] }), () => { d.edit = null; d.draft = null; }));
       }, 'danger')));
 
   const textFields = fs.filter((f) => isText(f) || f.type === 'richtext');
@@ -216,9 +215,8 @@ DRAWERS.entity = (d) => {
         para('A renamed model keeps its records: its table is renamed at the next apply.'),
         h('div', { class: 'actions' },
           button('Remove ' + d.model, () => {
-            if (confirm('Remove ' + d.model + ', with its policy, its resource and requests, and its hooks? Its records are dropped at the next apply.')) {
-              act(tool('remove', { what: 'model', names: [d.model] }), () => { S.drawer = null; });
-            }
+            ask('Remove ' + d.model + ', with its policy, its resource and requests, and its hooks?', { yes: 'Remove ' + d.model, detail: 'Its records are dropped at the next apply.' })
+              .then((yes) => yes && act(tool('remove', { what: 'model', names: [d.model] }), () => { S.drawer = null; }));
           }, 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
@@ -383,7 +381,8 @@ DRAWERS.table = (d) => {
       sec('API', para('Version ', code(c.api), '. ', routes().filter((r) => r.model === d.model && r.api === c.api).length + ' endpoints.'),
         h('div', { class: 'actions' },
           button('Take out of the API', () => {
-            if (confirm('Take ' + d.model + ' out of API ' + c.api + '? Its controller, resource and requests go, and with them its table and forms; the model and its records stay.')) act(tool('remove', { what: 'resource', names: [d.model], api: c.api }));
+            ask('Take ' + d.model + ' out of API ' + c.api + '?', { yes: 'Take it out', detail: 'Its controller, resource and requests go, and with them its table and forms; the model and its records stay.' })
+              .then((yes) => yes && act(tool('remove', { what: 'resource', names: [d.model], api: c.api })));
           }, 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ctrl.file })))),
     ],
@@ -523,7 +522,7 @@ DRAWERS.functions = (d) => {
         h('ul', { class: 'list' }, native.map((f) => h('li', {},
           h('span', { class: 'sig' }, signature(f)),
           tag(written[f.name] === 'written' ? 'written' : 'stub', written[f.name] === 'written' ? 'ok' : 'warn'),
-          h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => { if (confirm('Remove ' + f.name + '? A body written by hand is kept.')) act(tool('remove', { what: 'native', names: [f.name] })); } }, '×')),
+          h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => ask('Remove ' + f.name + '?', { yes: 'Remove it', detail: 'A body written by hand is kept.' }).then((yes) => yes && act(tool('remove', { what: 'native', names: [f.name] }))) }, '×')),
           h('span', { class: 'about' }, code(nativeFile(f.name)), (f.uses || []).length ? ' · uses ' + f.uses.join(', ') : ''))),
           !native.length && h('li', { class: 'muted' }, 'None yet.')),
         h('details', { class: 'more', open: d.adding, ontoggle: (e) => { d.adding = e.target.open; } }, h('summary', {}, '+ Native function'),
@@ -670,7 +669,10 @@ DRAWERS.review = (d) => {
       blocked ? Blocked(blocked, { live, applyNow, d }) : '',
       unmigrated ? MigrationFailed(unmigrated) : '',
       // Not while the database is behind the code: the section above says so.
-      made && !bad.length && !changed.length && !unmigrated && para('Everything is applied: the code matches the entries.'),
+      made && !bad.length && !changed.length && !unmigrated && (madeHere()
+        ? para('Everything is applied: the code matches the entries.')
+        // Written with no app to run it: what makes the app, and no steps for an app that is not there.
+        : para('Everything is applied: the code matches the entries. There is no app here to run it yet: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above, makes the app around it.')),
       noApp && !bad.length && changed.length ? sec('No app here yet',
         h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries with ', code(newCommand(appLang(), !!st.ui)), ' in the folder above, or tick below to write the code here all the same.'),
         h('details', { class: 'more' }, h('summary', {}, 'The commands'), MakeApp(appLang(), !!st.ui))) : '',
@@ -691,7 +693,7 @@ DRAWERS.review = (d) => {
         breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
         stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',
       d.result && sec('Done', para(d.result.count + (d.result.count === 1 ? ' file written.' : ' files written.')),
-        (d.result.next || []).length ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
+        (d.result.next || []).length && madeHere() ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
         // A migration that failed is shown above, with the ways on, until one succeeds.
         d.result.migrated && d.result.migrated.ok && para('The database was migrated.')),
     ],
@@ -717,10 +719,10 @@ function Blocked(blocked, { live, applyNow, d }) {
                 d.diffs[f.path] = r.ok && r.data ? r.data : { error: problems(r)[0].text };
                 redrawDrawer();
               }, 'small', { title: 'highlevel diff ' + f.path }),
-              button('Eject it', () => {
+              button('Eject it', async () => {
                 // A generated base under a class of yours is ejected only when asked for by name.
                 const base = f.yours ? ' It is the generated base that keeps ' + f.yours + ' in step with the entries; ejected, it stops following them.' : '';
-                if (!confirm('Eject ' + f.path + '? Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.' + base)) return;
+                if (!await ask('Eject ' + f.path + '?', { yes: 'Eject it', detail: 'Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.' + base })) return;
                 // Under `dev` the apply follows at once, as it would have.
                 act(tool('eject', f.yours ? { target: f.path, base: true } : { target: f.path }).then((r) => (r.ok && live ? tool('apply', d.allow) : r)), () => { d.diffs = {}; });
               }, 'small', { title: 'highlevel eject ' + f.path + (f.yours ? ' --base' : '') }))),
@@ -728,12 +730,11 @@ function Blocked(blocked, { live, applyNow, d }) {
             ? h('span', { class: 'hint' }, 'Or move the change ', f.yours ? ['into ', code(f.yours), ', the class of yours over it, '] : 'into the entries or a native function, ', 'where Highlevel does not write, and apply again.')
             : h('span', { class: 'hint' }, f.note || ''),
           d.diffs[f.path] ? Diff(d.diffs[f.path]) : ''))),
-        h('div', { class: 'actions' }, button(w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', () => {
-          if (!confirm('Overwrite ' + (w.files.length === 1 ? w.files[0].path : w.files.length + ' files') + ' with what Highlevel writes? The changes made by hand are lost.')) return;
+        h('div', { class: 'actions' }, button(w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', async () => {
+          const what = w.files.length === 1 ? w.files[0].path : w.files.length + ' files';
+          if (!await ask('Overwrite ' + what + ' with what Highlevel writes?', { yes: w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', detail: 'The changes made by hand are lost.' })) return;
           applyNow({ force: true });
         }, 'small danger', { title: 'highlevel apply --force' }), h('span', { class: 'hint' }, 'with what Highlevel writes, as ', code('highlevel apply --force'), ' does.'))));
-    } else if (w.kind === 'noapp') {
-      ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, 'Make the app around the entries, as “No app here yet” below says, or tick “Write the code here all the same”, then Apply.')));
     } else {
       const tick = { destructive: 'Drop the tables and columns listed', breaking: 'Change the API in ways that break existing clients', stubs: 'Generate although' }[w.kind];
       ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, 'Tick “' + tick + '…” below, then ' + (last ? 'Apply again.' : 'Apply.'),

@@ -118,6 +118,9 @@ h1, h2, h3, h4, p { margin: 0; }
 .pill.live:hover { background: var(--sunk); color: var(--ink); }
 .pill.quiet { color: var(--ink-3); }
 .pill.quiet::before { background: transparent; box-shadow: inset 0 0 0 1.25px var(--ink-3); }
+/* No app here yet: nothing is wrong, so no colour; it opens Review, which says what to do. */
+.pill.noapp { cursor: pointer; }
+.pill.noapp:hover { background: var(--sunk); color: var(--ink); }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
 
 .btn { min-height: 30px; border: 1px solid var(--line-2); background: var(--surface); border-radius: 7px; padding: 4px 11px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; color: var(--ink); box-shadow: 0 1px 1px rgba(15, 15, 25, .04); transition: background .12s, border-color .12s, color .12s; }
@@ -406,6 +409,13 @@ pre.diff .del { color: var(--bad); }
 pre.diff .hunk { color: var(--ink-3); }
 .said-by { margin-top: 6px; }
 .consent-cost { margin: 2px 0 0 24px; }
+
+/* Asking before what cannot be taken back: a card over a quiet shade. */
+.ask-shade { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(12, 12, 18, .2); }
+.ask { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-2); padding: 18px 20px 16px; }
+.ask-question { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+.ask-detail { margin-top: 6px; color: var(--ink-2); }
+.ask-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--surface); border-radius: 9px; padding: 9px 16px; max-width: 640px; box-shadow: var(--shadow-2); cursor: pointer; z-index: 20; font-size: 12.5px; }
 .toast.bad { padding-left: 30px; }

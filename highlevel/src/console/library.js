@@ -376,7 +376,7 @@ function TestList(d, ref) {
       return h('li', { class: 'test-row pick-row is-' + state, 'data-test': t.name, 'data-state': state, onclick: () => { d.test = testForm(a, t); redrawDrawer(); } },
         h('i', { class: 'test-mark' }, state === 'ok' ? '✓' : state === 'bad' ? '✗' : '·'),
         h('span', { class: 'test-name' }, t.name),
-        h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove the test', onclick: (e) => { e.stopPropagation(); if (confirm('Remove the test “' + t.name + '”?')) act(tool('remove', { what: 'test', names: [a.name, t.name] }), () => { d.test = null; }); } }, '×')),
+        h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove the test', onclick: (e) => { e.stopPropagation(); ask('Remove the test “' + t.name + '”?', { yes: 'Remove it' }).then((yes) => yes && act(tool('remove', { what: 'test', names: [a.name, t.name] }), () => { d.test = null; })); } }, '×')),
         h('span', { class: 'about' }, expectText(t)),
         got && !got.ok && h('ul', { class: 'test-problems' }, got.problems.map((p) => h('li', {}, p))));
     }),

@@ -126,10 +126,10 @@ function pickPage(name) {
   render();
 }
 
-function pickBlock(id) {
+async function pickBlock(id) {
   const P = pg();
   if (P.sel === id) return;
-  if (Object.keys(P.draft).length && !window.confirm('Leave the changes to ' + P.sel + ' unsaved?')) return;
+  if (Object.keys(P.draft).length && !await ask('Leave the changes to ' + P.sel + ' unsaved?', { yes: 'Leave them', no: 'Keep editing' })) return;
   P.sel = id; P.draft = {}; P.text = {}; P.bad = {}; P.armed = null;
   render();
   const inspect = root.querySelector('.pg-inspect');

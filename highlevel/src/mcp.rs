@@ -857,11 +857,17 @@ pub fn run_command(root: Option<&Path>, args: &[String]) -> Result<Ran, String> 
 
 /// The same, with something for the command to read on its standard input.
 pub fn run_with_input(root: Option<&Path>, args: &[String], input: &[u8]) -> Result<Ran, String> {
+    run_with(root, args, input, &[])
+}
+
+/// The same, with variables set for the command: what `dev` tells its own applies.
+pub fn run_with(root: Option<&Path>, args: &[String], input: &[u8], vars: &[(&str, &str)]) -> Result<Ran, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot start highlevel: {e}"))?;
     let mut command = Command::new(exe);
     if let Some(root) = root {
         command.arg("-C").arg(root);
     }
+    command.envs(vars.iter().copied());
     command.arg("--json").args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() });
     let mut child = command.spawn().map_err(|e| format!("cannot start highlevel: {e}"))?;

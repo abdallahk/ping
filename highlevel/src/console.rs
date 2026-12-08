@@ -417,7 +417,9 @@ impl Server {
         let _turn = self.turn.lock();
         // Starting a project is the one thing the console does that an agent's tools do not.
         let ran = if name == "apply" && self.has_project() {
-            mcp::run_command(Some(&self.root), &self.apply_args(&input))
+            // Under a `dev` that migrates, the migration follows here too, so `apply` does not ask for it.
+            let vars: &[(&str, &str)] = if self.migrate { &[(crate::dev::MIGRATES, "1")] } else { &[] };
+            mcp::run_with(Some(&self.root), &self.apply_args(&input), &[], vars)
         } else if name == "init" {
             let mut args = vec!["init".to_string()];
             if let Some(app) = input.get("name").and_then(Value::as_str) {

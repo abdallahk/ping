@@ -636,7 +636,7 @@ DRAWERS.job = (d) => {
           input(d.rename !== undefined ? d.rename : d.job, (v) => { d.rename = v.trim(); }),
           button('Rename', () => { const to = d.rename; if (to && to !== d.job) act(tool('rename', { what: 'job', names: [d.job, to] }), () => { d.job = to; d.rename = undefined; }); })),
         h('div', { class: 'actions' },
-          button('Remove ' + d.job, () => { if (confirm('Remove ' + d.job + ', with its command, its schedules and the hooks that start it?')) act(tool('remove', { what: 'job', names: [d.job] }), () => { S.drawer = null; }); }, 'danger'),
+          button('Remove ' + d.job, () => ask('Remove ' + d.job + ', with its command, its schedules and the hooks that start it?', { yes: 'Remove ' + d.job }).then((yes) => yes && act(tool('remove', { what: 'job', names: [d.job] }), () => { S.drawer = null; })), 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
   };
@@ -708,7 +708,7 @@ DRAWERS.action = (d) => {
           input(d.rename !== undefined ? d.rename : d.action, (v) => { d.rename = v.trim(); }),
           button('Rename', () => { const to = d.rename; if (to && to !== d.action) act(tool('rename', { what: 'action', names: [d.action, to] }), () => { d.action = to; d.rename = undefined; }); })),
         h('div', { class: 'actions' },
-          button('Remove ' + d.action, () => { if (confirm('Remove ' + d.action + '?')) act(tool('remove', { what: 'action', names: [d.action] }), () => { S.drawer = null; }); }, 'danger'),
+          button('Remove ' + d.action, () => ask('Remove ' + d.action + '?', { yes: 'Remove ' + d.action }).then((yes) => yes && act(tool('remove', { what: 'action', names: [d.action] }), () => { S.drawer = null; })), 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
   };
@@ -825,7 +825,7 @@ DRAWERS.notification = (d) => {
           input(d.rename !== undefined ? d.rename : d.notification, (v) => { d.rename = v.trim(); }),
           button('Rename', () => { const to = d.rename; if (to && to !== d.notification) act(tool('rename', { what: 'notification', names: [d.notification, to] }), () => { d.notification = to; d.rename = undefined; }); })),
         h('div', { class: 'actions' },
-          button('Remove ' + d.notification, () => { if (confirm('Remove ' + d.notification + '?')) act(tool('remove', { what: 'notification', names: [d.notification] }), () => { S.drawer = null; }); }, 'danger'),
+          button('Remove ' + d.notification, () => ask('Remove ' + d.notification + '?', { yes: 'Remove ' + d.notification }).then((yes) => yes && act(tool('remove', { what: 'notification', names: [d.notification] }), () => { S.drawer = null; })), 'danger'),
           button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
     ],
   };

@@ -80,7 +80,8 @@ async function main() {
   const errors = [];
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(e.message));
-  page.on('dialog', (d) => d.accept());
+  // The console asks in a dialog of its own; the browser's is never used.
+  page.on('dialog', (d) => { errors.push('the browser’s own dialog: ' + d.message()); d.accept(); });
   const shot = async (name) => { if (shots) await page.screenshot({ path: path.join(shots, name + '.png') }); };
   const press = (label) => page.click('button:has-text("' + label + '")');
   const labelled = (label) => '.drawer .field:has(.field-label:text-is("' + label + '"))';
@@ -130,12 +131,17 @@ async function main() {
   await page.waitForSelector('#lane-Order');
   check('the storyboard shows a lane for each model', (await page.locator('.lane').count()) === 2);
   check('and says how to make the app around it', (await page.innerText('.notice')).includes('highlevel new bookshop --lang go'));
+  // Nothing is wrong yet: the header says there is no app, once, and in no colour of a problem.
+  const top = async () => (await page.innerText('.top-mid')) + ' | ' + (await page.innerText('.top-end'));
+  check('the header says “No app yet”, as no problem', (await page.innerText('.top-mid .pill.noapp')) === 'No app yet' && !(await page.isVisible('.top-mid .pill.bad')));
+  check('and neither it nor the storyboard says the apply is blocked', !/Blocked|blocked/.test(await top()) && !(await page.innerText('.notice')).includes('not a Laravel for Go app yet'));
   await shot('wizard-7-storyboard');
 
   // Not an app yet: apply is refused, says why and how on, and goes ahead once told to.
-  await page.click('.top-end .btn >> nth=0');
+  await page.click('.top-mid .pill.noapp');
   await page.waitForSelector('.drawer-review');
   check('the review says the folder is not an app yet', (await page.innerText('.drawer-review')).includes('This folder is not a Laravel for Go app yet'));
+  check('once, with the consent, and not as a blocked apply', !/Apply is blocked/.test(await page.innerText('.drawer-review')) && await page.isVisible('.drawer-review label.check:has-text("Write the code here all the same")'));
   await page.click('.drawer-foot button');
   await page.waitForSelector('.refused');
   check('apply is refused there, with the command that makes the app', (await page.innerText('.refused')).includes('highlevel new bookshop --lang go') && !has(empty, 'state/app.json'));
@@ -145,6 +151,12 @@ async function main() {
   await page.click('.drawer-foot button');
   await settled();
   check('and writes the code once told to', has(empty, 'state/app.json'));
+  const noAppDone = await page.innerText('.drawer-review');
+  check('then says what it wrote, and that `highlevel new` makes the app around it',
+    /\d+ files written\./.test(noAppDone) && noAppDone.includes('There is no app here to run it yet') && noAppDone.includes('highlevel new bookshop --lang go'));
+  check('with no steps for an app that is not there', !/conform|highlevel\.css|npm run|migrate/.test(noAppDone));
+  check('and the header still says there is no app, not that all is well', (await page.innerText('.top-mid .pill.noapp')) === 'No app yet' && !/No problems/.test(await top()));
+  await shot('review-no-app-written');
   await page.keyboard.press('Escape');
 
   console.log('The storyboards of the example app');
@@ -660,6 +672,7 @@ async function main() {
   await page.waitForSelector(row('a draft stays as it is', 'ok'));
   check('a test is changed and renamed in place', reopen().tests.map((t) => t.name).join('|') === 'a paid order is a draft again|a draft stays as it is');
   await page.click(row('a draft stays as it is') + ' .x');
+  await page.click('.ask button:has-text("Remove it")');
   await settled();
   check('and removed', reopen().tests.length === 1 && (await page.locator('.test-row').count()) === 1);
   await shot('library');
@@ -912,6 +925,9 @@ async function main() {
   check('a base edited by hand offers the class of yours over it', (await page.innerText('.drawer-review .ways-on')).includes('app/Domains/Sales/Models/Customer.php, the class of yours over it'));
   check('and ejects it as `eject --base` does', (await page.getAttribute('.drawer-review button:has-text("Eject it")', 'title')) === 'highlevel eject ' + base + ' --base');
   await press('Eject it');
+  await page.waitForSelector('.ask');
+  check('ejecting asks first, in the console’s own dialog', (await page.innerText('.ask')).includes('Eject ' + base + '?') && (await page.innerText('.ask')).includes('stops following them'));
+  await page.click('.ask button:has-text("Eject it")');
   await page.waitForSelector('.top-mid .pill.blocked', { state: 'detached' });
   check('which is not refused: the base is ejected, and apply is no longer blocked', base in (entry(shop, 'state/files.json').ejected || {}) &&/Review and apply/.test(await header()));
   await page.click('.drawer .close');
@@ -947,9 +963,26 @@ async function main() {
   await page.waitForSelector('.drawer-review pre.diff');
   check('the difference is the change made by hand', (await page.$$eval('.drawer-review pre.diff .add', (lines) => lines.map((l) => l.textContent).join(''))).includes('+// changed by hand'));
   await shot('dev-refused');
+  // Overwriting asks first, in the console's own dialog, which the keyboard answers.
   await press('Overwrite it');
+  await page.waitForSelector('.ask');
+  check('overwriting asks first, in the console’s own dialog', (await page.innerText('.ask')).includes('with what Highlevel writes?') && (await page.innerText('.ask')).includes('The changes made by hand are lost.'));
+  check('with focus on the button that overwrites', await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('.ask') && document.activeElement.textContent === 'Overwrite it')));
+  await shot('dev-overwrite-asks');
+  await page.keyboard.press('Tab');
+  check('Tab keeps focus inside it', await page.evaluate(() => !!(document.activeElement && document.activeElement.closest('.ask'))));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ask', { state: 'detached' });
+  check('Escape answers no: nothing is overwritten, and Review stays open', fs.readFileSync(liveController, 'utf8').includes('changed by hand') && await page.isVisible('.drawer-review') && await page.isVisible('.top-mid .pill.blocked'));
+  await press('Overwrite it');
+  await page.waitForSelector('.ask');
+  await page.keyboard.press('Enter');
   await page.waitForSelector('.top-end .btn:text-is("Applied")', { timeout: 20000 });
-  check('overwritten, the change is applied', !fs.readFileSync(liveController, 'utf8').includes('changed by hand') && !(await page.isVisible('.top-mid .pill.blocked')));
+  check('Enter answers yes: overwritten, the change is applied', !fs.readFileSync(liveController, 'utf8').includes('changed by hand') && !(await page.isVisible('.top-mid .pill.blocked')));
+  await page.waitForSelector('.drawer-review :text("The database was migrated.")');
+  const done = await page.innerText('.drawer-review');
+  check('Done says the database was migrated, and never to migrate it', done.includes('The database was migrated.') && !done.includes('php artisan migrate'));
+  await shot('dev-overwritten');
   const told = dev.said().match(/apply \| Applied from the console's Review: .*/);
   check('and dev says so in its terminal: ' + (told ? told[0] : 'nothing'), !!told);
   // A change that loses data: `dev` waits for consent, and Review asks for it.

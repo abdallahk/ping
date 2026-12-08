@@ -113,6 +113,52 @@ function toast(text, kind) {
   toast.timer = setTimeout(() => { S.toast = null; drawToast(); }, kind === 'bad' ? 9000 : 3500);
 }
 
+/// Ask before what cannot be taken back, in the console's own dialog rather
+/// than the browser's: the question, then what it costs, and two buttons.
+/// It answers true for `yes`. Enter takes the button that has focus, which
+/// starts on `yes`; Escape, Cancel or a press outside it answer no. Tab stays
+/// inside it, and focus goes back where it was.
+function ask(question, more) {
+  const { yes = 'Go ahead', no = 'Cancel', detail, danger = true } = more || {};
+  return new Promise((resolve) => {
+    const was = document.activeElement;
+    let answered = false;
+    const close = (answer) => {
+      if (answered) return;
+      answered = true;
+      document.removeEventListener('keydown', onkey, true);
+      shade.remove();
+      S.asking = null;
+      if (was && was.isConnected && was.focus) was.focus();
+      resolve(answer);
+    };
+    const yesButton = button(yes, () => close(true), danger ? 'danger' : 'primary');
+    const noButton = button(no, () => close(false));
+    const buttons = [noButton, yesButton];
+    const box = h('div', { class: 'ask', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'ask-question', 'aria-describedby': detail ? 'ask-detail' : null },
+      h('p', { class: 'ask-question', id: 'ask-question' }, question),
+      detail && h('p', { class: 'ask-detail', id: 'ask-detail' }, detail),
+      h('div', { class: 'ask-actions' }, buttons));
+    const shade = h('div', { class: 'ask-shade', onmousedown: (e) => { if (e.target === shade) { e.preventDefault(); close(false); } } }, box);
+    // While it is open the keys are its own: nothing behind it hears them.
+    const onkey = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); close(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); close(document.activeElement !== noButton); }
+      else if (e.key === 'Tab') {
+        e.preventDefault();
+        const at = buttons.indexOf(document.activeElement);
+        buttons[(at + (e.shiftKey ? buttons.length - 1 : 1) + buttons.length) % buttons.length].focus();
+      }
+    };
+    if (S.asking) S.asking(false);
+    S.asking = close;
+    document.addEventListener('keydown', onkey, true);
+    document.body.append(shade);
+    yesButton.focus();
+  });
+}
+
 /// Run an operation. A refusal is shown where the person is working; a success
 /// redraws the app from the entries as they now are.
 async function act(promise, done) {
@@ -345,12 +391,10 @@ function refusals() {
   const files = plan.files || [];
   const allowed = devAllows();
   const lang = appLang();
-  const l = LANGS[lang] || LANGS.php;
   const out = [];
   const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
-  if (!madeHere() && !((st.status && st.status.generated_files) || 0)) {
-    out.push({ kind: 'noapp', short: 'this folder is not ' + l.an + ' app yet', text: 'This folder holds no ' + lang + ' app for the generated code to run in.' });
-  }
+  // No app here yet is no refusal: nothing is wrong. The header says it, and
+  // Review offers the consent that writes the code here all the same.
   const stubs = stubbed();
   if (stubs.length && !allowed.includes('allow_stubs')) {
     out.push({ kind: 'stubs', short: stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', text: 'These native functions are not written in ' + lang + ' yet: ' + stubs.join(', ') + '.' });
@@ -435,6 +479,8 @@ function TopBar() {
   const applying = live && !stuck.length && !!(st.dev && st.dev.applying);
   // Applied, but the database did not follow: never "Applied" and "No problems".
   const unmigrated = !stuck.length && !blocked ? migrationFailed() : null;
+  // Not an app of its language yet: nothing is wrong, and the header says it once.
+  const noApp = !madeHere();
   // The first problem itself, so the header says what is wrong and not only that something is.
   const said = stuck.length ? h('span', { class: 'said' }, stuck[0].text) : '';
   return h('header', { class: 'top' },
@@ -451,7 +497,9 @@ function TopBar() {
           : unmigrated
             ? h('button', { class: 'pill bad unmigrated', title: unmigrated.reason, onclick: () => openPanel('review') },
               'Not migrated', h('span', { class: 'said' }, unmigrated.reason))
-            : h('span', { class: 'pill ok' }, 'No problems'),
+            : noApp
+              ? h('button', { class: 'pill noapp', title: 'This folder is not ' + (LANGS[appLang()] || LANGS.php).an + ' app yet. Review says how to make it, or writes the code here all the same.', onclick: () => openPanel('review') }, 'No app yet')
+              : h('span', { class: 'pill ok' }, 'No problems'),
       live
         ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
         : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
@@ -666,7 +714,8 @@ function Notices() {
   const out = [];
   const lang = LANGS[appLang()] || LANGS.php;
   if (!madeHere()) {
-    out.push(h('div', { class: 'notice' }, h('strong', {}, 'This folder is not ' + lang.an + ' app yet.'), ' What you compose here is saved under ', code('highlevel/'), '. To generate the code and run it, make the app around it from the starter kit: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above.',
+    // The header says there is no app yet; this says what to do about it.
+    out.push(h('div', { class: 'notice quiet' }, 'What you compose here is saved under ', code('highlevel/'), '. To run it, make the ' + lang.framework + ' app around it from the starter kit: ', code(newCommand(appLang(), !!st.ui)), ', in the folder above.',
       h('details', { class: 'more' }, h('summary', {}, 'How'), MakeApp(appLang(), !!st.ui))));
   } else if (!st.app && appLang() === 'php') {
     out.push(h('div', { class: 'notice quiet' }, 'To see changes running as you make them, stop this and start ', code('highlevel dev'), ': it runs the app, its queue worker and scheduler, and this console, together.'));
@@ -874,5 +923,5 @@ async function start() {
   if (!S.state.project || (!models().length && !skipped)) startWizard();
   render();
   setInterval(poll, 1500);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !S.wizard) closeDrawer(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !S.wizard && !S.asking) closeDrawer(); });
 }
