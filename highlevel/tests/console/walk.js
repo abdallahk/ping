@@ -872,6 +872,8 @@ async function main() {
   await page.waitForSelector('.pg-frame .sh-link.on:has-text("Orders")');
   check('the page is drawn in the app’s sidebar, whose links open other pages', await page.evaluate(() => S.pg.name === 'Order.list'));
   await page.waitForSelector('.pv-header h4 svg[data-icon="Receipt"]');
+  // The rows come a moment after the header: wait for them, then look.
+  await page.waitForSelector('.pv-badge[data-slot="Order.status=paid"] svg[data-icon="CircleCheck"]', { timeout: 10000 }).catch(() => {});
   check('it draws the icons the pages will: the model’s in its header, an endpoint’s on its button, a value’s on its badge',
     await page.isVisible('.pv-header .pv-btn:has-text("Ship paid") svg[data-icon="Crate"]') && (await page.locator('.pv-badge[data-slot="Order.status=paid"] svg[data-icon="CircleCheck"]').count()) > 0);
   await page.click('.pg-nav-switch');
