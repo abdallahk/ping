@@ -103,6 +103,16 @@ pub enum Change {
         column: Column,
         to: String,
     },
+    /// A value of an enum under a new name, in every row that holds it.
+    /// `column` is the column's name once the batch's renames are made.
+    RenameValue {
+        table: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
+        column: String,
+        from: String,
+        to: String,
+    },
     CreateTable { table: Table },
     AddColumn {
         table: String,
@@ -175,6 +185,7 @@ impl Change {
             Change::AddColumn { connection, .. }
             | Change::DropColumn { connection, .. }
             | Change::RenameColumn { connection, .. }
+            | Change::RenameValue { connection, .. }
             | Change::ChangeColumn { connection, .. } => connection.as_deref(),
         }
     }
@@ -188,6 +199,7 @@ impl Change {
             Change::AddColumn { table, .. }
             | Change::DropColumn { table, .. }
             | Change::RenameColumn { table, .. }
+            | Change::RenameValue { table, .. }
             | Change::ChangeColumn { table, .. } => Some(table),
         }
     }
@@ -200,6 +212,9 @@ impl Change {
             }
             Change::RenameColumn { table, connection, column, to } => {
                 format!("rename column {table}.{} to {to}{}", column.name, on(connection))
+            }
+            Change::RenameValue { table, connection, column, from, to } => {
+                format!("rename value {table}.{column} {from} to {to}{}", on(connection))
             }
             Change::CreateTable { table: t } => format!("create table {}{}", t.name, on(&t.connection)),
             Change::AddColumn { table, connection, column } => {
@@ -268,6 +283,8 @@ pub fn replay(batches: &[Batch]) -> State {
                         c.name = to.clone();
                     }
                 }
+                // The schema keeps no values: the rows changed, the columns did not.
+                Change::RenameValue { .. } => {}
                 Change::CreateTable { table } => {
                     tables.insert(table.name.clone(), table.clone());
                 }
@@ -386,19 +403,44 @@ pub struct Renames {
     pub tables: BTreeMap<String, String>,
     /// New table name and new column name, to the old column name.
     pub columns: BTreeMap<(String, String), String>,
+    /// New table name and new column name, to the values of an enum the
+    /// rows may still hold under an old name: (old value, new value).
+    pub values: BTreeMap<(String, String), Vec<(String, String)>>,
 }
 
-/// The renames the entries ask for with `was`.
-pub fn renames(app: &AppManifest) -> Renames {
+/// The renames the entries ask for with `was` and `values_was`, beside the
+/// app as last applied (`applied`): a value is renamed in the rows only
+/// while the field was applied with the old value and not yet with the new.
+pub fn renames(app: &AppManifest, applied: &AppManifest) -> Renames {
     let mut renames = Renames::default();
     for e in &app.entities {
         if let Some(was) = &e.was {
             renames.tables.insert(e.table.clone(), table_name(was));
         }
+        // The entity as applied: under its table's name, or the one it had.
+        let before = applied
+            .entities
+            .iter()
+            .find(|a| a.table == e.table)
+            .or_else(|| e.was.as_ref().and_then(|was| applied.entities.iter().find(|a| a.table == table_name(was))));
         for f in &e.fields {
-            if let (Some(was), Some(column)) = (&f.was, &f.column) {
-                let old = if f.kind == "belongs_to" { format!("{was}_id") } else { was.clone() };
-                renames.columns.insert((e.table.clone(), column.clone()), old);
+            let Some(column) = &f.column else { continue };
+            let old = f.was.as_ref().map(|was| if f.kind == "belongs_to" { format!("{was}_id") } else { was.clone() });
+            if let Some(old) = &old {
+                renames.columns.insert((e.table.clone(), column.clone()), old.clone());
+            }
+            if f.values_was.is_empty() {
+                continue;
+            }
+            let applied_field = before.and_then(|b| {
+                b.fields.iter().find(|a| a.column.as_ref() == Some(column)).or_else(|| b.fields.iter().find(|a| a.column.is_some() && a.column == old))
+            });
+            let Some(applied_field) = applied_field else { continue };
+            for (to, from) in &f.values_was {
+                let pending = applied_field.values.contains(from) && !applied_field.values.contains(to);
+                if pending && f.values.contains(to) && !f.values.contains(from) {
+                    renames.values.entry((e.table.clone(), column.clone())).or_default().push((from.clone(), to.clone()));
+                }
             }
         }
     }
@@ -484,6 +526,22 @@ pub fn diff(state: &State, new: &Schema, uses_roles: bool, renames: &Renames) ->
                     to: column.name.clone(),
                 });
                 prev.name = column.name.clone();
+            }
+        }
+        // The rows of a column there already take the new names of its values.
+        for column in &table.columns {
+            let Some(values) = renames.values.get(&(name.clone(), column.name.clone())) else { continue };
+            if !before.columns.iter().any(|c| c.name == column.name) {
+                continue;
+            }
+            for (from, to) in values {
+                renamed.push(Change::RenameValue {
+                    table: name.clone(),
+                    connection: table.connection.clone(),
+                    column: column.name.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                });
             }
         }
         for column in &table.columns {
@@ -610,6 +668,26 @@ mod tests {
         // Without the hints the same edit is refused, or would lose the data.
         let blunt = diff(&before, &after, false, &Renames::default());
         assert!(blunt.map(|changes| changes.iter().any(Change::destructive)).unwrap_or(true));
+    }
+
+    #[test]
+    fn a_renamed_value_changes_the_rows_and_not_the_schema() {
+        let before = state(vec![table("orders", vec![column("status", "enum")])]);
+        let after = schema(vec![table("orders", vec![column("state", "enum")])]);
+        let mut renames = Renames::default();
+        renames.columns.insert(("orders".into(), "state".into()), "status".into());
+        renames.values.insert(("orders".into(), "state".into()), vec![("paid".into(), "settled".into())]);
+
+        // The rows are changed once the column has its new name.
+        let changes = diff(&before, &after, false, &renames).unwrap();
+        let said: Vec<String> = changes.iter().map(Change::describe).collect();
+        assert_eq!(said, ["rename column orders.status to state", "rename value orders.state paid to settled"]);
+        assert!(changes.iter().all(|c| !c.destructive()));
+        // The record reads back as it was written, and replays to the same schema.
+        let record = serde_json::to_string(&changes).unwrap();
+        assert!(record.contains(r#"{"change":"rename_value","table":"orders","column":"state","from":"paid","to":"settled"}"#), "{record}");
+        let read: Vec<Change> = serde_json::from_str(&record).unwrap();
+        assert_eq!(replayed(&before, read).schema.tables, after.tables);
     }
 
     #[test]

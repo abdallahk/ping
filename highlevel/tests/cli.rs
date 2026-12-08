@@ -668,6 +668,119 @@ fn entries_are_removed_renamed_and_changed() {
 }
 
 #[test]
+fn endpoints_values_and_domains_are_renamed() {
+    let dir = project("renaming");
+    write_bodies(&dir);
+    let entry = |path: &str| -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))).unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let run = highlevel(&dir, args);
+        assert_eq!(run.code, 0, "{args:?}: {}", run.err);
+        run
+    };
+    let refused = |args: &[&str], said: &str| {
+        let run = highlevel(&dir, args);
+        assert_eq!(run.code, 1, "{args:?}: {}", run.out);
+        assert!(run.err.contains(said), "{args:?}: {}", run.err);
+    };
+    // Pages name the endpoint and the value, and the icons mark them and the domain.
+    ok(&["add", "block", "Order.record", r#"{"type": "action", "endpoint": "Order.pay", "title": "Pay it"}"#]);
+    ok(&["change", "block", "Order.list", "records", r#"actions=["pay","delete"]"#]);
+    ok(&["ui", "icon", "Order.pay", "CreditCard"]);
+    ok(&["ui", "icon", "Order.status=paid", "BadgeCheck"]);
+    ok(&["ui", "icon", "domain:Sales", "Store"]);
+    ok(&["apply", "--no-app"]);
+
+    // An endpoint takes its rule along, the buttons and actions that run it, and its icon.
+    let endpoint = ok(&["rename", "endpoint", "Order", "pay", "settle"]);
+    assert!(endpoint.out.contains("Note: An endpoint's address is part of the API: `pay` moves to `settle`, so `apply` asks for `--allow-breaking`."), "{}", endpoint.out);
+    assert_eq!(entry("highlevel/domains/sales/controllers/v1/OrderController.json")["endpoints"][0], serde_json::json!({"name": "settle", "action": "PayOrder"}));
+    let rules = entry("highlevel/domains/sales/policies/OrderPolicy.json")["rules"].clone();
+    assert!(rules["settle"].is_array() && rules.get("pay").is_none(), "{rules}");
+    let record = entry("highlevel/domains/sales/pages/Order.record.json");
+    assert_eq!(record["blocks"][0]["buttons"], serde_json::json!(["settle", "add_item", "delete"]));
+    assert_eq!(record["blocks"][3]["endpoint"], "Order.settle");
+    assert_eq!(entry("highlevel/domains/sales/pages/Order.list.json")["blocks"][2]["actions"], serde_json::json!(["settle", "delete"]));
+    let icons = entry("highlevel/ui.json")["icons"].clone();
+    assert!(icons["Order.settle"] == "CreditCard" && icons.get("Order.pay").is_none(), "{icons}");
+    ok(&["check"]);
+    refused(&["rename", "endpoint", "Order", "setle", "charge"], "`Order` has no endpoint `setle`. Did you mean `settle`?");
+    refused(&["rename", "endpoint", "Order", "settle", "add_item"], "`Order` already has an endpoint `add_item`.");
+
+    // A value of an enum is renamed wherever a step, a test, a form or a page
+    // compares the field with it, and remembers what the rows hold.
+    let value = ok(&["rename", "value", "Order", "status", "paid", "settled"]);
+    assert!(value.out.contains("Note: The rows that hold `paid` hold `settled` after the next apply."), "{}", value.out);
+    let status = || entry("highlevel/domains/sales/models/Order.json")["fields"][1].clone();
+    assert_eq!(
+        status(),
+        serde_json::json!({"name": "status", "type": "enum", "values": ["draft", "settled", "shipped"], "values_was": {"settled": "paid"}, "default": "draft"})
+    );
+    let ship = entry("highlevel/domains/sales/actions/ShipPaidOrders.json");
+    assert_eq!(ship["steps"][0]["where"], serde_json::json!({"status": "settled"}));
+    assert_eq!(ship["tests"][0]["records"]["Order"][0]["status"], "settled");
+    let pay = entry("highlevel/domains/sales/actions/PayOrder.json");
+    assert_eq!(pay["steps"][3]["set"], serde_json::json!({"status": "settled"}));
+    assert_eq!(pay["tests"][0]["expect"]["returns"], serde_json::json!({"status": "settled"}));
+    assert_eq!(entry("highlevel/domains/sales/actions/Revenue.json")["steps"][0]["then"][0]["where"]["status"], serde_json::json!({"in": ["settled", "shipped"]}));
+    assert_eq!(entry("highlevel/domains/sales/forms/Order.json")["sections"][2]["fields"][0]["when"], serde_json::json!({"status": ["settled", "shipped"]}));
+    let list = entry("highlevel/domains/sales/pages/Order.list.json");
+    assert_eq!(list["blocks"][1]["blocks"][1]["where"], serde_json::json!({"status": "settled"}));
+    assert_eq!(list["blocks"][2]["views"][1]["where"], serde_json::json!({"status": "settled"}));
+    assert_eq!(entry("highlevel/pages/Overview.json")["blocks"][1]["blocks"][0]["where"]["status"], serde_json::json!({"in": ["settled", "shipped"]}));
+    assert_eq!(entry("highlevel/ui.json")["icons"]["Order.status=settled"], "BadgeCheck");
+    ok(&["check"]);
+    // Renamed again, it still remembers what the rows hold; given that name back, it has nothing to rename.
+    ok(&["rename", "value", "Order", "status", "settled", "closed"]);
+    assert_eq!(status()["values_was"], serde_json::json!({"closed": "paid"}));
+    ok(&["check"]);
+    ok(&["rename", "value", "Order", "status", "closed", "paid"]);
+    assert_eq!(status(), serde_json::json!({"name": "status", "type": "enum", "values": ["draft", "paid", "shipped"], "default": "draft"}));
+    assert!(!highlevel(&dir, &["plan"]).out.contains("rename value"));
+    ok(&["rename", "value", "Order", "status", "paid", "settled"]);
+    refused(&["rename", "value", "Order", "status", "setled", "closed"], "`Order.status` has no value `setled`. Did you mean `settled`?");
+    refused(&["rename", "value", "Order", "state", "paid", "closed"], "Did you mean `status`?");
+    refused(&["rename", "value", "Order", "status", "settled", "shipped"], "`Order.status` already has a value `shipped`.");
+
+    // The plan renames the value in the rows, which clients of the API notice; nothing is dropped.
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(plan.contains("rename value orders.status paid to settled"), "{plan}");
+    assert!(plan.contains("Order.status: value `paid` is now `settled`  ← breaks existing clients"), "{plan}");
+    assert!(plan.contains("remove POST /api/v1/orders/{id}/pay  ← breaks existing clients"), "{plan}");
+    assert!(!plan.contains("drop "), "{plan}");
+    let breaking = highlevel(&dir, &["apply", "--no-app"]);
+    assert_eq!(breaking.code, 1);
+    assert!(breaking.err.contains("--allow-breaking"), "{}", breaking.err);
+    ok(&["apply", "--no-app", "--allow-breaking"]);
+    let migration =
+        fs::read_to_string(dir.join("database/migrations/2026_01_01_000002_highlevel_batch_2.php")).unwrap();
+    assert!(migration.contains("DB::table('orders')->where('status', 'paid')->update(['status' => 'settled']);"), "{migration}");
+    assert!(migration.contains("DB::table('orders')->where('status', 'settled')->update(['status' => 'paid']);"), "{migration}");
+    // Once applied, the old value asks for nothing more.
+    assert!(!highlevel(&dir, &["plan"]).out.contains("rename value"));
+
+    // A domain takes its entries' folder along, and its icon; the code moves with it, the data stays.
+    refused(&["rename", "domain", "Sale", "Commerce"], "There is no domain `Sale`. Did you mean `Sales`?");
+    refused(&["rename", "domain", "Sales", "commerce"], "`commerce` is not a domain name.");
+    let domain = ok(&["rename", "domain", "Sales", "Commerce"]);
+    assert!(domain.out.contains("Note: highlevel/native/send_receipt.php is written by hand and names `App\\Domains\\Sales`"), "{}", domain.out);
+    assert!(!dir.join("highlevel/domains/sales").exists());
+    assert_eq!(entry("highlevel/domains/commerce/models/Order.json")["domain"], "Commerce");
+    assert_eq!(entry("highlevel/domains/commerce/actions/PayOrder.json")["domain"], "Commerce");
+    let icons = entry("highlevel/ui.json")["icons"].clone();
+    assert!(icons["domain:Commerce"] == "Store" && icons.get("domain:Sales").is_none(), "{icons}");
+    ok(&["check"]);
+    let plan = highlevel(&dir, &["plan"]).out;
+    assert!(!plan.contains("Schema") && !plan.contains("API:"), "{plan}");
+    assert!(plan.contains("- app/Domains/Sales/Models/Order.php"), "{plan}");
+    ok(&["apply", "--no-app"]);
+    assert!(dir.join("app/Domains/Commerce/Models/Order.php").exists());
+    assert!(!dir.join("app/Domains/Sales").exists());
+    assert!(!dir.join("database/migrations/2026_01_01_000003_highlevel_batch_3.php").exists());
+}
+
+#[test]
 fn problems_point_into_the_entry() {
     let dir = project("problems");
     let job = dir.join("highlevel/domains/sales/jobs/SendReceipt.json");

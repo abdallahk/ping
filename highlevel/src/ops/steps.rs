@@ -29,6 +29,17 @@ pub struct Rename<'a> {
     /// A native function or an action: whatever `call` names.
     pub function: Option<(&'a str, &'a str)>,
     pub notification: Option<(&'a str, &'a str)>,
+    /// A value of an enum field: (model, field, old, new).
+    pub value: Option<(&'a str, &'a str, &'a str, &'a str)>,
+}
+
+/// A value written as itself, or a list of them, under its new name.
+pub fn literal(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::String(text) if text == old => *value = Value::from(new),
+        Value::Array(items) => items.iter_mut().for_each(|item| literal(item, old, new)),
+        _ => {}
+    }
 }
 
 fn renamed(pair: Option<(&str, &str)>, value: &mut Value) {
@@ -119,6 +130,30 @@ impl Rename<'_> {
         }
     }
 
+    /// Whether a `$reference` reads the field whose value is renamed.
+    fn reads_value(&self, source: &Source, types: &Types, value: &Value) -> bool {
+        let Some((model, field, ..)) = self.value else { return false };
+        let Some(path) = value.as_str().filter(|t| !t.starts_with("$$")).and_then(|t| t.strip_prefix('$')) else { return false };
+        match path.rsplit_once('.') {
+            Some((record, last)) => last == field && kind(source, types, record).as_deref() == Some(model),
+            None => false,
+        }
+    }
+
+    /// `is.equal` of the field and a value written as itself: the value follows.
+    fn compared(&self, source: &Source, types: &Types, call: &mut Map<String, Value>) {
+        let Some((.., old, new)) = self.value else { return };
+        if call.get("call").and_then(Value::as_str) != Some("is.equal") {
+            return;
+        }
+        let Some(Value::Array(args)) = call.get_mut("args") else { return };
+        if args.iter().any(|a| self.reads_value(source, types, a)) {
+            for arg in args.iter_mut().filter(|a| a.is_string()) {
+                literal(arg, old, new);
+            }
+        }
+    }
+
     fn arg(&self, source: &Source, types: &Types, value: &mut Value) {
         match value {
             Value::String(text) if text.starts_with('$') && !text.starts_with("$$") => {
@@ -129,6 +164,7 @@ impl Rename<'_> {
             Value::Object(map) if map.contains_key("call") => {
                 renamed(self.function, &mut map["call"]);
                 self.args(source, types, map);
+                self.compared(source, types, map);
             }
             Value::Object(map) if map.len() == 1 && map.contains_key("text") => self.text(source, types, &mut map["text"]),
             _ => {}
@@ -152,17 +188,27 @@ impl Rename<'_> {
         let Some(map) = value.as_object_mut() else { return };
         let before = std::mem::take(map);
         for (field, mut value) in before {
+            // The value of the enum renamed, written as itself.
+            let renamed_value = self.value.filter(|(of, name, ..)| model == Some(*of) && field == *name).map(|(.., old, new)| (old, new));
             match &mut value {
                 // A test: `{"gt": 100}`, `{"in": [1, 2]}`.
                 Value::Object(test) if !is_arg(test) => {
                     for tested in test.values_mut() {
-                        match tested {
+                        match &mut *tested {
                             Value::Array(items) => items.iter_mut().for_each(|item| self.arg(source, types, item)),
                             one => self.arg(source, types, one),
                         }
+                        if let Some((old, new)) = renamed_value {
+                            literal(tested, old, new);
+                        }
                     }
                 }
-                other => self.arg(source, types, other),
+                other => {
+                    self.arg(source, types, other);
+                    if let Some((old, new)) = renamed_value {
+                        literal(other, old, new);
+                    }
+                }
             }
             map.insert(self.field_name(model, &field).unwrap_or(field), value);
         }
@@ -218,6 +264,7 @@ impl Rename<'_> {
                 }
             }
             self.args(source, types, step);
+            self.compared(source, types, step);
             if let Some(value) = step.get_mut("where") {
                 self.fields(source, types, model.as_deref(), value);
             }
@@ -327,12 +374,23 @@ impl Rename<'_> {
         let field = |row: &mut Map<String, Value>, old: &str, new: &str| {
             rekey(row, &|key| if key == old { Some(new.to_string()) } else if key == format!("{old}_id") { Some(format!("{new}_id")) } else { None });
         };
+        // A row's value of the enum renamed.
+        let value = |row: &mut Map<String, Value>| {
+            if let Some((_, name, old, new)) = self.value {
+                if let Some(held) = row.get_mut(name) {
+                    literal(held, old, new);
+                }
+            }
+        };
         let records = |records: Option<&mut Value>| {
             let Some(Value::Object(records)) = records else { return };
             if let Some((model, old, new)) = self.field {
                 for row in records.get_mut(model).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
                     field(row, old, new);
                 }
+            }
+            if let Some((model, ..)) = self.value {
+                records.get_mut(model).and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut).for_each(value);
             }
             if let Some((old, new)) = self.model {
                 rekey(records, &|key| (key == old).then(|| new.to_string()));
@@ -351,6 +409,13 @@ impl Rename<'_> {
             match given_back {
                 Value::Object(row) => field(row, old, new),
                 Value::Array(rows) => rows.iter_mut().filter_map(Value::as_object_mut).for_each(|row| field(row, old, new)),
+                _ => {}
+            }
+        }
+        if let (true, Some(given_back)) = (self.value.is_some_and(|(model, ..)| returns == Some(model)), expect.get_mut("returns")) {
+            match given_back {
+                Value::Object(row) => value(row),
+                Value::Array(rows) => rows.iter_mut().filter_map(Value::as_object_mut).for_each(value),
                 _ => {}
             }
         }

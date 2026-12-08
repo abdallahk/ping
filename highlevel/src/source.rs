@@ -243,6 +243,10 @@ pub struct FieldDecl {
     /// The values of an enum.
     #[serde(default)]
     pub values: Vec<String>,
+    /// Values renamed since the last apply: each new value, and the value
+    /// the rows may still hold. `highlevel rename value` writes it.
+    #[serde(default)]
+    pub values_was: BTreeMap<String, String>,
     #[serde(default)]
     pub optional: bool,
     #[serde(default)]

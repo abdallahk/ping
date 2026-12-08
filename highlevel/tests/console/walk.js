@@ -199,6 +199,22 @@ async function main() {
   check('a renamed field is renamed in the forms too', order().fields.some((f) => f.name === 'gift_message')
     && entry(shop, 'domains/sales/requests/v1/StoreOrderRequest.json').fields.includes('gift_message'));
 
+  // A value of an enum is renamed from its field, wherever it is named, and back.
+  await page.click('.pick-row:has-text("status")');
+  await page.selectOption('[data-rename-value] select', 'shipped');
+  await page.fill('[data-rename-value] input', 'sent');
+  await shot('entity-rename-value');
+  await page.click('[data-rename-value] button');
+  await settled();
+  const status = () => order().fields.find((f) => f.name === 'status');
+  check('a value is renamed in the field, the steps and the forms', JSON.stringify(status().values) === '["draft","paid","sent"]'
+    && entry(shop, 'domains/sales/actions/ShipPaidOrders.json').steps[1].do[0].set.status === 'sent'
+    && JSON.stringify(entry(shop, 'domains/sales/forms/Order.json').sections[2].fields[0].when.status) === '["paid","sent"]');
+  await page.fill('[data-rename-value] input', 'shipped');
+  await page.click('[data-rename-value] button');
+  await settled();
+  await press('Cancel');
+
   // Table: a filter and the order of columns.
   await page.click('#lane-Order .frame >> nth=1');
   await page.check('.sec:has-text("Filters") >> text=number');
@@ -287,6 +303,15 @@ async function main() {
   check('an endpoint is added with who may call it', entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'settle' && e.action === 'PayOrder')
     && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle) === '["role:admin"]');
   check('and is drawn on the model', (await page.locator('#lane-Order .endpoints li').count()) === 5);
+  await page.selectOption('[data-rename-endpoint] select', 'settle');
+  await page.fill('[data-rename-endpoint] input', 'settle_up');
+  await page.click('[data-rename-endpoint] button');
+  await settled();
+  check('an endpoint is renamed with its rule', entry(shop, 'domains/sales/controllers/v1/OrderController.json').endpoints.some((e) => e.name === 'settle_up')
+    && JSON.stringify(entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle_up) === '["role:admin"]' && !entry(shop, 'domains/sales/policies/OrderPolicy.json').rules.settle);
+  await page.fill('[data-rename-endpoint] input', 'settle');
+  await page.click('[data-rename-endpoint] button');
+  await settled();
 
   await page.click('.rail-head:has-text("Actions") .add');
   await page.fill('.drawer input >> nth=0', 'ReopenOrder');

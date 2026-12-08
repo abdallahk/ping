@@ -208,6 +208,78 @@ pub fn rename_field(source: &Source, page: &mut Entry, model: &str, old: &str, n
     });
 }
 
+/// An endpoint of a model's own is renamed: the buttons, the rows' actions
+/// and the action blocks that run it follow.
+pub fn rename_endpoint(page: &mut Entry, model: &str, old: &str, new: &str) {
+    let own = text(page, "resource") == model;
+    let renamed = |s: &str| {
+        if s == format!("{model}.{old}") {
+            Some(format!("{model}.{new}"))
+        } else {
+            (own && s == old).then(|| new.to_string())
+        }
+    };
+    blocks(page, &mut |b, of| {
+        if let Some(now) = b.get("endpoint").and_then(Value::as_str).and_then(renamed) {
+            b.insert("endpoint".into(), Value::from(now));
+        }
+        for item in b.get_mut("buttons").and_then(Value::as_array_mut).into_iter().flatten() {
+            if let Some(now) = item.as_str().and_then(renamed) {
+                *item = Value::from(now);
+            }
+        }
+        // A table's rows run their own model's endpoints, by name.
+        if of == Some(model) {
+            for prop in props_of(b, "actions") {
+                for item in b.get_mut(prop).and_then(Value::as_array_mut).into_iter().flatten() {
+                    if item.as_str() == Some(old) {
+                        *item = Value::from(new);
+                    }
+                }
+            }
+        }
+        true
+    });
+}
+
+/// A condition on the field, as a step's `where` or a form's `when` writes
+/// it: the value, a list of them, or a test (`{"in": […]}`).
+fn condition(value: &mut Value, old: &str, new: &str) {
+    match value {
+        Value::Object(test) if !test.contains_key("call") && !test.contains_key("text") => {
+            test.values_mut().for_each(|tested| super::steps::literal(tested, old, new));
+        }
+        other => super::steps::literal(other, old, new),
+    }
+}
+
+/// A value of an enum is renamed: the conditions on its field follow, in a
+/// block's `where` and in a table's views.
+pub fn rename_value(source: &Source, page: &mut Entry, model: &str, field: &str, old: &str, new: &str) {
+    let rename = |of: Option<&str>, map: &mut Map<String, Value>| {
+        for (path, value) in map.iter_mut() {
+            if names(source, of, path, model, field) {
+                condition(value, old, new);
+            }
+        }
+    };
+    blocks(page, &mut |b, of| {
+        for prop in props_of(b, "where") {
+            if let Some(Value::Object(map)) = b.get_mut(prop) {
+                rename(of, map);
+            }
+        }
+        for prop in props_of(b, "views") {
+            for view in b.get_mut(prop).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(Value::Object(map)) = view.get_mut("where") {
+                    rename(of, map);
+                }
+            }
+        }
+        true
+    });
+}
+
 /// A model goes: its pages go, and so does every block that reads it or
 /// names its endpoints. A custom page left with nothing is taken out by the caller.
 pub fn remove_model(page: &mut Entry, model: &str) {
@@ -389,6 +461,17 @@ pub fn form_remove_field(form: &mut Entry, field: &str) {
     if let Some(Value::Array(sections)) = form.get_mut("sections") {
         sections.retain(|s| s.get("fields").and_then(Value::as_array).is_some_and(|f| !f.is_empty()));
     }
+}
+
+/// A value of an enum of the form's model has a new name, where other fields are shown on it.
+pub fn form_rename_value(form: &mut Entry, field: &str, old: &str, new: &str) {
+    form_items(form, &mut |items| {
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            if let Some(held) = item.get_mut("when").and_then(|when| when.get_mut(field)) {
+                condition(held, old, new);
+            }
+        }
+    });
 }
 
 /// A field of the form's model has a new name, there and where other fields are shown on it.

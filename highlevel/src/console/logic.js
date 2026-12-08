@@ -872,6 +872,8 @@ DRAWERS.endpoints = (d) => {
   if (!d.spec) d.spec = { name: '', action: (fits[0] || any[0] || { entry: {} }).entry.name || '', on: 'record', method: 'post', allow: 'authenticated' };
   const spec = d.spec;
   const offered = spec.on === 'record' ? fits : any;
+  const served = [...new Set(ctrls.flatMap((c) => (c.entry.endpoints || []).map((e) => e.name)))];
+  const renaming = served.includes(d.renaming) ? d.renaming : served[0];
   if (!ctrls.length) return { over: d.model, title: 'Endpoints', body: [para('An endpoint is served through the API, and ' + d.model + ' is not in it yet.'), Expose(d)] };
   return {
     over: d.model,
@@ -885,6 +887,17 @@ DRAWERS.endpoints = (d) => {
             h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'endpoint', names: [d.model, e.name], api: c.entry.api })) }, '×')),
             h('span', { class: 'about' }, code((e.method || 'post').toUpperCase() + ' ' + endpointPath(d.model, e)), ' · ', (rules[e.name] || []).length ? rules[e.name].map(whoText).join(', ') : 'no one')))),
           !ctrls.some((c) => (c.entry.endpoints || []).length) && h('li', { class: 'muted' }, 'None yet.'))),
+      served.length > 0 && sec('Rename one',
+        h('div', { class: 'inline', 'data-rename-endpoint': '' },
+          select(renaming, served, (v) => { d.renaming = v; }),
+          input(d.renamed || '', (v) => { d.renamed = v.trim(); }, { placeholder: 'settle', 'aria-label': 'Its new name' }),
+          button('Rename', () => {
+            const from = served.includes(d.renaming) ? d.renaming : served[0];
+            const to = d.renamed;
+            if (!to || to === from) return;
+            act(tool('rename', { what: 'endpoint', names: [d.model, from, to] }), () => { d.renaming = to; d.renamed = undefined; });
+          })),
+        para('Its rule, the buttons that run it and its icon follow. Its address changes, which clients of the API notice.')),
       sec('Add one',
         h('div', { class: 'row2' },
           field('On', select(spec.on, [['record', 'One ' + lower(d.model)], ['collection', 'All of them']], (v) => { spec.on = v; spec.action = ''; redrawDrawer(); })),

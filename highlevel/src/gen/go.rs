@@ -2001,6 +2001,17 @@ fn rename_table(t: &Table, to: &str) -> Vec<String> {
     steps
 }
 
+/// The rows that hold a value of an enum take its new name.
+fn rename_value(table: &str, column: &str, from: &str, to: &str) -> String {
+    let name = quote(column);
+    format!(
+        "\tif _, err := db.Table({}).Where({name}, \"=\", {}).Update(ctx, db.Values{{{name}: {}}}); err != nil {{\n\t\treturn err\n\t}}\n",
+        quote(table),
+        quote(from),
+        quote(to)
+    )
+}
+
 fn change_column(table: &str, from: &Column, to: &Column) -> Vec<String> {
     let name = quote(&to.name);
     let mut steps = Vec::new();
@@ -2092,6 +2103,7 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
             ),
             Change::RenameTable { table, to } => up.extend(rename_table(table, to)),
             Change::RenameColumn { table, column: c, to, .. } => up.extend(rename_column(table, c, to)),
+            Change::RenameValue { table, column, from, to, .. } => up.push(rename_value(table, column, from, to)),
             Change::ChangeColumn { table, from, to, .. } => up.extend(change_column(table, from, to)),
             Change::CreateTable { .. } => {}
             Change::AddColumn { table, column: c, .. } => {
@@ -2116,6 +2128,8 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     up.extend(keys);
     let func = migration_func(batch, connection);
     let uses_db = up.iter().any(|s| s.contains("db."));
+    // A batch that only renames values changes rows, not tables.
+    let uses_schema = up.iter().any(|s| s.contains("schema."));
     let (open, close, about) = match connection {
         Some(c) => (
             format!("\tctx = highlevel.On(ctx, {})\n\treturn db.Transaction(ctx, func(ctx context.Context) error {{\n", quote(c)),
@@ -2126,9 +2140,10 @@ fn migration(changes: &[&Change], batch: u32, connection: &Option<String>) -> Ge
     };
     let body: String = if connection.is_some() { up.join("\n").lines().map(|l| if l.is_empty() { "\n".to_string() } else { format!("\t{l}\n") }).collect() } else { up.join("\n") };
     let db_import = if uses_db || connection.is_some() { "\t\"go.laravel.com/db\"\n" } else { "" };
+    let schema_import = if uses_schema { "\t\"go.laravel.com/schema\"\n" } else { "" };
     let own_import = if connection.is_some() { "\n\t\"app/internal/highlevel\"\n" } else { "" };
     let content = format!(
-        "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\npackage migrations\n\nimport (\n\t\"context\"\n\n{db_import}\t\"go.laravel.com/schema\"\n{own_import})\n\n// {func} is batch {batch} of the app's schema.{about}\nfunc {func}(ctx context.Context) error {{\n{open}{body}{close}}}\n"
+        "// Written by Highlevel from highlevel/state/migrations/{batch:06}.json.\n// Migrations are written once and never regenerated.\n\npackage migrations\n\nimport (\n\t\"context\"\n\n{db_import}{schema_import}{own_import})\n\n// {func} is batch {batch} of the app's schema.{about}\nfunc {func}(ctx context.Context) error {{\n{open}{body}{close}}}\n"
     );
     let suffix = connection.as_ref().map(|c| format!("_{c}")).unwrap_or_default();
     GenFile { path: format!("database/migrations/highlevel_batch_{batch}{suffix}.go"), content, frozen: true, owned: false, from: None }
@@ -2228,6 +2243,14 @@ pub fn wire(project: &dyn crate::kit::Files, app: &AppManifest) -> Result<Vec<cr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_renamed_value_changes_the_rows_and_imports_only_what_it_uses() {
+        let rename = Change::RenameValue { table: "orders".into(), connection: None, column: "status".into(), from: "paid".into(), to: "settled".into() };
+        let text = &migrations(&[rename], 2)[0].content;
+        assert!(text.contains("\tif _, err := db.Table(\"orders\").Where(\"status\", \"=\", \"paid\").Update(ctx, db.Values{\"status\": \"settled\"}); err != nil {\n"), "{text}");
+        assert!(text.contains("\t\"go.laravel.com/db\"\n") && !text.contains("go.laravel.com/schema"), "{text}");
+    }
 
     fn service(params: serde_json::Value, returns: serde_json::Value) -> ServiceInfo {
         serde_json::from_value(serde_json::json!({"name": "quote_price", "kind": "native", "params": params, "returns": returns, "uses": []})).unwrap()
