@@ -371,7 +371,7 @@ fn opencode_signed_in(listed: &Value) -> Option<String> {
 fn opencode_config(exe: &Path, root: &Path) -> Value {
     let rule = |action: &str, resource: &str, effect: &str| json!({ "action": action, "resource": resource, "effect": effect });
     json!({
-        "mcp": { "servers": { "highlevel": { "type": "local", "command": [exe, "-C", root, "mcp"] } } },
+        "mcp": { "servers": { "highlevel": { "type": "local", "command": [exe, "-C", root, "mcp", "--no-deploy"] } } },
         "permissions": [
             rule("*", "*", "allow"),
             rule("shell", "*", "deny"),
@@ -513,7 +513,7 @@ impl Agent {
         command.current_dir(&self.root).env("PATH", crate::setup::path());
         let asked = match harness {
             Harness::Claude => {
-                let servers = json!({ "mcpServers": { "highlevel": { "command": exe, "args": ["-C", root, "mcp"] } } });
+                let servers = json!({ "mcpServers": { "highlevel": { "command": exe, "args": ["-C", root, "mcp", "--no-deploy"] } } });
                 command
                     .args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
                     // Highlevel's tools and no other server's.
@@ -816,7 +816,7 @@ mod tests {
     #[test]
     fn opencode_is_held_to_what_claude_code_is_held_to() {
         let config = opencode_config(Path::new("/bin/highlevel"), Path::new("/work/shop"));
-        assert_eq!(config["mcp"]["servers"]["highlevel"]["command"], json!(["/bin/highlevel", "-C", "/work/shop", "mcp"]));
+        assert_eq!(config["mcp"]["servers"]["highlevel"]["command"], json!(["/bin/highlevel", "-C", "/work/shop", "mcp", "--no-deploy"]));
         // The last rule that matches is the one that holds, as OpenCode reads them.
         let effect = |action: &str, resource: &str| {
             let matches = |pattern: &str| {

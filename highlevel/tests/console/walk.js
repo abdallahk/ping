@@ -1397,6 +1397,85 @@ async function main() {
   await page.goto('about:blank');
   await dev.stop();
 
+  console.log('Deployments: Laravel Cloud, through a stand-in for its CLI');
+  {
+    const cloudy = path.join(work, 'cloudy');
+    fs.cpSync(path.join(repo, 'examples', 'shop', 'highlevel'), path.join(cloudy, 'highlevel'), { recursive: true });
+    fs.writeFileSync(path.join(cloudy, 'artisan'), '');
+    const git = (...args) => require('child_process').execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: cloudy, stdio: 'pipe' });
+    await page.goto(await consoleIn(cloudy, { HIGHLEVEL_CLOUD: path.join(__dirname, 'fake-cloud.js'), FAKE_CLOUD_STATE: path.join(work, 'cloud-state.json') }));
+    await page.waitForSelector('.nav-item[data-section="deploy"]');
+    check('Deployments is a section of the project, after its look', await page.evaluate(() => [...document.querySelectorAll('.nav-item')].map((a) => a.dataset.section).join(' ')).then((order) => /design deploy/.test(order)));
+    await go('deploy');
+    await page.waitForSelector('.deploy-ready');
+    check('it says what a deploy needs first: the app and the CLI are there, a repository is not',
+      await page.isVisible('.deploy-steps li.ok[data-step="app"]') && await page.isVisible('.deploy-steps li.ok[data-step="cli"]') && await page.isVisible('.deploy-steps li.now[data-step="repo"]'));
+    check('and names the CLI’s version', (await page.innerText('.deploy-steps li[data-step="cli"]')).includes('Version 0.8.8'));
+    await shot('deploy-1-ready');
+    // A repository, and on GitHub as far as it knows: `origin/main` holds what is committed.
+    git('init', '-q');
+    git('add', '-A');
+    git('commit', '-qm', 'The shop');
+    git('remote', 'add', 'origin', 'https://github.com/acme/cloudy.git');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('branch', '-q', '--set-upstream-to=origin/main');
+    await page.click('.deploy-ready button:has-text("Check again")');
+    await page.waitForSelector('.deploy-signin');
+    check('with the repository on GitHub, it asks to sign in to Laravel Cloud, and keeps no token itself', /holds the token itself\. Highlevel keeps none/.test(await page.innerText('.deploy-signin')));
+    await shot('deploy-2-signin');
+    await page.click('.deploy-signin-go');
+    await page.waitForSelector('.deploy-ship', { timeout: 10000 });
+    check('signed in through the CLI, it offers to make the application, named after the folder', (await page.inputValue('#deploy-name')) === 'cloudy');
+    check('from this repository and its branch', /from acme\/cloudy, with an environment that deploys main/.test(await page.innerText('.deploy-ship')));
+    await page.fill('#deploy-name', 'Cloudy');
+    await page.selectOption('#deploy-region', 'eu-central-1');
+    await shot('deploy-3-ship');
+    await page.click('.deploy-ship-go');
+    await page.waitForSelector('.deploy-record', { timeout: 15000 });
+    check('making it goes on to its first deployment, as soon as Cloud names it', page.url().endsWith('/deploy/depl-0001'));
+    await page.waitForSelector('.deploy-step');
+    check('which streams its steps while it runs', await page.isVisible('.deploy-record[data-state="running"]') && await page.isVisible('.deploy-clock'));
+    check('named by its commit, branch and environment as it does', /The shop · main → production/.test(await page.innerText('.deploy-record .page-sub')));
+    await shot('deploy-4-streaming');
+    await page.waitForSelector('.deploy-record[data-state="ok"]', { timeout: 20000 });
+    check('every step is there once it is live, build then deploy', (await page.$$eval('.deploy-step', (s) => s.map((x) => x.dataset.step).join(' '))) === 'build.build-0 build.build-1 deploy.deploy-0 deploy.deploy-1');
+    await page.click('.deploy-step[data-step="build.build-1"] .deploy-step-head');
+    check('a step opens on its output', (await page.innerText('.deploy-step[data-step="build.build-1"] .deploy-out')).includes('412 modules transformed'));
+    const side = await page.innerText('.deploy-side');
+    check('with what it was: application, address, commit and where it was started', /Cloudy/.test(side) && /cloudy\.laravel\.cloud/.test(side) && /The shop|by Ada/.test(side) && /This console/.test(side));
+    const keptHere = JSON.parse(fs.readFileSync(path.join(cloudy, '.highlevel', 'deployments', 'depl-0001.json'), 'utf8'));
+    check('the record and its log are kept in the project', keptHere.from === 'console' && keptHere.state === 'ok' && keptHere.logs.deploy.steps.length === 2 && keptHere.application.name === 'Cloudy');
+    check('out of git', require('child_process').execFileSync('git', ['status', '--porcelain'], { cwd: cloudy }).toString() === '');
+    await shot('deploy-5-live');
+    await page.click('.crumb');
+    await page.waitForSelector('.deploy-history tr[data-id="depl-0001"]');
+    const row = await page.innerText('.deploy-history tr[data-id="depl-0001"]');
+    check('the overview lists it, live and from this console', /Deployed/.test(row) && /Live/.test(row) && /This console/.test(row));
+    check('beside the application and its address', /Cloudy/.test(await page.innerText('.deploy-overview')) && await page.isVisible('.deploy-overview a[href="https://cloudy.laravel.cloud"]'));
+    await shot('deploy-6-overview');
+    // A commit that does not build, not pushed yet: that is said first.
+    fs.writeFileSync(path.join(cloudy, 'routes.php'), '<?php\n');
+    git('add', '-A');
+    git('commit', '-qm', 'Add routes, break the build');
+    await page.click('button[aria-label="Ask again"]');
+    await page.waitForSelector('.deploy-note.warn');
+    check('a commit not pushed is said on the page', /1 commit not pushed/.test(await page.innerText('.deploy-note.warn')));
+    await page.click('.deploy-go');
+    await page.waitForSelector('.ask');
+    check('and again before deploying', /Deploy what origin\/main holds\?/.test(await page.innerText('.ask')));
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await page.click('.ask button:has-text("Deploy")');
+    await page.waitForSelector('.deploy-record[data-state="failed"]', { timeout: 20000 });
+    check('a build that fails says why, and where', /The build command failed/.test(await page.innerText('.deploy-note.bad')) && /At “Build assets”/.test(await page.innerText('.deploy-note.bad')));
+    check('with that step’s output open', (await page.innerText('.deploy-step.bad .deploy-out')).includes('Could not resolve'));
+    await shot('deploy-7-failed');
+    await page.keyboard.press('Control+k');
+    await page.keyboard.type('deploy');
+    check('⌘K deploys too', (await page.innerText('.palette')).includes('Deploy to Laravel Cloud'));
+    await page.keyboard.press('Escape');
+    await page.goto('about:blank');
+  }
+
   check('the page logged no errors: ' + errors.join(' | '), errors.length === 0);
   await browser.close();
   fs.rmSync(work, { recursive: true, force: true });

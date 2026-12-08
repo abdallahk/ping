@@ -16,7 +16,7 @@ highlevel [-C <dir>] [--json] <command>
 | --- | --- |
 | 0 | Done. |
 | 1 | The entries are invalid, or the command could not do what was asked. Nothing was changed. |
-| 2 | Wrong usage, or the command is planned and not part of this version. |
+| 2 | Wrong usage. |
 
 ## The loop
 
@@ -85,7 +85,11 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 
 - [`conform`](conformance.md): play the dry runs against the running app, in any language, and hold it to them. How each language's app is served for it: [conformance hosts](conformance-hosts.md).
 
-**Planned.** `deploy <platform>` (deploy the generated app) is designed but not built. It prints a notice and exits with 2. See the [changelog](../CHANGELOG.md).
+**[Deploying](deploy.md)**
+
+- [`deploy`](deploy.md#deploying): deploy the app to Laravel Cloud, through Cloud's own CLI, and wait until it is live.
+- [`deploy status`](deploy.md#the-record-of-each-deployment), [`deploy logs [id]`](deploy.md#the-record-of-each-deployment): where the app is deployed, and a deployment's steps with what each printed.
+- [`deploy ship`](deploy.md#the-first-deploy): make the app's application on Cloud, with a database, and deploy it the first time.
 
 ## More
 

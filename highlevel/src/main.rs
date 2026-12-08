@@ -11,6 +11,7 @@ mod conform;
 mod agent;
 mod console;
 mod create;
+mod deploy;
 mod dev;
 mod diag;
 mod doctor;
@@ -50,7 +51,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
+    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. `highlevel deploy` deploys it to Laravel Cloud."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -61,6 +62,35 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Cmd,
+}
+
+#[derive(clap::Args)]
+struct DeployArgs {
+    #[command(subcommand)]
+    what: Option<DeployCmd>,
+}
+
+#[derive(Subcommand)]
+enum DeployCmd {
+    /// Where the app is deployed: its application, its address and its latest deployments
+    Status,
+    /// The build and deploy steps of a deployment, with what each printed (default: the latest)
+    Logs {
+        /// The deployment's id, as `deploy status` lists it
+        id: Option<String>,
+    },
+    /// Make the app's application on Laravel Cloud, with a database, and deploy it the first time
+    Ship {
+        /// The application's name (default: the folder's)
+        #[arg(long)]
+        name: Option<String>,
+        /// The region it runs in (default: us-east-2)
+        #[arg(long)]
+        region: Option<String>,
+        /// Its database: mysql, postgres or none (default: postgres for an app on Postgres, else mysql)
+        #[arg(long)]
+        database: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -293,7 +323,11 @@ enum Cmd {
     /// Compose the app in the browser: a wizard to start, then storyboards of every model
     Console(ConsoleArgs),
     /// Serve the operations to coding agents over MCP, on standard input and output
-    Mcp,
+    Mcp {
+        /// Leave out the tool that deploys: for an agent that is not to deploy on its own
+        #[arg(long)]
+        no_deploy: bool,
+    },
     /// Run the tests of the app's actions, or call any function with arguments
     #[command(subcommand)]
     Fn(FnCmd),
@@ -308,8 +342,15 @@ enum Cmd {
         /// One component, with every prop
         name: Option<String>,
     },
-    /// (planned) Deploy to a platform
-    Deploy(Rest),
+    /// Deploy the app to Laravel Cloud, and see where it is deployed
+    ///
+    /// Runs Laravel Cloud's own CLI, `cloud`, which signs in with the
+    /// browser (`cloud auth`) and keeps its token itself. Cloud builds what
+    /// the repository's `origin` holds, on GitHub, GitLab or Bitbucket.
+    /// Without a subcommand, deploys the application that deploys this
+    /// repository, to the environment of this branch, and waits for it to
+    /// go live.
+    Deploy(DeployArgs),
     /// Move the project to this version of Highlevel, with what it writes differently shown first
     ///
     /// Shows the two versions, the changelog between them, and the plan of what
@@ -1165,8 +1206,6 @@ enum ScheduleCmd {
 const OK: u8 = 0;
 /// The app's entries are invalid, or the command could not do what was asked.
 const FAILED: u8 = 1;
-/// The command is part of the design but not of this version.
-const PLANNED: u8 = 2;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -1247,7 +1286,7 @@ fn writes(command: &Cmd) -> Option<&'static str> {
 /// state this one cannot read is refused as the project is read.
 fn held(cli: &Cli) -> Option<u8> {
     // These make a project, or serve tools that each run as a command of their own.
-    if matches!(cli.command, Cmd::New { .. } | Cmd::Init { .. } | Cmd::Mcp | Cmd::Components { .. } | Cmd::Deploy(_)) {
+    if matches!(cli.command, Cmd::New { .. } | Cmd::Init { .. } | Cmd::Mcp { .. } | Cmd::Components { .. } | Cmd::Deploy(_)) {
         return None;
     }
     let hold = Project::locate(cli.project.as_deref()).ok()?.hold().ok().flatten()?;
@@ -1404,7 +1443,7 @@ fn command(cli: &Cli) -> u8 {
         Cmd::Dev(args) if Project::locate(cli.project.as_deref()).is_err() && !cli.project.as_deref().is_some_and(|d| d.join(project::DIR).exists()) => workspace_cmd(cli, args),
         Cmd::Dev(args) => with(cli, |l| dev_cmd(cli, l, args)),
         Cmd::Console(args) => console_cmd(cli, args),
-        Cmd::Mcp => mcp::serve(cli.project.as_deref()),
+        Cmd::Mcp { no_deploy } => mcp::serve(cli.project.as_deref(), *no_deploy),
         Cmd::Fn(FnCmd::Test { name }) => with(cli, |l| fn_test(cli, l, name.as_deref())),
         Cmd::Fn(FnCmd::Call { name, args, who, data, records, pretend, now }) => with(cli, |l| fn_call(cli, l, name, args, who.as_deref(), [data.as_deref(), records.as_deref(), pretend.as_deref()], now.as_deref())),
         Cmd::Ui(UiCmd::Show) => with(cli, |l| ui_show(cli, l)),
@@ -1567,7 +1606,7 @@ fn command(cli: &Cli) -> u8 {
             Ok(value) => edit_cmd(cli, l, "Imported", |ctx| ops::import_theme(ctx, &value, *merge)),
             Err(e) => fail(cli, &e),
         }),
-        Cmd::Deploy(_) => planned("deploy", "The generated app deploys like any app of its framework."),
+        Cmd::Deploy(args) => deploy_cmd(cli, args),
         Cmd::Upgrade(args) => with(cli, |l| upgrade_cmd(cli, l, args)),
     }
 }
@@ -1979,11 +2018,6 @@ fn ui_export(cli: &Cli, l: &Loaded) -> u8 {
     let item = ui::registry_item(&format!("{}-theme", l.app.name.replace('_', "-")), &ui.tokens);
     println!("{}", serde_json::to_string_pretty(&item).unwrap_or_default());
     OK
-}
-
-fn planned(command: &str, meanwhile: &str) -> u8 {
-    eprintln!("`highlevel {command}` is planned, and is not part of Highlevel {VERSION}. {meanwhile}");
-    PLANNED
 }
 
 // ------------------------------------------------------------ loading
@@ -5174,4 +5208,357 @@ fn console_cmd(cli: &Cli, args: &ConsoleArgs) -> u8 {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),
     }
+}
+
+// ---------------------------------------------------------------- deploy
+
+/// The folder a deploy is about: the project's, else where this was run.
+fn deploy_root(cli: &Cli) -> PathBuf {
+    Project::locate(cli.project.as_deref()).map(|p| p.root).unwrap_or_else(|_| cli.project.clone().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+fn deploy_cmd(cli: &Cli, args: &DeployArgs) -> u8 {
+    let root = deploy_root(cli);
+    let app = console::is_app(&root);
+    match &args.what {
+        None => deploy_now(cli, &root, app),
+        Some(DeployCmd::Status) => deploy_status(cli, &root, app),
+        Some(DeployCmd::Logs { id }) => deploy_logs(cli, &root, id.as_deref()),
+        Some(DeployCmd::Ship { name, region, database }) => deploy_ship(cli, &root, app, name.as_deref(), region.as_deref(), database.as_deref()),
+    }
+}
+
+/// What Cloud holds of the app, or the words for why it cannot be had.
+fn deploy_remote(root: &Path) -> Result<Value, String> {
+    let remote = deploy::remote(root);
+    if remote["ok"] != true {
+        return Err(remote["message"].as_str().unwrap_or("Laravel Cloud could not be asked.").to_string());
+    }
+    if remote["signed_in"] == false {
+        return Err("This computer is not signed in to Laravel Cloud. Run `cloud auth`, which signs in with the browser, or set LARAVEL_CLOUD_TOKEN to an API token.".to_string());
+    }
+    Ok(remote)
+}
+
+fn deploy_status(cli: &Cli, root: &Path, app: bool) -> u8 {
+    let local = deploy::local(root, app);
+    let remote = if local["blocked"].is_null() { Some(deploy::remote(root)) } else { None };
+    if cli.json {
+        let ok = remote.as_ref().is_none_or(|r| r["ok"] == true);
+        println!("{}", json!({ "ok": ok, "target": "laravel-cloud", "local": local, "cloud": remote }));
+        return if ok { OK } else { FAILED };
+    }
+    println!("Laravel Cloud");
+    if let Some(why) = local["blocked"]["why"].as_str() {
+        println!("  Not ready to deploy. {why}");
+        return OK;
+    }
+    let Some(remote) = remote else { return OK };
+    if remote["ok"] != true {
+        return fail(cli, remote["message"].as_str().unwrap_or("Laravel Cloud could not be asked."));
+    }
+    if remote["signed_in"] == false {
+        println!("  Not signed in. Run `cloud auth`, which signs in with the browser, or set LARAVEL_CLOUD_TOKEN to an API token.");
+        return OK;
+    }
+    if remote["application"].is_null() {
+        let repository = local["git"]["repository"].as_str().unwrap_or("this repository");
+        println!("  Nothing deploys {repository} yet. `highlevel deploy ship` makes its application, with a database, and deploys it.");
+        return OK;
+    }
+    let a = &remote["application"];
+    let e = &remote["environment"];
+    println!("  Application  {} ({}), from {}", a["name"].as_str().unwrap_or(""), a["region"].as_str().unwrap_or(""), a["repository"].as_str().unwrap_or(""));
+    if !e.is_null() {
+        println!("  Environment  {}, from `{}`", e["name"].as_str().unwrap_or(""), e["branch"].as_str().unwrap_or(""));
+        if let Some(url) = e["url"].as_str() {
+            println!("  Address      {url}");
+        }
+    }
+    if let Some(note) = local["left_behind"].as_str() {
+        println!("  Left out     {note}");
+    }
+    let deployments = remote["deployments"].as_array().cloned().unwrap_or_default();
+    if deployments.is_empty() {
+        println!("  No deployments yet: `highlevel deploy` deploys it.");
+        return OK;
+    }
+    println!();
+    for d in deployments.iter().take(10) {
+        let started = d["started"].as_str().map(|t| t.replace('T', " ").chars().take(16).collect::<String>()).unwrap_or_default();
+        let took = d["seconds"].as_i64().map(|s| format!(" in {}", took_words(s))).unwrap_or_default();
+        let commit = format!("{} {}", d["commit"].as_str().unwrap_or("-------"), d["message"].as_str().unwrap_or(""));
+        println!("  {:<18} {:<46} {started}{took}{}", d["words"].as_str().unwrap_or(""), clip(&commit, 46), if d["live"] == true { "  live" } else { "" });
+        println!("  {:<18} {}", "", d["id"].as_str().unwrap_or(""));
+    }
+    OK
+}
+
+fn clip(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_string();
+    }
+    text.chars().take(most - 1).collect::<String>() + "…"
+}
+
+fn took_words(seconds: i64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    }
+}
+
+/// Run `cloud` with what it says as it goes put in words, a line at a time;
+/// with `--json`, kept for the answer instead. Once Cloud names the
+/// deployment, its record is begun and kept, and its build and deploy logs
+/// are printed as they grow. Whether it ended well, its last word on
+/// stdout, the lines, and the deployment's record.
+fn deploy_follow(cli: &Cli, root: &Path, args: &[String], remote: &Value) -> Result<(bool, Value, Vec<String>, Option<Value>), String> {
+    use std::io::BufRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let git = deploy::git_state(root);
+    let from = if std::env::var_os("HIGHLEVEL_MCP").is_some() { "agent" } else { "terminal" };
+    let follow: Arc<Mutex<Option<deploy::Follow>>> = Arc::new(Mutex::new(None));
+    let done = Arc::new(AtomicBool::new(false));
+    let quiet = cli.json;
+    // The logs, asked for every few seconds while the deploy runs.
+    let poller = {
+        let (follow, done) = (follow.clone(), done.clone());
+        std::thread::spawn(move || {
+            while !done.load(Ordering::Relaxed) {
+                for _ in 0..30 {
+                    if done.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let fresh = follow.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|f| f.poll()).unwrap_or_default();
+                if !quiet {
+                    for line in fresh {
+                        println!("    {line}");
+                    }
+                }
+            }
+        })
+    };
+    if !cli.json {
+        println!("$ {}", deploy::shown(args));
+    }
+    let mut child = Command::new(deploy::program())
+        .args(args)
+        .current_dir(root)
+        .env("PATH", setup::path())
+        .env("NO_COLOR", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Laravel Cloud's CLI could not be started: {e}."))?;
+    let stderr = child.stderr.take();
+    let errors = std::thread::spawn(move || stderr.map(|s| std::io::BufReader::new(s).lines().map_while(Result::ok).collect::<Vec<_>>()).unwrap_or_default());
+    let mut lines = Vec::new();
+    let mut last = Value::Null;
+    // How it ended is said once the last of its log is out.
+    let mut ending: Option<String> = None;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let mut over = false;
+            if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                let mut following = follow.lock().unwrap_or_else(|e| e.into_inner());
+                if let (None, Some(id)) = (following.as_ref(), v["deployment_id"].as_str().filter(|id| deploy::plain_word(id))) {
+                    *following = Some(deploy::Follow::begun(root, id, from, remote, &git));
+                }
+                over = v["status"] == "failed" || (v["url"].is_string() && v["duration"].is_string());
+                last = v;
+            }
+            if let Some(words) = deploy::said(&line) {
+                if over {
+                    ending = Some(words.clone());
+                } else if !cli.json {
+                    println!("  {words}");
+                }
+                if let Some(f) = follow.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    f.event(&words);
+                }
+                lines.push(words);
+            }
+        }
+    }
+    let ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    done.store(true, Ordering::Relaxed);
+    let _ = poller.join();
+    let mut follow = follow.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(f) = follow.as_mut() {
+        for line in f.finish() {
+            if !cli.json {
+                println!("    {line}");
+            }
+        }
+    }
+    if let (Some(words), false) = (&ending, cli.json) {
+        println!("  {words}");
+    }
+    for line in errors.join().unwrap_or_default() {
+        if let Some(words) = deploy::said(&line) {
+            // What the record holds already, as why it failed, is not said twice.
+            let fresh = match follow.as_mut() {
+                Some(f) => {
+                    let said = |f: &deploy::Follow| f.record["events"].as_array().map_or(0, Vec::len);
+                    let before = said(f);
+                    f.event(&words);
+                    said(f) > before
+                }
+                None => true,
+            };
+            if fresh && !cli.json {
+                eprintln!("  {words}");
+            }
+            lines.push(words);
+        }
+    }
+    let record = follow.map(|f| {
+        if !cli.json {
+            println!("The deployment's record and logs are kept in {}/{}.json.", deploy::RECORDS, f.id());
+        }
+        f.record
+    });
+    Ok((ok, last, lines, record))
+}
+
+fn deploy_now(cli: &Cli, root: &Path, app: bool) -> u8 {
+    let git = deploy::git_state(root);
+    if let Some((_, why)) = deploy::blocked(app, &deploy::found(), &git) {
+        return fail(cli, &why);
+    }
+    let remote = match deploy_remote(root) {
+        Ok(remote) => remote,
+        Err(why) => return fail(cli, &why),
+    };
+    let (Some(application), Some(environment)) = (remote["application"]["id"].as_str(), remote["environment"]["name"].as_str()) else {
+        let repository = git.repository.as_deref().unwrap_or("this repository");
+        return fail(cli, &format!("Nothing on Laravel Cloud deploys {repository} yet. `highlevel deploy ship` makes its application, with a database, and deploys it."));
+    };
+    let args = match deploy::deploy_args(application, environment) {
+        Ok(args) => args,
+        Err(why) => return fail(cli, &why),
+    };
+    if !cli.json {
+        println!("Deploying {} to {environment} on Laravel Cloud, from {}.", remote["application"]["name"].as_str().unwrap_or(application), git.repository.as_deref().unwrap_or("its repository"));
+        if let Some(note) = deploy::left_behind(&git) {
+            println!("Note: {note}");
+        }
+    }
+    match deploy_follow(cli, root, &args, &remote) {
+        Ok((ok, last, lines, record)) => {
+            if cli.json {
+                let deployment = record.as_ref().map(|r| json!({ "id": r["id"], "status": r["status"], "words": r["words"], "commit": r["commit"], "message": r["message"], "seconds": r["seconds"], "failure": r["failure"], "kept": format!("{}/{}.json", deploy::RECORDS, r["id"].as_str().unwrap_or("")) }));
+                println!("{}", json!({ "ok": ok, "application": remote["application"], "environment": remote["environment"], "deployment": deployment, "status": last["status"], "url": last["url"].as_str().or(remote["environment"]["url"].as_str()), "duration": last["duration"], "lines": lines }));
+            }
+            if ok {
+                OK
+            } else {
+                if !cli.json {
+                    eprintln!("error: the deploy did not go live. `highlevel deploy logs` shows each step and what it printed.");
+                }
+                FAILED
+            }
+        }
+        Err(why) => fail(cli, &why),
+    }
+}
+
+fn deploy_ship(cli: &Cli, root: &Path, app: bool, name: Option<&str>, region: Option<&str>, database: Option<&str>) -> u8 {
+    let git = deploy::git_state(root);
+    if let Some((_, why)) = deploy::blocked(app, &deploy::found(), &git) {
+        return fail(cli, &why);
+    }
+    let remote = match deploy_remote(root) {
+        Ok(remote) => remote,
+        Err(why) => return fail(cli, &why),
+    };
+    if let Some(named) = remote["application"]["name"].as_str() {
+        return fail(cli, &format!("{} is on Laravel Cloud already, as {named}: `highlevel deploy` deploys it.", git.repository.as_deref().unwrap_or("This repository")));
+    }
+    let folder = root.canonicalize().ok().and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "app".to_string());
+    let args = match deploy::ship_args(name.unwrap_or(&folder), region.unwrap_or(deploy::REGIONS[0].0), database.unwrap_or(deploy::database_for(root)), &git.prefix) {
+        Ok(args) => args,
+        Err(why) => return fail(cli, &why),
+    };
+    match deploy_follow(cli, root, &args, &Value::Null) {
+        Ok((ok, last, lines, record)) => {
+            if cli.json {
+                println!("{}", json!({ "ok": ok, "said": last, "lines": lines, "deployment": record.as_ref().map(|r| r["id"].clone()) }));
+            }
+            if ok {
+                OK
+            } else {
+                FAILED
+            }
+        }
+        Err(why) => fail(cli, &why),
+    }
+}
+
+fn deploy_logs(cli: &Cli, root: &Path, id: Option<&str>) -> u8 {
+    let id = match id {
+        Some(id) => id.to_string(),
+        None => {
+            let remote = match deploy_remote(root) {
+                Ok(remote) => remote,
+                Err(why) => return fail(cli, &why),
+            };
+            match remote["deployments"][0]["id"].as_str() {
+                Some(id) => id.to_string(),
+                None => return fail(cli, "There is no deployment yet to show the logs of."),
+            }
+        }
+    };
+    let record = match deploy::recorded(root, &id) {
+        Ok(record) => record,
+        Err(refusal) => return fail(cli, &refusal.message),
+    };
+    if cli.json {
+        println!("{}", json!({ "ok": true, "deployment": record }));
+        return OK;
+    }
+    let logs = &record["logs"];
+    let commit = [record["commit"].as_str(), record["message"].as_str()].iter().flatten().copied().collect::<Vec<_>>().join(" ");
+    println!("Deployment {id}: {}", record["words"].as_str().unwrap_or(""));
+    for (label, value) in [
+        ("Application", record["application"]["name"].as_str().map(str::to_string)),
+        ("Environment", record["environment"]["name"].as_str().map(str::to_string)),
+        ("Branch", record["branch"].as_str().map(str::to_string)),
+        ("Commit", Some(commit).filter(|c| !c.is_empty())),
+        ("Started", record["started"].as_str().map(|t| t.replace('T', " ").chars().take(19).collect())),
+        ("Took", record["seconds"].as_i64().map(took_words)),
+        ("Failed", record["failure"].as_str().map(str::to_string)),
+    ] {
+        if let Some(value) = value {
+            println!("  {label:<12} {value}");
+        }
+    }
+    for (label, phase) in [("Build", &logs["build"]), ("Deploy", &logs["deploy"])] {
+        if phase["available"] != true {
+            let over = record["state"] != "running";
+            let why = if !over { "no logs yet" } else if label == "Deploy" && record["state"] == "failed" && logs["build"]["available"] == true { "did not run, as the build failed" } else { "no logs kept" };
+            println!("\n{label}: {why}.");
+            continue;
+        }
+        for step in phase["steps"].as_array().cloned().unwrap_or_default() {
+            let mark = match step["status"].as_str() {
+                Some("finished") => "✓",
+                Some("failed") => "✗",
+                Some("running") => "…",
+                _ => "·",
+            };
+            let took = step["durationMs"].as_i64().map(|ms| format!("  {}", took_words(ms / 1000))).unwrap_or_default();
+            println!("\n{mark} {label} · {}{took}", step["description"].as_str().unwrap_or(""));
+            for line in step["output"].as_str().unwrap_or("").lines() {
+                println!("    {line}");
+            }
+        }
+    }
+    OK
 }

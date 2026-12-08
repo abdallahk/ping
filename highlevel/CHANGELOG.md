@@ -4,7 +4,7 @@ What arrived in each version of Highlevel. The commands themselves are described
 
 ## Planned
 
-- `highlevel deploy <platform>`: deploy the generated app. Until then the command prints a notice and exits with code 2.
+- Deploying to more platforms than Laravel Cloud.
 - The pages on the starter kit's Vue and Svelte versions (`"kit": "vue"` is refused with "not generated yet").
 - `hl`, installed as a short name for `highlevel`.
 - Tests of the actions and pages written into Go and Rust apps, as PHP's are. Until then `conform` holds those apps to the dry runs.
@@ -23,7 +23,10 @@ The console becomes the place to start: a work directory of projects, the tools 
 - **Files for the agent.** A request can carry images, PDFs, and text and code files, picked, dropped on the agent or pasted, each kind up to the most it may weigh: images 5 MB, PDFs 32 MB, text 1 MB, and 10 files to a message. They are kept outside the project, in a folder only you can open, until the conversation ends, and the agent reads them with its own Read tool. See [`docs/console.md`](docs/console.md#attaching-files).
 - **The API, exported.** **Export** on the API section downloads each API version as an OpenAPI 3.1 document, as `apply` writes it, or as a Postman collection made from it: a folder for each model, examples in each request, and the login request keeping the token for the rest. `highlevel openapi --postman` prints the same collection, and the `openapi` tool for agents takes `postman`. See [`docs/change.md`](docs/change.md#routes-openapi-registry).
 - **Sounds, and an offline switch.** A soft click as a button is pressed and a chime when something long is done, made in the page from tones; the speaker in the header turns them off. The header links to Highlevel's repository with its stars, fetched from GitHub at most once an hour, and never with `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1`.
-- **Extending the console.** Sections are registered with `addSection()`, as the console's own are, and the ⌘K palette lists each one registered.
+- **Deploying to Laravel Cloud.** `highlevel deploy` deploys the app through Laravel Cloud's own CLI, which signs in with the browser and keeps its token, so Highlevel keeps none. It deploys the application that deploys this repository, to the environment of the branch checked out, says first what is not committed or pushed, and streams each step of the build and the deploy with what it prints. `deploy ship` makes the application, with a region and a database, and deploys it the first time; `deploy status` lists the latest deployments and which is live; `deploy logs` reads one back. Each deployment's record, its events and every step's output, is kept in the project, in `.highlevel/deployments`, out of git. A deploy that fails exits with 1. See [`docs/deploy.md`](docs/deploy.md).
+- **Deployments, in the console.** A section of its own (`g y`): what a deploy needs, each part checked, with Laravel Cloud's CLI installed from the page; signing in; a new application in three fields; then the application, its address, and its history. **Deploy** opens the deployment as Cloud names it and streams its build log, step by step, with the clock running, and says how it ended with a chime. A failed step is open on its output, with why it failed. See [`docs/console.md`](docs/console.md#deployments).
+- **Deploying, for agents.** `deployments`, `deployment_logs` and `deploy` tools; `deploy` is described as for when the person asks. `highlevel mcp --no-deploy` leaves it out, and the console's own agent is started that way. A deployment an agent starts is recorded as from an agent.
+- **Extending the console.** Sections are registered with `addSection()`, as the console's own are, and commands for ⌘K with `addCommand()`. The ⌘K palette lists each one registered.
 
 ## 0.1.1 (8 December 2026)
 

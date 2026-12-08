@@ -93,6 +93,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
 | Functions | `g f` | What a step can call (see [functions](#functions)). |
 | Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
+| Deployments | `g y` | The app on Laravel Cloud: what a deploy needs, signing in, the application and its address, each deployment and its build log as it streams (see [deployments](#deployments)). |
 | Settings | `g ,` | The project, the agent, the console's own look and sounds, the tools on this computer. |
 
 Where the page is lives in its address (`#/models/Order/access`), so the browser's back and forward work, and a link opens the console where it points.
@@ -340,6 +341,21 @@ The files are kept outside the project, in a folder under the computer's tempora
 
 Each request to the agent ends with what it changed: the entries it added, changed or removed, as one change set. **Review** shows the difference of each file. **Undo this run** puts every file it changed back as it was before the run, after asking; only the latest run can be undone, and not while the agent is at work. Code already applied from the entries stays until the next apply. Nothing the agent changes is applied unless you, or a request that asks for it, apply it.
 
+## Deployments
+
+Deployments puts the app on Laravel Cloud and deploys it, with a button, through Cloud's own CLI, as [`highlevel deploy`](deploy.md) does in a terminal. What it shows follows where the app is:
+
+| | |
+| --- | --- |
+| Before the first deploy | Each thing a deploy needs, checked on this computer: the app made, Laravel Cloud's CLI (with **Install it**), a git repository, and its `origin` on GitHub, GitLab or Bitbucket. The first missing one says how to set it right. |
+| Not signed in | **Sign in** runs `cloud auth`, which opens Cloud's sign-in in the browser. The CLI keeps the token, not Highlevel. |
+| No application yet | Its name, region and database, and **Make it and deploy**, which runs `cloud ship` and follows the first deploy. |
+| The application | Its address, environment, branch, region and repository; which deployment is live; what Cloud will not see yet (files not committed, commits not pushed); **Deploy**; and the latest deployments, each with its status, commit, where it was started, when, and how long it took. |
+
+**Deploy** says first what the remote does not hold yet, and asks. Then it opens the deployment as soon as Cloud names it: each step of the build and of the deploy, with what it prints as it prints it, the step under way open and the clock running. Once it is over, a chime and a word say how; a step that failed is open on its output, with why it failed above it. Beside the log: the application, environment, address, branch, commit and author, when it started and how long it took, who started it and from where, and what Cloud said at each turn.
+
+Each deployment's record is kept in the project, in `.highlevel/deployments`, as it goes (see [the record of each deployment](deploy.md#the-record-of-each-deployment)), so a deploy started here, in a terminal or by an agent is read the same way afterwards, and git leaves it alone. Leaving the page, or closing it, does not stop a deploy: the console keeps following it, and the bar of sections shows it is under way. **⌘K** has **Deploy to Laravel Cloud**.
+
 ## Sounds, and what the page fetches
 
 The console clicks softly as a button is pressed, ticks as a choice is made, and chimes when something long is done: a tool installed, the app made, the agent finished. The sounds are made in the page as they play, from tones; there are no sound files. The speaker in the header, or Settings, turns them off, and they stay off in that browser.
@@ -348,8 +364,11 @@ The page loads nothing from elsewhere: its scripts, styles and icons are in the 
 
 ## Extending the console
 
-The studio's sections are registered with `addSection()`, the way its own are: an id, a label, an icon, an order, its `main()` and, if it has one, its `rail()`, with an optional `count()` for the number beside it and `keys` for its `g` shortcut. A section registered with an id already taken replaces that section's parts. The ⌘K palette lists every section registered.
+The studio's sections are registered with `addSection()`, the way its own are: an id, a label, an icon, an order, a `group` (sections of one group are drawn together), its `main()` and, if it has one, its `rail()`, with an optional `count()` for what is shown beside it and `keys` for its `g` shortcut. A section registered with an id already taken replaces that section's parts. The ⌘K palette lists every section registered.
+
+Commands for ⌘K are registered with `addCommand()`: a label, what it runs, an icon, and an optional `when()` that says whether it is offered now. A command registered with a label already taken replaces it.
 
 ```js
-addSection({ id: 'deploys', label: 'Deploys', icon: 'Rocket', order: 70, keys: 'y', main: () => h('main', {}, 'Deploys') });
+addSection({ id: 'metrics', label: 'Metrics', icon: 'Activity', order: 90, group: 'ship', keys: 'k', main: () => h('main', {}, 'Metrics') });
+addCommand({ label: 'Open the metrics', icon: 'Activity', run: () => navigate('metrics') });
 ```

@@ -2,7 +2,8 @@
 //
 // A bar of sections down the side, the section in the middle, the agent
 // docked at the right, and ⌘K for everything. Sections are registered with
-// `addSection()`, so that what extends the console adds its own the same way.
+// `addSection()` and commands for ⌘K with `addCommand()`, so that what extends
+// the console adds its own the same way.
 // Where the page is lives in its address (#/models/Order), so the browser's
 // back and forward work, and a link opens the console where it points.
 'use strict';
@@ -44,6 +45,16 @@ function addSection(def) {
   if (at >= 0) SECTIONS[at] = { ...SECTIONS[at], ...def };
   else SECTIONS.push(def);
   SECTIONS.sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+/// A command for ⌘K beyond the console's own: `{ label, run, icon, keys, when }`,
+/// shown while `when()`, if given, says so. The same label again replaces it.
+const COMMANDS = [];
+
+function addCommand(def) {
+  const at = COMMANDS.findIndex((c) => c.label === def.label);
+  if (at >= 0) COMMANDS[at] = def;
+  else COMMANDS.push(def);
 }
 
 const sectionOf = (id) => SECTIONS.find((s) => s.id === id);
@@ -317,6 +328,7 @@ function paletteItems(q) {
   cmd(dockOpen() ? 'Close the agent' : 'Open the agent', toggleDock, 'Sparkles', isMac() ? '⌘J' : 'Ctrl J');
   cmd('New conversation with the agent', () => { openDock(true); newConversation(); }, 'Plus');
   cmd('Set up models with the wizard', () => startWizard(), 'Blocks');
+  for (const c of COMMANDS) if (!c.when || c.when()) cmd(c.label, c.run, c.icon, c.keys);
   for (const [key, label, icon] of THEMES) if (key !== theme()) cmd('Theme: ' + label, () => setTheme(key), icon);
   if (S.state.app) cmd('Open the running app', () => window.open(S.state.app, '_blank'), 'ExternalLink');
   if (S.hub && S.hub.mode === 'workspace') {

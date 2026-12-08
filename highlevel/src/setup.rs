@@ -28,7 +28,7 @@ pub struct Tool {
     pub link: &'static str,
 }
 
-pub const TOOLS: [Tool; 9] = [
+pub const TOOLS: [Tool; 10] = [
     Tool { key: "php", name: "PHP", about: "runs Laravel apps", need: "8.3", link: "https://www.php.net/downloads" },
     Tool { key: "composer", name: "Composer", about: "installs PHP packages", need: "2", link: "https://getcomposer.org/download/" },
     Tool { key: "node", name: "Node.js", about: "builds the pages", need: "20", link: "https://nodejs.org/en/download" },
@@ -38,6 +38,7 @@ pub const TOOLS: [Tool; 9] = [
     Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/docs" },
     Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
     Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
+    Tool { key: "cloud", name: "Laravel Cloud CLI", about: "deploys the app to Laravel Cloud", need: "", link: crate::deploy::DOCS },
 ];
 
 /// What each kind of app needs: its key, its name, its framework and its tools.
@@ -178,6 +179,7 @@ fn found(key: &str) -> (Option<String>, Option<String>) {
         }
         "claude" => output(&Harness::Claude.program(), &["--version"], &[]).and_then(|t| word(t, 0)),
         "opencode" => output(&Harness::OpenCode.program(), &["--version"], &[]).and_then(|t| t.split_whitespace().last().map(|v| v.trim_start_matches('v').to_string())),
+        "cloud" => return crate::deploy::found(),
         _ => None,
     };
     (version, None)
@@ -217,6 +219,8 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
         ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), "Claude Code's own installer, in your home folder."),
         ("opencode", "windows") => return None,
         ("opencode", _) => ("curl -fsSL https://opencode.ai/v2/install | bash".to_string(), "OpenCode's own installer, in your home folder."),
+        ("cloud", "windows") => ("npm install --global @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, for your user. It needs Node.js 22 or later."),
+        ("cloud", _) => ("npm install --global --prefix \"$HOME/.local\" @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, into ~/.local. It needs Node.js 22 or later."),
         _ => return None,
     };
     Some(found)

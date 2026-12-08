@@ -834,12 +834,119 @@ fn functions_are_listed() {
     assert!(text.contains("str.upper") && !text.contains("num.add"), "{text}");
 }
 
+/// `git` in a folder, as a person with a name commits.
+fn git_in(dir: &Path, args: &[&str]) {
+    let done = Command::new("git").args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "init.defaultBranch=main"]).args(args).current_dir(dir).output().expect("git runs");
+    assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+}
+
+/// `highlevel deploy` against a stand-in for Laravel Cloud's CLI: what stops
+/// a deploy, signing in, a new application and its first deploy streamed,
+/// a failed one, and the record of each kept in the project, out of git.
+#[cfg(unix)]
 #[test]
-fn planned_commands_say_so() {
-    let dir = project("planned");
-    let deploy = highlevel(&dir, &["deploy"]);
-    assert_eq!(deploy.code, 2);
-    assert!(deploy.err.contains("planned"));
+fn deploy_follows_laravel_cloud_and_keeps_each_record() {
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("skipped: no node for the stand-in");
+        return;
+    }
+    let dir = project("deploy");
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/console/fake-cloud.js");
+    let state = dir.join("cloud-state.json");
+    let (fake, state) = (fake.to_str().unwrap().to_string(), state.to_str().unwrap().to_string());
+    let vars = [("HIGHLEVEL_CLOUD", fake.as_str()), ("FAKE_CLOUD_STATE", state.as_str())];
+    let deploy = |args: &[&str]| highlevel_with(&dir, &[&["deploy"][..], args].concat(), &vars);
+
+    // No app yet: that is said first, and nothing is asked of Cloud.
+    let status = json(&deploy(&["status", "--json"]));
+    assert_eq!(status["local"]["blocked"]["step"], "app", "{status}");
+    assert_eq!(status["local"]["cli"]["version"], "0.8.8", "{status}");
+    let refused = deploy(&[]);
+    assert_eq!(refused.code, 1, "{}{}", refused.out, refused.err);
+    assert!(refused.err.contains("no app here to deploy"), "{}", refused.err);
+
+    // An app, but no repository for Cloud to build from.
+    fs::write(dir.join("artisan"), "<?php\n").unwrap();
+    fs::write(dir.join(".gitignore"), "cloud-state.json\n").unwrap();
+    assert_eq!(json(&deploy(&["status", "--json"]))["local"]["blocked"]["step"], "repo");
+    git_in(&dir, &["init", "-q"]);
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-qm", "The shop"]);
+    assert_eq!(json(&deploy(&["status", "--json"]))["local"]["blocked"]["step"], "remote");
+
+    // On GitHub, as far as this repository knows: `origin/main` holds what is committed.
+    git_in(&dir, &["remote", "add", "origin", "git@github.com:acme/shop.git"]);
+    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git_in(&dir, &["branch", "-q", "--set-upstream-to=origin/main"]);
+    let status = json(&deploy(&["status", "--json"]));
+    assert!(status["local"]["blocked"].is_null(), "{status}");
+    assert!(status["local"]["left_behind"].is_null(), "{status}");
+    assert_eq!(status["local"]["git"]["repository"], "acme/shop");
+    assert_eq!(status["cloud"]["signed_in"], false, "{status}");
+    let refused = deploy(&[]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("not signed in to Laravel Cloud"), "{}", refused.err);
+
+    // Signed in, and nothing on Cloud deploys this repository yet.
+    fs::write(&state, r#"{ "signedIn": true, "apps": [], "deployments": [] }"#).unwrap();
+    let refused = deploy(&[]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("Nothing on Laravel Cloud deploys acme/shop yet"), "{}", refused.err);
+
+    // Ship: the application is made, and its first deploy streams its build log.
+    let shipped = deploy(&["ship", "--name", "Shop", "--region", "eu-central-1", "--database", "postgres"]);
+    assert_eq!(shipped.code, 0, "{}{}", shipped.out, shipped.err);
+    for line in ["$ cloud ship --name Shop --region eu-central-1 --database postgres", "Build · Install Composer dependencies", "    Installing dependencies from lock file", "Deploy · Go live", "Live in 6s, at https://shop.laravel.cloud", "kept in .highlevel/deployments/depl-0001.json"] {
+        assert!(shipped.out.contains(line), "{line}\n{}", shipped.out);
+    }
+    let first: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(".highlevel/deployments/depl-0001.json")).unwrap()).unwrap();
+    assert_eq!(first["from"], "terminal");
+    assert_eq!(first["state"], "ok", "{first}");
+    assert_eq!(first["words"], "Deployed");
+    assert_eq!(first["application"]["name"], "Shop", "{first}");
+    assert_eq!(first["url"], "https://shop.laravel.cloud");
+    assert_eq!(first["by"], "Ada Lovelace");
+    assert_eq!(first["logs"]["build"]["steps"].as_array().unwrap().len(), 2, "{first}");
+    assert!(first["events"].as_array().unwrap().iter().any(|e| e["text"] == "Deployment depl-0001 started."), "{first}");
+
+    // Cloud lists it now: live, and kept here, from a terminal.
+    let status = json(&deploy(&["status", "--json"]));
+    let listed = &status["cloud"]["deployments"][0];
+    assert_eq!(listed["id"], "depl-0001", "{status}");
+    assert_eq!(listed["live"], true);
+    assert_eq!(listed["kept"], true);
+    assert_eq!(listed["from"], "terminal");
+    let text = deploy(&["status"]).out;
+    assert!(text.contains("Application  Shop (eu-central-1), from acme/shop"), "{text}");
+
+    // A deploy an agent asked for, of a commit that does not build: it fails, and says where.
+    fs::write(dir.join("routes.php"), "<?php\n").unwrap();
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-qm", "Add routes, break the build"]);
+    let behind = json(&deploy(&["status", "--json"]));
+    assert_eq!(behind["local"]["left_behind"], "1 commit not pushed. Laravel Cloud deploys what `origin/main` holds, without them.", "{behind}");
+    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let failed = highlevel_with(&dir, &["deploy"], &[vars[0], vars[1], ("HIGHLEVEL_MCP", "1")]);
+    assert_eq!(failed.code, 1, "{}{}", failed.out, failed.err);
+    assert!(failed.out.contains("Build · Build assets"), "{}", failed.out);
+    assert!(failed.out.contains("  It failed at “Build assets”: The build command failed."), "{}", failed.out);
+    assert!(failed.err.contains("the deploy did not go live. `highlevel deploy logs` shows each step"), "{}", failed.err);
+    let second: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join(".highlevel/deployments/depl-0002.json")).unwrap()).unwrap();
+    assert_eq!(second["from"], "agent");
+    assert_eq!(second["state"], "failed", "{second}");
+    assert_eq!(second["failure"], "The build command failed.");
+    assert_eq!(second["message"], "Add routes, break the build");
+
+    // Its log, read back from the record: what it was, then each step and its output.
+    let logs = deploy(&["logs", "depl-0002"]);
+    assert_eq!(logs.code, 0, "{}{}", logs.out, logs.err);
+    for line in ["Build failed", "Install Composer dependencies", "Build assets", "error: Could not resolve \"./missing\"", "The build command failed.", "Deploy: did not run, as the build failed."] {
+        assert!(logs.out.contains(line), "{line}\n{}", logs.out);
+    }
+
+    // The records stay out of git.
+    let porcelain = Command::new("git").args(["status", "--porcelain"]).current_dir(&dir).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&porcelain.stdout), "", "the records are left out of git");
 }
 
 /// A folder holding a `php` that records how it was called. Servers stay up

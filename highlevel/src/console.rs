@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const INDEX: &str = include_str!("console/index.html");
-const SCRIPTS: [(&str, &str); 19] = [
+const SCRIPTS: [(&str, &str); 20] = [
     ("/console.js", include_str!("console/console.js")),
     ("/marks.js", include_str!("console/marks.js")),
     ("/sound.js", include_str!("console/sound.js")),
@@ -37,13 +37,14 @@ const SCRIPTS: [(&str, &str); 19] = [
     ("/agent.js", include_str!("console/agent.js")),
     ("/models.js", include_str!("console/models.js")),
     ("/workspace.js", include_str!("console/workspace.js")),
+    ("/deploy.js", include_str!("console/deploy.js")),
 ];
 const STYLE: &str = include_str!("console/console.css");
 const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 81] = [
+const UI_ICONS: [&str; 87] = [
     "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -51,6 +52,7 @@ const UI_ICONS: [&str; 81] = [
     "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
+    "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin",
 ];
 
 fn icons_script() -> String {
@@ -228,6 +230,8 @@ struct Server {
     agent: Arc<Agent>,
     /// "Make the app": `highlevel new` run in this folder.
     make: Arc<crate::make::Make>,
+    /// Deploys, an application made on Laravel Cloud, and signing in to it.
+    deploys: Arc<crate::deploy::Deploys>,
 }
 
 struct Request {
@@ -421,6 +425,7 @@ impl Server {
             applies: Arc::new(Mutex::new(Applies::default())),
             agent: Agent::new(root),
             make: crate::make::Make::new(root),
+            deploys: crate::deploy::Deploys::new(root),
         }
     }
 
@@ -733,6 +738,63 @@ impl Server {
         }
     }
 
+    /// Deployments: where the app stands for one, what Laravel Cloud holds of
+    /// it, a deployment's logs, and the runs that deploy it, make it on
+    /// Cloud, or sign in.
+    fn deploy(&self, request: &Request) -> Response {
+        use crate::deploy;
+        let query = |key: &str| request.query.split('&').find_map(|pair| pair.strip_prefix(key).and_then(|v| v.strip_prefix('='))).map(crate::brand::percent_decoded).unwrap_or_default();
+        let done = |result: Result<(), String>| match result {
+            Ok(()) => Response::json(200, &json!({ "ok": true })),
+            Err(message) => Response::json(200, &json!({ "ok": false, "text": message })),
+        };
+        match (request.method.as_str(), &request.path["/api/deploy".len()..]) {
+            ("GET", "") => Response::json(200, &deploy::local(&self.root, is_app(&self.root))),
+            ("GET", "/cloud") => Response::json(200, &deploy::remote(&self.root)),
+            ("GET", "/record") => match deploy::recorded(&self.root, &query("id")) {
+                Ok(record) => Response::json(200, &json!({ "ok": true, "record": record })),
+                Err(refusal) => Response::json(200, &json!({ "ok": false, "text": refusal.message })),
+            },
+            // As it is kept now, for a deploy still under way: no question to Cloud.
+            ("GET", "/kept") => match deploy::record(&self.root, &query("id")) {
+                Some(record) => Response::json(200, &json!({ "ok": true, "record": record })),
+                None => Response::json(200, &json!({ "ok": false, "text": "No record of that deployment is kept here yet." })),
+            },
+            ("GET", "/run") => Response::json(200, &self.deploys.log(query("after").parse().unwrap_or(0))),
+            ("POST", "/run") => {
+                let body = serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+                let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+                let what = text("what");
+                if what == "auth" {
+                    return done(self.deploys.start("auth", vec!["auth".to_string()], None));
+                }
+                let git = deploy::git_state(&self.root);
+                if let Some((_, why)) = deploy::blocked(is_app(&self.root), &deploy::found(), &git) {
+                    return done(Err(why));
+                }
+                if !matches!(what.as_str(), "deploy" | "ship") {
+                    return done(Err("That is not something Deployments does.".to_string()));
+                }
+                // Which application is this app's is settled here, as `highlevel deploy` settles it.
+                let remote = deploy::remote(&self.root);
+                if remote["ok"] != true || remote["signed_in"] != true {
+                    return done(Err(remote["message"].as_str().unwrap_or("This computer is not signed in to Laravel Cloud.").to_string()));
+                }
+                done(match (what.as_str(), remote["application"]["id"].as_str(), remote["environment"]["name"].as_str()) {
+                    ("deploy", Some(application), Some(environment)) => deploy::deploy_args(application, environment).and_then(|args| self.deploys.start("deploy", args, Some(remote.clone()))),
+                    ("deploy", _, _) => Err(format!("Nothing on Laravel Cloud deploys {} yet: make its application first.", git.repository.as_deref().unwrap_or("this repository"))),
+                    (_, Some(_), _) => Err(format!("{} is on Laravel Cloud already, as {}.", git.repository.as_deref().unwrap_or("This repository"), remote["application"]["name"].as_str().unwrap_or("an application"))),
+                    _ => deploy::ship_args(&text("name"), &text("region"), &text("database"), &git.prefix).and_then(|args| self.deploys.start("ship", args, None)),
+                })
+            }
+            ("POST", "/stop") => {
+                self.deploys.stop();
+                Response::json(200, &json!({ "ok": true }))
+            }
+            _ => Response::refused(405, "That is not something the console does."),
+        }
+    }
+
     /// "Make the app": start `highlevel new` here, follow it, stop it.
     fn make(&self, request: &Request) -> Response {
         match (request.method.as_str(), &request.path["/api/make".len()..]) {
@@ -842,6 +904,7 @@ impl Server {
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
             (_, path) if path == "/api/make" || path.starts_with("/api/make/") => self.make(request),
+            (_, path) if path == "/api/deploy" || path.starts_with("/api/deploy/") => self.deploy(request),
             (_, path) if api || path == "/" => Response::refused(405, "That is not something the console does."),
             _ => Response::refused(404, "Not found."),
         }
@@ -889,7 +952,7 @@ fn project_name(text: &str) -> Option<String> {
 }
 
 /// Whether a folder is an app of some language already, entries or not.
-fn is_app(root: &Path) -> bool {
+pub(crate) fn is_app(root: &Path) -> bool {
     root.join("artisan").exists() || root.join("go.mod").exists() || std::fs::read_to_string(root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust"))
 }
 
@@ -1197,6 +1260,7 @@ impl Console {
         for server in self.hub.servers() {
             server.agent.shutdown();
             server.make.shutdown();
+            server.deploys.stop();
         }
         self.hub.setup.stop();
     }
@@ -1261,6 +1325,7 @@ mod tests {
             applies: Arc::new(Mutex::new(Applies::default())),
             agent: Agent::new(Path::new(".")),
             make: crate::make::Make::new(Path::new(".")),
+            deploys: crate::deploy::Deploys::new(Path::new(".")),
         }
     }
 

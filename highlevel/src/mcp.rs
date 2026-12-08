@@ -191,6 +191,30 @@ const TOOLS: &[Tool] = &[
         reads: true,
     },
     Tool {
+        name: "deployments",
+        about: "The app on Laravel Cloud: its application, address and latest deployments, or what stops a deploy.",
+        command: &["deploy", "status"],
+        args: &[],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "deployment_logs",
+        about: "A deployment's steps and what each printed.",
+        command: &["deploy", "logs"],
+        args: &[Arg::Pos("id", "Its id (default: the latest).")],
+        required: &[],
+        reads: true,
+    },
+    Tool {
+        name: "deploy",
+        about: "Deploy what origin holds to Laravel Cloud, until it is live. Only when the person asks.",
+        command: &["deploy"],
+        args: &[],
+        required: &[],
+        reads: false,
+    },
+    Tool {
         name: "registry",
         about: "A registry of the app manifest, with the files written from each entry. Without a name, every registry and its size.",
         command: &["registry"],
@@ -903,7 +927,8 @@ pub fn run_with(root: Option<&Path>, args: &[String], input: &[u8], vars: &[(&st
 /// wrong argument is the `Err`.
 pub fn run(root: Option<&Path>, name: &str, input: &Map<String, Value>) -> Result<Ran, String> {
     let tool = TOOLS.iter().find(|t| t.name == name && !t.command.is_empty()).ok_or_else(|| format!("unknown tool `{name}`"))?;
-    run_with_input(root, &argv(tool, input)?, &piped(tool, input))
+    // Said to the command, so that what it keeps can say an agent asked for it.
+    run_with(root, &argv(tool, input)?, &piped(tool, input), &[("HIGHLEVEL_MCP", "1")])
 }
 
 /// What one connection agreed on when it began.
@@ -1072,9 +1097,18 @@ fn files_under(base: &Path, dir: &Path, out: &mut Vec<String>) {
     }
 }
 
+/// Whether the tools that deploy are left out: for an agent that is not to
+/// deploy on its own, as the console's is.
+static NO_DEPLOY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn offered(tool: &Tool) -> bool {
+    !(tool.name == "deploy" && NO_DEPLOY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 fn tool_list() -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
+        .filter(|t| offered(t))
         .map(|t| {
             let mut tool = json!({ "name": t.name, "description": t.about, "inputSchema": schema(t) });
             // Not reading is what a client assumes when nothing is said.
@@ -1148,7 +1182,7 @@ fn answer(root: Option<&Path>, session: &mut Session, method: &str, params: &Val
         "tools/list" => Ok(tool_list()),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
-            let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
+            let Some(tool) = TOOLS.iter().find(|t| t.name == name && offered(t)) else {
                 return Err(error(-32602, format!("unknown tool `{name}`")));
             };
             let empty = Map::new();
@@ -1208,7 +1242,8 @@ fn handle(root: Option<&Path>, session: &mut Session, message: &Value) -> Option
 }
 
 /// Serve until standard input closes: one JSON-RPC message per line, each way.
-pub fn serve(root: Option<&Path>) -> u8 {
+pub fn serve(root: Option<&Path>, no_deploy: bool) -> u8 {
+    NO_DEPLOY.store(no_deploy, std::sync::atomic::Ordering::Relaxed);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     let mut session = Session { protocol: PROTOCOLS[0] };
@@ -1342,8 +1377,9 @@ mod tests {
         assert!(handle(None, &mut session, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).is_none());
         let list = handle(None, &mut session, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), TOOLS.len());
-        // What every agent pays once, kept in bounds.
-        assert!(list["result"].to_string().len() < 35_000, "tools/list is {} bytes", list["result"].to_string().len());
+        // What every agent pays once, kept in bounds: 35 kB, and 1 kB more
+        // for the three deploy tools, which the console's own agent is not given.
+        assert!(list["result"].to_string().len() < 36_000, "tools/list is {} bytes", list["result"].to_string().len());
         let tools = list["result"]["tools"].as_array().unwrap();
         let named = |name: &str| tools.iter().find(|t| t["name"] == name).unwrap().clone();
         assert_eq!(named("status")["inputSchema"]["properties"]["verbose"]["type"], "boolean");

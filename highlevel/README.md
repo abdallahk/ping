@@ -57,6 +57,7 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 - [Tutorial](docs/tutorial.md): a shop in ten minutes, from the first model to a tested action. A test runs it as written.
 - [The command line](docs/cli.md): every command, one line each, linked to its page.
 - [The console](docs/console.md): the app composed in the browser.
+- [Deploying](docs/deploy.md): the app on Laravel Cloud, from the terminal, the console or an agent.
 - [The entry reference](docs/spec.md): every kind of entry, step and standard function.
 - [Glossary](docs/glossary.md): the words these docs use, with the standard term beside each.
 - [Changelog](CHANGELOG.md): what arrived in each version, and what is planned.
@@ -177,6 +178,7 @@ php artisan migrate
 - **Your own code beside it**: native functions in `highlevel/native/`, a class of yours over each generated model, policy, request and resource, custom page blocks, and `eject` for a file you take over.
 - **Signing in and search**: Sanctum tokens, and Scout search on the database or Meilisearch.
 - **Running and trying**: `highlevel dev` runs a PHP app with its queue worker, its scheduler and the console, and applies each change as it is made; `highlevel try` is a dry run from the terminal. See [running and trying](docs/run.md).
+- **Deploying**: `highlevel deploy` puts the app on Laravel Cloud through Cloud's own CLI, which signs in with the browser, and streams each build and deploy step as it runs; the console's Deployments does the same with a button. Each deployment's record and log are kept in the project. See [deploying](docs/deploy.md).
 - **Agents**: `highlevel mcp` serves the same operations as tools over the Model Context Protocol, and every command prints JSON with `--json`. See [agents](docs/agents.md).
 - **State as data**: `highlevel/state/` holds the whole app as JSON (its manifest, its schema, every batch of schema changes and the hash of every generated file) and is checked before each plan.
 

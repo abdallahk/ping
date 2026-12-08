@@ -68,6 +68,7 @@ In a folder with no project, every tool says to call `init`.
 | `schedule_run` | `schedule run` |
 | `add_ui`, `ui_show`, `ui_token`, `ui_import`, `ui_export`, `ui_icon`, `ui_nav`, `ui_appearance`, `ui_shape`, `ui_brand` | `add ui` and `ui …` |
 | `components`, `page_list`, `page_show`, `page_data` | `components` and `page …`. They only read. `page_data` takes `query` and `records` as objects |
+| `deployments`, `deployment_logs`, `deploy` | `deploy status`, `deploy logs` and `deploy` (see [deploying](deploy.md#for-agents)). The first two only read; `deploy` tells an agent to deploy only when the person asks, and `mcp --no-deploy` leaves it out |
 | `add_page`, `add_block`, `change_block` | `add page`, `add block` with the `block` as an object, and `change block` with its `props` as a list of `prop=value`, or `into`, `tab`, `before` or `last` to move it. `remove` takes `page` and `block` too |
 
 **The `ui` tools.** `ui_nav`, `ui_appearance` and `ui_brand` take their switches as `true` or `false`, and `ui_nav` the links to move as lists (`bottom`, `top`). `ui_import` takes the `theme` as an object, never a file. `ui_brand` takes its `image` and `image_dark` as `data:` URLs, never paths; they reach the command on its standard input, so an image of a megabyte fits. `ui_show` and `ui_export` only read.
