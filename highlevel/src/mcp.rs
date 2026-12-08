@@ -968,7 +968,9 @@ fn call(root: Option<&Path>, session: &Session, tool: &Tool, input: &Map<String,
         Some(data) if tool.name == "doctor" && data.get("languages").is_some() => {
             let mut data = data;
             words::translate(&mut data, Some(tool));
-            result(session, words::in_terms_of(&brief::doctor(&data), Some(tool)), Some(data), false)
+            // A warning beside the answer, such as a state a newer Highlevel wrote.
+            let text = if err.is_empty() { brief::doctor(&data) } else { format!("{}\n{err}", brief::doctor(&data)) };
+            result(session, words::in_terms_of(&text, Some(tool)), Some(data), false)
         }
         Some(data) => {
             let mut data = if verbose { data } else { brief::shape(tool.name, &input, data) };

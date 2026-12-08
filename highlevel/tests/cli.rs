@@ -1679,6 +1679,11 @@ fn state_is_checked_and_can_be_rebuilt() {
     }
     assert_eq!(highlevel(&dir, &["plan"]).code, 0);
     assert!(json(&highlevel(&dir, &["status", "--json"])).is_object());
+    // An agent is told too, beside the answer of each tool that reads.
+    let told = over_mcp(&dir, "2025-06-18", &[("doctor", serde_json::json!({})), ("status", serde_json::json!({}))]);
+    for r in &told[1..] {
+        assert!(r["content"][0]["text"].as_str().unwrap().contains(warning.trim_end()), "{r}");
+    }
     // Commands that write are refused, naming both versions and how to get the newer one.
     for (args, command) in [
         (&["apply", "--no-app", "--force"][..], "apply"),
