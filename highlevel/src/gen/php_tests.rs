@@ -136,14 +136,16 @@ fn base_case(app: &AppManifest) -> GenFile {
         uses.push("use Illuminate\\Foundation\\Testing\\RefreshDatabaseState;");
         uses.push("use Illuminate\\Support\\ConfigurationUrlParser;");
         uses.push("use Illuminate\\Support\\Facades\\Artisan;");
-        let mut all = vec!["null".to_string()];
+        // The default connection by its name, as Laravel names it in the tests
+        // of the app's own, so that they all share its database in memory.
+        let mut all = vec!["config('database.default')".to_string()];
         all.extend(named.iter().cloned());
         body.push_str(&format!(
-            "    /** The app's named connections, which are emptied and rolled back like the default one. */\n    protected $connectionsToTransact = {};\n\n",
+            "    /**\n     * The default connection and the app's named ones, each emptied and rolled\n     * back. The default one is named as Laravel names it in the app's other tests,\n     * so that all of them share its database in memory.\n     *\n     * @return array<int, string>\n     */\n    protected function connectionsToTransact(): array\n    {{\n        return {};\n    }}\n\n",
             list(&all)
         ));
         body.push_str(&format!(
-            "    protected function beforeRefreshingDatabase(): void\n    {{\n        $named = {};\n        // Tests in memory stay in memory: a named connection never reaches the database in .env.\n        if ($this->usingInMemoryDatabase()) {{\n            foreach ($named as $name) {{\n                config([\"database.connections.{{$name}}\" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]);\n            }}\n\n            return;\n        }}\n        // On real test databases the named ones are emptied with the default one,\n        // but never the database .env gives one of them.\n        if (! RefreshDatabaseState::$migrated) {{\n            $this->keepOutOfTheDatabasesInEnv();\n            foreach ($named as $name) {{\n                Artisan::call('db:wipe', ['--database' => $name, '--force' => true]);\n            }}\n        }}\n    }}\n\n",
+            "    protected function beforeRefreshingDatabase(): void\n    {{\n        $named = {};\n        // Tests in memory stay in memory: a named connection never reaches the database in .env.\n        if ($this->usingInMemoryDatabase()) {{\n            foreach ($named as $name) {{\n                config([\"database.connections.{{$name}}\" => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => true]]);\n                // An earlier test, such as the starter kit's, migrated without keeping\n                // this one's database: migrate once more, and keep them all.\n                if (! isset(RefreshDatabaseState::$inMemoryConnections[$name])) {{\n                    RefreshDatabaseState::$migrated = false;\n                }}\n            }}\n\n            return;\n        }}\n        // On real test databases the named ones are emptied with the default one,\n        // but never the database .env gives one of them.\n        if (! RefreshDatabaseState::$migrated) {{\n            $this->keepOutOfTheDatabasesInEnv();\n            foreach ($named as $name) {{\n                Artisan::call('db:wipe', ['--database' => $name, '--force' => true]);\n            }}\n        }}\n    }}\n\n",
             list(&named)
         ));
         // Each named connection as `.env` gives it, read as config/highlevel.php
