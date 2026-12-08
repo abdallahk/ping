@@ -188,5 +188,9 @@ Where a framework lacks something or does it differently, Highlevel writes a bri
 | Signing up on the pages | the kit's `/register` | none: users are made with [`highlevel:user`](users-and-roles.md) | none: users are made with [`highlevel:user`](users-and-roles.md) |
 | SQL Server | supported by Laravel | not supported: no driver | not supported: no driver |
 | The rows of `jobs` and `failed_jobs` | Laravel's | the framework's own | the framework's own |
+| `schedule:run` once a task has failed | exits with 0 | exits with 1 | exits with 1 |
+| `highlevel:user` given an option it does not take, such as `--x` | `The "--x" option does not exist.`, exit code 1 | ``unexpected argument `--x` ``, exit code 2 | as PHP |
 
 The rows of the queue's tables differ, so a queue is not shared between apps of two languages; the suite holds a job's name, arguments, attempts and effects instead.
+
+The last two are the frameworks' own, and the app's code cannot change them. Each port's `schedule:run` sets its exit status itself: Go refuses an app's command named as one of its own, and Rust's could be replaced only by a scheduler of the app's own, as the port's run of the tasks is private to it. Go's framework reads a command's options before the command runs, and refuses one it does not declare with exit code 2; Rust's `highlevel:user` takes such words itself and refuses them as artisan does. The suite holds neither: in the shop no task fails, and a case of an option the command does not take would fail against Go.
