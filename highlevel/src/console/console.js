@@ -395,6 +395,18 @@ function blockedNow() {
   return why.length ? { why, last: null, reason: why[0].short } : null;
 }
 
+/// Under `dev`: the migration after the last apply that migrated, when it
+/// failed and none has succeeded since. The code is applied; the database
+/// is not up to date with it. Its reason is the migrator's last line, which
+/// is the error's message.
+function migrationFailed() {
+  const dev = S.state.app && S.state.dev;
+  const m = dev && dev.migration;
+  if (!m || m.ok || dev.applying) return null;
+  const lines = String(m.text || '').split('\n').filter((line) => line.trim() && line !== '…');
+  return { ...m, reason: lines.length ? lines[lines.length - 1] : 'php artisan migrate failed' };
+}
+
 // ---------------------------------------------------------------- the frame
 
 function openPanel(type, more, clicked) {
@@ -421,6 +433,8 @@ function TopBar() {
   const live = !!st.app;
   const blocked = blockedNow();
   const applying = live && !stuck.length && !!(st.dev && st.dev.applying);
+  // Applied, but the database did not follow: never "Applied" and "No problems".
+  const unmigrated = !stuck.length && !blocked ? migrationFailed() : null;
   // The first problem itself, so the header says what is wrong and not only that something is.
   const said = stuck.length ? h('span', { class: 'said' }, stuck[0].text) : '';
   return h('header', { class: 'top' },
@@ -434,7 +448,10 @@ function TopBar() {
         : blocked
           ? h('button', { class: 'pill bad blocked', title: blocked.reason, onclick: () => openPanel('review') },
             blocked.last ? 'Not applied' : 'Apply blocked', h('span', { class: 'said' }, blocked.reason))
-          : h('span', { class: 'pill ok' }, 'No problems'),
+          : unmigrated
+            ? h('button', { class: 'pill bad unmigrated', title: unmigrated.reason, onclick: () => openPanel('review') },
+              'Not migrated', h('span', { class: 'said' }, unmigrated.reason))
+            : h('span', { class: 'pill ok' }, 'No problems'),
       live
         ? h('a', { class: 'pill live', href: st.app, target: '_blank', rel: 'noreferrer' }, h('i', { class: 'dot' }), 'Running at ' + st.app.replace(/^https?:\/\//, ''))
         : h('span', { class: 'pill quiet', title: 'Run `highlevel dev` to run the app beside the console and apply changes as you make them.' }, 'Not running')),
@@ -443,8 +460,11 @@ function TopBar() {
         ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Cannot apply')
         : blocked
           ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Blocked ', h('b', { class: 'count' }, pending))
-          : h('button', { class: 'btn ' + (pending && !applying ? 'primary' : ''), onclick: () => openPanel('review') },
-            !pending ? 'Applied' : applying ? 'Applying ' : live ? 'Apply ' : 'Review and apply ', pending ? h('b', { class: 'count' }, pending) : ''),
+          : unmigrated
+            ? h('button', { class: 'btn bad', onclick: () => openPanel('review') }, 'Migration failed')
+            // Under `dev`, applying lasts until the database has followed.
+            : h('button', { class: 'btn ' + (pending && !applying ? 'primary' : ''), onclick: () => openPanel('review') },
+              !pending ? (applying ? 'Applying' : 'Applied') : applying ? 'Applying ' : live ? 'Apply ' : 'Review and apply ', pending ? h('b', { class: 'count' }, pending) : ''),
       h('button', { class: 'btn agent-btn' + (S.drawer && S.drawer.type === 'agent' ? ' on' : ''), onclick: () => openPanel('agent') },
         h('i', { class: 'spark' + (S.agent && S.agent.running ? ' working' : '') }), 'Agent')));
 }

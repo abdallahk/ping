@@ -365,10 +365,22 @@ Shows what is built and what can run:
 - for each language, whether its app is in the folder and which kit it is, and whether the generated code is wired in (the provider registered in PHP, `bootstrap/app.go` in Go, `src/lib.rs` in Rust), with Sanctum for PHP. `highlevel doctor` checks the rest;
 - the domains, with what each holds and where its code is generated;
 - the database connections;
-- **escaped** files: generated files edited by hand since they were written;
+- **escaped** files: generated files edited by hand since they were written, with the ways on that `apply` names when it stops at them;
 - what `apply` would change.
 
-When the plan cannot be made, it says why in place of what `apply` would change; with `--json` the reasons are in `plan_errors`. When the entries are not valid, it still shows the app's name, its folder and its files, then the problems, and says that nothing can be planned or applied until they are fixed.
+```console
+$ highlevel status
+…
+Escaped (edited by hand since they were generated)
+  ! app/Highlevel/Generated/Domains/Sales/Models/Order.php
+  `apply` stops at this file. `highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change by hand. Then one of:
+    - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over app/Highlevel/Generated/Domains/Sales/Models/Order.php; or into the entries or a native function, and apply again;
+    - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php --base` (a generated base, which then no longer follows the entries);
+    - overwrite the change with what Highlevel writes: `highlevel apply --force`.
+…
+```
+
+With `--json` the files are in `escaped` and the ways on in `escaped_help`. When the plan cannot be made, it says why in place of what `apply` would change; with `--json` the reasons are in `plan_errors`. When the entries are not valid, it still shows the app's name, its folder and its files, then the problems, and says that nothing can be planned or applied until they are fixed.
 
 ## `plan`
 
@@ -458,7 +470,7 @@ error: 1 file changed by hand stands in the way (marked `!`):
   ! app/Highlevel/Generated/Domains/Sales/Models/Order.php   (escaped: edited by hand since it was generated)
 `highlevel diff app/Highlevel/Generated/Domains/Sales/Models/Order.php` shows the change by hand. Then one of:
   - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over app/Highlevel/Generated/Domains/Sales/Models/Order.php; or into the entries or a native function, and apply again;
-  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php` (a generated base also takes --base, and then no longer follows the entries);
+  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject app/Highlevel/Generated/Domains/Sales/Models/Order.php --base` (a generated base, which then no longer follows the entries);
   - overwrite the change with what Highlevel writes: `highlevel apply --force`.
 Nothing was changed.
 (`highlevel plan` shows the whole plan.)

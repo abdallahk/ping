@@ -55,12 +55,25 @@ pub struct Options {
 /// never says a change is being applied when the apply was refused.
 #[derive(Default)]
 pub struct Applies {
-    /// `dev` is applying, or has seen a change it is about to apply.
+    /// `dev` is applying, or has seen a change it is about to apply. It
+    /// stays so while the database is migrated after the apply.
     pub applying: bool,
     /// How the last apply ended.
     pub last: Option<Applied>,
+    /// How the last migration after an apply ended. A failed one stands
+    /// until a migration succeeds: the database is behind the code till then.
+    pub migration: Option<Migrated>,
     /// Goes up with each change to the above, for the page's poll.
     pub seq: u64,
+}
+
+/// `php artisan migrate`, run after an apply by `dev` or the console's Review.
+pub struct Migrated {
+    pub ok: bool,
+    /// What the migrator said when it failed, trimmed to what failed and why.
+    pub text: String,
+    /// `dev` or `console`.
+    pub by: &'static str,
 }
 
 pub struct Applied {
@@ -87,10 +100,64 @@ impl Applies {
         self.seq += 1;
     }
 
+    pub fn migrated(&mut self, migrated: Migrated) {
+        self.migration = Some(migrated);
+        self.seq += 1;
+    }
+
     fn json(&self, allows: &[&str]) -> Value {
         let last = self.last.as_ref().map(|a| json!({ "ok": a.ok, "text": a.text, "rev": a.rev, "by": a.by }));
-        json!({ "applying": self.applying, "allows": allows, "last": last, "seq": self.seq })
+        let migration = self.migration.as_ref().map(|m| json!({ "ok": m.ok, "text": m.text, "by": m.by }));
+        json!({ "applying": self.applying, "allows": allows, "last": last, "migration": migration, "seq": self.seq })
     }
+}
+
+/// What the migrator said, cut to what failed and why: the migration that
+/// failed, the error and its message. The code around the line that threw,
+/// the stack under it, Laravel's progress lines and its colours are left out.
+pub fn trimmed(said: &str) -> String {
+    const LINES: usize = 12;
+    const WIDTH: usize = 400;
+    let mut out: Vec<String> = Vec::new();
+    for line in said.lines() {
+        let line = plain(line);
+        let line = line.trim();
+        // Where it was thrown, `at vendor/…/Connection.php:825`: what follows is the code's, not the reason.
+        if !out.is_empty() && line.strip_prefix("at ").is_some_and(|place| place.contains(':') && !place.contains(' ')) {
+            break;
+        }
+        if line.is_empty() || line.starts_with("INFO ") {
+            continue;
+        }
+        if out.len() == LINES {
+            out.push("…".to_string());
+            break;
+        }
+        // `2026_01_01_000002_highlevel_batch_2 ....... 3.41ms FAIL`, without the dots.
+        let words: Vec<&str> = line.split_whitespace().filter(|w| !(w.len() > 2 && w.chars().all(|c| c == '.'))).collect();
+        let line = words.join(" ");
+        out.push(if line.chars().count() > WIDTH { format!("{}…", line.chars().take(WIDTH).collect::<String>()) } else { line });
+    }
+    out.join("\n")
+}
+
+/// A line without the terminal's colours.
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // `ESC [ … letter`
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 struct Server {
@@ -372,9 +439,11 @@ impl Server {
                 if name == "apply" && self.app.is_some() {
                     self.applied_here(ran.ok, data.as_ref(), &said);
                 }
+                // Under `dev` the database follows, as it does after `dev`'s own applies.
+                let migrated = (name == "apply" && ran.ok && self.migrate).then(|| self.migrated());
                 let mut answer = json!({ "ok": ran.ok, "data": data, "text": said });
-                if name == "apply" && ran.ok && self.migrate {
-                    answer["migrated"] = self.migrated();
+                if let Some(migrated) = migrated {
+                    answer["migrated"] = migrated;
                 }
                 Response::json(200, &answer)
             }
@@ -428,17 +497,45 @@ impl Server {
         }
     }
 
-    /// Bring the running app's database up to date with what was just applied.
+    /// Bring the running app's database up to date with what was just
+    /// applied, as `dev` does after its own applies: what the migrator says
+    /// is printed in `dev`'s terminal, and how it ended is kept for the page,
+    /// which shows a migration that failed until one succeeds.
     fn migrated(&self) -> Value {
         let ran = std::process::Command::new("php")
             .args(["artisan", "migrate", "--force"])
             .current_dir(&self.root)
             .stdin(std::process::Stdio::null())
             .output();
-        match ran {
-            Ok(out) => json!({ "ok": out.status.success(), "text": format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim() }),
-            Err(e) => json!({ "ok": false, "text": format!("cannot start php: {e}") }),
+        let (ok, said) = match ran {
+            Ok(out) => (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+            Err(e) => (false, format!("cannot start php: {e}")),
+        };
+        for line in said.trim_end().lines() {
+            crate::dev::say("db", line);
         }
+        if !ok {
+            for line in crate::dev::migration_failed(Some("")) {
+                crate::dev::say("db", &line);
+            }
+        }
+        let text = if ok { String::new() } else { trimmed(&said) };
+        if let Ok(mut applies) = self.applies.lock() {
+            applies.migrated(Migrated { ok, text: text.clone(), by: "console" });
+        }
+        json!({ "ok": ok, "text": if ok { said.trim().to_string() } else { text } })
+    }
+
+    /// Review's "Migrate again", under `dev`: `php artisan migrate`, once the
+    /// cause of a failed migration is put right.
+    fn migrate_again(&self) -> Response {
+        if self.app.is_none() || !self.migrate {
+            return Response::refused(405, "Only `highlevel dev` migrates the database from the console.");
+        }
+        let _turn = self.turn.lock();
+        crate::dev::say("db", "Migrating again, as the console's Review asked.");
+        let migrated = self.migrated();
+        Response::json(200, &json!({ "ok": migrated["ok"], "data": null, "text": migrated["text"] }))
     }
 
     /// Several entry files written together, so that entries that name each
@@ -545,6 +642,7 @@ impl Server {
             ("GET", "/api/lucide") => self.lucide(&request.query),
             ("GET", path) if path.starts_with("/api/brand/") => self.brand_image(&path["/api/brand/".len()..]),
             ("POST", "/api/write") => self.write(&request.body),
+            ("POST", "/api/migrate") => self.migrate_again(),
             ("POST", path) if path.starts_with("/api/tool/") => self.tool(&path["/api/tool/".len()..], &request.body),
             (_, path) if path == "/api/agent" || path.starts_with("/api/agent/") => self.agent(request),
             (_, path) if api || path == "/" => Response::refused(405, "That is not something the console does."),
@@ -690,6 +788,24 @@ mod tests {
         assert_eq!(refusal(&refused), "this would lose data: drop column orders.gift");
         let refused = json!({ "error": "escaped files", "files": [{ "path": "app/A.php", "action": "conflict" }, { "path": "app/B.php", "action": "update" }] });
         assert_eq!(refusal(&refused), "files changed by hand, or not written by Highlevel, stand in the way: app/A.php");
+    }
+
+    #[test]
+    fn a_failed_migration_is_kept_as_what_failed_and_why() {
+        let said = "\n   INFO  Running migrations.  \n\n  2026_01_01_000002_highlevel_batch_2 .............. 3.41ms FAIL\n\n   Illuminate\\Database\\QueryException \n\n  SQLSTATE[HY000]: General error: 1 duplicate column name: gift\n\n  at vendor/laravel/framework/src/Illuminate/Database/Connection.php:825\n    821▕     $this->getName(), $query,\n  ➜ 825▕     throw new QueryException(\n\n      +9 vendor frames \n  10  database/migrations/2026_01_01_000002_highlevel_batch_2.php:14\n";
+        assert_eq!(
+            trimmed(said),
+            "2026_01_01_000002_highlevel_batch_2 3.41ms FAIL\nIlluminate\\Database\\QueryException\nSQLSTATE[HY000]: General error: 1 duplicate column name: gift"
+        );
+        // Without the terminal's colours; a message that starts with "at" is a message.
+        assert_eq!(trimmed("\x1b[41;1m ParseError \x1b[49;22m\n\n  at least one table is needed\n"), "ParseError\nat least one table is needed");
+        let long = (0..20).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        assert_eq!(trimmed(&long).lines().count(), 13);
+        // The page is told how the migration ended, and that something changed.
+        let mut applies = Applies::default();
+        applies.migrated(Migrated { ok: false, text: "SQLSTATE".into(), by: "dev" });
+        let shown = applies.json(&[]);
+        assert_eq!((shown["migration"].clone(), shown["seq"].clone()), (json!({ "ok": false, "text": "SQLSTATE", "by": "dev" }), json!(1)));
     }
 
     #[test]

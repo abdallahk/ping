@@ -230,6 +230,14 @@ pub fn headline(tool: &str, ok: bool, data: &Value) -> String {
                     lines.push(format!("  = help: {help}"));
                 }
             }
+            // Generated files edited by hand, with the ways on that `apply` names.
+            let escaped: Vec<&str> = data["escaped"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if !escaped.is_empty() {
+                lines.push(format!("Edited by hand since they were generated: {}.", escaped.join(", ")));
+                if let Some(help) = data["escaped_help"].as_str() {
+                    lines.push(help.to_string());
+                }
+            }
         }
         "plan" | "apply" => {
             if data["applied"] == true {

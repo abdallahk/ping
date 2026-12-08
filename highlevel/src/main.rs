@@ -2653,12 +2653,39 @@ fn state_cmd(cli: &Cli, l: &Loaded, repair: bool) -> u8 {
 
 // ------------------------------------------------------------ status
 
+/// What `status` says of generated files edited by hand: that `apply`
+/// stops at them, and the ways on, in the words `apply` uses for them.
+fn escaped_help(escaped: &[String], yours: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if escaped.is_empty() {
+        return None;
+    }
+    let paths: Vec<&str> = escaped.iter().map(String::as_str).collect();
+    let them = if paths.len() == 1 { "this file" } else { "these files" };
+    Some(format!("`apply` stops at {them}. {}", ways_on(&paths, yours)))
+}
+
+/// The files edited by hand, under their heading, with the ways on.
+fn print_escaped(escaped: &[String], help: Option<&str>) {
+    if escaped.is_empty() {
+        return;
+    }
+    println!("\nEscaped (edited by hand since they were generated)");
+    for path in escaped {
+        println!("  ! {path}");
+    }
+    for line in help.unwrap_or_default().lines() {
+        println!("  {line}");
+    }
+}
+
 /// What `status` can still say while the entries are invalid: their
 /// problems, what was generated, and the files edited by hand.
 fn status_of_invalid(cli: &Cli, l: &Loaded) -> u8 {
     let p = &l.project;
     let manifest = p.manifest().unwrap_or_default();
     let escaped = p.escaped().unwrap_or_default();
+    // No plan can be made: the classes of yours are those the last apply wrote.
+    let help = escaped_help(&escaped, |path| yours_over_written(&manifest, path));
     let folder = p.root.canonicalize().ok().and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string()));
     let name = l.source.app.as_ref().map(|a| a.name.clone()).or(folder).unwrap_or_else(|| "app".into());
     let unread: std::collections::BTreeSet<&str> =
@@ -2678,6 +2705,7 @@ fn status_of_invalid(cli: &Cli, l: &Loaded) -> u8 {
                 "ejected": manifest.ejected.keys().collect::<Vec<_>>(),
                 "laravel": { "app": p.root.join("artisan").exists() },
                 "escaped": escaped,
+                "escaped_help": help,
                 "pending": null,
                 "plan_errors": [],
             })
@@ -2695,12 +2723,7 @@ fn status_of_invalid(cli: &Cli, l: &Loaded) -> u8 {
         println!("    --> {}", diag::place(&d.span));
     }
     println!("  `highlevel check` says more about each.");
-    if !escaped.is_empty() {
-        println!("\nEscaped (edited by hand since they were generated)");
-        for path in &escaped {
-            println!("  ! {path}");
-        }
-    }
+    print_escaped(&escaped, help.as_deref());
     println!("\nPending");
     println!("  Nothing can be planned or applied until the entries are valid.");
     FAILED
@@ -2744,6 +2767,11 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         .collect();
     let (pending, unplanned) = pending_plan(l, &targets[0]);
     let escaped = p.escaped().unwrap_or_default();
+    // The ways on, as `apply` would name them: from its plan when one can be made.
+    let help = escaped_help(&escaped, |path| match &pending {
+        Some(plan) => yours_over(plan, path).map(String::from),
+        None => yours_over_written(&manifest, path),
+    });
     let found = doctor::detect(&p.root);
     let pages = l.app.ui.as_ref().map(|ui| {
         let tokens: usize = ui::MODES.iter().filter_map(|m| ui.tokens.mode(m)).map(|m| m.len()).sum();
@@ -2806,6 +2834,8 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
                 "connections": l.app.connections,
                 "domains": s.domains,
                 "escaped": escaped,
+                // What to do about them, as `apply` says it when it stops at them.
+                "escaped_help": help,
                 "pending": pending.as_ref().map(plan_json),
                 // Why there is no plan, in `plan`'s own words.
                 "plan_errors": unplanned.iter().map(diag_json).collect::<Vec<_>>(),
@@ -2931,15 +2961,7 @@ fn status(cli: &Cli, l: &Loaded) -> u8 {
         }
     }
 
-    if !escaped.is_empty() {
-        println!("\nEscaped (edited by hand since they were generated)");
-        for path in &escaped {
-            println!("  ! {path}");
-        }
-        println!("  `apply` will not run while these differ. `highlevel diff <file>` shows each change by hand;");
-        println!("  then move it into the entries or a file of yours, keep the file as it is with");
-        println!("  `highlevel eject <file>`, or overwrite it with `highlevel apply --force`.");
-    }
+    print_escaped(&escaped, help.as_deref());
 
     println!("\nPending");
     match &pending {
@@ -3901,6 +3923,11 @@ fn yours_over<'a>(plan: &'a Plan, path: &str) -> Option<&'a str> {
     plan.files.iter().find(|f| f.owned && project::base_of(&f.path).as_deref() == Some(path)).map(|f| f.path.as_str())
 }
 
+/// The same from what the last apply wrote, for when there is no plan.
+fn yours_over_written(manifest: &project::Manifest, path: &str) -> Option<String> {
+    manifest.files.iter().find(|(own, m)| m.owned && project::base_of(own).as_deref() == Some(path)).map(|(own, _)| own.clone())
+}
+
 /// How a file Highlevel writes differs from what it last wrote there: a
 /// hand edit, alone. With `next`, from what the next apply would write,
 /// changes to the entries included; an ejected file, which Highlevel no
@@ -3983,30 +4010,37 @@ fn diff_file(cli: &Cli, l: &Loaded, file: &str, next: bool, target: &Target) -> 
     }
     if escaped {
         // The change is shown above: what is left is the ways on.
-        let ways = ways_on(&[path], &plan);
+        let ways = ways_on(&[path], |p| yours_over(&plan, p).map(String::from));
         println!("\n`apply` stops at this file until {}", ways.split_once(" Then ").map_or(ways.as_str(), |(_, rest)| rest));
     }
     OK
 }
 
 /// What to do about generated files edited by hand, which `apply` will
-/// not overwrite: the three ways on, and where to see each change.
-fn ways_on(paths: &[&str], plan: &Plan) -> String {
+/// not overwrite: the three ways on, and where to see each change. `yours`
+/// names the class of yours over a file that is a generated base. `apply`,
+/// `diff` and `status` all say it so.
+fn ways_on(paths: &[&str], yours: impl Fn(&str) -> Option<String>) -> String {
     let file = if paths.len() == 1 { paths[0].to_string() } else { "<file>".to_string() };
     let mut keep = String::from("into the entries or a native function");
-    let owners: Vec<String> = paths.iter().filter_map(|p| yours_over(plan, p).map(|own| format!("{own}, the class of yours over {p}"))).collect();
+    let owners: Vec<String> = paths.iter().filter_map(|p| yours(p).map(|own| format!("{own}, the class of yours over {p}"))).collect();
     if !owners.is_empty() {
         keep = format!("into {}; or {keep}", owners.join("; "));
     }
-    // A base under a class of yours is ejected only when asked for by name.
-    let base = if owners.is_empty() { "" } else { " (a generated base also takes --base, and then no longer follows the entries)" };
+    // A base under a class of yours is ejected only when asked for by name,
+    // so the command that does it is given whole.
+    let eject = match (owners.len(), paths.len()) {
+        (0, _) => format!("`highlevel eject {file}`"),
+        (_, 1) => format!("`highlevel eject {file} --base` (a generated base, which then no longer follows the entries)"),
+        _ => format!("`highlevel eject {file}`, or `highlevel eject {file} --base` for a generated base, which then no longer follows the entries"),
+    };
     let see = if paths.len() == 1 {
         format!("`highlevel diff {file}` shows the change by hand.")
     } else {
         "`highlevel diff <file>` shows each change by hand.".to_string()
     };
     format!(
-        "{see} Then one of:\n  - move the change where Highlevel does not write, {keep}, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {file}`{base};\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
+        "{see} Then one of:\n  - move the change where Highlevel does not write, {keep}, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: {eject};\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
     )
 }
 
@@ -4029,7 +4063,7 @@ fn refusal(plan: &Plan, losing: &[String], broken: &[&str]) -> String {
         let edited: Vec<&str> =
             conflicts.iter().filter(|f| f.content.is_some() && f.note.as_deref().is_some_and(|n| n.starts_with("escaped: edited by hand"))).map(|f| f.path.as_str()).collect();
         if !edited.is_empty() {
-            say(ways_on(&edited, plan));
+            say(ways_on(&edited, |p| yours_over(plan, p).map(String::from)));
         }
         if conflicts.iter().any(|f| f.note.as_deref().is_some_and(|n| n.starts_with("already exists"))) {
             say("A file Highlevel did not write: move or rename it if it is yours, or overwrite it with what Highlevel writes: `highlevel apply --force`.".to_string());

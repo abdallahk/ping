@@ -198,11 +198,13 @@ When the entries have a problem, or the plan cannot be made, the header says wha
 
 | Refused for | Ways on in Review |
 | --- | --- |
-| a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does; "Overwrite it" with what Highlevel writes, as `apply --force` does |
+| a generated file edited by hand | "Show the difference", as [`highlevel diff <file>`](change.md#diff) shows it; move the change into the class of yours over the file, or into the entries or a native function, and apply again; "Eject it", as [`highlevel eject <file>`](change.md#eject) does (with `--base` for a generated base under a class of yours); "Overwrite it" with what Highlevel writes, as `apply --force` does |
 | a change that loses data, a change that breaks clients, a stub | the tick box for that consent, then Apply |
 | no app here | as below |
 
 Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-stubs`, `--allow-breaking`, and `--allow-destructive` when it was started with it), and the button is "Apply again": what was refused is applied with the next change to the entries, or from here. An apply made from Review is printed in `dev`'s terminal under `apply`, as its own are.
+
+**Not migrated.** Under `dev`, each apply is followed by `php artisan migrate`, and the button says "Applying" until both are done. When the migration fails, the code is applied and the database is not: the header says "Not migrated", with the migrator's message, and the button says "Migration failed". Review shows what the migrator said, cut to the migration that failed and the error, and the two ways on: put the cause right and press "Migrate again", which runs `php artisan migrate` and is printed in `dev`'s terminal; or change the entries, which `dev` applies and migrates again. A migration run by hand in another terminal is seen here at the next apply.
 
 **No app here yet.** When the folder holds no app of the app's language, Review says so under "No app here yet", with the commands that make one around the entries, as the wizard gives them. A tick box, "Write the code here all the same, with no app to run it", is the consent `apply --no-app` gives; Apply then writes the code into the folder. Under it, what that costs: `highlevel new` still makes the app around the code later, but only while its files are left as Highlevel wrote them.
 

@@ -230,6 +230,17 @@ fn escaped_files_stop_apply() {
 
     let status = json(&highlevel(&dir, &["status", "--json"]));
     assert_eq!(status["escaped"], serde_json::json!(["app/Highlevel/Generated/Domains/Sales/Models/Order.php"]));
+    let help = status["escaped_help"].as_str().unwrap_or_default().to_string();
+    assert!(help.contains("into app/Domains/Sales/Models/Order.php, the class of yours over"), "{help}");
+    // While the entries are invalid there is no plan, and the ways on are the same.
+    let entry = dir.join("highlevel/domains/sales/models/Order.json");
+    let valid = fs::read_to_string(&entry).unwrap();
+    fs::write(&entry, valid.replacen("\"fields\": [", "\"fields\": [{\"name\": \"x\", \"type\": \"nope\"}, ", 1)).unwrap();
+    let invalid = highlevel(&dir, &["status"]);
+    assert_eq!(invalid.code, 1);
+    assert!(invalid.out.contains("\nProblems\n") && invalid.out.contains(&format!("  ! app/Highlevel/Generated/Domains/Sales/Models/Order.php\n  {}\n", help.lines().next().unwrap())), "{}", invalid.out);
+    assert_eq!(json(&highlevel(&dir, &["status", "--json"]))["escaped_help"], help.as_str());
+    fs::write(&entry, valid).unwrap();
 
     let refused = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(refused.code, 1);
@@ -696,9 +707,11 @@ fn fake_php(dir: &Path) -> (PathBuf, PathBuf) {
     let bin = dir.join("fake-bin");
     let log = dir.join("php.log");
     fs::create_dir_all(&bin).unwrap();
+    // The processes that run until stopped note their pid, which `exec` keeps.
     let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  serve|queue:listen|schedule:work) echo \"$2 is up\"; exec sleep 60 ;;\nesac\ncase \"$*\" in *Broken*) echo 'RuntimeException: it broke' >&2; exit 1 ;; esac\nexit 0\n",
-        log.display()
+        "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$2\" in\n  serve|queue:listen|schedule:work) echo $$ >> '{}'; echo \"$2 is up\"; exec sleep 60 ;;\nesac\ncase \"$*\" in *Broken*) echo 'RuntimeException: it broke' >&2; exit 1 ;; esac\nexit 0\n",
+        log.display(),
+        dir.join("php.pids").display()
     );
     fs::write(bin.join("php"), script).unwrap();
     fs::set_permissions(bin.join("php"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -844,9 +857,84 @@ fn dev_runs_the_app_and_applies_changes() {
     assert!(said.contains("models/Coupon.json changed"), "{said}");
     assert!(said.contains("unknown type `words`") || said.contains("words"), "{said}");
     assert!(said.contains("The app runs as it was last applied"), "{said}");
-    let left = Command::new("pgrep").args(["-f", &format!("{}/php", bin.display())]).output();
-    if let Ok(left) = left {
-        assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
+    let left: Vec<String> = started_by_fake_php(&dir).into_iter().filter(|pid| still_running(pid)).collect();
+    assert!(left.is_empty(), "left running: {left:?}");
+}
+
+/// The pids of the processes the fake `php` ran until stopped.
+#[cfg(unix)]
+fn started_by_fake_php(dir: &Path) -> Vec<String> {
+    fs::read_to_string(dir.join("php.pids")).unwrap_or_default().lines().map(String::from).collect()
+}
+
+/// Whether a process is still running: one that has ended and is not yet
+/// reaped by whoever took it over is not.
+#[cfg(unix)]
+fn still_running(pid: &str) -> bool {
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')),
+        Err(_) if Path::new("/proc/self").exists() => false,
+        Err(_) => Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success()),
+    }
+}
+
+/// `dev` stops what it started however it ends: asked to by Ctrl-C or a
+/// hang-up, when nobody reads what it prints any more, and on Linux when it
+/// is killed outright. What it starts is in groups of its own, which the
+/// terminal's signals do not reach: stopping them is always `dev`'s to do.
+#[cfg(unix)]
+#[test]
+fn dev_leaves_nothing_running_however_it_ends() {
+    use std::process::Stdio;
+    let mut ways = vec!["HUP", "INT", "nobody reads it"];
+    if cfg!(target_os = "linux") {
+        ways.push("KILL");
+    }
+    for (n, way) in ways.into_iter().enumerate() {
+        let dir = project(&format!("dev-stops-{n}"));
+        write_bodies(&dir);
+        let (bin, log) = fake_php(&dir);
+        fs::write(dir.join("artisan"), "").unwrap();
+        let port = (8140 + n).to_string();
+        let mut dev = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+            .arg("-C")
+            .arg(&dir)
+            .args(["dev", "--port", &port, "--no-console"])
+            .env("PATH", with_path(&bin))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        wait_for("the servers", || started_by_fake_php(&dir).len() == 3);
+        let started = started_by_fake_php(&dir);
+        let signal = if way == "nobody reads it" {
+            // Whoever read what `dev` prints has gone; then it has something to say.
+            drop(dev.stdout.take());
+            assert_eq!(highlevel(&dir, &["add", "field", "Order", "gift:boolean=false"]).code, 0);
+            wait_for("the change to be migrated", || fs::read_to_string(&log).unwrap_or_default().matches("artisan migrate --force").count() == 2);
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert!(dev.try_wait().unwrap().is_none(), "dev stopped when nobody read what it printed");
+            "TERM"
+        } else {
+            way
+        };
+        assert!(Command::new("kill").args([&format!("-{signal}"), &dev.id().to_string()]).status().unwrap().success());
+        let mut ended = None;
+        for _ in 0..200 {
+            ended = dev.try_wait().unwrap();
+            if ended.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let Some(status) = ended else {
+            let _ = dev.kill();
+            panic!("{way}: dev did not stop");
+        };
+        if way != "KILL" {
+            assert_eq!(status.code(), Some(0), "{way}: {status}");
+        }
+        wait_for(&format!("what dev started to stop after {way}"), || started.iter().all(|pid| !still_running(pid)));
     }
 }
 
@@ -2760,10 +2848,28 @@ fn apply_sums_up_and_a_refusal_names_every_way_on() {
     fs::write(dir.join(base), &edited).unwrap();
     let refused = highlevel(&dir, &["apply"]);
     assert_eq!(refused.code, 1);
+    let ways = format!(
+        "`highlevel diff {base}` shows the change by hand. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base} --base` (a generated base, which then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`."
+    );
     let said = format!(
-        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n`highlevel diff {base}` shows the change by hand. Then one of:\n  - move the change where Highlevel does not write, into app/Domains/Sales/Models/Order.php, the class of yours over {base}; or into the entries or a native function, and apply again;\n  - eject the file, to keep it as it is and write it yourself from now on: `highlevel eject {base}` (a generated base also takes --base, and then no longer follows the entries);\n  - overwrite the change with what Highlevel writes: `highlevel apply --force`.\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
+        "error: 1 file changed by hand stands in the way (marked `!`):\n  ! {base}   (escaped: edited by hand since it was generated)\n{ways}\nNothing was changed.\n(`highlevel plan` shows the whole plan.)\n"
     );
     assert_eq!(refused.err, said);
+    // `status` names the same ways on, in the same words, and so does its JSON.
+    let status = highlevel(&dir, &["status"]);
+    let indented: String = ways.lines().map(|line| format!("  {line}\n")).collect();
+    let shown = format!("\nEscaped (edited by hand since they were generated)\n  ! {base}\n  `apply` stops at this file. {}\n", indented.trim());
+    assert!(status.out.contains(&shown), "{}", status.out);
+    let as_json = json(&highlevel(&dir, &["--json", "status"]));
+    assert_eq!(as_json["escaped_help"], format!("`apply` stops at this file. {ways}"), "{as_json}");
+    // An agent is told each way on as the tool call that takes it.
+    let told = over_mcp(&dir, "2025-06-18", &[("status", serde_json::json!({}))]);
+    let help = told[1]["structuredContent"]["escaped_help"].as_str().unwrap_or_default().to_string();
+    assert!(help.contains(&format!("`diff {{\"file\": \"{base}\"}}` shows the change by hand")), "{help}");
+    assert!(help.contains(&format!("`eject {{\"target\": \"{base}\", \"base\": true}}` (a generated base")), "{help}");
+    assert!(help.contains("`highlevel apply --force`") && !help.contains("`highlevel diff") && !help.contains("`highlevel eject"), "{help}");
+    let text = told[1]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains(&format!("Edited by hand since they were generated: {base}.\n{help}")), "{text}");
     let diff = highlevel(&dir, &["diff", base]);
     assert_eq!(diff.code, 0, "{}", diff.err);
     assert!(diff.out.starts_with(&format!("--- {base}   (as Highlevel last wrote it)\n+++ {base}   (as it is)\n@@ -")), "{}", diff.out);
