@@ -755,11 +755,22 @@ async function main() {
   check('and the domain’s icon beside its heading, as the app draws it', (await page.locator('.dz-preview.dz-light .sh-label:text-is("Analytics") svg[data-icon="ChartLine"]').count()) === 1);
   await page.click('.dz-pane.on .sh-trigger');
   check('its button closes it to its icons', (await page.locator('.dz-preview.dz-light .sh-side.shut-icon').count()) + (await page.locator('.dz-preview.dz-dark .sh-side.shut-icon').count()) === 1);
+  check('the bar above the page has a rule after its button, then the bell, the light/dark button and the account menu at its right',
+    (await page.locator('.dz-preview.dz-light .sh-topbar .sh-trigger + .sh-rule').count()) === 1
+    && (await page.locator('.dz-preview.dz-light .sh-topbar .sh-buttons > *').evaluateAll((els) => els.map((e) => e.className.split(' ').pop()))).join(' ') === 'sh-bell sh-toggle sh-account'
+    && (await page.locator('.dz-preview.dz-light .sh-toggle[aria-label="Switch to dark mode"]').count()) === 1 && (await page.locator('.dz-preview.dz-dark .sh-toggle[aria-label="Switch to light mode"]').count()) === 1);
+  check('and the sidebar has neither a light and dark row nor the user at its foot',
+    (await page.locator('.dz-preview .sh-bar .sh-avatar').count()) === 0 && !(await page.innerText('.dz-preview.dz-light .sh-bar')).includes('Appearance'));
+  const editing = await page.evaluate(() => S.design.mode);
+  const other = editing === 'light' ? 'dark' : 'light';
+  await page.click(`.dz-preview.dz-${editing} .sh-toggle`);
+  check('the light/dark button turns the preview to the other mode', (await page.evaluate(() => S.design.mode)) === other);
+  await page.click(`.dz-preview.dz-${other} .sh-toggle`);
   await page.click('.dz-layout:has-text("Header")');
   await page.click('.dz-preview.dz-light .sh-menu button');
   check('the header has a menu for a domain of more than one page, opened in one preview only', (await page.locator('.dz-preview.dz-light .sh-drop .sh-drop-link').count()) >= 2 && (await page.locator('.dz-preview.dz-dark .sh-drop').count()) === 0);
   await page.click('#dz-look .dz-option:has-text("Dark mode") .pg-switch');
-  check('without a dark mode, the dark preview is set aside and the switch cannot be had', (await page.locator('.dz-pane.unused').count()) === 1 && await page.isDisabled('#dz-look .dz-option:has-text("A switch") .pg-switch') && (await page.locator('.dz-preview .sh-iconbtn[title^="Appearance"]').count()) === 0);
+  check('without a dark mode, the dark preview is set aside and the light/dark button cannot be had', (await page.locator('.dz-pane.unused').count()) === 1 && await page.isDisabled('#dz-look .dz-option:has-text("A light/dark button") .pg-switch') && (await page.locator('.dz-preview .sh-toggle').count()) === 0);
   await page.click('.dz-actions .btn.primary');
   await settled();
   check('the navigation and the modes are saved, as far as they differ from the kit', JSON.stringify(ui().nav) === '{"layout":"header"}' && JSON.stringify(ui().appearance) === '{"dark":false}');
@@ -768,6 +779,20 @@ async function main() {
   await page.click('.dz-actions .btn.primary');
   await settled();
   check('and the kit’s are left out', !('nav' in ui()) && !('appearance' in ui()));
+  // Links at the top of the sidebar, or at its foot.
+  await page.click('.dz-place.domain[data-key="domain:Analytics"] button:has-text("Bottom")');
+  check('a domain moved to the bottom is drawn at the foot of the sidebar, smaller, in both previews, before it is saved',
+    (await page.locator('.dz-preview .sh-bar > .sh-bottom:last-child .sh-link.small:has-text("Page views")').count()) === 2
+    && (await page.locator('.dz-preview .sh-label:text-is("Analytics")').count()) === 0 && !('nav' in ui()));
+  check('and a page of it is at the foot with it, until the domain comes back', await page.isDisabled('.dz-place[data-key="PageView"] button:has-text("Top")'));
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('saved, the entry names the domain at the bottom', JSON.stringify(ui().nav) === '{"bottom":["domain:Analytics"]}');
+  await page.click('.dz-place.domain[data-key="domain:Analytics"] button:has-text("Top")');
+  check('moved back, it is under its heading again, and the foot is empty', (await page.locator('.dz-preview .sh-bottom').count()) === 0 && (await page.locator('.dz-preview.dz-light .sh-label:text-is("Analytics")').count()) === 1);
+  await page.click('.dz-actions .btn.primary');
+  await settled();
+  check('and the entry says nothing of it', !('nav' in ui()));
   // The mark and the name beside it, and the shape.
   await page.click('#dz-mark .pg-seg button:has-text("Letters")');
   await page.fill('.dz-letters', 'Sh');
@@ -918,6 +943,9 @@ async function main() {
   if (relatedTo) await related.click();
   check('a relation shown by its record’s name links to that record’s page, which it opens',
     /^\/customers\/\d+$/.test(relatedTo) && await page.evaluate((id) => S.pg.name === 'Customer.record' && S.pg.record === id, Number(relatedTo.split('/').pop())));
+  await page.waitForFunction(() => { const c = document.querySelector('.pg-frame .sh-crumbs'); return c && !c.innerText.includes('{'); }, null, { timeout: 5000 }).catch(() => {});
+  check('the bar above it says where it is, as the app does: the list, then the record by its name',
+    /^Customers\s*\/\s*[^{}/]+$/.test((await page.innerText('.pg-frame .sh-crumbs')).trim()));
   await page.click('.pg-nav-switch');
   check('and it can be drawn alone', (await page.locator('.pg-frame .sh').count()) === 0);
   await page.click('.pg-nav-switch');

@@ -70,7 +70,7 @@ In a folder with no project, every tool says to call `init`.
 | `components`, `page_list`, `page_show`, `page_data` | `components` and `page …`. They only read. `page_data` takes `query` and `records` as objects |
 | `add_page`, `add_block`, `change_block` | `add page`, `add block` with the `block` as an object, and `change block` with its `props` as a list of `prop=value`, or `into`, `tab`, `before` or `last` to move it. `remove` takes `page` and `block` too |
 
-**The `ui` tools.** `ui_nav`, `ui_appearance` and `ui_brand` take their switches as `true` or `false`. `ui_import` takes the `theme` as an object, never a file. `ui_brand` takes its `image` and `image_dark` as `data:` URLs, never paths; they reach the command on its standard input, so an image of a megabyte fits. `ui_show` and `ui_export` only read.
+**The `ui` tools.** `ui_nav`, `ui_appearance` and `ui_brand` take their switches as `true` or `false`, and `ui_nav` the links to move as lists (`bottom`, `top`). `ui_import` takes the `theme` as an object, never a file. `ui_brand` takes its `image` and `image_dark` as `data:` URLs, never paths; they reach the command on its standard input, so an image of a megabyte fits. `ui_show` and `ui_export` only read.
 
 **Left to people.** `new`, `dev`, `console`, `state --repair` and `upgrade` have no tools. `new` downloads and installs an app; `dev` and `console` run until stopped; `state --repair` mends what a person should look at; and `upgrade` moves the project to the Highlevel that is installed, which is for a person to decide.
 

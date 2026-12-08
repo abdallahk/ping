@@ -165,11 +165,14 @@ pub fn remove_page(ctx: &Ctx, name: &str) -> Result<Edit, Failure> {
         }
         _ => false,
     };
+    // A page at the foot of the sidebar leaves it too.
+    let mut docs = super::Docs::load(ctx)?;
     if left {
-        Ok(Edit { files: vec![(path, pretty(&value))], summary, ..Edit::default() })
+        docs.files.insert(path, value);
     } else {
-        Ok(Edit { delete: vec![path], summary, ..Edit::default() })
+        docs.files.remove(&path);
     }
+    Ok(docs.finish(ctx, summary))
 }
 
 // ------------------------------------------------------------------ blocks

@@ -464,7 +464,9 @@ enum UiCmd {
     ///
     /// The kit has both layouts; `apply` draws the app in the one named here.
     /// The sidebar's look and what it does when closed are shadcn's own
-    /// `variant` and `collapsible`. Alone, it says how the app is navigated.
+    /// `variant` and `collapsible`. A link moved to the bottom sits at the
+    /// foot of the sidebar, and last in the header. Alone, it says how the
+    /// app is navigated and where each link is.
     Nav {
         /// sidebar (vertical) or header (horizontal)
         layout: Option<String>,
@@ -480,13 +482,19 @@ enum UiCmd {
         /// Every page a link of its own, in one list
         #[arg(long)]
         no_groups: bool,
+        /// Move a link to the foot of the sidebar: a model (Order), a page of the app's own (Overview) or a domain's links (domain:Sales)
+        #[arg(long, value_name = "NAME")]
+        bottom: Vec<String>,
+        /// Move a link back to the top
+        #[arg(long, value_name = "NAME")]
+        top: Vec<String>,
     },
-    /// Light and dark: whether the app has a dark mode, a switch for it, and what a first visit gets
+    /// Light and dark: whether the app has a dark mode, a button for it, and what a first visit gets
     ///
     /// Without a dark mode the app is light whatever the visitor's system
-    /// prefers, and Settings has no Appearance page. The switch sits in the
-    /// sidebar or the header, beside the one in Settings. Alone, it says how
-    /// the app is set.
+    /// prefers, and Settings has no Appearance page. The button sits in the
+    /// top bar and turns light to dark and back; Settings keeps light, dark
+    /// and system. Alone, it says how the app is set.
     Appearance {
         /// What a visitor sees before choosing: system, light or dark
         #[arg(long)]
@@ -497,10 +505,10 @@ enum UiCmd {
         /// The app is light only
         #[arg(long)]
         no_dark: bool,
-        /// A switch between light, dark and system in the navigation
+        /// A light/dark button in the top bar
         #[arg(long, conflicts_with = "no_toggle")]
         toggle: bool,
-        /// No switch in the navigation: the mode is chosen in Settings
+        /// No button in the top bar: the mode is chosen in Settings
         #[arg(long)]
         no_toggle: bool,
     },
@@ -1173,7 +1181,7 @@ fn writes(command: &Cmd) -> Option<&'static str> {
         Cmd::Ui(UiCmd::Icon { .. }) => "ui icon",
         Cmd::Ui(UiCmd::Import { .. }) => "ui import",
         // Without a setting, each of these shows what is set.
-        Cmd::Ui(UiCmd::Nav { layout: None, variant: None, collapsible: None, groups: false, no_groups: false }) => return None,
+        Cmd::Ui(UiCmd::Nav { layout: None, variant: None, collapsible: None, groups: false, no_groups: false, bottom, top }) if bottom.is_empty() && top.is_empty() => return None,
         Cmd::Ui(UiCmd::Nav { .. }) => "ui nav",
         Cmd::Ui(UiCmd::Appearance { default: None, dark: false, no_dark: false, toggle: false, no_toggle: false }) => return None,
         Cmd::Ui(UiCmd::Appearance { .. }) => "ui appearance",
@@ -1338,15 +1346,18 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Ui(UiCmd::Token { name, value, mode, reset: _ }) => {
             with(cli, |l| edit_cmd(cli, l, "Set", |ctx| ops::set_token(ctx, mode, name, value.as_deref())))
         }
-        Cmd::Ui(UiCmd::Nav { layout, variant, collapsible, groups, no_groups }) => with(cli, |l| {
+        Cmd::Ui(UiCmd::Nav { layout, variant, collapsible, groups, no_groups, bottom, top }) => with(cli, |l| {
             let args = ops::NavArgs {
                 layout: layout.as_deref(),
                 variant: variant.as_deref(),
                 collapsible: collapsible.as_deref(),
                 groups: tristate(*groups, *no_groups),
+                bottom: bottom.iter().map(String::as_str).collect(),
+                top: top.iter().map(String::as_str).collect(),
             };
-            if args.layout.is_none() && args.variant.is_none() && args.collapsible.is_none() && args.groups.is_none() {
-                return ui_shell(cli, l);
+            let moves = !args.bottom.is_empty() || !args.top.is_empty();
+            if args.layout.is_none() && args.variant.is_none() && args.collapsible.is_none() && args.groups.is_none() && !moves {
+                return ui_shell(cli, l, true);
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_nav(ctx, &args))
         }),
@@ -1412,7 +1423,7 @@ fn run(cli: &Cli) -> u8 {
                 reset: *reset,
             };
             if args.is_empty() {
-                return ui_shell(cli, l);
+                return ui_shell(cli, l, false);
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_brand(ctx, &args))
         }),
@@ -1426,7 +1437,7 @@ fn run(cli: &Cli) -> u8 {
         Cmd::Ui(UiCmd::Appearance { default, dark, no_dark, toggle, no_toggle }) => with(cli, |l| {
             let args = ops::AppearanceArgs { default: default.as_deref(), dark: tristate(*dark, *no_dark), toggle: tristate(*toggle, *no_toggle) };
             if args.default.is_none() && args.dark.is_none() && args.toggle.is_none() {
-                return ui_shell(cli, l);
+                return ui_shell(cli, l, false);
             }
             edit_cmd(cli, l, "Set", |ctx| ops::set_appearance(ctx, &args))
         }),
@@ -1832,7 +1843,7 @@ fn shape_json(tokens: &ui::Tokens) -> Value {
 }
 
 /// How the app is navigated, and light and dark.
-fn ui_shell(cli: &Cli, l: &Loaded) -> u8 {
+fn ui_shell(cli: &Cli, l: &Loaded, links: bool) -> u8 {
     if let Err(code) = valid(cli, l) {
         return code;
     }
@@ -1843,7 +1854,7 @@ fn ui_shell(cli: &Cli, l: &Loaded) -> u8 {
         println!(
             "{}",
             json!({
-                "ok": true, "nav": ui.nav, "appearance": ui.appearance, "modes": ui.appearance.modes(), "start": ui.appearance.start(),
+                "ok": true, "nav": ui.nav, "places": gen::screens::nav_places(&l.app), "appearance": ui.appearance, "modes": ui.appearance.modes(), "start": ui.appearance.start(),
                 "brand": ui.brand, "favicon": gen::brand::favicon_ready(ui),
             })
         );
@@ -1855,6 +1866,20 @@ fn ui_shell(cli: &Cli, l: &Loaded) -> u8 {
     if ui.brand.draws_favicon() && !gen::brand::favicon_ready(ui) {
         println!("The browser's icon waits on lucide-react: run `npm install`, then `highlevel apply`.");
     }
+    // `ui nav` lists where each link is, and the name that moves it.
+    let places = if links { gen::screens::nav_places(&l.app) } else { Vec::new() };
+    if places.is_empty() {
+        return OK;
+    }
+    let width = places.iter().filter_map(|p| p["title"].as_str()).map(str::len).max().unwrap_or(0);
+    let key_width = places.iter().filter_map(|p| p["key"].as_str()).map(str::len).max().unwrap_or(0);
+    println!("\nLinks:");
+    for p in &places {
+        let (title, key, place) = (p["title"].as_str().unwrap_or_default(), p["key"].as_str().unwrap_or_default(), p["place"].as_str().unwrap_or_default());
+        let domain = p["domain"].as_str().map(|d| format!("domain:{d}")).unwrap_or_default();
+        println!("{}", format!("  {place:<7} {title:<width$}  {key:<key_width$}  {domain}").trim_end());
+    }
+    println!("Move one with `--bottom <name>` or `--top <name>`, by its name or its domain's.");
     OK
 }
 

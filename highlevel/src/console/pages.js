@@ -965,8 +965,11 @@ function PagePreview(page, data) {
       rest.length === 0 && h('button', { type: 'button', class: 'pv-add', onclick: (e) => { e.stopPropagation(); openPanel('page-block', { page: P.name, place: { last: true } }); } }, '+ Add a block'));
   }
   const mode = pageMode();
+  // The breadcrumbs as the app has them: `Orders / A-1001`, `Orders / New order`.
+  const titled = page.view === 'custom' || page.view === 'create';
+  const crumbs = (page.crumbs || [page.title]).map((c, i, all) => fill(titled && i === all.length - 1 ? shown.title || c : c, ctx.record).trim() || c);
   const framed = P.chrome === false ? body : AppShell({
-    scope: 'page', main: body, mode, current: P.name, crumb: fill(shown.title || page.title, ctx.record).trim() || page.title,
+    scope: 'page', main: body, mode, current: P.name, crumbs,
     onpick: (item) => pickPage(item.page),
     onlook: () => { P.mode = mode === 'dark' ? 'light' : 'dark'; sessionStorage.setItem('highlevel-design-mode', P.mode); render(); },
   });

@@ -445,13 +445,15 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_nav",
-        about: "How the app is navigated: a sidebar (vertical) or a header (horizontal); the kit has both. Leave out what stays; with nothing given it says how the app is navigated.",
+        about: "How the app is navigated: a sidebar (vertical) or a header (horizontal); the kit has both. Leave out what stays; alone, it says how the app is navigated and where each link is.",
         command: &["ui", "nav"],
         args: &[
             Arg::Choice("layout", "", &["sidebar", "header"]),
             Arg::Opt("variant", "--variant", "inset, sidebar or floating."),
             Arg::Opt("collapsible", "--collapsible", "When closed: icon (shrinks to its icons), offcanvas (slides away) or none (stays open)."),
             Arg::Switch("groups", "--groups", "--no-groups", "true: a sidebar heading and a header menu per domain. false: every page a link of its own."),
+            Arg::Repeated("bottom", "--bottom", "To the sidebar's foot (last in a header): a model (Order), a page (Overview) or a domain (domain:Sales)."),
+            Arg::Repeated("top", "--top", "Back to the top."),
         ],
         required: &[],
         reads: false,
@@ -470,7 +472,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_shape",
-        about: "The pages' shape: how round the corners are, how close things sit and how shadows fall. Leave out what stays; with nothing given it says what the shape is.",
+        about: "The pages' shape: how round the corners are, how close things sit and how shadows fall. Leave out what stays; alone, it says what the shape is.",
         command: &["ui", "shape"],
         args: &[
             Arg::Opt("radius", "--radius", "A length such as `0.5rem` or `8px`. The kit's is 0.625rem; 0 is square."),
@@ -482,7 +484,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui_brand",
-        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser icon. Leave out what stays; with nothing given it says what the brand is.",
+        about: "The brand: the mark in the sidebar, header and sign-in pages, the name beside it, and the browser icon. Leave out what stays; alone, it says what the brand is.",
         command: &["ui", "brand"],
         args: &[
             Arg::Opt("name", "--name", "The name beside the mark."),
@@ -647,7 +649,7 @@ const TOOLS: &[Tool] = &[
         required: &["page", "id"],
         reads: false,
     },
-    Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", ""), Arg::Pos("field", ONE_FIELD)], required: &["model", "field"], reads: false },
+    Tool { name: "change_field", about: "Give a field a new definition; its column is changed in place at the next apply.", command: &["change", "field"], args: &[Arg::Pos("model", ""), Arg::Pos("field", "A field as add_field takes one.")], required: &["model", "field"], reads: false },
 ];
 
 fn schema(tool: &Tool) -> Value {
@@ -675,7 +677,7 @@ fn schema(tool: &Tool) -> Value {
         properties.insert(name.to_string(), schema);
     }
     if brief::BRIEF.contains(&tool.name) {
-        properties.insert(VERBOSE.into(), json!({ "type": "boolean", "description": "The whole answer, not a summary." }));
+        properties.insert(VERBOSE.into(), json!({ "type": "boolean", "description": "The whole answer." }));
     }
     let mut out = json!({ "type": "object" });
     if !properties.is_empty() {
@@ -1276,6 +1278,8 @@ mod tests {
         assert_eq!(args, ["remove", "block", "Overview", "sales"]);
         let args = argv(tool("ui_nav"), &input(json!({ "layout": "header", "groups": false }))).unwrap();
         assert_eq!(args, ["ui", "nav", "--no-groups", "header"]);
+        let args = argv(tool("ui_nav"), &input(json!({ "bottom": ["domain:Analytics", "Overview"], "top": ["Order"] }))).unwrap();
+        assert_eq!(args, ["ui", "nav", "--bottom", "domain:Analytics", "--bottom", "Overview", "--top", "Order"]);
         let args = argv(tool("ui_appearance"), &input(json!({ "dark": true, "toggle": false, "default": "dark" }))).unwrap();
         assert_eq!(args, ["ui", "appearance", "--default", "dark", "--dark", "--no-toggle"]);
         assert_eq!(argv(tool("ui_appearance"), &input(json!({}))).unwrap(), ["ui", "appearance"]);

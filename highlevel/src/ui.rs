@@ -66,11 +66,16 @@ pub struct Nav {
     /// header; without them, every page is a link of its own.
     #[serde(default = "yes")]
     pub groups: bool,
+    /// What sits at the foot of the sidebar rather than at its top, in this
+    /// order: a domain's pages (`domain:Analytics`), a model's (`Order`) or a
+    /// page of the app's own (`Overview`). In the header they come last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bottom: Vec<String>,
 }
 
 impl Default for Nav {
     fn default() -> Self {
-        Nav { layout: sidebar(), variant: inset(), collapsible: icon(), groups: true }
+        Nav { layout: sidebar(), variant: inset(), collapsible: icon(), groups: true, bottom: Vec::new() }
     }
 }
 
@@ -95,7 +100,95 @@ impl Nav {
         if self.groups != d.groups {
             out.insert("groups".into(), json!(self.groups));
         }
+        if !self.bottom.is_empty() {
+            out.insert("bottom".into(), json!(self.bottom));
+        }
         out
+    }
+}
+
+/// What the navigation lists, as `nav.bottom` names it: each model whose
+/// list is there and each page of the app's own there, with its domain.
+#[derive(Debug, Default)]
+pub struct NavNames {
+    pub models: Vec<(String, Option<String>)>,
+    pub pages: Vec<(String, Option<String>)>,
+}
+
+impl NavNames {
+    /// What the app's entries put in the navigation.
+    pub fn of(source: &crate::source::Source) -> NavNames {
+        let Some(ui) = &source.ui else { return NavNames::default() };
+        let api = ui.decl.api.clone().or_else(|| source.app.as_ref().and_then(|a| a.apis.first().map(|api| api.version.clone())));
+        let models = source
+            .controllers
+            .iter()
+            .map(|c| &c.decl)
+            .filter(|c| Some(&c.api) == api.as_ref() && c.operations.iter().any(|o| o == "list"))
+            .map(|c| (c.entity.clone(), c.domain.clone()))
+            .collect();
+        let pages = source
+            .pages
+            .iter()
+            .filter(|p| p.decl.resource.is_none() && p.decl.nav != Some(false))
+            .filter_map(|p| Some((p.decl.name.clone()?, p.decl.domain.clone())))
+            .collect();
+        NavNames { models, pages }
+    }
+
+    /// The same, from the entries as JSON, while an edit is changing them.
+    pub fn of_entries(entries: &[Map<String, Value>]) -> NavNames {
+        let text = |e: &Map<String, Value>, key: &str| e.get(key).and_then(Value::as_str).map(String::from);
+        let kind = |e: &Map<String, Value>| text(e, "kind").unwrap_or_default();
+        let Some(ui) = entries.iter().find(|e| kind(e) == "ui") else { return NavNames::default() };
+        let api = text(ui, "api").or_else(|| {
+            let app = entries.iter().find(|e| kind(e) == "app")?;
+            app.get("apis")?.as_array()?.first()?.get("version")?.as_str().map(String::from)
+        });
+        let lists = |e: &Map<String, Value>| e.get("operations").and_then(Value::as_array).is_some_and(|ops| ops.iter().any(|o| o == "list"));
+        let models = entries
+            .iter()
+            .filter(|e| kind(e) == "controller" && text(e, "api") == api && lists(e))
+            .filter_map(|e| Some((text(e, "model")?, text(e, "domain"))))
+            .collect();
+        let pages = entries
+            .iter()
+            .filter(|e| kind(e) == "page" && e.get("resource").is_none_or(Value::is_null) && e.get("nav") != Some(&Value::Bool(false)))
+            .filter_map(|e| Some((text(e, "name")?, text(e, "domain"))))
+            .collect();
+        NavNames { models, pages }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &(String, Option<String>)> {
+        self.models.iter().chain(&self.pages)
+    }
+
+    /// The domains whose pages are in the navigation.
+    pub fn domains(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.all().filter_map(|(_, d)| d.clone()).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The domain of the model or page a key names.
+    pub fn domain_of(&self, key: &str) -> Option<String> {
+        self.all().find(|(n, _)| n == key).and_then(|(_, d)| d.clone())
+    }
+
+    /// Whether a key of `nav.bottom` names something in the navigation; if
+    /// not, what it would be, the name, and the names there are.
+    pub fn check(&self, key: &str) -> Result<(), (&'static str, String, Vec<String>)> {
+        if let Some(domain) = key.strip_prefix("domain:") {
+            let domains = self.domains();
+            let keys = domains.iter().map(|d| format!("domain:{d}")).collect();
+            return if domains.iter().any(|d| d == domain) { Ok(()) } else { Err(("domain in the navigation", key.into(), keys)) };
+        }
+        if self.all().any(|(n, _)| n == key) {
+            return Ok(());
+        }
+        let names = self.all().map(|(n, _)| n.clone()).chain(self.domains().iter().map(|d| format!("domain:{d}"))).collect();
+        Err(("link in the navigation", key.into(), names))
     }
 }
 
@@ -111,8 +204,8 @@ pub struct Appearance {
     /// visitor's system prefers, and Settings has no Appearance page.
     #[serde(default = "yes")]
     pub dark: bool,
-    /// A light, dark and system switch in the navigation, beside the one in
-    /// Settings.
+    /// A light/dark button in the top bar, beside the light, dark and
+    /// system choice in Settings.
     #[serde(default = "yes")]
     pub toggle: bool,
 }
@@ -146,7 +239,7 @@ impl Appearance {
         }
     }
 
-    /// Whether the navigation shows the switch: there must be two modes.
+    /// Whether the top bar has the light/dark button: there must be two modes.
     pub fn shows_toggle(&self) -> bool {
         self.toggle && self.dark
     }

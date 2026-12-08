@@ -1214,13 +1214,20 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
                 crumbs.push(json!({ "title": many, "href": raw(&format!("{}.index.url()", lp.short())) }));
                 imports.push((lp.short().to_string(), lp.actions_import()));
                 if view == "create" {
-                    crumbs.push(json!({ "title": "New", "href": raw(&format!("{}.create.url()", lp.short())) }));
+                    crumbs.push(json!({ "title": page.title, "href": raw(&format!("{}.create.url()", lp.short())) }));
                 }
+            }
+            // A record's page ends in the record's name, filled in from it.
+            if let (Some(model), true) = (page.model.as_deref(), view == "record") {
+                let href = format!("(record) => {}.show.url(record.id)", place.short());
+                crumbs.push(json!({ "title": crate::pages::record_crumb(app, model), "href": raw(&href) }));
+                imports.push((place.short().to_string(), place.actions_import()));
             }
         }
     }
+    let filled = page.view == "record";
     let mut lines = vec![
-        "import { BlockPage } from '@/components/highlevel/page';".to_string(),
+        format!("import {{ BlockPage{} }} from '@/components/highlevel/page';", if filled { ", breadcrumbs" } else { "" }),
         "import type { Block, PageProps } from '@/components/highlevel/page';".to_string(),
     ];
     // The developer's own components, drawn where a `custom` block names them.
@@ -1254,10 +1261,16 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
         let lines: String = attrs.iter().map(|a| format!("            {a}\n")).collect();
         format!("    return (\n        <BlockPage\n{lines}        />\n    );")
     };
-    let head = "    breadcrumbs: ";
+    // The layout's breadcrumbs: as they are, or with the record's fields put in.
+    let layout = if filled {
+        let head = format!("{name}.layout = breadcrumbs(");
+        format!("{head}{});", ts_value(&Value::Array(crumbs), 0, head.len(), 2))
+    } else {
+        let head = "    breadcrumbs: ";
+        format!("{name}.layout = {{\n{head}{},\n}};", ts_value(&Value::Array(crumbs), 1, head.len(), 1))
+    };
     let content = format!(
-        "{TS_HEADER}{imports}\n\n{blocks}\n\nexport default function {name}(props: PageProps) {{\n{render}\n}}\n\n{name}.layout = {{\n{head}{},\n}};\n",
-        ts_value(&Value::Array(crumbs), 1, head.len(), 1),
+        "{TS_HEADER}{imports}\n\n{blocks}\n\nexport default function {name}(props: PageProps) {{\n{render}\n}}\n\n{layout}\n",
         imports = lines.join("\n"),
         blocks = constant("blocks", "Block[]", &Value::Array(blocks)),
     );

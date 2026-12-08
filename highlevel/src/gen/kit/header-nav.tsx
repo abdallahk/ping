@@ -13,7 +13,10 @@ import { useCurrentUrl } from '@/hooks/use-current-url';
 import { cn } from '@/lib/utils';
 import type { NavItem } from '@/types';
 import type { NavGroup } from './nav';
-import { groups } from './nav';
+import { bottom, groups } from './nav';
+
+/** The groups in the header: the sidebar's top, then its foot. */
+const all = [...groups, ...bottom];
 
 /** The line under the current page's link, as the kit's header draws it. */
 function Current() {
@@ -86,12 +89,13 @@ function GroupMenu({ group }: { group: NavGroup }) {
 
 /**
  * The app's own pages in the kit's header, after its own links: a menu for
- * each group of more than one page, and a link for every other page.
+ * each group of more than one page, and a link for every other page. What
+ * sits at the foot of the sidebar comes last.
  */
 export function HighlevelMenus() {
     return (
         <>
-            {groups.map((group) =>
+            {all.map((group) =>
                 group.label && group.items.length > 1 ? (
                     <GroupMenu key={group.label} group={group} />
                 ) : (
@@ -108,9 +112,9 @@ export function HighlevelMenus() {
 export function HighlevelSheetNav() {
     return (
         <>
-            {groups.map((group) => (
+            {all.map((group, index) => (
                 <div
-                    key={group.label || 'pages'}
+                    key={group.label || `pages-${index}`}
                     className="flex flex-col space-y-4"
                 >
                     {group.label && (

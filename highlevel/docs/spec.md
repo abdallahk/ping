@@ -816,6 +816,7 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | `variant` | `inset` | the sidebar's look: `inset` (the page sits on the sidebar's colour), `sidebar` (edge to edge) or `floating` |
 | `collapsible` | `icon` | what the sidebar's button does: `icon` (closes it to its icons), `offcanvas` (slides it away) or `none` (no button) |
 | `groups` | `true` | each domain's pages under its name in the sidebar, or as a menu in the header; `false` lists every page as a link of its own |
+| `bottom` | none | the links at the foot of the sidebar, smaller, in this order; in the header they come last. Each is a model (`Order`), a page of the app's own (`Overview`) or a domain with all its links (`domain:Analytics`). The rest stay at the top |
 
 `appearance` holds what differs from the kit's light, dark and system:
 
@@ -823,7 +824,7 @@ One `ui` entry turns on the app's own pages, drawn on top of the shadcn Laravel 
 | --- | --- | --- |
 | `dark` | `true` | whether the app has a dark mode. Without one every page is light, and Settings offers no other |
 | `default` | `system` | the mode a first visit opens in: `system`, `light` or `dark`. `dark` needs a dark mode |
-| `toggle` | `true` | a switch of the modes in the navigation, at the foot of the sidebar or among the header's buttons; without it, the modes are chosen in Settings |
+| `toggle` | `true` | a light/dark button in the top bar, beside the bell and the account menu: one press for the other mode. Without it, the modes are chosen in Settings, which keeps light, dark and system either way |
 
 `brand` holds what differs from the kit's logo. The mark is drawn wherever the kit draws its logo: the sidebar, the header and its menu on a phone, and the sign-in pages, at the size each place gives it. It is one of:
 

@@ -3042,7 +3042,7 @@ export function TableBlock({ block }: { block: TableBlockSpec }) {
             ) : nothing ? (
                 <div className="border-t">{empty}</div>
             ) : (
-                <div className="overflow-x-auto border-t">
+                <div className="relative overflow-x-auto border-t">
                     <table className="w-full text-sm">
                         {head}
                         <tbody

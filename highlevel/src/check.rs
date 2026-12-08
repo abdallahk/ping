@@ -967,6 +967,16 @@ impl<'a> Ck<'a> {
         if !COLLAPSIBLE.contains(&nav.collapsible.as_str()) {
             self.unknown("ui", file, "nav.collapsible", "collapsible", &nav.collapsible, COLLAPSIBLE.to_vec());
         }
+        // What `nav.bottom` moves to the foot of the sidebar is in the navigation, once.
+        let listed = crate::ui::NavNames::of(self.src);
+        for (i, key) in nav.bottom.iter().enumerate() {
+            let at = format!("nav.bottom[{i}]");
+            if nav.bottom[..i].contains(key) {
+                self.err_help("ui", file, at, format!("`{key}` is at the bottom twice"), "name it once");
+            } else if let Err((what, name, options)) = listed.check(key) {
+                self.unknown("ui", file, at, what, &name, options.iter().map(String::as_str).collect());
+            }
+        }
         let look = &ui.appearance;
         if !APPEARANCES.contains(&look.default.as_str()) {
             self.unknown("ui", file, "appearance.default", "appearance", &look.default, APPEARANCES.to_vec());

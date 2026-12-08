@@ -367,6 +367,25 @@ export type PageProps = {
     [key: string]: unknown;
 };
 
+/** One of the breadcrumbs above a page: its title may name the record's fields. */
+export type Crumb = {
+    title: string;
+    href: string | ((record: Row) => string);
+};
+
+/**
+ * A page's breadcrumbs, as its layout takes them, with the record's fields
+ * put in: a record's page ends in the record's name (`Orders / A-1001`).
+ */
+export function breadcrumbs(trail: Crumb[]) {
+    return ({ record }: PageProps) => ({
+        breadcrumbs: trail.map(({ title, href }) => ({
+            title: fill(title, record),
+            href: typeof href === 'string' ? href : record ? href(record) : '',
+        })),
+    });
+}
+
 // ----------------------------------------------------------------- frame
 
 /** A block's title, with its icon before it when it has one. */

@@ -170,8 +170,8 @@ The fourth view is the look of the app's own pages (see [pages](pages.md#design-
 
 On the left, in order:
 
-- the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); and whether pages are grouped by domain, each domain's heading with its icon beside it;
-- light and dark: whether there is a dark mode, which mode the app opens in, and whether its switch is in the navigation. Without a dark mode the dark preview is set aside, and a switch with nothing to switch cannot be turned on;
+- the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); whether pages are grouped by domain, each domain's heading with its icon beside it; and, for each link and each domain, Top or Bottom. A link at the bottom is drawn at the foot of the sidebar, smaller, or last in the header; a domain moves with its links, and a link of a domain at the bottom waits for its domain. Above the page, the top bar has the breadcrumbs as the app has them, and the bell, the light/dark button and the account menu;
+- light and dark: whether there is a dark mode, which mode the app opens in, and whether the top bar has the light/dark button. Pressed in a preview, the button edits the other mode. Without a dark mode the dark preview is set aside, and a button with nothing to switch cannot be turned on;
 - every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the type.
 
 Each token has its value and the kit's beside it, a colour picker that writes `oklch()` as the kit does, and a button to give it back to the kit. Presets set the brand colour in both modes at once, with the text on it chosen by contrast. A token of your own can be added, for a class of your own.

@@ -424,12 +424,45 @@ function NavSettings() {
       option('Grouped by domain', nav.groups
         ? (side ? 'A heading over each domain’s pages.' : 'A menu for each domain, and a link for a domain of one page.')
         : 'Every page a link of its own, in one list.',
-      Switch(nav.groups, (v) => setShell('nav', 'groups', v), 'Grouped by domain'))));
+      Switch(nav.groups, (v) => setShell('nav', 'groups', v), 'Grouped by domain'))),
+    NavPlaces(nav, side));
+}
+
+/// Where each link sits: at the top, or at the foot of the sidebar (last in
+/// the header). A domain moves with its links; a link of a domain at the
+/// foot comes up with it.
+function NavPlaces(nav, side) {
+  const bottom = nav.bottom || [];
+  const { bottom: placed } = shellPlaced(nav);
+  const down = (item) => placed.some((b) => b.item === item);
+  const move = (next) => setShell('nav', 'bottom', next);
+  const items = shellMenu();
+  const domains = [...new Set(items.map((i) => i.domain).filter(Boolean))];
+  const ofDomain = (d) => (k) => items.some((i) => i.key === k && i.domain === d);
+  const place = (label, on, onpick, off) => Choice(on ? 'bottom' : 'top', [['top', 'Top', off], ['bottom', 'Bottom', off]], onpick, label + ': top or bottom');
+  const row = (item, inner) => {
+    const withDomain = item.domain && bottom.includes('domain:' + item.domain);
+    return h('div', { class: 'dz-place' + (inner ? ' inner' : ''), 'data-key': item.key },
+      h('span', { class: 'dz-place-name' }, ShellIcon(item.icon), h('span', {}, item.title)),
+      place(item.title, down(item), (v) => move(v === 'bottom' ? [...bottom, item.key] : bottom.filter((k) => k !== item.key)),
+        withDomain ? 'At the foot with the rest of ' + title(item.domain) + ': move the domain' : null));
+  };
+  const domainRow = (d) => {
+    const key = 'domain:' + d;
+    const first = items.find((i) => i.domain === d);
+    return h('div', { class: 'dz-place domain', 'data-key': key },
+      h('span', { class: 'dz-place-name' }, first && first.group_icon && ShellIcon(first.group_icon), h('b', {}, first ? first.group : d)),
+      place(d, bottom.includes(key), (v) => move(v === 'bottom' ? [...bottom.filter((k) => !ofDomain(d)(k)), key] : bottom.filter((k) => k !== key && !ofDomain(d)(k)))));
+  };
+  return h('div', { class: 'dz-places' },
+    h('div', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, 'Top or bottom'),
+      h('span', { class: 'dz-option-about' }, side ? 'Links at the bottom sit at the foot of the sidebar, smaller. A domain moves with its pages.' : 'Links at the bottom come last in the header. A domain moves with its pages.')),
+    items.filter((i) => !i.domain).map((i) => row(i)),
+    domains.map((d) => [domainRow(d), items.filter((i) => i.domain === d).map((i) => row(i, true))]));
 }
 
 function LookSettings() {
   const look = shellLook();
-  const where = shellNav().layout === 'header' ? 'among the header’s buttons' : 'at the foot of the sidebar';
   const noDark = look.dark ? null : 'The app has no dark mode.';
   return section('look', 'Light and dark', 'Which modes the app has, which it opens in, and where its people choose.',
     h('div', { class: 'dz-options' },
@@ -439,9 +472,9 @@ function LookSettings() {
         ? (look.default === 'system' ? 'The computer’s mode, until someone picks one.' : 'This mode, until someone picks another.')
         : 'Light: there is nothing else.',
       Choice(look.dark ? look.default : 'light', [['system', 'System', noDark], ['light', 'Light'], ['dark', 'Dark', noDark]], (v) => setShell('appearance', 'default', v), 'Opens in')),
-      option('A switch in the navigation', !look.dark ? 'With one mode there is nothing to switch.'
-        : look.toggle ? 'Light, dark or system, ' + where + '. Settings has it too.' : 'Only in Settings, under Appearance.',
-      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A switch in the navigation', null, false, noDark))));
+      option('A light/dark button in the top bar', !look.dark ? 'With one mode there is nothing to switch.'
+        : look.toggle ? 'One press for the other mode, beside the bell. Settings keeps light, dark and system.' : 'Only in Settings, under Appearance.',
+      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A light/dark button in the top bar', null, false, noDark))));
 }
 
 function ModeSwitch() {

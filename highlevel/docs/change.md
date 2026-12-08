@@ -553,9 +553,9 @@ In a Laravel app (php-react):
 | `bootstrap/providers.php` | `HighlevelServiceProvider` registered, its class imported. | Always. |
 | `app/Concerns/ProfileValidationRules.php` | Sign-up and the profile check an email address with `new Email` in place of Laravel's `email`, as the API does. | Always. |
 | `resources/css/app.css` | `@import './highlevel.css';`, the design tokens. | With pages. |
-| `resources/js/components/app-sidebar.tsx` | `<HighlevelNav />`, the `<Sidebar>`'s `variant` and `collapsible`, the kit's links to its repository and documentation taken out, the app's logo. | With pages; the logo with a brand. |
-| `resources/js/components/app-header.tsx` | The menus, the light and dark switch, the notification bell, the kit's links taken out, the app's logo and mark. | With pages; the logo with a brand. |
-| `resources/js/components/app-sidebar-header.tsx` | The notification bell. | With pages. |
+| `resources/js/components/app-sidebar.tsx` | `<HighlevelNav />`, the `<Sidebar>`'s `variant` and `collapsible`, the kit's account menu (`<NavUser />`) taken out of its foot, the kit's links to its repository and documentation taken out, the app's logo. | With pages; the logo with a brand. |
+| `resources/js/components/app-header.tsx` | The menus, the notification bell and the light/dark button before the account menu, the kit's links taken out, the app's logo and mark. | With pages; the logo with a brand. |
+| `resources/js/components/app-sidebar-header.tsx` | The top bar: kept at the top, a rule after the sidebar's button, breadcrumbs cut short, and the bell, the light/dark button and the account menu at its right. | With pages. |
 | `resources/js/layouts/app-layout.tsx` | The layout the app is drawn in. | With pages. |
 | `resources/js/app.tsx` | Visitors kept in the modes the app has. | With pages. |
 | `resources/js/components/appearance-tabs.tsx` | Only the app's modes offered. | With pages. |
