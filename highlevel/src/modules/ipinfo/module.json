@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "ipinfo",
+  "title": "IPinfo",
+  "version": "1.0.0",
+  "category": "Location",
+  "summary": "Tell which country a visitor is in from their IP address.",
+  "about": "IpCountry gives the two-letter code of the country an IP address is in, such as `GB`, or nothing for an address that is on no public network, such as 127.0.0.1. It uses IPinfo Lite, free with no limit on look-ups.",
+  "settings": [
+    {
+      "name": "IPINFO_TOKEN",
+      "about": "Your access token.",
+      "where": "https://ipinfo.io/dashboard/token"
+    }
+  ],
+  "docs": "https://ipinfo.io/developers/lite-api"
+}

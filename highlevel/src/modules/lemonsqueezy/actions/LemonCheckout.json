@@ -1,0 +1,117 @@
+{
+  "kind": "action",
+  "name": "LemonCheckout",
+  "domain": "LemonSqueezy",
+  "params": [
+    {"name": "variant", "type": "text"},
+    {"name": "email", "type": "text"},
+    {"name": "reference", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["LEMONSQUEEZY_API_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["LEMONSQUEEZY_STORE_ID"], "as": "store"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.lemonsqueezy.com/v1/checkouts",
+        {
+          "Authorization": {"text": "Bearer {key}"},
+          "Accept": "application/vnd.api+json",
+          "Content-Type": "application/vnd.api+json"
+        },
+        {
+          "data": {
+            "type": "checkouts",
+            "attributes": {
+              "checkout_data": {"email": "$email", "custom": {"reference": "$reference"}}
+            },
+            "relationships": {
+              "store": {"data": {"type": "stores", "id": "$store"}},
+              "variant": {"data": {"type": "variants", "id": "$variant"}}
+            }
+          }
+        }
+      ],
+      "as": "reply"
+    },
+    {"call": "json.get", "args": ["$reply.json", "errors.0.detail"], "as": "why"},
+    {
+      "fail": {"text": "Lemon Squeezy did not make the checkout: {why}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "data.attributes.url"]}}
+  ],
+  "tests": [
+    {
+      "name": "the checkout is made for the variant, with the email filled in",
+      "given": {"variant": "481", "email": "ada@example.com", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {
+            "data": {
+              "type": "checkouts",
+              "id": "5e8b546c-c561-4a2c-a586-40c18bb2a195",
+              "attributes": {
+                "url": "https://shop.lemonsqueezy.com/checkout/custom/5e8b546c-c561-4a2c-a586-40c18bb2a195"
+              }
+            }
+          }
+        },
+        "secret.get": {"LEMONSQUEEZY_STORE_ID": "1024"}
+      },
+      "expect": {
+        "returns": "https://shop.lemonsqueezy.com/checkout/custom/5e8b546c-c561-4a2c-a586-40c18bb2a195",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.lemonsqueezy.com/v1/checkouts",
+            "headers": {
+              "Authorization": "Bearer <LEMONSQUEEZY_API_KEY>",
+              "Accept": "application/vnd.api+json"
+            },
+            "body": {
+              "data": {
+                "type": "checkouts",
+                "attributes": {
+                  "checkout_data": {"email": "ada@example.com", "custom": {"reference": "A-7"}}
+                },
+                "relationships": {
+                  "store": {"data": {"type": "stores", "id": "1024"}},
+                  "variant": {"data": {"type": "variants", "id": "481"}}
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a variant that is not in the store is refused in its words",
+      "given": {"variant": "9", "email": "ada@example.com", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 422,
+          "json": {
+            "errors": [
+              {
+                "status": "422",
+                "title": "Unprocessable Entity",
+                "detail": "The related variant does not belong to the store."
+              }
+            ]
+          }
+        },
+        "secret.get": {"LEMONSQUEEZY_STORE_ID": "1024"}
+      },
+      "expect": {
+        "fails": "Lemon Squeezy did not make the checkout: The related variant does not belong to the store.",
+        "status": 502
+      }
+    }
+  ]
+}

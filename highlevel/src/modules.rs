@@ -35,6 +35,8 @@ macro_rules! packed {
 /// Every module, in the order the catalogue lists them.
 pub const CATALOGUE: &[Packed] = &[
     packed!("stripe": "actions/StripeCheckout.json", "actions/StripePaid.json", "actions/StripeRefund.json"),
+    packed!("paddle": "actions/PaddleCheckout.json", "actions/PaddlePaid.json"),
+    packed!("lemonsqueezy": "actions/LemonCheckout.json", "actions/LemonPaid.json"),
     packed!("slack": "actions/SlackPost.json"),
     packed!("discord": "actions/DiscordPost.json"),
     packed!("telegram": "actions/TelegramSend.json"),
@@ -47,7 +49,16 @@ pub const CATALOGUE: &[Packed] = &[
     packed!("turnstile": "actions/TurnstilePassed.json"),
     packed!("webhooks": "actions/WebhookSend.json"),
     packed!("github": "actions/GitHubIssue.json"),
+    packed!("linear": "actions/LinearIssue.json"),
+    packed!("gravatar": "actions/GravatarUrl.json", "actions/GravatarName.json"),
     packed!("notion": "actions/NotionPage.json"),
+    packed!("airtable": "actions/AirtableAdd.json", "actions/AirtableFind.json"),
+    packed!("calendar": "actions/CalendarInvite.json", "actions/CalendarLink.json"),
+    packed!("posthog": "actions/PostHogCapture.json", "actions/PostHogFlag.json"),
+    packed!("mapbox": "actions/MapboxAddress.json", "actions/MapboxCoordinates.json"),
+    packed!("ipinfo": "actions/IpCountry.json"),
+    packed!("frankfurter": "actions/CurrencyRate.json", "actions/CurrencyConvert.json"),
+    packed!("vat": "actions/VatNumberValid.json"),
 ];
 
 /// Where the modules of a project are written.

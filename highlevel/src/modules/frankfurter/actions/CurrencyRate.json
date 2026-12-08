@@ -1,0 +1,62 @@
+{
+  "kind": "action",
+  "name": "CurrencyRate",
+  "domain": "Currency",
+  "params": [
+    {"name": "from", "type": "text"},
+    {"name": "to", "type": "text"}
+  ],
+  "returns": {"type": "decimal"},
+  "transaction": false,
+  "steps": [
+    {"call": "str.upper", "args": ["$from"], "as": "base"},
+    {"call": "str.upper", "args": ["$to"], "as": "target"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.frankfurter.dev/v1/latest?base={base}&symbols={target}"},
+        {"Accept": "application/json"},
+        null
+      ],
+      "as": "reply"
+    },
+    {"call": "json.get", "args": ["$reply.json", {"text": "rates.{target}"}], "as": "rate"},
+    {
+      "fail": {"text": "There is no exchange rate from {base} to {target}."},
+      "status": 502,
+      "when": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.not", "args": ["$reply.ok"]},
+          {"call": "is.empty", "args": ["$rate"]}
+        ]
+      }
+    },
+    {"return": "$rate"}
+  ],
+  "tests": [
+    {
+      "name": "the rate from one currency to another",
+      "given": {"from": "eur", "to": "usd"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"amount": 1.0, "base": "EUR", "date": "2026-02-27", "rates": {"USD": 1.0824}}
+        }
+      },
+      "expect": {
+        "returns": 1.0824,
+        "sends": [
+          {"method": "GET", "url": "https://api.frankfurter.dev/v1/latest?base=EUR&symbols=USD"}
+        ]
+      }
+    },
+    {
+      "name": "a currency the bank has no rate for is refused",
+      "given": {"from": "EUR", "to": "XYZ"},
+      "pretend": {"http.send": {"status": 404, "json": {"message": "not found"}}},
+      "expect": {"fails": "There is no exchange rate from EUR to XYZ.", "status": 502}
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "kind": "module",
+  "name": "posthog",
+  "title": "PostHog",
+  "version": "1.0.0",
+  "category": "Analytics",
+  "summary": "Record what people do in the app in PostHog, and ask whether a feature flag is on for someone.",
+  "about": "PostHogCapture records an event for a person, by the id you know them by, with what you want to see beside it as JSON: `{\"call\": \"json.encode\", \"args\": [{\"order\": \"$order.number\"}]}`. PostHogFlag says whether a feature flag is on for a person, as PostHog's release conditions decide; a flag it cannot ask about is off.",
+  "settings": [
+    {
+      "name": "POSTHOG_PROJECT_KEY",
+      "about": "The project's API key, phc_…: it is public, made to be sent from browsers.",
+      "where": "https://us.posthog.com/settings/project",
+      "secret": false
+    },
+    {
+      "name": "POSTHOG_HOST",
+      "about": "Where the project is: us.i.posthog.com, or eu.i.posthog.com for the EU cloud.",
+      "where": "https://posthog.com/docs/api",
+      "secret": false
+    }
+  ],
+  "docs": "https://posthog.com/docs/api/capture"
+}

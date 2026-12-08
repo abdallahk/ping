@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "airtable",
+  "title": "Airtable",
+  "version": "1.0.0",
+  "category": "Productivity",
+  "summary": "Add a record to an Airtable table, and find one by a field.",
+  "about": "AirtableAdd adds a record to a table of your base and gives back its id. Its fields are by their names in Airtable, as JSON: `{\"call\": \"json.encode\", \"args\": [{\"Name\": \"$customer.name\"}]}`; a value Airtable would have to convert, such as a date written as text, is converted. AirtableFind gives back the id of the first record whose field has the value, or nothing: whether someone signed up already, say.",
+  "settings": [
+    {
+      "name": "AIRTABLE_TOKEN",
+      "about": "A personal access token with data.records:read and data.records:write, for the base.",
+      "where": "https://airtable.com/create/tokens"
+    },
+    {
+      "name": "AIRTABLE_BASE_ID",
+      "about": "The base's id, app…, in its address.",
+      "where": "https://airtable.com/developers/web/api/introduction",
+      "secret": false
+    }
+  ],
+  "docs": "https://airtable.com/developers/web/api/create-records"
+}

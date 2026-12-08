@@ -1,0 +1,11 @@
+{
+  "kind": "module",
+  "name": "gravatar",
+  "title": "Gravatar",
+  "version": "1.0.0",
+  "category": "Developer",
+  "summary": "A person's picture and name from their email, as they set them on Gravatar.",
+  "about": "GravatarUrl gives the address of the picture for an email, at a size in pixels, or a pattern made from the email when its owner has none: put it in an image. GravatarName gives the name they show on their Gravatar profile, or nothing. The email is sent as a SHA-256 hash, never as it is.",
+  "settings": [],
+  "docs": "https://docs.gravatar.com/sdk/images/"
+}

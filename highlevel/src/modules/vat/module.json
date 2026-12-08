@@ -1,0 +1,11 @@
+{
+  "kind": "module",
+  "name": "vat",
+  "title": "EU VAT numbers",
+  "version": "1.0.0",
+  "category": "Finance",
+  "summary": "Check that a business's EU VAT number is registered, with the EU's own VIES service.",
+  "about": "VatNumberValid says whether a VAT number is registered in the country it is from, as the EU's VIES service answers for every member state: the country by its two letters (`DE`, or `EL` for Greece), the number with or without them. When a country's service is down, it is refused rather than said to be invalid. VIES is free and needs no key.",
+  "settings": [],
+  "docs": "https://ec.europa.eu/taxation_customs/vies/"
+}

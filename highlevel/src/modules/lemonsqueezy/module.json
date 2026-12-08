@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "lemonsqueezy",
+  "title": "Lemon Squeezy",
+  "version": "1.0.0",
+  "category": "Payments",
+  "summary": "Sell on a Lemon Squeezy checkout, as the merchant of record, and see whether an order was paid.",
+  "about": "LemonCheckout makes a checkout for one of your products' variants, with the customer's email filled in and your reference kept with the order, and gives back its address: send the customer there. LemonPaid says whether an order, by the id the order_created webhook gives, is paid. A test-mode key makes test checkouts.",
+  "settings": [
+    {
+      "name": "LEMONSQUEEZY_API_KEY",
+      "about": "An API key, made under Settings › API.",
+      "where": "https://app.lemonsqueezy.com/settings/api"
+    },
+    {
+      "name": "LEMONSQUEEZY_STORE_ID",
+      "about": "Your store's id, the number under Settings › Stores.",
+      "where": "https://app.lemonsqueezy.com/settings/stores",
+      "secret": false
+    }
+  ],
+  "docs": "https://docs.lemonsqueezy.com/api/checkouts/create-checkout"
+}

@@ -605,8 +605,10 @@ pub struct TestCase {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
-    /// What it gives back. Of a record, the fields that matter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// What it gives back. Of a record, the fields that matter. `null`
+    /// written there expects nothing back, which is not the same as not
+    /// saying.
+    #[serde(default, deserialize_with = "written", skip_serializing_if = "Option::is_none")]
     pub returns: Option<Value>,
     /// The message it refuses with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -626,6 +628,11 @@ pub struct Expect {
     /// The requests it sends with `http.send`, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sends: Option<Vec<Sent>>,
+}
+
+/// A value that is there, `null` included: absent is `None` by `default`.
+fn written<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// A request a test expects an action to send to another server.
@@ -1565,6 +1572,16 @@ pub fn api_changes(old: &[Route], new: &[Route]) -> Vec<ApiChange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_can_expect_nothing_back() {
+        // `null` written is an expectation; leaving it out is none.
+        let nothing: Expect = serde_json::from_str(r#"{"returns": null}"#).unwrap();
+        assert_eq!(nothing.returns, Some(Value::Null));
+        let unsaid: Expect = serde_json::from_str("{}").unwrap();
+        assert_eq!(unsaid.returns, None);
+        assert_eq!(serde_json::to_string(&nothing).unwrap(), r#"{"returns":null}"#);
+    }
     use crate::source::{load, Files};
 
     const ENTRIES: &str = r#"[

@@ -1,0 +1,56 @@
+{
+  "kind": "action",
+  "name": "CalendarLink",
+  "domain": "Calendar",
+  "params": [
+    {"name": "title", "type": "text"},
+    {"name": "starts", "type": "datetime"},
+    {"name": "ends", "type": "datetime"},
+    {"name": "location", "type": "text"},
+    {"name": "details", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "date.format", "args": ["$starts", "Ymd"], "as": "start_day"},
+    {"call": "date.format", "args": ["$starts", "His"], "as": "start_time"},
+    {"call": "date.format", "args": ["$ends", "Ymd"], "as": "end_day"},
+    {"call": "date.format", "args": ["$ends", "His"], "as": "end_time"},
+    {"call": "str.url_encode", "args": ["$title"], "as": "name"},
+    {"call": "str.url_encode", "args": ["$location"], "as": "where"},
+    {"call": "str.url_encode", "args": ["$details"], "as": "what"},
+    {
+      "return": {
+        "text": "https://calendar.google.com/calendar/render?action=TEMPLATE&text={name}&dates={start_day}T{start_time}Z/{end_day}T{end_time}Z&location={where}&details={what}"
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "the link fills the event in",
+      "given": {
+        "title": "Fitting, at the shop",
+        "starts": "2026-03-12 15:00:00",
+        "ends": "2026-03-12 16:00:00",
+        "location": "12 Rue de Rivoli; Paris",
+        "details": "Bring the shoes.\nAsk for Ada."
+      },
+      "expect": {
+        "returns": "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Fitting%2C%20at%20the%20shop&dates=20260312T150000Z/20260312T160000Z&location=12%20Rue%20de%20Rivoli%3B%20Paris&details=Bring%20the%20shoes.%0AAsk%20for%20Ada."
+      }
+    },
+    {
+      "name": "a plain one too",
+      "given": {
+        "title": "Call with Ada",
+        "starts": "2026-04-01 08:30:00",
+        "ends": "2026-04-01 09:00:00",
+        "location": "Online",
+        "details": "The link is in your email."
+      },
+      "expect": {
+        "returns": "https://calendar.google.com/calendar/render?action=TEMPLATE&text=Call%20with%20Ada&dates=20260401T083000Z/20260401T090000Z&location=Online&details=The%20link%20is%20in%20your%20email."
+      }
+    }
+  ]
+}

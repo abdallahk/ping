@@ -1,0 +1,89 @@
+{
+  "kind": "action",
+  "name": "PaddlePaid",
+  "domain": "Paddle",
+  "params": [
+    {"name": "transaction", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["PADDLE_API_KEY"], "as": "key"},
+    {
+      "call": "str.replace",
+      "args": [
+        {
+          "call": "str.replace",
+          "args": [
+            {"call": "json.get", "args": [{"call": "str.split", "args": ["$key", "_"]}, "1"]},
+            "live",
+            ""
+          ]
+        },
+        "sdbx",
+        "sandbox-"
+      ],
+      "as": "where"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://{where}api.paddle.com/transactions/{transaction}"},
+        {"Authorization": {"text": "Bearer {key}"}},
+        null
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Paddle did not find the transaction: {reply.json.error.detail}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"call": "json.get", "args": ["$reply.json", "data.status"], "as": "status"},
+    {
+      "return": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.equal", "args": ["$status", "paid"]},
+          {"call": "is.equal", "args": ["$status", "completed"]}
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "a completed transaction was paid",
+      "given": {"transaction": "txn_01hv8wptq8987qeep44cyrewp9"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"data": {"id": "txn_01hv8wptq8987qeep44cyrewp9", "status": "completed"}}
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_sdbx_apikey_01hv8x"}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://sandbox-api.paddle.com/transactions/txn_01hv8wptq8987qeep44cyrewp9",
+            "headers": {"Authorization": "Bearer pdl_sdbx_apikey_01hv8x"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "one still ready to pay was not",
+      "given": {"transaction": "txn_01hv8wptq8987qeep44cyrewp9"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"data": {"id": "txn_01hv8wptq8987qeep44cyrewp9", "status": "ready"}}
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_live_apikey_01hv8x"}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

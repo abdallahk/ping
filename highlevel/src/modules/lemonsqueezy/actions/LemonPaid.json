@@ -1,0 +1,79 @@
+{
+  "kind": "action",
+  "name": "LemonPaid",
+  "domain": "LemonSqueezy",
+  "params": [
+    {"name": "order", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["LEMONSQUEEZY_API_KEY"], "as": "key"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.lemonsqueezy.com/v1/orders/{order}"},
+        {"Authorization": {"text": "Bearer {key}"}, "Accept": "application/vnd.api+json"},
+        null
+      ],
+      "as": "reply"
+    },
+    {"call": "json.get", "args": ["$reply.json", "errors.0.detail"], "as": "why"},
+    {
+      "fail": {"text": "Lemon Squeezy did not find the order: {why}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {
+      "return": {
+        "call": "is.equal",
+        "args": [
+          {"call": "json.get", "args": ["$reply.json", "data.attributes.status"]},
+          "paid"
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "a paid order is paid",
+      "given": {"order": "1"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "data": {"type": "orders", "id": "1", "attributes": {"status": "paid", "total": 999}}
+          }
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.lemonsqueezy.com/v1/orders/1",
+            "headers": {"Authorization": "Bearer <LEMONSQUEEZY_API_KEY>"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "a refunded one is not",
+      "given": {"order": "1"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "data": {
+              "type": "orders",
+              "id": "1",
+              "attributes": {"status": "refunded", "total": 999}
+            }
+          }
+        }
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

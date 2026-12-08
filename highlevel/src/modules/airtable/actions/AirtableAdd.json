@@ -1,0 +1,83 @@
+{
+  "kind": "action",
+  "name": "AirtableAdd",
+  "domain": "Airtable",
+  "params": [
+    {"name": "table", "type": "text"},
+    {"name": "fields", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["AIRTABLE_TOKEN"], "as": "key"},
+    {"call": "secret.get", "args": ["AIRTABLE_BASE_ID"], "as": "base"},
+    {"call": "str.url_encode", "args": ["$table"], "as": "path"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://api.airtable.com/v0/{base}/{path}"},
+        {"Authorization": {"text": "Bearer {key}"}, "Content-Type": "application/json"},
+        {"fields": {"call": "json.decode", "args": ["$fields"]}, "typecast": true}
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Airtable did not add the record: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "id"]}}
+  ],
+  "tests": [
+    {
+      "name": "the record is added with its fields",
+      "given": {
+        "table": "Sign ups",
+        "fields": "{\"Name\": \"Ada Lovelace\", \"Email\": \"ada@example.com\"}"
+      },
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "id": "rec560UJdUtocSouk",
+            "createdTime": "2026-03-01T09:00:00.000Z",
+            "fields": {"Name": "Ada Lovelace", "Email": "ada@example.com"}
+          }
+        },
+        "secret.get": {"AIRTABLE_BASE_ID": "appQ6ZSi3t8nRMYJz"}
+      },
+      "expect": {
+        "returns": "rec560UJdUtocSouk",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.airtable.com/v0/appQ6ZSi3t8nRMYJz/Sign%20ups",
+            "headers": {"Authorization": "Bearer <AIRTABLE_TOKEN>"},
+            "body": {
+              "fields": {"Name": "Ada Lovelace", "Email": "ada@example.com"},
+              "typecast": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a field the table does not have is refused in Airtable's words",
+      "given": {"table": "Sign ups", "fields": "{\"Nme\": \"Ada Lovelace\"}"},
+      "pretend": {
+        "http.send": {
+          "status": 422,
+          "json": {
+            "error": {"type": "UNKNOWN_FIELD_NAME", "message": "Unknown field name: \"Nme\""}
+          }
+        },
+        "secret.get": {"AIRTABLE_BASE_ID": "appQ6ZSi3t8nRMYJz"}
+      },
+      "expect": {
+        "fails": "Airtable did not add the record: Unknown field name: \"Nme\"",
+        "status": 502
+      }
+    }
+  ]
+}

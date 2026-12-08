@@ -1,0 +1,11 @@
+{
+  "kind": "module",
+  "name": "calendar",
+  "title": "Calendar invites",
+  "version": "1.0.0",
+  "category": "Productivity",
+  "summary": "An event as an .ics invite any calendar opens, or a link that adds it to Google Calendar.",
+  "about": "CalendarInvite gives the text of an .ics file for an event, which Apple Calendar, Google Calendar and Outlook all open: keep it with `storage.put` to link to it. CalendarLink gives an address that opens Google Calendar with the event filled in, to add with a click. Times are written as UTC, as the app keeps them. Nothing is sent anywhere.",
+  "settings": [],
+  "docs": "https://datatracker.ietf.org/doc/html/rfc5545"
+}

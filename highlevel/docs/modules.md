@@ -57,6 +57,8 @@ Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, 
 | Module | What it does | Actions | Reads from .env |
 | --- | --- | --- | --- |
 | `stripe` · Payments | Take a payment on Stripe Checkout, see whether it was paid, and refund it. | StripeCheckout, StripePaid, StripeRefund | `STRIPE_SECRET` |
+| `paddle` · Payments | Take a payment on Paddle's checkout, as the merchant of record, and see whether it was paid. | PaddleCheckout, PaddlePaid | `PADDLE_API_KEY` |
+| `lemonsqueezy` · Payments | Sell on a Lemon Squeezy checkout, as the merchant of record, and see whether an order was paid. | LemonCheckout, LemonPaid | `LEMONSQUEEZY_API_KEY`, `LEMONSQUEEZY_STORE_ID` |
 | `slack` · Messaging | Post a message to a Slack channel. | SlackPost | `SLACK_WEBHOOK_URL` |
 | `discord` · Messaging | Post a message to a Discord channel. | DiscordPost | `DISCORD_WEBHOOK_URL` |
 | `telegram` · Messaging | Send a message from your Telegram bot to a chat. | TelegramSend | `TELEGRAM_BOT_TOKEN` |
@@ -66,7 +68,16 @@ Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, 
 | `mailchimp` · Marketing | Add a person to your Mailchimp audience. | MailchimpSubscribe | `MAILCHIMP_API_KEY`, `MAILCHIMP_AUDIENCE_ID` |
 | `hubspot` · Marketing | Add a contact to HubSpot's CRM. | HubSpotContact | `HUBSPOT_TOKEN` |
 | `claude` · AI | Ask Claude, Anthropic's model, and get its answer as text. | ClaudeAsk, ClaudeAskWith | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` |
+| `turnstile` · Security | Tell people from bots on a form, without a puzzle, with Cloudflare Turnstile. | TurnstilePassed | `TURNSTILE_SECRET_KEY` |
 | `webhooks` · Developer | Tell another system what happened, with a signature it can check. | WebhookSend | `WEBHOOK_SECRET` |
 | `github` · Developer | Open an issue in a GitHub repository. | GitHubIssue | `GITHUB_TOKEN`, `GITHUB_REPOSITORY` |
+| `linear` · Developer | Open an issue in a Linear team. | LinearIssue | `LINEAR_API_KEY`, `LINEAR_TEAM` |
+| `gravatar` · Developer | A person's picture and name from their email, as they set them on Gravatar. | GravatarUrl, GravatarName | nothing |
 | `notion` · Productivity | Add a page to a Notion database. | NotionPage | `NOTION_TOKEN`, `NOTION_DATABASE_ID` |
-| `turnstile` · Security | Tell people from bots on a form, without a puzzle, with Cloudflare Turnstile. | TurnstilePassed | `TURNSTILE_SECRET_KEY` |
+| `airtable` · Productivity | Add a record to an Airtable table, and find one by a field. | AirtableAdd, AirtableFind | `AIRTABLE_TOKEN`, `AIRTABLE_BASE_ID` |
+| `calendar` · Productivity | An event as an .ics invite any calendar opens, or a link that adds it to Google Calendar. | CalendarInvite, CalendarLink | nothing |
+| `posthog` · Analytics | Record what people do in the app in PostHog, and ask whether a feature flag is on for someone. | PostHogCapture, PostHogFlag | `POSTHOG_PROJECT_KEY`, `POSTHOG_HOST` |
+| `mapbox` · Location | Turn an address into the place it names: its full address, and where it is on the map. | MapboxAddress, MapboxCoordinates | `MAPBOX_TOKEN` |
+| `ipinfo` · Location | Tell which country a visitor is in from their IP address. | IpCountry | `IPINFO_TOKEN` |
+| `frankfurter` · Finance | Today's exchange rate between two currencies, and an amount converted with it. | CurrencyRate, CurrencyConvert | nothing |
+| `vat` · Finance | Check that a business's EU VAT number is registered, with the EU's own VIES service. | VatNumberValid | nothing |

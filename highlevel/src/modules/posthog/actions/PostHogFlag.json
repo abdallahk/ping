@@ -1,0 +1,100 @@
+{
+  "kind": "action",
+  "name": "PostHogFlag",
+  "domain": "PostHog",
+  "params": [
+    {"name": "person", "type": "text"},
+    {"name": "flag", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["POSTHOG_PROJECT_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["POSTHOG_HOST"], "as": "place"},
+    {
+      "call": "str.replace",
+      "args": [
+        {"call": "str.replace", "args": ["$place", "https://", ""]},
+        "/",
+        ""
+      ],
+      "as": "host"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://{host}/flags?v=2"},
+        {"Content-Type": "application/json"},
+        {"api_key": "$key", "distinct_id": "$person"}
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "PostHog did not say whether {flag} is on: {reply.status} {reply.body}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {
+      "return": {
+        "call": "is.equal",
+        "args": [
+          {"call": "json.get", "args": ["$reply.json", {"text": "flags.{flag}.enabled"}]},
+          true
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "a flag on for the person is on",
+      "given": {"person": "user-7", "flag": "new-checkout"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "flags": {"new-checkout": {"key": "new-checkout", "enabled": true, "variant": null}},
+            "errorsWhileComputingFlags": false
+          }
+        },
+        "secret.get": {"POSTHOG_PROJECT_KEY": "phc_shop123", "POSTHOG_HOST": "eu.i.posthog.com"}
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://eu.i.posthog.com/flags?v=2",
+            "body": {"api_key": "phc_shop123", "distinct_id": "user-7"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "one PostHog does not name is off",
+      "given": {"person": "user-7", "flag": "new-checkout"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "flags": {"dark-mode": {"key": "dark-mode", "enabled": true}},
+            "errorsWhileComputingFlags": false
+          }
+        },
+        "secret.get": {"POSTHOG_PROJECT_KEY": "phc_shop123", "POSTHOG_HOST": "eu.i.posthog.com"}
+      },
+      "expect": {"returns": false}
+    },
+    {
+      "name": "when PostHog cannot be asked, it is off",
+      "given": {"person": "user-7", "flag": "new-checkout"},
+      "pretend": {
+        "http.send": {"status": 503, "body": "Service Unavailable"},
+        "secret.get": {"POSTHOG_PROJECT_KEY": "phc_shop123", "POSTHOG_HOST": "eu.i.posthog.com"}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

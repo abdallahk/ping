@@ -1,0 +1,92 @@
+{
+  "kind": "action",
+  "name": "PostHogCapture",
+  "domain": "PostHog",
+  "params": [
+    {"name": "person", "type": "text"},
+    {"name": "event", "type": "text"},
+    {"name": "properties", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["POSTHOG_PROJECT_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["POSTHOG_HOST"], "as": "place"},
+    {
+      "call": "str.replace",
+      "args": [
+        {"call": "str.replace", "args": ["$place", "https://", ""]},
+        "/",
+        ""
+      ],
+      "as": "host"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://{host}/i/v0/e/"},
+        {"Content-Type": "application/json"},
+        {
+          "api_key": "$key",
+          "event": "$event",
+          "distinct_id": "$person",
+          "properties": {"call": "json.decode", "args": ["$properties"]}
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "call": "log.warning",
+      "args": [
+        {"text": "PostHog did not take {event}: {reply.status} {reply.body}"}
+      ],
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": "$reply.ok"}
+  ],
+  "tests": [
+    {
+      "name": "the event is sent with the person and what goes with it",
+      "given": {
+        "person": "user-7",
+        "event": "order paid",
+        "properties": "{\"order\": \"A-7\", \"total\": 19.5}"
+      },
+      "pretend": {
+        "http.send": {"status": 200, "json": {"status": "Ok"}},
+        "secret.get": {
+          "POSTHOG_PROJECT_KEY": "phc_shop123",
+          "POSTHOG_HOST": "https://eu.i.posthog.com/"
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://eu.i.posthog.com/i/v0/e/",
+            "body": {
+              "api_key": "phc_shop123",
+              "event": "order paid",
+              "distinct_id": "user-7",
+              "properties": {"order": "A-7", "total": 19.5}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a key PostHog does not know is not taken",
+      "given": {"person": "user-7", "event": "order paid", "properties": "{}"},
+      "pretend": {
+        "http.send": {
+          "status": 401,
+          "json": {"type": "authentication_error", "detail": "Project API key invalid."}
+        },
+        "secret.get": {"POSTHOG_PROJECT_KEY": "phc_shop123", "POSTHOG_HOST": "eu.i.posthog.com"}
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

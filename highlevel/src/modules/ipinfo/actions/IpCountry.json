@@ -1,0 +1,85 @@
+{
+  "kind": "action",
+  "name": "IpCountry",
+  "domain": "IPinfo",
+  "params": [
+    {"name": "ip", "type": "text"}
+  ],
+  "returns": {"type": "text", "optional": true},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["IPINFO_TOKEN"], "as": "token"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.ipinfo.io/lite/{ip}?token={token}"},
+        {"Accept": "application/json"},
+        null
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "IPinfo did not look the address up: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "country_code"]}}
+  ],
+  "tests": [
+    {
+      "name": "an address gives its country",
+      "given": {"ip": "81.2.69.160"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "ip": "81.2.69.160",
+            "asn": "AS20712",
+            "country_code": "GB",
+            "country": "United Kingdom",
+            "continent_code": "EU",
+            "continent": "Europe"
+          }
+        },
+        "secret.get": {"IPINFO_TOKEN": "a1b2c3d4e5f607"}
+      },
+      "expect": {
+        "returns": "GB",
+        "sends": [
+          {"method": "GET", "url": "https://api.ipinfo.io/lite/81.2.69.160?token=a1b2c3d4e5f607"}
+        ]
+      }
+    },
+    {
+      "name": "a private address gives nothing",
+      "given": {"ip": "10.0.0.7"},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"ip": "10.0.0.7", "bogon": true}},
+        "secret.get": {"IPINFO_TOKEN": "a1b2c3d4e5f607"}
+      },
+      "expect": {"returns": null}
+    },
+    {
+      "name": "a token IPinfo does not know is refused in its words",
+      "given": {"ip": "81.2.69.160"},
+      "pretend": {
+        "http.send": {
+          "status": 403,
+          "json": {
+            "status": 403,
+            "error": {
+              "title": "Unknown token",
+              "message": "Please ensure you've entered your token correctly."
+            }
+          }
+        },
+        "secret.get": {"IPINFO_TOKEN": "a1b2c3d4e5f607"}
+      },
+      "expect": {
+        "fails": "IPinfo did not look the address up: Please ensure you've entered your token correctly.",
+        "status": 502
+      }
+    }
+  ]
+}

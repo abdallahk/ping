@@ -1,0 +1,23 @@
+{
+  "kind": "module",
+  "name": "linear",
+  "title": "Linear",
+  "version": "1.0.0",
+  "category": "Developer",
+  "summary": "Open an issue in a Linear team.",
+  "about": "LinearIssue opens an issue in your team, with a title and a description in Markdown, and gives back its address. The team is named by its key, the letters before each issue's number: `ENG` in ENG-123.",
+  "settings": [
+    {
+      "name": "LINEAR_API_KEY",
+      "about": "A personal API key, lin_api_…, made under Settings › Security & access.",
+      "where": "https://linear.app/settings/account/security"
+    },
+    {
+      "name": "LINEAR_TEAM",
+      "about": "The team's key: ENG in ENG-123.",
+      "where": "https://linear.app/settings/teams",
+      "secret": false
+    }
+  ],
+  "docs": "https://linear.app/developers/graphql"
+}

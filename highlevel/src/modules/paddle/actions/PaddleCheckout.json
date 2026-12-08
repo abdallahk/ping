@@ -1,0 +1,150 @@
+{
+  "kind": "action",
+  "name": "PaddleCheckout",
+  "domain": "Paddle",
+  "params": [
+    {"name": "price", "type": "text"},
+    {"name": "reference", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["PADDLE_API_KEY"], "as": "key"},
+    {
+      "call": "str.replace",
+      "args": [
+        {
+          "call": "str.replace",
+          "args": [
+            {"call": "json.get", "args": [{"call": "str.split", "args": ["$key", "_"]}, "1"]},
+            "live",
+            ""
+          ]
+        },
+        "sdbx",
+        "sandbox-"
+      ],
+      "as": "where"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        {"text": "https://{where}api.paddle.com/transactions"},
+        {"Authorization": {"text": "Bearer {key}"}, "Content-Type": "application/json"},
+        {
+          "items": [
+            {"price_id": "$price", "quantity": 1}
+          ],
+          "custom_data": {"reference": "$reference"}
+        }
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Paddle did not make the checkout: {reply.json.error.detail}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"call": "json.get", "args": ["$reply.json", "data.checkout.url"], "as": "address"},
+    {
+      "fail": "Paddle gave no checkout address: set a default payment link under Checkout settings.",
+      "status": 502,
+      "when": {"call": "is.empty", "args": ["$address"]}
+    },
+    {"return": "$address"}
+  ],
+  "tests": [
+    {
+      "name": "a sandbox key makes the checkout in the sandbox",
+      "given": {"price": "pri_01gsz8x8sawmvhz1pv30nge1ke", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {
+            "data": {
+              "id": "txn_01hv8wptq8987qeep44cyrewp9",
+              "status": "ready",
+              "checkout": {"url": "https://shop.test/pay?_ptxn=txn_01hv8wptq8987qeep44cyrewp9"}
+            }
+          }
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_sdbx_apikey_01hv8x"}
+      },
+      "expect": {
+        "returns": "https://shop.test/pay?_ptxn=txn_01hv8wptq8987qeep44cyrewp9",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://sandbox-api.paddle.com/transactions",
+            "headers": {"Authorization": "Bearer pdl_sdbx_apikey_01hv8x"},
+            "body": {
+              "items": [
+                {"price_id": "pri_01gsz8x8sawmvhz1pv30nge1ke", "quantity": 1}
+              ],
+              "custom_data": {"reference": "A-7"}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a live key makes it in Paddle",
+      "given": {"price": "pri_01gsz8x8sawmvhz1pv30nge1ke", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {
+            "data": {
+              "id": "txn_01hv8wptq8987qeep44cyrewp9",
+              "status": "ready",
+              "checkout": {"url": "https://shop.test/pay?_ptxn=txn_01hv8wptq8987qeep44cyrewp9"}
+            }
+          }
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_live_apikey_01hv8x"}
+      },
+      "expect": {
+        "returns": "https://shop.test/pay?_ptxn=txn_01hv8wptq8987qeep44cyrewp9",
+        "sends": [
+          {"method": "POST", "url": "https://api.paddle.com/transactions"}
+        ]
+      }
+    },
+    {
+      "name": "with no payment link set, there is no checkout to send them to",
+      "given": {"price": "pri_01gsz8x8sawmvhz1pv30nge1ke", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 201,
+          "json": {
+            "data": {
+              "id": "txn_01hv8wptq8987qeep44cyrewp9",
+              "status": "ready",
+              "checkout": {"url": null}
+            }
+          }
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_sdbx_apikey_01hv8x"}
+      },
+      "expect": {
+        "fails": "Paddle gave no checkout address: set a default payment link under Checkout settings.",
+        "status": 502
+      }
+    },
+    {
+      "name": "a price Paddle does not know is refused in its words",
+      "given": {"price": "pri_gone", "reference": "A-7"},
+      "pretend": {
+        "http.send": {
+          "status": 400,
+          "json": {
+            "error": {"type": "request_error", "code": "bad_request", "detail": "Invalid request."}
+          }
+        },
+        "secret.get": {"PADDLE_API_KEY": "pdl_sdbx_apikey_01hv8x"}
+      },
+      "expect": {"fails": "Paddle did not make the checkout: Invalid request.", "status": 502}
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "kind": "action",
+  "name": "LinearIssue",
+  "domain": "Linear",
+  "params": [
+    {"name": "title", "type": "text"},
+    {"name": "description", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["LINEAR_API_KEY"], "as": "key"},
+    {"call": "secret.get", "args": ["LINEAR_TEAM"], "as": "team"},
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.linear.app/graphql",
+        {"Authorization": "$key", "Content-Type": "application/json"},
+        {
+          "query": "query Team($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }",
+          "variables": {"key": "$team"}
+        }
+      ],
+      "as": "found"
+    },
+    {"call": "json.get", "args": ["$found.json", "errors.0.message"], "as": "why"},
+    {
+      "fail": {"text": "Linear did not answer: {why}"},
+      "status": 502,
+      "when": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.not", "args": ["$found.ok"]},
+          {"call": "is.present", "args": [{"call": "json.get", "args": ["$found.json", "errors"]}]}
+        ]
+      }
+    },
+    {"call": "json.get", "args": ["$found.json", "data.teams.nodes.0.id"], "as": "team_id"},
+    {
+      "fail": {"text": "Linear has no team with the key {team}."},
+      "status": 502,
+      "when": {"call": "is.empty", "args": ["$team_id"]}
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://api.linear.app/graphql",
+        {"Authorization": "$key", "Content-Type": "application/json"},
+        {
+          "query": "mutation Issue($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+          "variables": {
+            "input": {"teamId": "$team_id", "title": "$title", "description": "$description"}
+          }
+        }
+      ],
+      "as": "reply"
+    },
+    {"call": "json.get", "args": ["$reply.json", "errors.0.message"], "as": "refusal"},
+    {
+      "fail": {"text": "Linear did not open the issue: {refusal}"},
+      "status": 502,
+      "when": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.not", "args": ["$reply.ok"]},
+          {"call": "is.present", "args": [{"call": "json.get", "args": ["$reply.json", "errors"]}]}
+        ]
+      }
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "data.issueCreate.issue.url"]}}
+  ],
+  "tests": [
+    {
+      "name": "the issue is opened in the team",
+      "given": {"title": "Refund failed for A-7", "description": "Stripe said **card_declined**."},
+      "pretend": {
+        "http.send": [
+          {
+            "status": 200,
+            "json": {"data": {"teams": {"nodes": [{"id": "9cfb482a-81e3-4154-b5b9-2c805e70a02d"}]}}}
+          },
+          {
+            "status": 200,
+            "json": {
+              "data": {
+                "issueCreate": {
+                  "success": true,
+                  "issue": {
+                    "identifier": "ENG-123",
+                    "url": "https://linear.app/shop/issue/ENG-123/refund-failed-for-a-7"
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "secret.get": {"LINEAR_TEAM": "ENG"}
+      },
+      "expect": {
+        "returns": "https://linear.app/shop/issue/ENG-123/refund-failed-for-a-7",
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "headers": {"Authorization": "<LINEAR_API_KEY>"},
+            "body": {
+              "query": "query Team($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }",
+              "variables": {"key": "ENG"}
+            }
+          },
+          {
+            "method": "POST",
+            "url": "https://api.linear.app/graphql",
+            "body": {
+              "query": "mutation Issue($input: IssueCreateInput!) { issueCreate(input: $input) { success issue { identifier url } } }",
+              "variables": {
+                "input": {
+                  "teamId": "9cfb482a-81e3-4154-b5b9-2c805e70a02d",
+                  "title": "Refund failed for A-7",
+                  "description": "Stripe said **card_declined**."
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "a team key Linear does not know is refused",
+      "given": {"title": "Refund failed for A-7", "description": ""},
+      "pretend": {
+        "http.send": [
+          {"status": 200, "json": {"data": {"teams": {"nodes": []}}}}
+        ],
+        "secret.get": {"LINEAR_TEAM": "ENG"}
+      },
+      "expect": {"fails": "Linear has no team with the key ENG.", "status": 502}
+    },
+    {
+      "name": "a key Linear does not take is refused in its words",
+      "given": {"title": "Refund failed for A-7", "description": ""},
+      "pretend": {
+        "http.send": [
+          {
+            "status": 400,
+            "json": {
+              "errors": [
+                {
+                  "message": "Authentication required, not authenticated",
+                  "extensions": {"code": "AUTHENTICATION_ERROR"}
+                }
+              ]
+            }
+          }
+        ],
+        "secret.get": {"LINEAR_TEAM": "ENG"}
+      },
+      "expect": {
+        "fails": "Linear did not answer: Authentication required, not authenticated",
+        "status": 502
+      }
+    }
+  ]
+}

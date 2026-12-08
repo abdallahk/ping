@@ -1,0 +1,48 @@
+{
+  "kind": "action",
+  "name": "CurrencyConvert",
+  "domain": "Currency",
+  "params": [
+    {"name": "amount", "type": "decimal"},
+    {"name": "from", "type": "text"},
+    {"name": "to", "type": "text"}
+  ],
+  "returns": {"type": "decimal"},
+  "transaction": false,
+  "steps": [
+    {"call": "CurrencyRate", "args": ["$from", "$to"], "as": "rate"},
+    {
+      "return": {
+        "call": "num.round",
+        "args": [
+          {"call": "num.multiply", "args": ["$amount", "$rate"]},
+          2
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "an amount is converted, to the cent",
+      "given": {"amount": 19.5, "from": "EUR", "to": "USD"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"amount": 1.0, "base": "EUR", "date": "2026-02-27", "rates": {"USD": 1.0824}}
+        }
+      },
+      "expect": {
+        "returns": 21.11,
+        "sends": [
+          {"method": "GET", "url": "https://api.frankfurter.dev/v1/latest?base=EUR&symbols=USD"}
+        ]
+      }
+    },
+    {
+      "name": "with no rate, nothing is converted",
+      "given": {"amount": 19.5, "from": "EUR", "to": "XYZ"},
+      "pretend": {"http.send": {"status": 404, "json": {"message": "not found"}}},
+      "expect": {"fails": "There is no exchange rate from EUR to XYZ.", "status": 502}
+    }
+  ]
+}

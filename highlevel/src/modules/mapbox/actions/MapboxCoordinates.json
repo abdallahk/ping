@@ -1,0 +1,94 @@
+{
+  "kind": "action",
+  "name": "MapboxCoordinates",
+  "domain": "Mapbox",
+  "params": [
+    {"name": "address", "type": "text"}
+  ],
+  "returns": {"type": "text", "optional": true},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["MAPBOX_TOKEN"], "as": "token"},
+    {"call": "str.url_encode", "args": ["$address"], "as": "query"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {
+          "text": "https://api.mapbox.com/search/geocode/v6/forward?q={query}&limit=1&access_token={token}"
+        },
+        {"Accept": "application/json"},
+        null
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Mapbox did not look the address up: {reply.json.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"call": "json.get", "args": ["$reply.json", "features.0.properties"], "as": "place"},
+    {"return": null, "when": {"call": "is.empty", "args": ["$place"]}},
+    {
+      "call": "num.format",
+      "args": [
+        {"call": "json.get", "args": ["$place", "coordinates.latitude"]},
+        6
+      ],
+      "as": "latitude"
+    },
+    {
+      "call": "num.format",
+      "args": [
+        {"call": "json.get", "args": ["$place", "coordinates.longitude"]},
+        6
+      ],
+      "as": "longitude"
+    },
+    {"return": {"text": "{latitude},{longitude}"}}
+  ],
+  "tests": [
+    {
+      "name": "an address is found on the map",
+      "given": {"address": "10 Downing St, London"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "type": "FeatureCollection",
+            "features": [
+              {
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [-0.127695, 51.50354]},
+                "properties": {
+                  "name": "10 Downing Street",
+                  "full_address": "10 Downing Street, London, SW1A 2AA, United Kingdom",
+                  "coordinates": {"longitude": -0.127695, "latitude": 51.50354}
+                }
+              }
+            ]
+          }
+        },
+        "secret.get": {"MAPBOX_TOKEN": "pk.eyJ1Ijoic2hvcCJ9.c2hvcA"}
+      },
+      "expect": {
+        "returns": "51.503540,-0.127695",
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.mapbox.com/search/geocode/v6/forward?q=10%20Downing%20St%2C%20London&limit=1&access_token=pk.eyJ1Ijoic2hvcCJ9.c2hvcA"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an address that matches no place gives nothing",
+      "given": {"address": "nowhere at all"},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"type": "FeatureCollection", "features": []}},
+        "secret.get": {"MAPBOX_TOKEN": "pk.eyJ1Ijoic2hvcCJ9.c2hvcA"}
+      },
+      "expect": {"returns": null}
+    }
+  ]
+}

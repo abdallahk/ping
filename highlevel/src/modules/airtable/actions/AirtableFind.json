@@ -1,0 +1,89 @@
+{
+  "kind": "action",
+  "name": "AirtableFind",
+  "domain": "Airtable",
+  "params": [
+    {"name": "table", "type": "text"},
+    {"name": "field", "type": "text"},
+    {"name": "value", "type": "text"}
+  ],
+  "returns": {"type": "text", "optional": true},
+  "transaction": false,
+  "steps": [
+    {"call": "secret.get", "args": ["AIRTABLE_TOKEN"], "as": "key"},
+    {"call": "secret.get", "args": ["AIRTABLE_BASE_ID"], "as": "base"},
+    {"call": "str.url_encode", "args": ["$table"], "as": "path"},
+    {
+      "call": "str.replace",
+      "args": [
+        {"call": "str.replace", "args": ["$value", "\\", "\\\\"]},
+        "'",
+        "\\'"
+      ],
+      "as": "quoted"
+    },
+    {"call": "str.url_encode", "args": [{"text": "{{{field}}} = '{quoted}'"}], "as": "formula"},
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.airtable.com/v0/{base}/{path}?maxRecords=1&filterByFormula={formula}"},
+        {"Authorization": {"text": "Bearer {key}"}},
+        null
+      ],
+      "as": "reply"
+    },
+    {
+      "fail": {"text": "Airtable did not look in the table: {reply.json.error.message}"},
+      "status": 502,
+      "when": {"call": "is.not", "args": ["$reply.ok"]}
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "records.0.id"]}}
+  ],
+  "tests": [
+    {
+      "name": "the first record with the value is given back",
+      "given": {"table": "Sign ups", "field": "Email", "value": "ada@example.com"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "records": [
+              {
+                "id": "rec560UJdUtocSouk",
+                "fields": {"Name": "Ada Lovelace", "Email": "ada@example.com"}
+              }
+            ]
+          }
+        },
+        "secret.get": {"AIRTABLE_BASE_ID": "appQ6ZSi3t8nRMYJz"}
+      },
+      "expect": {
+        "returns": "rec560UJdUtocSouk",
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.airtable.com/v0/appQ6ZSi3t8nRMYJz/Sign%20ups?maxRecords=1&filterByFormula=%7BEmail%7D%20%3D%20%27ada%40example.com%27"
+          }
+        ]
+      }
+    },
+    {
+      "name": "none with it gives nothing back",
+      "given": {"table": "Sign ups", "field": "Email", "value": "o'brien@example.com"},
+      "pretend": {
+        "http.send": {"status": 200, "json": {"records": []}},
+        "secret.get": {"AIRTABLE_BASE_ID": "appQ6ZSi3t8nRMYJz"}
+      },
+      "expect": {
+        "returns": null,
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.airtable.com/v0/appQ6ZSi3t8nRMYJz/Sign%20ups?maxRecords=1&filterByFormula=%7BEmail%7D%20%3D%20%27o%5C%27brien%40example.com%27"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "kind": "action",
+  "name": "CalendarInvite",
+  "domain": "Calendar",
+  "params": [
+    {"name": "title", "type": "text"},
+    {"name": "starts", "type": "datetime"},
+    {"name": "ends", "type": "datetime"},
+    {"name": "location", "type": "text"},
+    {"name": "details", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {"call": "date.format", "args": ["$starts", "Ymd"], "as": "start_day"},
+    {"call": "date.format", "args": ["$starts", "His"], "as": "start_time"},
+    {"call": "date.format", "args": ["$ends", "Ymd"], "as": "end_day"},
+    {"call": "date.format", "args": ["$ends", "His"], "as": "end_time"},
+    {"call": "date.format", "args": [{"call": "date.now", "args": []}, "Ymd"], "as": "stamp_day"},
+    {"call": "date.format", "args": [{"call": "date.now", "args": []}, "His"], "as": "stamp_time"},
+    {"call": "hash.sha256", "args": [{"text": "{title}|{start_day}T{start_time}Z"}], "as": "uid"},
+    {
+      "call": "str.replace",
+      "args": [
+        {
+          "call": "str.replace",
+          "args": [
+            {
+              "call": "str.replace",
+              "args": [
+                {"call": "str.replace", "args": ["$title", "\\", "\\\\"]},
+                ";",
+                "\\;"
+              ]
+            },
+            ",",
+            "\\,"
+          ]
+        },
+        "\n",
+        "\\n"
+      ],
+      "as": "summary"
+    },
+    {
+      "call": "str.replace",
+      "args": [
+        {
+          "call": "str.replace",
+          "args": [
+            {
+              "call": "str.replace",
+              "args": [
+                {"call": "str.replace", "args": ["$location", "\\", "\\\\"]},
+                ";",
+                "\\;"
+              ]
+            },
+            ",",
+            "\\,"
+          ]
+        },
+        "\n",
+        "\\n"
+      ],
+      "as": "place"
+    },
+    {
+      "call": "str.replace",
+      "args": [
+        {
+          "call": "str.replace",
+          "args": [
+            {
+              "call": "str.replace",
+              "args": [
+                {"call": "str.replace", "args": ["$details", "\\", "\\\\"]},
+                ";",
+                "\\;"
+              ]
+            },
+            ",",
+            "\\,"
+          ]
+        },
+        "\n",
+        "\\n"
+      ],
+      "as": "about"
+    },
+    {
+      "return": {
+        "text": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Highlevel//Calendar invites//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:{uid}@highlevel\r\nDTSTAMP:{stamp_day}T{stamp_time}Z\r\nDTSTART:{start_day}T{start_time}Z\r\nDTEND:{end_day}T{end_time}Z\r\nSUMMARY:{summary}\r\nLOCATION:{place}\r\nDESCRIPTION:{about}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "an event is written as an invite, its commas, semicolons and lines escaped",
+      "given": {
+        "title": "Fitting, at the shop",
+        "starts": "2026-03-12 15:00:00",
+        "ends": "2026-03-12 16:00:00",
+        "location": "12 Rue de Rivoli; Paris",
+        "details": "Bring the shoes.\nAsk for Ada."
+      },
+      "now": "2026-03-01 09:00:00",
+      "expect": {
+        "returns": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Highlevel//Calendar invites//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:71b46392bba36b6eacb10883f0e5d7cee8d18064c82661cace2664fe2bc06f30@highlevel\r\nDTSTAMP:20260301T090000Z\r\nDTSTART:20260312T150000Z\r\nDTEND:20260312T160000Z\r\nSUMMARY:Fitting\\, at the shop\r\nLOCATION:12 Rue de Rivoli\\; Paris\r\nDESCRIPTION:Bring the shoes.\\nAsk for Ada.\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      }
+    },
+    {
+      "name": "a plain one is written as it is",
+      "given": {
+        "title": "Call with Ada",
+        "starts": "2026-04-01 08:30:00",
+        "ends": "2026-04-01 09:00:00",
+        "location": "Online",
+        "details": "The link is in your email."
+      },
+      "now": "2026-03-20 18:45:10",
+      "expect": {
+        "returns": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Highlevel//Calendar invites//EN\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\nBEGIN:VEVENT\r\nUID:21ad9155062bec4be4eecb26d7f4508e60eb69785d713e7ce1d6d584605c978e@highlevel\r\nDTSTAMP:20260320T184510Z\r\nDTSTART:20260401T083000Z\r\nDTEND:20260401T090000Z\r\nSUMMARY:Call with Ada\r\nLOCATION:Online\r\nDESCRIPTION:The link is in your email.\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+      }
+    }
+  ]
+}

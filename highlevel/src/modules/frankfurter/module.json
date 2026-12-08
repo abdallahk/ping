@@ -1,0 +1,11 @@
+{
+  "kind": "module",
+  "name": "frankfurter",
+  "title": "Exchange rates",
+  "version": "1.0.0",
+  "category": "Finance",
+  "summary": "Today's exchange rate between two currencies, and an amount converted with it.",
+  "about": "CurrencyRate gives how much one unit of a currency is in another, by their codes: `EUR`, `USD`. CurrencyConvert converts an amount, to the cent. The rates are the European Central Bank's, published each working day around 16:00 CET, through Frankfurter, which is free and needs no key.",
+  "settings": [],
+  "docs": "https://frankfurter.dev"
+}

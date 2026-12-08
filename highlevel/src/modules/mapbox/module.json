@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "mapbox",
+  "title": "Mapbox geocoding",
+  "version": "1.0.0",
+  "category": "Location",
+  "summary": "Turn an address into the place it names: its full address, and where it is on the map.",
+  "about": "MapboxAddress gives the full address of the place an address best matches, as the post would write it, and MapboxCoordinates where it is, as `latitude,longitude` to six places, the way maps take them. Both give nothing when no place matches. Mapbox's free tier covers 100,000 look-ups a month.",
+  "settings": [
+    {
+      "name": "MAPBOX_TOKEN",
+      "about": "An access token: the default public one, pk.…, will do.",
+      "where": "https://account.mapbox.com/access-tokens/"
+    }
+  ],
+  "docs": "https://docs.mapbox.com/api/search/geocoding/"
+}

@@ -255,7 +255,7 @@ A test lives in the action's entry, under `tests`:
 | `pretend`, `as`, `now` | As for `try`: what a native function returns (the mock), who calls, the moment. A test that names no moment is played at 2026-01-15 09:00, so that it plays the same way every time. |
 | `pretend."http.send"` | The reply to each request the action sends: an object of its `status`, `body` or `json`, or a list of them answered in turn, the last one again once the list runs out. Left out, every request is answered with an empty `200`. |
 | `pretend."secret.get"` | The secrets the action reads, by name: `{"STRIPE_SECRET": "sk_test_1"}`. A secret left out reads as its stand-in, `<STRIPE_SECRET>`. |
-| `expect.returns` | What it gives back. Of a record, only the fields written are compared; a number is a number however it is written (`50.5`, `"50.50"`). |
+| `expect.returns` | What it gives back. Of a record, only the fields written are compared; a number is a number however it is written (`50.5`, `"50.50"`). `null` expects nothing back. |
 | `expect.fails`, `expect.status` | The message it refuses with, exactly, and optionally the status. Without `fails`, a refusal fails the test. |
 | `expect.records` | The records as they are left, by model. Each is found by its `id`, and only the fields written are compared. After a refusal this shows that the writes were undone. |
 | `expect.tells`, `expect.starts` | The notifications it sends and the jobs it starts, in order. An empty list means none. |

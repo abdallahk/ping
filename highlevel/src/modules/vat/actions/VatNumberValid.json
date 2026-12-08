@@ -1,0 +1,116 @@
+{
+  "kind": "action",
+  "name": "VatNumberValid",
+  "domain": "Vat",
+  "params": [
+    {"name": "country", "type": "text"},
+    {"name": "number", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "transaction": false,
+  "steps": [
+    {"call": "str.upper", "args": [{"call": "str.trim", "args": ["$country"]}], "as": "code"},
+    {
+      "call": "str.replace",
+      "args": [
+        {"call": "str.replace", "args": [{"call": "str.upper", "args": ["$number"]}, " ", ""]},
+        "$code",
+        ""
+      ],
+      "as": "digits"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "POST",
+        "https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number",
+        {"Content-Type": "application/json"},
+        {"countryCode": "$code", "vatNumber": "$digits"}
+      ],
+      "as": "reply"
+    },
+    {"call": "json.get", "args": ["$reply.json", "errorWrappers.0.error"], "as": "why"},
+    {
+      "fail": {"text": "The EU's VAT service did not answer: {why}"},
+      "status": 502,
+      "when": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.not", "args": ["$reply.ok"]},
+          {
+            "call": "is.present",
+            "args": [
+              {"call": "json.get", "args": ["$reply.json", "errorWrappers"]}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "return": {
+        "call": "is.equal",
+        "args": [
+          {"call": "json.get", "args": ["$reply.json", "valid"]},
+          true
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "a registered number is valid",
+      "given": {"country": "de", "number": "DE 129 273 398"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "countryCode": "DE",
+            "vatNumber": "129273398",
+            "requestDate": "2026-03-01T09:00:00.000Z",
+            "valid": true,
+            "name": "---",
+            "address": "---"
+          }
+        }
+      },
+      "expect": {
+        "returns": true,
+        "sends": [
+          {
+            "method": "POST",
+            "url": "https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number",
+            "body": {"countryCode": "DE", "vatNumber": "129273398"}
+          }
+        ]
+      }
+    },
+    {
+      "name": "one that is not is not",
+      "given": {"country": "FR", "number": "00000000000"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "countryCode": "FR",
+            "vatNumber": "00000000000",
+            "valid": false,
+            "name": "---",
+            "address": "---"
+          }
+        }
+      },
+      "expect": {"returns": false}
+    },
+    {
+      "name": "when the country's service is down, it is refused, not invalid",
+      "given": {"country": "DE", "number": "129273398"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {"actionSucceed": false, "errorWrappers": [{"error": "MS_UNAVAILABLE"}]}
+        }
+      },
+      "expect": {"fails": "The EU's VAT service did not answer: MS_UNAVAILABLE", "status": 502}
+    }
+  ]
+}

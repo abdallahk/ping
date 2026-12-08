@@ -1,0 +1,63 @@
+{
+  "kind": "action",
+  "name": "GravatarName",
+  "domain": "Gravatar",
+  "params": [
+    {"name": "email", "type": "text"}
+  ],
+  "returns": {"type": "text", "optional": true},
+  "transaction": false,
+  "steps": [
+    {
+      "call": "hash.sha256",
+      "args": [
+        {"call": "str.lower", "args": [{"call": "str.trim", "args": ["$email"]}]}
+      ],
+      "as": "hash"
+    },
+    {
+      "call": "http.send",
+      "args": [
+        "GET",
+        {"text": "https://api.gravatar.com/v3/profiles/{hash}"},
+        {"Accept": "application/json"},
+        null
+      ],
+      "as": "reply"
+    },
+    {"return": {"call": "json.get", "args": ["$reply.json", "display_name"]}}
+  ],
+  "tests": [
+    {
+      "name": "the name on the profile",
+      "given": {"email": "ada@example.com"},
+      "pretend": {
+        "http.send": {
+          "status": 200,
+          "json": {
+            "hash": "b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72",
+            "display_name": "Ada Lovelace",
+            "profile_url": "https://gravatar.com/ada"
+          }
+        }
+      },
+      "expect": {
+        "returns": "Ada Lovelace",
+        "sends": [
+          {
+            "method": "GET",
+            "url": "https://api.gravatar.com/v3/profiles/b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no profile, no name",
+      "given": {"email": "nobody@example.com"},
+      "pretend": {
+        "http.send": {"status": 404, "json": {"error": "Profile not found", "code": "not_found"}}
+      },
+      "expect": {"returns": null}
+    }
+  ]
+}

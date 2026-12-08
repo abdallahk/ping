@@ -1,0 +1,37 @@
+{
+  "kind": "action",
+  "name": "GravatarUrl",
+  "domain": "Gravatar",
+  "params": [
+    {"name": "email", "type": "text"},
+    {"name": "size", "type": "integer"}
+  ],
+  "returns": {"type": "text"},
+  "transaction": false,
+  "steps": [
+    {
+      "call": "hash.sha256",
+      "args": [
+        {"call": "str.lower", "args": [{"call": "str.trim", "args": ["$email"]}]}
+      ],
+      "as": "hash"
+    },
+    {"return": {"text": "https://gravatar.com/avatar/{hash}?s={size}&d=identicon"}}
+  ],
+  "tests": [
+    {
+      "name": "the picture is the one for the email, however it is written",
+      "given": {"email": " Ada@Example.com ", "size": 80},
+      "expect": {
+        "returns": "https://gravatar.com/avatar/b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72?s=80&d=identicon"
+      }
+    },
+    {
+      "name": "at the size asked for",
+      "given": {"email": "grace@example.org", "size": 256},
+      "expect": {
+        "returns": "https://gravatar.com/avatar/233ac984b593b1d70d8de3150f794304b623e57e11ae118e236205323735c59f?s=256&d=identicon"
+      }
+    }
+  ]
+}

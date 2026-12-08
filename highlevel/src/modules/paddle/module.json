@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "paddle",
+  "title": "Paddle",
+  "version": "1.0.0",
+  "category": "Payments",
+  "summary": "Take a payment on Paddle's checkout, as the merchant of record, and see whether it was paid.",
+  "about": "PaddleCheckout makes a transaction for a price you set up in Paddle and gives back the address of its checkout: send the customer there. PaddlePaid says whether a transaction was paid. A sandbox key (pdl_sdbx_…) speaks to Paddle's sandbox, a live key to Paddle. The checkout's address is your default payment link, set under Checkout › Checkout settings.",
+  "settings": [
+    {
+      "name": "PADDLE_API_KEY",
+      "about": "An API key: pdl_sdbx_… for the sandbox, pdl_live_… to take payments.",
+      "where": "https://vendors.paddle.com/authentication-v2"
+    }
+  ],
+  "docs": "https://developer.paddle.com/api-reference/transactions/create-transaction"
+}
