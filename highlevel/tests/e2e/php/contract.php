@@ -8,6 +8,7 @@ require __DIR__.'/boot.php';
 
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 
 $doc = json_decode(file_get_contents(getcwd().'/openapi/v1.json'), true);
 check(($doc['openapi'] ?? null) === '3.1.0', 'openapi/v1.json is an OpenAPI 3.1 document');
@@ -26,7 +27,8 @@ $wrong = function (array $schema, mixed $value, string $at) use (&$wrong, $resol
     $schema = $resolve($schema);
     $is = fn (string $type) => match ($type) {
         'null' => $value === null,
-        'string' => is_string($value),
+        // A file is sent as a part of a form: a string of bytes.
+        'string' => is_string($value) || $value instanceof UploadedFile,
         'integer' => is_int($value),
         'number' => is_int($value) || is_float($value),
         'boolean' => is_bool($value),
@@ -71,19 +73,27 @@ $call = function (string $method, string $uri, ?array $body, ?string $token, int
     $path = preg_replace('#/\d+(?=/|$)#', '/{id}', strtok($uri, '?'));
     $operation = $doc['paths'][$path][strtolower($method)] ?? null;
     check($operation !== null, "{$method} {$path} is in the document");
+    // An operation that takes files takes a form; any other, JSON.
+    $form = isset($operation['requestBody']['content']['multipart/form-data']);
     if ($body !== null && $expect < 400) {
-        $input = $operation['requestBody']['content']['application/json']['schema'] ?? null;
+        $input = $operation['requestBody']['content'][$form ? 'multipart/form-data' : 'application/json']['schema'] ?? null;
         $problems = $input === null ? ['the operation takes no body'] : $wrong($input, $body, 'request');
         check($problems === [], "what {$operation['operationId']} is sent fits its request schema".($problems ? ': '.implode('; ', $problems) : ''));
     }
 
-    $server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/json'];
+    $server = ['HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => $form ? 'multipart/form-data' : 'application/json'];
     if ($token !== null) {
         $server['HTTP_AUTHORIZATION'] = "Bearer {$token}";
     }
     // Each call is a caller of its own.
     $app['auth']->forgetGuards();
-    $response = $kernel->handle(Request::create($uri, $method, server: $server, content: $body === null ? null : json_encode($body)));
+    if ($form) {
+        $files = array_filter($body ?? [], fn ($value) => $value instanceof UploadedFile);
+        $request = Request::create($uri, $method, array_diff_key($body ?? [], $files), files: $files, server: $server);
+    } else {
+        $request = Request::create($uri, $method, server: $server, content: $body === null ? null : json_encode($body));
+    }
+    $response = $kernel->handle($request);
     $status = $response->getStatusCode();
     $content = $response->getContent();
     if ($status !== $expect) {
@@ -156,6 +166,17 @@ $call('GET', '/api/v1/orders/revenue?since=soon', null, $admin, 422);
 $call('POST', '/api/v1/orders/ship-paid', null, $admin, 200);
 $call('DELETE', "/api/v1/orders/{$order}", null, $admin, 204);
 $call('DELETE', "/api/v1/customers/{$customer}", null, $guest, 403);
+
+// Products take a form, as they hold files: each operation, with a file sent.
+$pdf = fn (string $name) => UploadedFile::fake()->create($name, 1, 'application/pdf');
+$call('POST', '/api/v1/products', ['name' => 'Lamp', 'labels' => ['new']], null, 401);
+$call('POST', '/api/v1/products', ['name' => 'Lamp'], $admin, 422);
+$product = $call('POST', '/api/v1/products', ['name' => 'Lamp', 'body' => '<p>Bright</p>', 'labels' => ['new', 'gift'], 'specs' => ['color' => 'red'], 'manual' => $pdf('manual.pdf')], $admin, 201)['data']['id'];
+$call('GET', '/api/v1/products', null, $admin, 200);
+$call('GET', "/api/v1/products/{$product}", null, $admin, 200);
+$call('GET', '/api/v1/products/999999', null, $admin, 404);
+$call('PATCH', "/api/v1/products/{$product}", ['name' => 'Desk lamp', 'manual' => $pdf('second.pdf')], $admin, 200);
+$call('DELETE', "/api/v1/products/{$product}", null, $admin, 204);
 
 // A public operation takes a guest, and a token when one is sent.
 $call('POST', '/api/v1/page-views', ['path' => '/pricing', 'seen_at' => '2026-03-01T10:00:00Z'], null, 201);

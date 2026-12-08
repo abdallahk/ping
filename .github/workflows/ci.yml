@@ -1,6 +1,7 @@
-# Highlevel's tests, the console in a browser, and a PHP app made by
+# Highlevel's tests, the console in a browser, a PHP app made by
 # `highlevel new` from nothing, with the example's entries held to the
-# conformance suite. The crate is in highlevel/.
+# conformance suite, and the example end to end on each database. The
+# crate is in highlevel/.
 name: CI
 
 on:
@@ -153,3 +154,45 @@ jobs:
       - name: Conformance
         working-directory: ${{ env.SHOP }}
         run: highlevel conform --lang php
+
+  e2e:
+    name: End to end on ${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      # Each database says how it went, whatever another one does.
+      fail-fast: false
+      matrix:
+        database: [sqlite, pgsql, mysql, mariadb]
+    defaults:
+      run:
+        working-directory: highlevel
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: highlevel
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: sqlite3, pdo_sqlite, pdo_pgsql, pdo_mysql, intl, zip
+          tools: composer
+          coverage: none
+      - name: Where Composer keeps what it downloads
+        id: composer
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer.outputs.dir }}
+          key: composer-e2e-${{ hashFiles('highlevel/tests/e2e/run.sh') }}
+          restore-keys: composer-e2e-
+      # A Laravel app with the example generated into it, against the database
+      # and Meilisearch in Docker: Pint, the migrations, the API's feature test
+      # and the tests Highlevel writes, search, every endpoint held to the
+      # OpenAPI document, renames and changes that keep the data, a rollback,
+      # a job, and `highlevel dev` applying a change while the app is served.
+      - name: The example, end to end
+        run: tests/e2e/run.sh ${{ matrix.database }}

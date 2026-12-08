@@ -61,7 +61,8 @@ $settings = $engine()->get("/indexes/{$prefix}orders/settings")->throw()->json()
 check($settings['searchableAttributes'] === ['number', 'note'], 'the index is searched by the fields the model names');
 // Meilisearch lists these in its own order.
 $same = fn (array $a, array $b) => array_diff($a, $b) === [] && array_diff($b, $a) === [];
-check($same($settings['filterableAttributes'], ['status', 'customer_id']) && $same($settings['sortableAttributes'], ['total', 'created_at']), 'and filtered and sorted by the fields the controller names');
+// A tie after a sort is broken by id, so the index sorts by it too.
+check($same($settings['filterableAttributes'], ['status', 'customer_id']) && $same($settings['sortableAttributes'], ['total', 'created_at', 'id']), 'and filtered and sorted by the fields the controller names, and by id for a tie');
 
 check($names($get('/api/v1/customers?search=lovelase')) === ['Ada Lovelace'], 'a search forgives a typo');
 check($names($get('/api/v1/customers?search=tur')) === ['Alan Turing'], 'and finds a word from its beginning');
