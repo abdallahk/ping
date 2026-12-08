@@ -854,7 +854,9 @@ fn deploy_follows_laravel_cloud_and_keeps_each_record() {
     let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/console/fake-cloud.js");
     let state = dir.join("cloud-state.json");
     let (fake, state) = (fake.to_str().unwrap().to_string(), state.to_str().unwrap().to_string());
-    let vars = [("HIGHLEVEL_CLOUD", fake.as_str()), ("FAKE_CLOUD_STATE", state.as_str())];
+    // The project is its own repository, or none, even where the tests run inside one.
+    let ceiling = dir.parent().unwrap().to_str().unwrap().to_string();
+    let vars = [("HIGHLEVEL_CLOUD", fake.as_str()), ("FAKE_CLOUD_STATE", state.as_str()), ("GIT_CEILING_DIRECTORIES", ceiling.as_str())];
     let deploy = |args: &[&str]| highlevel_with(&dir, &[&["deploy"][..], args].concat(), &vars);
 
     // No app yet: that is said first, and nothing is asked of Cloud.
@@ -926,7 +928,7 @@ fn deploy_follows_laravel_cloud_and_keeps_each_record() {
     let behind = json(&deploy(&["status", "--json"]));
     assert_eq!(behind["local"]["left_behind"], "1 commit not pushed. Laravel Cloud deploys what `origin/main` holds, without them.", "{behind}");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    let failed = highlevel_with(&dir, &["deploy"], &[vars[0], vars[1], ("HIGHLEVEL_MCP", "1")]);
+    let failed = highlevel_with(&dir, &["deploy"], &[vars[0], vars[1], vars[2], ("HIGHLEVEL_MCP", "1")]);
     assert_eq!(failed.code, 1, "{}{}", failed.out, failed.err);
     assert!(failed.out.contains("Build · Build assets"), "{}", failed.out);
     assert!(failed.out.contains("  It failed at “Build assets”: The build command failed."), "{}", failed.out);
@@ -942,6 +944,44 @@ fn deploy_follows_laravel_cloud_and_keeps_each_record() {
     assert_eq!(logs.code, 0, "{}{}", logs.out, logs.err);
     for line in ["Build failed", "Install Composer dependencies", "Build assets", "error: Could not resolve \"./missing\"", "The build command failed.", "Deploy: did not run, as the build failed."] {
         assert!(logs.out.contains(line), "{line}\n{}", logs.out);
+    }
+
+    // A deploy cancelled on Cloud's dashboard while it builds, where alone Cloud
+    // cancels one: where to cancel it is said as it starts, and it ends cancelled.
+    git_in(&dir, &["commit", "-q", "--allow-empty", "-m", "A slow build"]);
+    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let running = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .arg("deploy")
+        .envs(vars.iter().copied())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let third = dir.join(".highlevel/deployments/depl-0003.json");
+    let kept = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&third).unwrap_or_default()).unwrap_or_default();
+    wait_for("the third deployment's record", || kept()["state"] == "running");
+    assert_eq!(kept()["cancellable"], true, "{}", kept());
+    assert_eq!(kept()["dashboard"], "https://cloud.laravel.com/acme/shop/production", "{}", kept());
+    let mut cloud: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    cloud["deployments"][2]["status"] = "cancelled".into();
+    fs::write(&state, cloud.to_string()).unwrap();
+    let cancelled = running.wait_with_output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&cancelled.stdout), String::from_utf8_lossy(&cancelled.stderr));
+    assert_eq!(cancelled.status.code(), Some(1), "{out}{err}");
+    assert!(out.contains("  It can be cancelled while it builds, on Laravel Cloud's dashboard: https://cloud.laravel.com/acme/shop/production."), "{out}");
+    assert!(out.contains("  Cancelled on Laravel Cloud. What was live stays live."), "{out}");
+    assert!(!out.contains("was cancelled.") && !err.contains("Deployment `depl-0003` was cancelled."), "said once: {out}{err}");
+    assert!(err.contains("error: the deploy was cancelled, so it did not go live."), "{err}");
+    let third = kept();
+    assert_eq!(third["state"], "cancelled", "{third}");
+    assert_eq!(third["words"], "Cancelled");
+    assert_eq!(third["cancellable"], false);
+    assert!(deploy(&["status"]).out.contains("  Dashboard    https://cloud.laravel.com/acme/shop/production"));
+    let logs = deploy(&["logs", "depl-0003"]).out;
+    for line in ["Deployment depl-0003: Cancelled", "■ Build · Install Composer dependencies", "    Installing dependencies from lock file", "Deploy: did not run, as it was cancelled."] {
+        assert!(logs.contains(line), "{line}\n{logs}");
     }
 
     // The records stay out of git.

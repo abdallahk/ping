@@ -905,6 +905,8 @@ canvas.field.on { opacity: 1; }
 .deploy-note.bad { border-color: color-mix(in srgb, var(--bad) 30%, var(--line)); background: var(--bad-soft); color: var(--ink); }
 .deploy-note.bad > .lu { color: var(--bad); }
 .deploy-note.bad p { margin-top: 2px; color: var(--ink-2); }
+.deploy-note.deploy-cancelled { color: var(--ink); }
+.deploy-note.deploy-cancelled p { margin-top: 2px; color: var(--ink-2); }
 
 /* What a deploy needs first. */
 .deploy-steps { list-style: none; margin: 0; padding: 8px 16px 12px; display: flex; flex-direction: column; }

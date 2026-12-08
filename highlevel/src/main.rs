@@ -5275,6 +5275,9 @@ fn deploy_status(cli: &Cli, root: &Path, app: bool) -> u8 {
             println!("  Address      {url}");
         }
     }
+    if let Some(dashboard) = remote["dashboard"].as_str() {
+        println!("  Dashboard    {dashboard}");
+    }
     if let Some(note) = local["left_behind"].as_str() {
         println!("  Left out     {note}");
     }
@@ -5370,7 +5373,18 @@ fn deploy_follow(cli: &Cli, root: &Path, args: &[String], remote: &Value) -> Res
                 if let (None, Some(id)) = (following.as_ref(), v["deployment_id"].as_str().filter(|id| deploy::plain_word(id))) {
                     *following = Some(deploy::Follow::begun(root, id, from, remote, &git));
                 }
-                over = v["status"] == "failed" || (v["url"].is_string() && v["duration"].is_string());
+                over = v["status"] == "failed" || v["status"] == "cancelled" || (v["url"].is_string() && v["duration"].is_string());
+                // Ctrl-C stops the watching, not the deployment: where it is cancelled is said as it starts.
+                if let (false, "initiated", Some(words)) = (cli.json, v["status"].as_str().unwrap_or(""), deploy::said(&line)) {
+                    let dashboard = following.as_ref().and_then(|f| f.record["dashboard"].as_str()).map(|d| format!(": {d}")).unwrap_or_default();
+                    println!("  {words}\n  It can be cancelled while it builds, on Laravel Cloud's dashboard{dashboard}.");
+                    if let Some(f) = following.as_mut() {
+                        f.event(&words);
+                    }
+                    lines.push(words);
+                    last = v;
+                    continue;
+                }
                 last = v;
             }
             if let Some(words) = deploy::said(&line) {
@@ -5460,7 +5474,11 @@ fn deploy_now(cli: &Cli, root: &Path, app: bool) -> u8 {
                 OK
             } else {
                 if !cli.json {
-                    eprintln!("error: the deploy did not go live. `highlevel deploy logs` shows each step and what it printed.");
+                    if last["status"] == "cancelled" {
+                        eprintln!("error: the deploy was cancelled, so it did not go live.");
+                    } else {
+                        eprintln!("error: the deploy did not go live. `highlevel deploy logs` shows each step and what it printed.");
+                    }
                 }
                 FAILED
             }
@@ -5542,14 +5560,25 @@ fn deploy_logs(cli: &Cli, root: &Path, id: Option<&str>) -> u8 {
     for (label, phase) in [("Build", &logs["build"]), ("Deploy", &logs["deploy"])] {
         if phase["available"] != true {
             let over = record["state"] != "running";
-            let why = if !over { "no logs yet" } else if label == "Deploy" && record["state"] == "failed" && logs["build"]["available"] == true { "did not run, as the build failed" } else { "no logs kept" };
+            let why = if !over {
+                "no logs yet"
+            } else if label == "Deploy" && record["state"] == "failed" && logs["build"]["available"] == true {
+                "did not run, as the build failed"
+            } else if label == "Deploy" && record["state"] == "cancelled" {
+                "did not run, as it was cancelled"
+            } else {
+                "no logs kept"
+            };
             println!("\n{label}: {why}.");
             continue;
         }
+        let cancelled = record["state"] == "cancelled";
         for step in phase["steps"].as_array().cloned().unwrap_or_default() {
             let mark = match step["status"].as_str() {
                 Some("finished") => "✓",
                 Some("failed") => "✗",
+                // Where a cancel stopped it, or a step it never reached.
+                _ if cancelled => "■",
                 Some("running") => "…",
                 _ => "·",
             };

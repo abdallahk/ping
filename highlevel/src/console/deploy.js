@@ -152,9 +152,10 @@ async function deployEnded() {
   if (run.deployment) await deployRecord(run.deployment);
   const rec = run.deployment && d.records[run.deployment] && d.records[run.deployment].record;
   const live = rec ? rec.state === 'ok' : run.ok;
-  Sound.play(run.stopping ? 'click' : live ? 'done' : 'error');
+  Sound.play(run.stopping || (rec && rec.state === 'cancelled') ? 'click' : live ? 'done' : 'error');
   if (run.stopping) toast('No longer followed here. Laravel Cloud carries on with the deployment.', 'note');
   else if (live) toast('Deployed' + (rec && rec.url ? ': live at ' + rec.url.replace(/^https?:\/\//, '') : '.'));
+  else if (rec && rec.state === 'cancelled') toast('Cancelled on Laravel Cloud. What was live stays live.', 'note');
   else toast(rec && rec.failure ? 'The deploy did not go live: ' + rec.failure : 'The deploy did not go live. Its log says why.', 'bad');
   await deployLoad();
   if (S.state) render();
@@ -243,6 +244,21 @@ async function deployStop() {
   S.deploy.run.stopping = true;
   await api('POST', '/api/deploy/stop');
   deployDraw();
+}
+
+/// Cancel a deployment while it builds. Laravel Cloud cancels one on its
+/// dashboard alone, as its CLI and API cannot: this says so, and opens the
+/// environment's page there. The record follows Cloud, so this page says
+/// it is cancelled once Cloud has.
+async function deployCancel(rec) {
+  const d = deployState();
+  const named = [rec.dashboard, d.cloud && d.cloud.dashboard].find((u) => typeof u === 'string' && /^https?:\/\//.test(u));
+  const where = named || 'https://cloud.laravel.com';
+  const yes = await ask('Cancel ' + rec.id + ' on Laravel Cloud?', {
+    yes: [Icon('ExternalLink'), 'Open Laravel Cloud'], no: 'Keep it building', danger: false,
+    detail: 'Laravel Cloud cancels a deployment on its dashboard, not through its CLI, so Highlevel cannot cancel it from here. On the environment’s page, Cancel is beside the deployment while it builds. What is live stays live, and this page says once it is cancelled.',
+  });
+  if (yes) window.open(where, '_blank', 'noopener');
 }
 
 /// The branch checked out is not the one Cloud deploys.
@@ -539,7 +555,9 @@ function DeployTerminal(title, lines, running, stop) {
 function deploySteps(rec) {
   const logs = rec && rec.logs;
   if (!logs) return [];
-  return ['build', 'deploy'].flatMap((phase) => ((logs[phase] && logs[phase].steps) || []).map((s, i) => ({ ...s, phase, key: phase + '.' + (s.step || i) })));
+  // A deployment cancelled stops each step that had not finished where it was.
+  const stopped = (s) => rec.state === 'cancelled' && !['finished', 'succeeded', 'failed'].includes(s.status);
+  return ['build', 'deploy'].flatMap((phase) => ((logs[phase] && logs[phase].steps) || []).map((s, i) => ({ ...s, status: stopped(s) ? 'cancelled' : s.status, phase, key: phase + '.' + (s.step || i) })));
 }
 
 function DeployRecordPage(id) {
@@ -561,17 +579,21 @@ function DeployRecordPage(id) {
   const [fromIcon, fromWords] = DEPLOY_FROM[rec.from] || DEPLOY_FROM.elsewhere;
   const fact = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
   const title = rec.words || (running ? 'Deploying' : rec.status);
-  const mark = state === 'ok' ? ['ok', 'CircleCheck'] : state === 'failed' ? ['bad', 'CircleX'] : running ? ['now', 'LoaderCircle'] : ['quiet', 'CircleAlert'];
+  const mark = state === 'ok' ? ['ok', 'CircleCheck'] : state === 'failed' ? ['bad', 'CircleX'] : running ? ['now', 'LoaderCircle'] : state === 'cancelled' ? ['quiet', 'CircleStop'] : ['quiet', 'CircleAlert'];
   return h('main', { class: 'studio-page deploy-page deploy-record', 'data-state': state },
     DeployHead(h('span', { class: 'deploy-title' }, h('span', { class: 'big-state ' + mark[0] }, Icon(mark[1], running ? 'spin' : '')), title),
       [rec.commit ? code(rec.commit) : '', ' ', rec.message || '', rec.branch ? h('span', { class: 'muted' }, ' · ', rec.branch, ' → ', (rec.environment && rec.environment.name) || 'Cloud') : ''],
       [running && rec.began && h('span', { class: 'deploy-clock', 'data-since': rec.began }, deployTook(Date.now() / 1000 - rec.began)),
+        running && rec.cancellable && button([Icon('CircleStop'), 'Cancel'], () => deployCancel(rec), 'small deploy-cancel'),
         state === 'ok' && deployOpenApp(appUrl),
         !running && d.cloud && d.cloud.application && button([Icon('Rocket'), 'Deploy again'], deployNow, 'small', { disabled: d.run.running })], true),
     h('div', { class: 'page-inner' },
       state === 'failed' && h('div', { class: 'deploy-note bad' }, Icon('CircleX'), h('div', {},
         h('strong', {}, rec.failure || 'It failed.'),
         failedStep && h('p', {}, 'At “' + failedStep.description + '”. Its output is open below.'))),
+      state === 'cancelled' && h('div', { class: 'deploy-note deploy-cancelled' }, Icon('CircleStop'), h('div', {},
+        h('strong', {}, 'Cancelled on Laravel Cloud.'),
+        h('p', {}, 'It stopped before it went live, so what was live stays live. Its log below runs to where it stopped.'))),
       h('div', { class: 'deploy-record-grid' },
         h('section', { class: 'card flush deploy-log' },
           h('header', { class: 'card-head' }, h('h3', {}, 'Build log'), h('span', { class: 'muted' }, steps.length ? steps.length + (steps.length === 1 ? ' step' : ' steps') : running ? 'Waiting for the first step' : 'No steps')),
@@ -601,14 +623,14 @@ function DeployRecordPage(id) {
 function DeployStep(id, s) {
   const d = S.deploy;
   const key = id + '/' + s.key;
-  const shut = d.open[key] === undefined ? !(s.status === 'running' || s.status === 'failed') : !d.open[key];
+  const shut = d.open[key] === undefined ? !(s.status === 'running' || s.status === 'failed' || (s.status === 'cancelled' && s.output)) : !d.open[key];
   const lines = String(s.output || '').split('\n');
-  const mark = s.status === 'finished' || s.status === 'succeeded' ? ['ok', 'Check'] : s.status === 'failed' ? ['bad', 'X'] : s.status === 'running' ? ['now', 'LoaderCircle'] : ['quiet', 'Clock'];
+  const mark = s.status === 'finished' || s.status === 'succeeded' ? ['ok', 'Check'] : s.status === 'failed' ? ['bad', 'X'] : s.status === 'running' ? ['now', 'LoaderCircle'] : s.status === 'cancelled' ? ['quiet', 'CircleStop'] : ['quiet', 'Clock'];
   return h('div', { class: 'deploy-step ' + mark[0] + (shut ? '' : ' open'), 'data-step': s.key },
     h('button', { class: 'deploy-step-head', 'aria-expanded': String(!shut), onclick: () => { d.open[key] = shut; deployDraw(); } },
       h('i', { class: 'deploy-step-mark' }, Icon(mark[1], s.status === 'running' ? 'spin' : '')),
       h('span', { class: 'grow' }, s.description || s.step),
-      h('span', { class: 'muted deploy-step-took' }, deployStepTook(s.durationMs)),
+      h('span', { class: 'muted deploy-step-took' }, s.status === 'cancelled' && !s.durationMs ? 'Cancelled' : deployStepTook(s.durationMs)),
       Icon('ChevronDown', 'chev')),
     !shut && h('pre', { class: 'deploy-out', 'data-key': key }, s.output ? lines.map((l, i) => h('span', { class: 'ln' }, h('em', {}, String(i + 1)), l + '\n')) : h('span', { class: 'muted' }, 'No output.')));
 }

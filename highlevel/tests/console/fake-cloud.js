@@ -7,7 +7,9 @@
 //
 // A deploy takes about six seconds, its logs growing as it goes, so that
 // following it can be seen. A commit whose message has "break" in it fails
-// to build.
+// to build; one with "slow" in it builds five times slower. A deployment is
+// cancelled as on Cloud's dashboard, where alone Cloud cancels one: by
+// setting its status to "cancelled" in the state file while it builds.
 'use strict';
 
 const fs = require('fs');
@@ -34,15 +36,17 @@ const STEPS = [
 ];
 
 function logsOf(d) {
-  const elapsed = (Date.now() - d.began) / 1000;
+  const elapsed = ((d.finished || Date.now()) - d.began) / 1000 / (d.pace || 1);
   const failed = d.breaks;
+  const cancelled = d.status === 'cancelled';
   const phase = (name) => {
     const steps = STEPS.filter((s) => s[0] === name).map(([, description, from, to, lines], i) => {
       if (elapsed < from) return null;
       const broke = failed && description === 'Build assets';
       const shown = broke ? ['> vite build', 'error: Could not resolve "./missing"'] : lines.slice(0, Math.max(1, Math.ceil(lines.length * Math.min(1, (elapsed - from) / (to - from)))));
       const done = elapsed >= to || broke;
-      return { step: name + '-' + i, status: broke ? 'failed' : done ? 'finished' : 'running', description, output: shown.join('\n'), durationMs: done ? Math.round((to - from) * 1000) : null, time: null };
+      const status = broke ? 'failed' : done ? 'finished' : cancelled ? 'cancelled' : 'running';
+      return { step: name + '-' + i, status, description, output: shown.join('\n'), durationMs: done ? Math.round((to - from) * 1000 * (d.pace || 1)) : null, time: null };
     }).filter(Boolean);
     const cut = failed ? steps.findIndex((s) => s.status === 'failed') : -1;
     return { available: steps.length > 0, steps: cut >= 0 ? steps.slice(0, cut + 1) : steps };
@@ -58,11 +62,24 @@ function shown(d) {
 async function deploy(state, app, environment) {
   const id = 'depl-' + String(state.deployments.length + 1).padStart(4, '0');
   const message = git('log', '-1', '--format=%s');
-  const d = { id, app: app.id, environment: environment.id, url: environment.url, branch: environment.branch, commit: git('rev-parse', 'HEAD'), message, began: Date.now(), status: 'build.running', breaks: /break/.test(message) };
+  const pace = /slow/.test(message) ? 5 : 1;
+  const d = { id, app: app.id, environment: environment.id, url: environment.url, branch: environment.branch, commit: git('rev-parse', 'HEAD'), message, began: Date.now(), status: 'build.running', breaks: /break/.test(message), pace };
   state.deployments.push(d);
   save(state);
   out({ deployment_id: id, status: 'initiated', timestamp: 1 });
-  const at = (s) => sleep(Math.max(0, d.began + s * 1000 - Date.now()));
+  const at = (s) => sleep(Math.max(0, d.began + s * 1000 * pace - Date.now()));
+  // While it builds, a cancel on the dashboard ends it, as `cloud deploy` ends then.
+  const building = async (s) => {
+    while (Date.now() < d.began + s * 1000 * pace) {
+      if ((load().deployments.find((x) => x.id === id) || {}).status === 'cancelled') {
+        Object.assign(d, { status: 'cancelled', finished: Date.now() });
+        save(state);
+        out({ deployment_id: id, status: 'cancelled', message: 'Cancelled', timestamp: 1 });
+        refuse('Deployment `' + id + '` was cancelled.');
+      }
+      await sleep(150);
+    }
+  };
   if (d.breaks) {
     await at(2);
     Object.assign(d, { status: 'build.failed', finished: Date.now(), failure: 'The build command failed.' });
@@ -71,7 +88,7 @@ async function deploy(state, app, environment) {
     refuse('Deployment failed: ' + d.failure);
   }
   out({ status: 'build.running', message: 'Build running', timestamp: 1 });
-  await at(3.2);
+  await building(3.2);
   d.status = 'deployment.running'; save(state);
   out({ status: 'deployment.running', message: 'Deployment running', timestamp: 1 });
   await at(5.8);
@@ -120,7 +137,7 @@ async function deploy(state, app, environment) {
       const name = flag('name');
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
       const environment = { id: 'env-' + slug, name: 'production', branch: git('symbolic-ref', '--short', 'HEAD'), url: 'https://' + slug + '.laravel.cloud', status: 'running', currentDeploymentId: null };
-      const app = { id: 'app-' + slug, name, slug, region: flag('region'), repositoryFullName: repository, defaultEnvironmentId: environment.id, environments: [environment], organization: { name: 'Acme' }, database: flag('database') };
+      const app = { id: 'app-' + slug, name, slug, region: flag('region'), repositoryFullName: repository, defaultEnvironmentId: environment.id, environments: [environment], organization: { name: 'Acme', slug: 'acme' }, database: flag('database') };
       state.apps.push(app);
       save(state);
       out({ status: 'created', message: 'Application ' + name + ' created in ' + flag('region') + ', with a ' + flag('database') + ' database.', timestamp: 1 });

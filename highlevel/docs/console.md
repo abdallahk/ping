@@ -354,6 +354,8 @@ Deployments puts the app on Laravel Cloud and deploys it, with a button, through
 
 **Deploy** says first what the remote does not hold yet, and asks. Then it opens the deployment as soon as Cloud names it: each step of the build and of the deploy, with what it prints as it prints it, the step under way open and the clock running. Once it is over, a chime and a word say how; a step that failed is open on its output, with why it failed above it. Beside the log: the application, environment, address, branch, commit and author, when it started and how long it took, who started it and from where, and what Cloud said at each turn.
 
+**Cancel** is beside a deployment while it waits or builds. Laravel Cloud cancels a deployment on its dashboard alone, as neither its API nor its CLI can, so **Cancel** says so and opens the environment's page there, where Cancel is beside the deployment. Once Cloud has cancelled it, the page says so: it stopped before it went live, so what was live stays live, and its log runs to where it stopped.
+
 Each deployment's record is kept in the project, in `.highlevel/deployments`, as it goes (see [the record of each deployment](deploy.md#the-record-of-each-deployment)), so a deploy started here, in a terminal or by an agent is read the same way afterwards, and git leaves it alone. Leaving the page, or closing it, does not stop a deploy: the console keeps following it, and the bar of sections shows it is under way. **⌘K** has **Deploy to Laravel Cloud**.
 
 ## Sounds, and what the page fetches

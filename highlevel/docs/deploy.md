@@ -37,6 +37,7 @@ $ highlevel deploy ship --name Shop --region eu-central-1
 $ cloud ship --name Shop --region eu-central-1 --database mysql --json --no-interaction
   Application Shop created in eu-central-1, with a mysql database.
   Deployment depl-0001 started.
+  It can be cancelled while it builds, on Laravel Cloud's dashboard.
   Building
     Build · Install Composer dependencies
       Installing dependencies from lock file
@@ -66,6 +67,7 @@ $ highlevel deploy
 Deploying Shop to production on Laravel Cloud, from acme/shop.
 $ cloud deploy app-9f2c production --json --no-interaction
   Deployment depl-0002 started.
+  It can be cancelled while it builds, on Laravel Cloud's dashboard: https://cloud.laravel.com/acme/shop/production.
   …
 ```
 
@@ -80,6 +82,24 @@ Before it deploys, it says what Cloud will not see: files changed and not commit
   It failed at “Build assets”: The build command failed.
 error: the deploy did not go live. `highlevel deploy logs` shows each step and what it printed.
 ```
+
+## Cancelling a deployment
+
+Laravel Cloud cancels a deployment on its dashboard, on the environment's page, while it waits or builds; its API and its CLI cannot cancel one, so Highlevel cannot either. As a deploy starts, it says where:
+
+```console
+  Deployment depl-0003 started.
+  It can be cancelled while it builds, on Laravel Cloud's dashboard: https://cloud.laravel.com/acme/shop/production.
+```
+
+Ctrl-C stops the watching, not the deployment. A deployment cancelled on the dashboard ends the deploy with 1:
+
+```console
+  Cancelled on Laravel Cloud. What was live stays live.
+error: the deploy was cancelled, so it did not go live.
+```
+
+Its record is kept as cancelled, with its log as far as it ran. `deploy status` names the environment's page on the dashboard, and in the console a deployment that builds has **Cancel**, which opens that page (see [deployments](console.md#deployments)). `CLOUD_BASE_URL`, which Cloud's CLI reads, changes where the dashboard is, as it changes it for the CLI.
 
 ## The record of each deployment
 
@@ -108,7 +128,7 @@ Deployment depl-0002: Build failed
 
 A deployment started elsewhere, from Cloud's dashboard or by a push, is read from Cloud, and kept here from then on.
 
-`highlevel deploy status` lists the application, its address and its latest deployments, which of them is live, and which are kept here. With `--json` it prints `local` (what this computer says: the CLI, the repository, what stops a deploy, what is not pushed, the records kept) and `cloud` (what Cloud says: the application, the environment, the deployments).
+`highlevel deploy status` lists the application, its address, its page on Cloud's dashboard and its latest deployments, which of them is live, and which are kept here. With `--json` it prints `local` (what this computer says: the CLI, the repository, what stops a deploy, what is not pushed, the records kept) and `cloud` (what Cloud says: the application, the environment, the deployments).
 
 ## For agents
 

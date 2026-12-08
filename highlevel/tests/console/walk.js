@@ -1403,7 +1403,9 @@ async function main() {
     fs.cpSync(path.join(repo, 'examples', 'shop', 'highlevel'), path.join(cloudy, 'highlevel'), { recursive: true });
     fs.writeFileSync(path.join(cloudy, 'artisan'), '');
     const git = (...args) => require('child_process').execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: cloudy, stdio: 'pipe' });
-    await page.goto(await consoleIn(cloudy, { HIGHLEVEL_CLOUD: path.join(__dirname, 'fake-cloud.js'), FAKE_CLOUD_STATE: path.join(work, 'cloud-state.json') }));
+    // Cloud's dashboard, which the page opens to cancel a deployment, is served here instead.
+    await page.context().route('http://cloud.test/**', (r) => r.fulfill({ contentType: 'text/html', body: '<title>Laravel Cloud</title>' }));
+    await page.goto(await consoleIn(cloudy, { HIGHLEVEL_CLOUD: path.join(__dirname, 'fake-cloud.js'), FAKE_CLOUD_STATE: path.join(work, 'cloud-state.json'), CLOUD_BASE_URL: 'http://cloud.test' }));
     await page.waitForSelector('.nav-item[data-section="deploy"]');
     check('Deployments is a section of the project, after its look', await page.evaluate(() => [...document.querySelectorAll('.nav-item')].map((a) => a.dataset.section).join(' ')).then((order) => /design deploy/.test(order)));
     await go('deploy');
@@ -1473,6 +1475,37 @@ async function main() {
     await page.keyboard.type('deploy');
     check('⌘K deploys too', (await page.innerText('.palette')).includes('Deploy to Laravel Cloud'));
     await page.keyboard.press('Escape');
+    // A slow build, cancelled while it builds: Cloud cancels one on its dashboard alone.
+    git('commit', '-q', '--allow-empty', '-m', 'A slow build');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await page.click('.crumb');
+    await page.waitForSelector('.deploy-history tr[data-id="depl-0002"]');
+    await page.click('button[aria-label="Ask again"]');
+    await page.waitForFunction(() => !document.querySelector('.deploy-note.warn'));
+    await page.click('.deploy-go');
+    await page.waitForSelector('.deploy-record[data-state="running"] .deploy-cancel', { timeout: 15000 });
+    check('a deployment that builds can be cancelled', page.url().endsWith('/deploy/depl-0003'));
+    await shot('deploy-8-cancel');
+    await page.click('.deploy-cancel');
+    await page.waitForSelector('.ask');
+    const asked = await page.innerText('.ask');
+    check('Cancel says it is done on Cloud’s dashboard, as Cloud’s CLI cannot do it', /Cancel depl-0003 on Laravel Cloud\?/.test(asked) && /cannot cancel it from here/.test(asked) && /What is live stays live/.test(asked));
+    const [dashboard] = await Promise.all([page.waitForEvent('popup'), page.click('.ask button:has-text("Open Laravel Cloud")')]);
+    await dashboard.waitForLoadState();
+    check('and opens the environment’s page there', dashboard.url() === 'http://cloud.test/acme/cloudy/production');
+    await dashboard.close();
+    const cloudState = path.join(work, 'cloud-state.json');
+    const held = JSON.parse(fs.readFileSync(cloudState, 'utf8'));
+    held.deployments.find((x) => x.id === 'depl-0003').status = 'cancelled';
+    fs.writeFileSync(cloudState, JSON.stringify(held));
+    await page.waitForSelector('.deploy-record[data-state="cancelled"]', { timeout: 20000 });
+    check('once Cloud has cancelled it, the page says so, and that what was live stays live',
+      /Cancelled on Laravel Cloud/.test(await page.innerText('.deploy-note.deploy-cancelled')) && /what was live stays live/.test(await page.innerText('.deploy-note.deploy-cancelled')) && !(await page.isVisible('.deploy-cancel')));
+    const cut = '.deploy-step[data-step="build.build-0"]';
+    check('the step it stopped in is marked so, open on what it printed', (await page.innerText(cut + ' .deploy-step-took')) === 'Cancelled' && (await page.innerText(cut + ' .deploy-out')).includes('Installing dependencies'));
+    const cancelledHere = JSON.parse(fs.readFileSync(path.join(cloudy, '.highlevel', 'deployments', 'depl-0003.json'), 'utf8'));
+    check('and its record is kept as cancelled', cancelledHere.state === 'cancelled' && cancelledHere.cancellable === false && cancelledHere.dashboard === 'http://cloud.test/acme/cloudy/production');
+    await shot('deploy-9-cancelled');
     await page.goto('about:blank');
   }
 

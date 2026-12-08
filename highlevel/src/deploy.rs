@@ -295,6 +295,9 @@ pub fn ask(root: &Path, args: &[&str]) -> Result<Value, Refusal> {
     })
 }
 
+/// What is said of a deployment cancelled on Cloud's dashboard.
+pub const CANCELLED: &str = "Cancelled on Laravel Cloud. What was live stays live.";
+
 /// What a deployment's status means for a person, and whether it is over.
 pub fn status_words(status: &str) -> (&'static str, &'static str) {
     match status {
@@ -325,6 +328,7 @@ fn deployment(d: &Value, live: Option<&str>) -> Value {
         "status": status,
         "words": words,
         "state": state,
+        "cancellable": state == "running" && cancellable(status),
         "live": live.is_some() && d["id"].as_str() == live,
         "branch": d["branchName"],
         "commit": d["commitHash"].as_str().map(|h| h.chars().take(7).collect::<String>()),
@@ -432,9 +436,30 @@ pub fn remote(root: &Path) -> Value {
             "status": e["status"],
         })),
         "environments": environments.iter().map(|e| json!({ "id": e["id"], "name": e["name"], "branch": e["branch"] })).collect::<Vec<_>>(),
+        "dashboard": dashboard(application, environment.and_then(|e| e["name"].as_str())),
         "deployments": deployments,
         "trouble": trouble,
     })
+}
+
+/// The environment's page on Cloud's dashboard, made as Cloud's CLI makes it:
+/// the organization, the application and the environment. A deployment is
+/// cancelled there, as Cloud's API and CLI cannot cancel one.
+fn dashboard(application: &Value, environment: Option<&str>) -> String {
+    let base = std::env::var("CLOUD_BASE_URL").ok().map(|u| u.trim().trim_end_matches('/').to_string()).filter(|u| !u.is_empty());
+    let base = match base {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => u,
+        Some(u) => format!("https://{u}"),
+        None => "https://cloud.laravel.com".to_string(),
+    };
+    let parts = [application["organization"]["slug"].as_str(), application["slug"].as_str(), environment];
+    std::iter::once(base.as_str()).chain(parts.into_iter().flatten().filter(|p| !p.is_empty())).collect::<Vec<_>>().join("/")
+}
+
+/// Whether Cloud can still cancel a deployment with this status: while it
+/// waits or builds. Once it goes live it cannot.
+pub fn cancellable(status: &str) -> bool {
+    matches!(status, "pending" | "queued" | "build.pending" | "build.created" | "build.queued" | "build.running")
 }
 
 /// A word that cannot be taken for a flag or reach a shell: an id or a name.
@@ -484,7 +509,11 @@ pub fn said(line: &str) -> Option<String> {
         return Some(line.to_string()).filter(|l| !l.trim().is_empty());
     };
     if v["error"] == true {
-        return v["message"].as_str().map(str::to_string);
+        // That it was cancelled is said by the line before it.
+        return v["message"].as_str().filter(|m| !m.ends_with("was cancelled.")).map(str::to_string);
+    }
+    if v["status"] == "cancelled" {
+        return Some(CANCELLED.to_string());
     }
     if v["warning"] == true {
         return v["message"].as_str().map(|m| format!("Note: {m}"));
@@ -531,8 +560,11 @@ fn keep(root: &Path, record: &Value) -> std::io::Result<()> {
     if !ignore.exists() {
         std::fs::write(&ignore, "# Highlevel's own, for this computer alone: never committed.\n*\n")?;
     }
+    // Whether Cloud can still cancel it, for whoever reads the record as it goes.
+    let mut record = record.clone();
+    record["cancellable"] = json!(record["state"] == "running" && cancellable(record["status"].as_str().unwrap_or("pending")));
     let part = dir.join(format!(".{id}.json.part"));
-    std::fs::write(&part, serde_json::to_string_pretty(record).map_err(std::io::Error::other)?)?;
+    std::fs::write(&part, serde_json::to_string_pretty(&record).map_err(std::io::Error::other)?)?;
     std::fs::rename(&part, dir.join(format!("{id}.json")))
 }
 
@@ -602,6 +634,7 @@ impl Follow {
             "finished": null,
             "seconds": null,
             "url": remote["environment"]["url"],
+            "dashboard": remote["dashboard"],
             "failure": null,
             "began": now(),
             "events": [],
