@@ -1119,7 +1119,83 @@ fn main() -> ExitCode {
     ExitCode::from(run(&cli))
 }
 
+/// The command as typed, when it writes to the project: its entries, its
+/// code or its state. `None` for a command that only reads.
+fn writes(command: &Cmd) -> Option<&'static str> {
+    Some(match command {
+        Cmd::Target(TargetCmd::Add { .. }) => "target add",
+        Cmd::Target(TargetCmd::Remove { .. }) => "target remove",
+        Cmd::Apply { .. } => "apply",
+        Cmd::State { repair: true } => "state --repair",
+        // `eject --all` alone says what leaving would do.
+        Cmd::Eject { all: true, yes: false, .. } => return None,
+        Cmd::Eject { .. } => "eject",
+        Cmd::Add(_) => "add",
+        Cmd::Remove(_) => "remove",
+        Cmd::Rename(_) => "rename",
+        Cmd::Change(_) => "change",
+        Cmd::Write { .. } => "write",
+        Cmd::Format => "format",
+        Cmd::Dev(_) => "dev",
+        Cmd::Console(_) => "console",
+        Cmd::Upgrade(args) if args.apply => "upgrade --apply",
+        Cmd::Ui(UiCmd::Token { .. }) => "ui token",
+        Cmd::Ui(UiCmd::Icon { .. }) => "ui icon",
+        Cmd::Ui(UiCmd::Import { .. }) => "ui import",
+        // Without a setting, each of these shows what is set.
+        Cmd::Ui(UiCmd::Nav { layout: None, variant: None, collapsible: None, groups: false, no_groups: false }) => return None,
+        Cmd::Ui(UiCmd::Nav { .. }) => "ui nav",
+        Cmd::Ui(UiCmd::Appearance { default: None, dark: false, no_dark: false, toggle: false, no_toggle: false }) => return None,
+        Cmd::Ui(UiCmd::Appearance { .. }) => "ui appearance",
+        Cmd::Ui(UiCmd::Shape { radius: None, density: None, shadows: None }) => return None,
+        Cmd::Ui(UiCmd::Shape { .. }) => "ui shape",
+        Cmd::Ui(UiCmd::Brand {
+            name: None,
+            no_name: false,
+            app_name: false,
+            letters: None,
+            icon: None,
+            image: None,
+            image_data: None,
+            image_dark: None,
+            image_dark_data: None,
+            no_image_dark: false,
+            kit_mark: false,
+            tile: false,
+            no_tile: false,
+            favicon: false,
+            no_favicon: false,
+            reset: false,
+            from_stdin: false,
+        }) => return None,
+        Cmd::Ui(UiCmd::Brand { .. }) => "ui brand",
+        _ => return None,
+    })
+}
+
+/// A state a newer Highlevel wrote, in a format this one reads: a command
+/// that only reads runs, after a line that says so; one that writes is
+/// refused, as it would write this version's older code over the newer
+/// one's. A state this one cannot read is refused as the project is read.
+fn newer_state(cli: &Cli) -> Option<u8> {
+    // These make a project, or serve tools that each run as a command of their own.
+    if matches!(cli.command, Cmd::New { .. } | Cmd::Init { .. } | Cmd::Mcp | Cmd::Components { .. } | Cmd::Deploy(_)) {
+        return None;
+    }
+    let writer = Project::locate(cli.project.as_deref()).ok()?.writer().ok().flatten().filter(project::Writer::newer)?;
+    match writes(&cli.command) {
+        Some(command) => Some(fail(cli, &writer.refusal(Some(command)))),
+        None => {
+            eprintln!("warning: {}", writer.warning());
+            None
+        }
+    }
+}
+
 fn run(cli: &Cli) -> u8 {
+    if let Some(refused) = newer_state(cli) {
+        return refused;
+    }
     match &cli.command {
         Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name, lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
         Cmd::Init { name, lang } => {
@@ -1682,7 +1758,7 @@ struct Loaded {
 /// The project in a folder, or the nearest above, with its entries read and checked.
 fn load(explicit: Option<&Path>) -> Result<Loaded, String> {
     let project = Project::locate(explicit)?;
-    // A newer Highlevel's state is not read, nor written over.
+    // A state in a format this Highlevel cannot read is refused.
     project.state_version()?;
     let files = project.sources()?;
     let (mut source, mut diags) = source::load(&files);
@@ -1892,7 +1968,7 @@ fn doctor_cmd(cli: &Cli, lang: Option<&str>) -> u8 {
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
         return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
     }
-    // A newer Highlevel's project is refused, not taken for none.
+    // A state this Highlevel cannot read is refused, not taken for no project.
     if let Some(Err(e)) = Project::locate(cli.project.as_deref()).ok().map(|p| p.state_version()) {
         return fail(cli, &e);
     }
@@ -2072,6 +2148,9 @@ fn plan_json(plan: &Plan) -> serde_json::Value {
     if let Some(was) = &plan.state_from {
         out["state_from"] = json!(was);
     }
+    if let Some(was) = &plan.applied_with {
+        out["applied_with"] = json!(was);
+    }
     // A generated file edited by hand, with the class of yours over it, where the change can go.
     for file in out["files"].as_array_mut().into_iter().flatten() {
         if let Some(own) = file["path"].as_str().filter(|_| file["action"] == "conflict").and_then(|path| yours_over(plan, path)) {
@@ -2247,14 +2326,23 @@ fn print_applied(l: &Loaded, plan: &Plan, verbose: bool, upgrade: Option<&Upgrad
     print_state_from(l, plan, upgrade);
 }
 
-/// Said by the one apply that rewrites an older Highlevel's state, and by
-/// the apply that upgrades the project.
+/// Said by the one apply that moves a project an older Highlevel applied
+/// to this one, and by the apply that upgrades it.
 fn print_state_from(l: &Loaded, plan: &Plan, upgrade: Option<&Upgrade>) {
-    match (upgrade, &plan.state_from) {
-        (Some(u), Some(_)) => println!("Upgraded {} from Highlevel {} to {VERSION}, and rewrote {} in this version's format.", app_name(l), u.from, project::STATE),
-        (Some(u), None) => println!("Upgraded {} from Highlevel {} to {VERSION}.", app_name(l), u.from),
-        (None, Some(was)) => println!("Note: {} was written by Highlevel {was}; it is now in the format of Highlevel {VERSION}.", project::STATE),
-        (None, None) => {}
+    match (upgrade, &plan.applied_with, &plan.state_from) {
+        (Some(u), _, Some(_)) => println!("Upgraded {} from Highlevel {} to {VERSION}, and rewrote {} in this version's format.", app_name(l), u.from, project::STATE),
+        (Some(u), _, None) => println!("Upgraded {} from Highlevel {} to {VERSION}.", app_name(l), u.from),
+        // A plain apply did the upgrade's work too: said once, as it is the one that moves the project.
+        (None, Some(was), rewritten) => {
+            let rewritten = if rewritten.is_some() { format!(", and rewrote {} in this version's format", project::STATE) } else { String::new() };
+            println!(
+                "Note: {} was last applied with Highlevel {was}: this apply also wrote what Highlevel {VERSION} writes differently from the same entries{rewritten}. \
+                 Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.",
+                app_name(l)
+            );
+        }
+        (None, None, Some(was)) => println!("Note: {} was written by Highlevel {was}; it is now in the format of Highlevel {VERSION}.", project::STATE),
+        (None, None, None) => {}
     }
 }
 
@@ -2288,14 +2376,15 @@ fn plan_cmd(cli: &Cli, l: &Loaded, target: &Target) -> u8 {
     if cli.json {
         println!("{}", plan_json(&plan));
     } else {
-        show_plan(l, &plan);
+        show_plan(l, &plan, false);
     }
     OK
 }
 
 /// The plan as `plan` shows it: file by file, then what `apply` would refuse
-/// and what it rewrites in the state.
-fn show_plan(l: &Loaded, plan: &Plan) {
+/// and what it rewrites in the state. Outside `upgrade`, a project an older
+/// Highlevel applied is pointed to `upgrade`.
+fn show_plan(l: &Loaded, plan: &Plan, upgrading: bool) {
     print_plan(l, plan, true);
     let unwritten = l.project.unwritten(&l.app, &plan.lang);
     if !unwritten.is_empty() {
@@ -2306,8 +2395,17 @@ fn show_plan(l: &Loaded, plan: &Plan) {
             unwritten.join(", ")
         );
     }
-    if let Some(was) = &plan.state_from {
-        println!("\nNote: {} was written by Highlevel {was}; applying rewrites it in the format of Highlevel {VERSION}.", project::STATE);
+    match (&plan.applied_with, &plan.state_from) {
+        (Some(was), rewritten) if !upgrading => {
+            let rewritten = if rewritten.is_some() { format!("; applying rewrites {} in this version's format", project::STATE) } else { String::new() };
+            println!(
+                "\nNote: {} was last applied with Highlevel {was}, so this plan holds what Highlevel {VERSION} writes differently from the same entries, beside any changes to them{rewritten}. \
+                 To see what Highlevel {VERSION} writes differently on its own first, run `highlevel upgrade`.",
+                app_name(l)
+            );
+        }
+        (_, Some(was)) => println!("\nNote: {} was written by Highlevel {was}; applying rewrites it in the format of Highlevel {VERSION}.", project::STATE),
+        _ => {}
     }
 }
 
@@ -2356,7 +2454,10 @@ struct Next {
 impl Next {
     fn new(l: &Loaded, plan: &Plan, lang: &str, notes: Vec<String>) -> Next {
         let tips = doctor::untold(&l.project, &tips(plan));
-        Next { changed: changed_steps(l, plan), standing: standing_steps(l, lang, notes), tips }
+        // In `new`, what it runs next is not left to the person.
+        let ahead: Vec<String> = std::env::var(create::RUNS_NEXT).map(|v| v.lines().map(String::from).collect()).unwrap_or_default();
+        let left = |steps: Vec<String>| steps.into_iter().filter(|s| !create::runs_next(s, &ahead)).collect();
+        Next { changed: left(changed_steps(l, plan)), standing: left(standing_steps(l, lang, notes)), tips }
     }
 
     fn all(&self) -> Vec<String> {
@@ -2735,10 +2836,13 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
         return OK;
     }
     let from = manifest.tool_version.clone();
-    // A newer Highlevel's state was refused as the project was read.
-    if project::version(&from) >= project::version(VERSION) {
+    // This version, or a newer one, which `upgrade --apply` is refused to write over.
+    let newer = project::Writer { version: from.clone(), format: manifest.state_format }.newer();
+    if newer || project::version(&from) == project::version(VERSION) {
         if cli.json {
             println!("{}", json!({ "ok": true, "upgrade": { "from": from, "to": VERSION, "needed": false } }));
+        } else if newer {
+            println!("Nothing to upgrade: {} was last applied with Highlevel {from}, which is newer than this one.", app_name(l));
         } else {
             println!("Nothing to upgrade: {} was last applied with Highlevel {from}, this version.", app_name(l));
         }
@@ -2805,7 +2909,7 @@ fn upgrade_cmd(cli: &Cli, l: &Loaded, args: &UpgradeArgs) -> u8 {
         println!("\nThe entries have changed since the last apply too, so the plan holds their changes beside what Highlevel {VERSION} writes differently:");
         println!("{}\n", entry_changes_shown(&changed));
     }
-    show_plan(l, &plan);
+    show_plan(l, &plan, true);
     let both = if changed.is_empty() { "" } else { " --with-entries" };
     let what = if plan.is_empty() { "" } else { "write it and " };
     println!("\nRun `highlevel upgrade --apply{both}` to {what}record Highlevel {VERSION} in {}/files.json.", project::STATE);
@@ -2854,9 +2958,9 @@ fn entries_in_the_way(from: &str, changed: &[Value]) -> String {
     out.push_str(&entry_changes_shown(changed));
     out.push_str(&format!(
         "\nTo go on, one of:\n  \
-         - apply {the_change} first with Highlevel {from}, which applied the entries last, then run `highlevel upgrade` again: its plan then holds what Highlevel {VERSION} writes differently, alone;\n  \
          - set {the_change} aside (with `git stash`, say), upgrade, then bring {it} back and apply {it};\n  \
-         - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`.\n\
+         - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`;\n  \
+         - if Highlevel {from}, which applied the entries last, is still installed: apply {the_change} with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel {VERSION} writes differently, alone.\n\
          Nothing was changed.\n"
     ));
     out

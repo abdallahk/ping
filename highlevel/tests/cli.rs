@@ -1590,35 +1590,173 @@ fn state_is_checked_and_can_be_rebuilt() {
     assert_eq!(highlevel(&dir, &["state", "--repair"]).code, 0);
     assert_eq!(fs::read_to_string(&schema).unwrap(), good);
 
-    // A state written by a newer Highlevel is refused by every command, and nothing is written.
+    // The state records its format beside the version that wrote it.
+    let this = env!("CARGO_PKG_VERSION");
     let files = dir.join("highlevel/state/files.json");
     let ours = fs::read_to_string(&files).unwrap();
-    let version = format!("\"tool_version\": \"{}\"", env!("CARGO_PKG_VERSION"));
-    assert!(ours.contains(&version), "{ours}");
+    let version = format!("\"tool_version\": \"{this}\"");
+    assert!(ours.contains(&format!("{version},\n  \"state_format\": 1,\n")), "{ours}");
+
+    // A newer Highlevel's state in a format this one reads: commands that only read run, and say so in a line.
     let newer = ours.replace(&version, "\"tool_version\": \"99.0.0\"");
     fs::write(&files, &newer).unwrap();
     let entries = fs::read_to_string(dir.join("highlevel/app.json")).unwrap();
-    for args in [&["plan"][..], &["apply", "--no-app", "--force"], &["status"], &["doctor"], &["add", "field", "Order", "late:text?"], &["state", "--repair"]] {
+    let warning = format!(
+        "warning: highlevel/state was written by Highlevel 99.0.0, and this is Highlevel {this}: this one reads it, and leaves writing to Highlevel 99.0.0 or later.\n"
+    );
+    for args in [&["plan"][..], &["status"], &["check"], &["doctor"], &["routes"], &["eject", "--all"], &["ui", "brand"]] {
+        let read = highlevel(&dir, args);
+        assert!(read.err.starts_with(&warning) && !read.err.contains("error: highlevel/state"), "{args:?}: {}", read.err);
+    }
+    assert_eq!(highlevel(&dir, &["plan"]).code, 0);
+    assert!(json(&highlevel(&dir, &["status", "--json"])).is_object());
+    // Commands that write are refused, naming both versions and how to get the newer one.
+    for (args, command) in [
+        (&["apply", "--no-app", "--force"][..], "apply"),
+        (&["add", "field", "Order", "late:text?"], "add"),
+        (&["remove", "field", "Order", "shipped_at"], "remove"),
+        (&["state", "--repair"], "state --repair"),
+        (&["ui", "brand", "--name", "Shop"], "ui brand"),
+    ] {
         let refused = highlevel(&dir, args);
         assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
-        let said = format!("error: highlevel/state was written by Highlevel 99.0.0, and this is Highlevel {}", env!("CARGO_PKG_VERSION"));
-        assert!(refused.err.starts_with(&said) && refused.err.contains("Nothing was changed."), "{args:?}: {}", refused.err);
+        let said = format!(
+            "error: highlevel/state was written by Highlevel 99.0.0, and this is Highlevel {this}: an older Highlevel does not write over what a newer one wrote, \
+             so `highlevel {command}` is left to Highlevel 99.0.0 or later. There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, as README.md's Install says. \
+             Commands that only read, such as `status`, `check` and `plan`, still run here. Nothing was changed.\n"
+        );
+        assert_eq!(refused.err, said, "{args:?}");
     }
+    let refused = json(&highlevel(&dir, &["--json", "add", "field", "Order", "late:text?"]));
+    assert_eq!(refused["ok"], false);
+    assert!(refused.to_string().contains("README.md's Install"), "{refused}");
     assert_eq!(fs::read_to_string(&files).unwrap(), newer);
     assert_eq!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap(), entries);
-    assert!(!fs::read_to_string(dir.join("highlevel/domains/sales/models/Order.json")).unwrap().contains("late"));
+    let order = fs::read_to_string(dir.join("highlevel/domains/sales/models/Order.json")).unwrap();
+    assert!(!order.contains("late") && order.contains("shipped_at"));
+
+    // A state in a format this Highlevel cannot read is refused by every command that reads it.
+    fs::write(&files, newer.replace("\"state_format\": 1", "\"state_format\": 2")).unwrap();
+    for args in [&["plan"][..], &["status"], &["check"], &["doctor"], &["apply", "--no-app"], &["add", "field", "Order", "late:text?"]] {
+        let refused = highlevel(&dir, args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.out);
+        let said = format!(
+            "error: highlevel/state was written by Highlevel 99.0.0 in state format 2, and this is Highlevel {this}, which reads state format 1 and older: \
+             it cannot tell what that state holds. Use Highlevel 99.0.0 or later in this project. There are no prebuilt binaries yet: build Highlevel 99.0.0 from its source, \
+             as README.md's Install says. Nothing was changed.\n"
+        );
+        assert_eq!(refused.err, said, "{args:?}");
+    }
+    assert_eq!(fs::read_to_string(dir.join("highlevel/app.json")).unwrap(), entries);
 
     // An older one is read, and the apply that rewrites it says so, once.
-    fs::write(&files, ours.replace(&version, "\"tool_version\": \"0.3.0\"")).unwrap();
+    let older = ours.replace(&version, "\"tool_version\": \"0.3.0\"").replace("\n  \"state_format\": 1,", "");
+    fs::write(&files, &older).unwrap();
     let applied = highlevel(&dir, &["apply", "--no-app"]);
     assert_eq!(applied.code, 0, "{}", applied.err);
-    let note = format!("Note: highlevel/state was written by Highlevel 0.3.0; it is now in the format of Highlevel {}.\n", env!("CARGO_PKG_VERSION"));
+    let note = format!(
+        "Note: shop was last applied with Highlevel 0.3.0: this apply also wrote what Highlevel {this} writes differently from the same entries, \
+         and rewrote highlevel/state in this version's format. Next time you move to a newer Highlevel, `highlevel upgrade` shows that first, on its own.\n"
+    );
     assert!(applied.out.contains(&note), "{}", applied.out);
-    assert!(fs::read_to_string(&files).unwrap().contains(&version));
-    assert!(!highlevel(&dir, &["apply", "--no-app"]).out.contains("written by Highlevel"));
+    assert!(fs::read_to_string(&files).unwrap().contains(&format!("{version},\n  \"state_format\": 1,\n")));
+    assert!(!highlevel(&dir, &["apply", "--no-app"]).out.contains("last applied with"));
 }
 
-/// A project as Highlevel 0.5.0 left it: that version in files.json, and a
+#[test]
+fn a_model_others_refer_to_names_them_when_it_is_removed() {
+    let dir = project("remove-model");
+    let models = dir.join("highlevel/domains/sales/models");
+    let customer = fs::read_to_string(models.join("Customer.json")).unwrap();
+    let removed = highlevel(&dir, &["remove", "model", "Customer"]);
+    assert_eq!(removed.code, 1);
+    assert_eq!(
+        removed.err,
+        "error: `Customer` cannot be removed yet: these entries still refer to it.\n  \
+         - PageView.customer, a relation to it: `highlevel remove field PageView customer`\n  \
+         - Order.customer, a relation to it: `highlevel remove field Order customer`\n  \
+         - the notification OrderPaid, sent to a Customer: send it to another model (`to` in highlevel/domains/sales/notifications/OrderPaid.json), \
+         or `highlevel remove notification OrderPaid`\n\
+         Remove or change them first (a relation's field goes from the resources, requests and pages with it), then run `highlevel remove model Customer` again. \
+         Nothing was changed.\n"
+    );
+    assert_eq!(fs::read_to_string(models.join("Customer.json")).unwrap(), customer);
+    assert!(dir.join("highlevel/domains/sales/policies/CustomerPolicy.json").exists());
+    let answer = json(&highlevel(&dir, &["--json", "remove", "model", "Customer"]));
+    assert_eq!(answer["ok"], false);
+    assert!(answer["error"].as_str().unwrap().contains("`highlevel remove field Order customer`"), "{answer}");
+
+    // A step or a test that names it: each entry once, with its places and the way to take it out.
+    let item = highlevel(&dir, &["remove", "model", "OrderItem"]);
+    assert_eq!(item.code, 1);
+    assert!(
+        item.err.contains("\n  - AddItem, at returns, steps.2, tests.1.records.OrderItem and tests.3.records.OrderItem in highlevel/domains/sales/actions/AddItem.json: change it there, or `highlevel remove action AddItem`\n"),
+        "{}",
+        item.err
+    );
+    assert_eq!(item.err.matches("AddItem, at").count(), 1, "{}", item.err);
+
+    // Each one taken out is off the list.
+    let done = highlevel(&dir, &["remove", "field", "PageView", "customer"]);
+    assert_eq!(done.code, 0, "{}", done.err);
+    let again = highlevel(&dir, &["remove", "model", "Customer"]);
+    assert_eq!(again.code, 1);
+    assert!(!again.err.contains("PageView") && again.err.contains("Order.customer"), "{}", again.err);
+    assert_eq!(fs::read_to_string(models.join("Customer.json")).unwrap(), customer);
+}
+
+#[test]
+fn a_schedule_is_added_with_its_cadence_and_job_in_either_order() {
+    let dir = project("schedule-order");
+    let added = highlevel(&dir, &["add", "schedule", "every 5 minutes", "PruneDrafts"]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    let schedules = dir.join("highlevel/schedules.json");
+    let one = fs::read_to_string(&schedules).unwrap();
+    assert!(one.contains("\"job\": \"PruneDrafts\"") && one.contains("every 5 minutes"), "{one}");
+    assert_eq!(highlevel(&dir, &["remove", "schedule", "PruneDrafts", "every 5 minutes"]).code, 0);
+
+    // The job first is read the same.
+    let swapped = highlevel(&dir, &["add", "schedule", "PruneDrafts", "every 5 minutes"]);
+    assert_eq!(swapped.code, 0, "{}", swapped.err);
+    assert_eq!(fs::read_to_string(&schedules).unwrap(), one);
+
+    // Neither a job: the job is what is missing, not the cadence.
+    let unknown = highlevel(&dir, &["add", "schedule", "Nightly", "daily"]);
+    assert_eq!(unknown.code, 1);
+    assert!(unknown.err.contains("unknown job `Nightly`") && !unknown.err.contains("cadence"), "{}", unknown.err);
+    // A cadence that cannot be read is named as such, in either order.
+    for args in [["add", "schedule", "every fortnight", "PruneDrafts"], ["add", "schedule", "PruneDrafts", "every fortnight"]] {
+        let bad = highlevel(&dir, &args);
+        assert_eq!(bad.code, 1);
+        assert!(bad.err.contains("every fortnight") && !bad.err.contains("unknown job"), "{args:?}: {}", bad.err);
+    }
+    assert_eq!(fs::read_to_string(&schedules).unwrap(), one);
+}
+
+#[test]
+fn a_folder_with_no_project_is_pointed_to_new_or_init() {
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-project");
+    let _ = fs::remove_dir_all(&empty);
+    fs::create_dir_all(&empty).unwrap();
+    for command in ["status", "plan", "check", "apply"] {
+        let none = highlevel(&empty, &[command]);
+        assert_eq!(none.code, 1, "{command}");
+        assert!(
+            none.err.contains("has no highlevel/ folder. It holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries.")
+                && none.err.contains("run `highlevel init` in its folder instead."),
+            "{command}: {}",
+            none.err
+        );
+    }
+    // A folder holding an app is pointed to `init`, naming the app.
+    fs::write(empty.join("artisan"), "").unwrap();
+    let app = highlevel(&empty, &["status"]);
+    assert!(app.err.contains("has no highlevel/ folder. It holds a Laravel app: run `highlevel init` in it to add Highlevel's entries to that app."), "{}", app.err);
+    let _ = fs::remove_dir_all(&empty);
+}
+
+/// A project as Highlevel 0.5.0 left it: that version in files.json, with
+/// no state format, and a
 /// generated file written differently with its hash recorded to match, so
 /// that it is what that version wrote, not a hand edit.
 fn as_an_older_highlevel_left_it(dir: &Path, path: &str) {
@@ -1626,6 +1764,8 @@ fn as_an_older_highlevel_left_it(dir: &Path, path: &str) {
     let files = dir.join("highlevel/state/files.json");
     let mut state: serde_json::Value = serde_json::from_str(&fs::read_to_string(&files).unwrap()).unwrap();
     state["tool_version"] = "0.5.0".into();
+    // 0.5.0 recorded no state format.
+    state.as_object_mut().unwrap().remove("state_format");
     let written = fs::read_to_string(dir.join(path)).unwrap().replacen("{\n", "{\n    // as Highlevel 0.5.0 wrote it\n", 1);
     fs::write(dir.join(path), &written).unwrap();
     state["files"][path]["hash"] = Sha256::digest(written.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>().into();
@@ -1665,8 +1805,10 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     assert_eq!(shown.code, 0, "{}", shown.err);
     let out = &shown.out;
     assert!(out.starts_with(&format!("shop was last applied with Highlevel 0.5.0, and this is Highlevel {version}.\n\nWhat arrived after Highlevel 0.5.0:\n")), "{out}");
-    assert!(out.contains("\n  0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.\n    - Go and Rust\n    - `highlevel conform`\n"), "{out}");
-    assert!(out.contains("\n    - `highlevel upgrade`\n") && out.contains("\n  (`highlevel upgrade --verbose` gives each in full.)\n"), "{out}");
+    // A headline is a bold lead written as a title, or else the whole first sentence: never a bare name.
+    assert!(out.contains("\n  0.6.0 (7 December 2026): Go and Rust, from the same entries as PHP, held to one conformance suite.\n    - Go and Rust\n    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP\n"), "{out}");
+    assert!(out.contains("\n    - `highlevel upgrade` moves a project to a newer Highlevel, with what that changes shown first: ") && out.contains("\n  (`highlevel upgrade --verbose` gives each in full.)\n"), "{out}");
+    assert!(!out.contains("\n    - `highlevel upgrade`\n") && !out.contains("\n    - `status`\n"), "{out}");
     assert!(!out.contains("555 cases") && !out.contains("\n  0.4") && !out.contains("Planned"), "{out}");
     let plan = format!(
         "\nWhat Highlevel {version} writes differently from the same entries:\n\nPlan for shop (php)\n\n  ~ {model}\n\n0 to create, 1 to update, 0 to delete, "
@@ -1677,11 +1819,18 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     let verbose = highlevel(&dir, &["upgrade", "--verbose"]).out;
     assert!(verbose.contains("\n    - `highlevel conform`: the dry runs played against the running app in any of the three languages, over HTTP. 555 cases;"), "{verbose}");
     assert!(!verbose.contains("gives each in full"), "{verbose}");
-    // `plan` says the same of the state.
-    assert!(highlevel(&dir, &["plan"]).out.contains("Note: highlevel/state was written by Highlevel 0.5.0; applying rewrites it"));
+    // `plan` says what its plan holds, and names `upgrade`.
+    let planned = highlevel(&dir, &["plan"]).out;
+    let note = format!(
+        "\nNote: shop was last applied with Highlevel 0.5.0, so this plan holds what Highlevel {version} writes differently from the same entries, beside any changes to them; \
+         applying rewrites highlevel/state in this version's format. To see what Highlevel {version} writes differently on its own first, run `highlevel upgrade`.\n"
+    );
+    assert!(planned.ends_with(&note), "{planned}");
+    assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["applied_with"].as_str(), Some("0.5.0"));
     // In JSON, the plan as `plan` gives it, and the upgrade beside it.
     let answer = json(&highlevel(&dir, &["--json", "upgrade"]));
     assert_eq!((answer["summary"]["update"].as_u64(), answer["files"][0]["path"].as_str(), answer["state_from"].as_str()), (Some(1), Some(model), Some("0.5.0")));
+    assert_eq!(answer["applied_with"].as_str(), Some("0.5.0"));
     let upgrade = &answer["upgrade"];
     assert_eq!((upgrade["from"].as_str(), upgrade["to"].as_str(), upgrade["needed"].as_bool()), (Some("0.5.0"), Some(version), Some(true)));
     assert_eq!((upgrade["changelog"][0]["version"].as_str(), upgrade["changelog"][0]["items"][0]["headline"].as_str()), (Some("0.6.0"), Some("Go and Rust")));
@@ -1700,9 +1849,9 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
         "error: 4 entries changed since the last apply stand in the way: the plan would mix their changes with what Highlevel {version} writes differently.\n  \
          ~ pages/Customer.record  (blocks)\n  ~ pages/Order.create  (blocks)\n  ~ pages/Order.record  (blocks)\n  ~ glossary/Order.total\n\
          To go on, one of:\n  \
-         - apply the changes first with Highlevel 0.5.0, which applied the entries last, then run `highlevel upgrade` again: its plan then holds what Highlevel {version} writes differently, alone;\n  \
          - set the changes aside (with `git stash`, say), upgrade, then bring them back and apply them;\n  \
-         - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`.\n\
+         - upgrade with both, shown together in one plan: `highlevel upgrade --with-entries`;\n  \
+         - if Highlevel 0.5.0, which applied the entries last, is still installed: apply the changes with it first, then run `highlevel upgrade` again; its plan then holds what Highlevel {version} writes differently, alone.\n\
          Nothing was changed.\n"
     );
     assert_eq!(refused.err, said);
@@ -1743,6 +1892,18 @@ fn upgrade_shows_what_this_highlevel_writes_differently_then_writes_it() {
     assert!(fs::read_to_string(&files).unwrap().contains(&format!("\"tool_version\": \"{version}\"")));
     assert!(highlevel(&dir, &["upgrade"]).out.starts_with("Nothing to upgrade"));
     assert_eq!(json(&highlevel(&dir, &["plan", "--json"]))["summary"]["update"], 0);
+
+    // Applied by a newer Highlevel: nothing to upgrade to, and nothing written.
+    let ours = fs::read_to_string(&files).unwrap();
+    fs::write(&files, ours.replace(&format!("\"tool_version\": \"{version}\""), "\"tool_version\": \"99.0.0\"")).unwrap();
+    let newer = highlevel(&dir, &["upgrade"]);
+    assert_eq!(newer.code, 0, "{}", newer.err);
+    assert_eq!(newer.out, "Nothing to upgrade: shop was last applied with Highlevel 99.0.0, which is newer than this one.\n");
+    assert!(newer.err.starts_with("warning: highlevel/state was written by Highlevel 99.0.0"), "{}", newer.err);
+    assert_eq!(json(&highlevel(&dir, &["--json", "upgrade"]))["upgrade"]["needed"], false);
+    let refused = highlevel(&dir, &["upgrade", "--apply"]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.err.contains("so `highlevel upgrade --apply` is left to Highlevel 99.0.0 or later"), "{}", refused.err);
 }
 
 #[test]
@@ -3158,7 +3319,9 @@ fn what_plan_would_refuse_is_refused_when_it_is_made() {
     assert_eq!(added.code, 1);
     assert!(added.err.contains(said), "{}", added.err);
     assert!(added.err.contains(&format!("--> {file}: PageView: fields.referrer")), "{}", added.err);
-    assert!(added.err.contains("`highlevel change field PageView referrer:text?`"), "{}", added.err);
+    // The way on is the same `add` made optional, or given a default: the field is not there to change.
+    assert!(added.err.contains("`highlevel add field PageView referrer:text?`") && added.err.contains("`highlevel add field PageView referrer:text=<value>`"), "{}", added.err);
+    assert!(!added.err.contains("change field"), "{}", added.err);
     let required = applied.replace(
         "{\"name\": \"customer\", \"type\": \"belongs_to\", \"model\": \"Customer\", \"optional\": true}",
         "{\"name\": \"customer\", \"type\": \"belongs_to\", \"model\": \"Customer\", \"optional\": true},\n    {\"name\": \"referrer\", \"type\": \"text\"}",
@@ -3167,6 +3330,7 @@ fn what_plan_would_refuse_is_refused_when_it_is_made() {
     let written = highlevel(&dir, &["write", file, "--content", &required]);
     assert_eq!(written.code, 1);
     assert!(written.err.contains(said), "{}", written.err);
+    assert!(written.err.contains("`highlevel add field PageView referrer:text?`"), "{}", written.err);
     assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), applied);
 
     // The same field written by hand: `check`, `plan` and `apply` refuse it alike, with its place.
@@ -3222,6 +3386,9 @@ fn what_plan_would_refuse_is_refused_when_it_is_made() {
     let tool = &replies.iter().find(|r| r["id"] == 2).unwrap()["result"];
     assert_eq!(tool["isError"], true, "{tool}");
     assert!(tool.to_string().contains("is required but has no default"), "{tool}");
+    // Its way on is the same tool again, in tool terms.
+    let text = tool["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("add_field") && text.contains("referrer:text?") && !text.contains("change_field"), "{text}");
     assert_eq!(fs::read_to_string(dir.join(file)).unwrap(), applied);
 
     // A state that cannot be planned on is a problem `check` reports, and `state --repair` still mends it.

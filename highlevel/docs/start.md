@@ -38,6 +38,8 @@ Then the UI SDK's files go over it, with `npx --yes shadcn add shadcn/laravel-st
 5. `npm run build`;
 6. where the entries' policies name roles, the app's first admin, with `highlevel:user`.
 
+The `apply` in step 3 leaves out of its "Next:" lines the commands `new` runs after it, such as `go mod tidy` and `npm run build`.
+
 Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`). `new` says so before it makes anything, and so it does for any other program a step needs.
 
 | Option | Meaning |
@@ -154,6 +156,13 @@ What it checks:
 - **Everywhere**: Node's packages, the built pages, and whether the database is migrated.
 
 It works before the first `apply`, and in a folder without `highlevel/`: in an app, it says to run `highlevel init`; in a folder with no app either, to run `highlevel new <name>`, which makes both in a folder of its own. It exits with 1 while something is still to do. When all it could check is done and some steps are marked `?`, it ends "Everything Highlevel could check is in place" and counts them. Whether the database is migrated is asked of the app itself, by `php artisan migrate:status`, `go run . migrate:status` or `cargo run -- migrate:status`, once the steps it needs are done. Go and Rust build the app before they answer: one that has not answered in a minute, as a first build takes longer, is stopped and marked `?`. `apply` lists each step once, the first time it is needed, and points to `doctor` for the rest. With `--json` the answer holds each language's `items`, each with its `key`, `what`, `state` (`done`, `todo` or `unknown`) and `fix`.
+
+The other commands that need a project, such as `status`, `plan` and `check`, say the same where there is none, and exit with 1:
+
+```console
+$ highlevel status
+error: no highlevel/ folder found here or in any parent folder. This folder holds no app either. Run `highlevel new <name>`: it makes ./<name>, an app from the php-react kit with its entries. To add them to an app you have, run `highlevel init` in its folder instead.
+```
 
 ## `target`
 
