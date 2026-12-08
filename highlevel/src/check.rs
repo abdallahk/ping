@@ -20,7 +20,7 @@ const SEARCH_ENGINES: [&str; 3] = ["database", "collection", "meilisearch"];
 const SEARCHABLE: [&str; 5] = ["text", "longtext", "richtext", "email", "enum"];
 const RESERVED_FIELDS: [&str; 3] = ["id", "created_at", "updated_at"];
 /// Database drivers Laravel ships with.
-const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
+pub const DB_DRIVERS: [&str; 5] = ["sqlite", "mysql", "mariadb", "pgsql", "sqlsrv"];
 pub const OPERATIONS: [&str; 5] = ["list", "show", "create", "update", "delete"];
 const MOMENTS: [&str; 3] = ["created", "updated", "deleted"];
 

@@ -365,7 +365,7 @@ fn files_under(dir: &Path) -> Vec<String> {
 const KEPT: [&str; 2] = [".git", ".DS_Store"];
 
 /// Whether a folder holds nothing but what `new` keeps.
-fn empty(root: &Path) -> bool {
+pub fn empty(root: &Path) -> bool {
     std::fs::read_dir(root).is_ok_and(|mut entries| entries.all(|e| e.is_ok_and(|e| KEPT.iter().any(|k| e.file_name() == *k))))
 }
 
@@ -894,7 +894,7 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
                     "{lang} apps are made by the Laravel CLI (`laravel new {} --{lang}`), and {why}. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the {} kit: `{}`. Nothing was made.",
                     opts.name,
                     doctor::kit_name(&lang),
-                    again(&format!(" --lang {lang} --from <path>"))
+                    again(&format!(" --lang {lang} --from <path>{}{}", if opts.pages { "" } else { " --no-pages" }, opts.admin.as_deref().map(|a| format!(" --admin {a}")).unwrap_or_default()))
                 ));
             }
         }

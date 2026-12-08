@@ -11,7 +11,7 @@ mkdir shop && cd shop
 highlevel console --open    # a wizard: PHP, Go or Rust, then the models, policies, API and pages
 ```
 
-From the terminal instead, `highlevel init --lang go` (`php`, `go` or `rust`) writes the entries, which you then change with `highlevel add …`. Either way nothing else is installed yet, and dry runs play the app's requests, jobs and actions before any code exists. When you want to run it, the console's **Make the app**, or `highlevel new` in the same folder, makes the app from its language's starter kit around the entries. To make the app at once instead, run `highlevel new --lang go` in the empty folder.
+From the terminal instead, `highlevel init` asks the app's name, its language (PHP, Go or Rust), its database and whether it has pages, then writes the entries, which you change with `highlevel add …`; `highlevel init --lang go` asks nothing. Either way nothing else is installed yet, and dry runs play the app's requests, jobs and actions before any code exists. When you want to run it, the console's **Make the app**, or `highlevel new` in the same folder, makes the app from its language's starter kit around the entries. To make the app at once instead, run `highlevel new --lang go` in the empty folder.
 
 ## Install
 
@@ -52,7 +52,7 @@ These are needed only to make and run the app: the entries, the console and dry 
 
 ## Where to start
 
-Start in an empty folder with `highlevel console`, whose wizard asks the language first, or with `highlevel init --lang <php|go|rust>`: the entries alone, with no app around them yet. When you want to run the app, `highlevel new`, in the same folder, makes it from its language's starter kit around the entries. Or make the app at once, in an empty folder, with `highlevel new --lang <php|go|rust>`; `highlevel new <name>` makes it in a new folder instead. In an app made from a starter kit, `highlevel init` adds Highlevel to it. Then change the entries, and run `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. (`highlevel --help` says the same.)
+Start in an empty folder with `highlevel console`, whose wizard asks the language first, or with `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app around them yet. When you want to run the app, `highlevel new`, in the same folder, makes it from its language's starter kit around the entries. Or make the app at once, in an empty folder, with `highlevel new --lang <php|go|rust>`; `highlevel new <name>` makes it in a new folder instead. In an app made from a starter kit, `highlevel init` adds Highlevel to it. Then change the entries, and run `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. (`highlevel --help` says the same.)
 
 - [Tutorial](docs/tutorial.md): a shop in ten minutes, from the first model to a tested action. A test runs it as written.
 - [The command line](docs/cli.md): every command, one line each, linked to its page.

@@ -10,7 +10,7 @@ These commands start the entries, make the app the code is generated into, add H
 
 ## Two ways to start
 
-**The entries first.** In an empty folder, describe the app before making it. `highlevel console` opens as a wizard that asks the language first (PHP, Go or Rust), then the services, the API, the models, their policies and the pages. From the terminal, `highlevel init --lang <php|go|rust>` writes the entries, and `highlevel add …` changes them. Nothing else is installed yet: no PHP, Go or Rust, no packages. Dry runs (`highlevel try`) play the app's requests, jobs and actions in memory before any code exists.
+**The entries first.** In an empty folder, describe the app before making it. `highlevel console` opens as a wizard that asks the language first (PHP, Go or Rust), then the services, the API, the models, their policies and the pages. From the terminal, `highlevel init` asks the app's name, its language, its database and whether it has pages, then writes the entries, and `highlevel add …` changes them; given as flags (`--lang go`), they are not asked. Nothing else is installed yet: no PHP, Go or Rust, no packages. Dry runs (`highlevel try`) play the app's requests, jobs and actions in memory before any code exists.
 
 ```console
 $ mkdir shop && cd shop
@@ -50,7 +50,7 @@ Making the app around the entries in this folder: the starter kit is made in .hi
 ## `new`
 
 ```
-highlevel new [<name>] [--lang php|go|rust] [--from <path>] [--no-pages] [--bare] [--admin <email>]
+highlevel new [<name>] [--lang php|go|rust] [--from <path>] [--no-pages] [--bare] [--admin <email>] [--yes]
 ```
 
 ```console
@@ -63,6 +63,24 @@ Making the app in this folder: the starter kit is made in .highlevel-new/, then 
 ```
 
 Makes an app from its language's starter kit and ends with it ready to run: the kit, its packages, a `highlevel/` folder, the pages, the generated code, the app key, the database and the built pages. Each step prints its command, then that command's output as it runs.
+
+**At a terminal**, in a folder with nothing in it yet and with none of `--lang`, `--from`, `--no-pages` and `--bare`, `new` first asks the app's language and whether it has pages, each with its answer in brackets for Enter to take, and says the command that does the same without asking:
+
+```console
+$ highlevel new
+Making a new app in this folder. A few questions first: Enter takes the answer in brackets, and `--yes` takes them all.
+
+The app's language:
+  1  PHP   Laravel
+  2  Go    Laravel for Go
+  3  Rust  Laravel for Rust
+Choose 1, 2 or 3 [1]: 2
+Pages for the models, on the starter kit, beside the API? [Y/n]:
+
+The same, without asking: highlevel new --lang go
+```
+
+Around entries, which say what the app is, nothing is asked. Nor is it with `--yes` or `--json`, or where the input or the output is not a terminal, as in a script or an agent's command: there the flags and their defaults decide.
 
 Without a name, or with `.`, it makes the app in the folder it is run in, under that folder's name. The folder is empty, but for a `.git` folder, which is kept, or it holds only Highlevel's entries (see [around entries you already have](#around-entries-you-already-have)). With a name, it makes the app in a new folder of that name, or in a folder of that name that is empty or holds only entries.
 
@@ -111,6 +129,7 @@ Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | s
 | `--no-pages` | Leave the pages off: the API alone. |
 | `--bare` | Create only the folder and its `highlevel/`, and make no app around them: in this folder, the same as `highlevel init`. |
 | `--admin <email>` | The email of the app's first admin, made last (where the policies name no role, a user with none, to sign in as). Left out, it is asked for at a terminal where the policies name roles. |
+| `--yes`, `-y` | Ask nothing: the language is PHP, and the app has its pages, unless the flags say otherwise. |
 
 **From a copy of the kit.** With `--from`, the kit is copied instead of downloaded, without its `node_modules`, `vendor`, `target`, `.git` and `.env`. It is then made as `create-project` would make it: `composer install` and the kit's scripts for PHP, and `.env` from `.env.example` for Go and Rust. A kit of another language than `--lang` is refused before anything is made:
 
@@ -159,7 +178,7 @@ error: this folder is not empty. It is a Highlevel app already: `highlevel docto
 ## `init`
 
 ```
-highlevel init [--name <name>] [--lang php|go|rust]
+highlevel init [--name <name>] [--lang php|go|rust] [--database <driver>] [--pages] [--yes]
 ```
 
 ```console
@@ -177,6 +196,33 @@ Adds a `highlevel/` folder to the current folder: the app entry in `app.json` (i
 
 - `--name <name>`: the app name. Default: the folder name.
 - `--lang <php|go|rust>`: the language to generate. Default: the kit's, or php.
+- `--database <driver>`: the app's database, its default connection: `sqlite`, `mysql`, `mariadb`, `pgsql` or `sqlsrv`. Default: sqlite, a file in the app. A server's address goes in the app's `.env`, and `highlevel doctor` gives the line.
+- `--pages`: turn the pages on, as `highlevel add api v1` and `highlevel add ui` do: a list, a form and a record page for each model the API serves.
+- `--yes`, `-y`: ask nothing, and take the answers in brackets below, the pages on among them.
+
+**At a terminal**, in a folder with no app, and with none of these flags, it asks for each in turn, with its answer in brackets for Enter to take, and says the command that does the same without asking:
+
+```console
+$ highlevel init
+Starting the app's entries in this folder. A few questions first: Enter takes the answer in brackets, and `--yes` takes them all.
+
+The app's name [shop]:
+The app's language:
+  1  PHP   Laravel
+  2  Go    Laravel for Go
+  3  Rust  Laravel for Rust
+Choose 1, 2 or 3 [1]: 2
+Its database:
+  1  SQLite      a file in the app, with nothing to set up
+  2  MySQL       a server, whose address goes in .env
+  3  PostgreSQL  a server, whose address goes in .env
+Choose 1, 2 or 3 [1]:
+Pages for the models, on the starter kit, beside the API? [Y/n]:
+
+The same, without asking: highlevel init --name shop --lang go --pages
+```
+
+A choice is taken by its number or its name. Ctrl-D before the last answer writes nothing. Where the input or the output is not a terminal, or with `--json`, nothing is asked, and without `--pages` the pages stay off until `highlevel add ui`.
 
 **In an empty folder**, it writes the entries alone, generated in the language `--lang` names, and installs nothing: the app is described, checked and dry-run before it is made. It says how to make the app around the entries when you want to run it: `highlevel new`, in the same folder, when the folder holds nothing else; otherwise, copy `highlevel/` into an empty folder and run it there.
 

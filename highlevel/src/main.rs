@@ -30,6 +30,7 @@ mod stdlib;
 mod textdiff;
 mod ui;
 mod wiring;
+mod wizard;
 
 use app::AppManifest;
 use clap::{Args, Parser, Subcommand};
@@ -47,7 +48,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init --lang <php|go|rust>`: the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
+    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs.\nCommands marked (planned) are part of the design but not of this version."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -71,6 +72,8 @@ enum Cmd {
     /// Without a name, it makes the app in this folder, which may be empty (but
     /// for .git) or hold only highlevel/: around entries, it makes the app
     /// around them. The kit is made in .highlevel-new/, inside it, then moved up.
+    /// At a terminal, in a folder with nothing in it yet and with none of
+    /// --lang, --from, --no-pages and --bare, it asks the language and the pages.
     /// Where their policies name roles, it makes the first admin last
     /// (`highlevel:user`) and says how to sign in, with the password, once.
     New {
@@ -91,8 +94,15 @@ enum Cmd {
         /// The first admin's email: made last, to sign in with (asked at a terminal where the policies name roles)
         #[arg(long, value_name = "EMAIL", conflicts_with = "bare")]
         admin: Option<String>,
+        /// Ask nothing: the language is PHP, and the app has its pages, unless the flags say otherwise
+        #[arg(short, long)]
+        yes: bool,
     },
     /// Start Highlevel in this folder: its highlevel/ entries, in an app made from a starter kit or with no app yet
+    ///
+    /// In a folder with no app yet, at a terminal and with none of the flags
+    /// below, it asks for the app's name, its language, its database and
+    /// whether it has pages, each with its answer in brackets for Enter to take.
     Init {
         /// App name (default: the folder name)
         #[arg(long)]
@@ -100,6 +110,15 @@ enum Cmd {
         /// The language to generate (default: the kit's in this folder, or php)
         #[arg(long, value_name = "php|go|rust")]
         lang: Option<String>,
+        /// The app's database: sqlite, mysql, mariadb, pgsql or sqlsrv (default: sqlite)
+        #[arg(long, value_name = "DRIVER")]
+        database: Option<String>,
+        /// Turn on the pages: API v1, and a list, a form and a record page for each model it serves
+        #[arg(long)]
+        pages: bool,
+        /// Ask nothing: take the answers in brackets (with the pages on)
+        #[arg(short, long)]
+        yes: bool,
     },
     /// Say what the app still needs around its generated code, with the command or line for each
     ///
@@ -1272,10 +1291,32 @@ fn run(cli: &Cli) -> u8 {
 
 fn command(cli: &Cli) -> u8 {
     match &cli.command {
-        Cmd::New { name, lang, from, no_pages, bare, admin } => new(cli, name.as_deref(), lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref()),
-        Cmd::Init { name, lang } => {
+        Cmd::New { name, lang, from, no_pages, bare, admin, yes } => {
+            // At a terminal, with nothing said about the app, `new` asks.
+            let ask = !*yes && !cli.json && lang.is_none() && from.is_none() && !*no_pages && !*bare && wizard::terminal();
+            new(cli, name.as_deref(), lang.as_deref(), from.as_deref(), !*no_pages, *bare, admin.as_deref(), ask)
+        }
+        Cmd::Init { name, lang, database, pages, yes } => {
             let root = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
-            init(&root, name.as_deref(), lang.as_deref())
+            let said = name.is_some() || lang.is_some() || database.is_some() || *pages;
+            let asks = !said && !cli.json && !root.join(DIR).join("app.json").exists() && doctor::detect(&root).is_none();
+            if asks && (*yes || wizard::terminal()) {
+                let folder = root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "app".to_string());
+                let answers = if *yes {
+                    wizard::Answers { name: Some(wizard::app_name(&folder)), lang: "php".into(), database: Some("sqlite".into()), pages: true }
+                } else {
+                    let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
+                    match wizard::Ask::new(&mut input, &mut out).for_init(&folder) {
+                        Ok(answers) => answers,
+                        Err(wizard::Ended) => return fail(cli, "stopped before every question was answered. Nothing was written."),
+                    }
+                };
+                if !*yes {
+                    println!("The same, without asking: {}\n", answers.command(true));
+                }
+                return init(&root, answers.name.as_deref(), Some(&answers.lang), answers.database.as_deref(), answers.pages);
+            }
+            init(&root, name.as_deref(), lang.as_deref(), database.as_deref(), *pages)
         }
         Cmd::Doctor { lang } => doctor_cmd(cli, lang.as_deref()),
         Cmd::Target(TargetCmd::Add { lang }) => with(cli, |l| edit_cmd(cli, l, "Added", |ctx| ops::add_target(ctx, lang))),
@@ -2055,7 +2096,8 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 // ------------------------------------------------------------ new, init
 
-fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool, admin: Option<&str>) -> u8 {
+#[allow(clippy::too_many_arguments)]
+fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, pages: bool, bare: bool, admin: Option<&str>, ask: bool) -> u8 {
     let start = cli.project.clone().unwrap_or_else(|| PathBuf::from("."));
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
         return fail(cli, &format!("`{lang}` is not a language Highlevel knows. Use php, go or rust."));
@@ -2076,7 +2118,7 @@ fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, p
     let name = name.as_str();
     let root = parent.join(name);
     if bare && here {
-        return init(&root, None, lang);
+        return init(&root, None, lang, None, false);
     }
     if bare {
         if root.exists() {
@@ -2085,13 +2127,42 @@ fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, p
         if let Err(e) = std::fs::create_dir_all(&root) {
             return fail(cli, &format!("{}: {e}", root.display()));
         }
-        return init(&root, Some(name), lang);
+        return init(&root, Some(name), lang, None, false);
     }
-    let opts = create::Options { parent, name: name.to_string(), here, lang: lang.map(String::from), from: from.map(Path::to_path_buf), pages, admin: admin.map(String::from) };
+    // Only where an app is made from nothing: around entries, they say.
+    let (mut lang, mut pages) = (lang.map(String::from), pages);
+    if ask && (!root.exists() || create::empty(&root)) {
+        let shown = if here { "this folder".to_string() } else { root.display().to_string() };
+        let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
+        match wizard::Ask::new(&mut input, &mut out).for_new(&shown) {
+            Ok(answers) => {
+                let named = if here { String::new() } else { format!(" {name}") };
+                println!("The same, without asking: {}\n", answers.command(false).replacen("highlevel new", &format!("highlevel new{named}"), 1));
+                lang = Some(answers.lang);
+                pages = answers.pages;
+            }
+            Err(wizard::Ended) => return fail(cli, "stopped before every question was answered. Nothing was made."),
+        }
+    }
+    let opts = create::Options { parent, name: name.to_string(), here, lang, from: from.map(Path::to_path_buf), pages, admin: admin.map(String::from) };
     match create::run(&opts, todo_steps) {
         Ok(()) => OK,
         Err(e) => fail(cli, &e),
     }
+}
+
+/// `add api v1` or `add ui`, made in `root` without a word: what `init --pages` adds.
+fn quietly(root: &Path, words: &[&str]) -> Result<(), String> {
+    let l = load(Some(root))?;
+    let ctx = ops::Ctx { project: &l.project, files: &l.files, source: &l.source };
+    let edit = match words {
+        ["add", "api", version] => ops::add_api(&ctx, version, None, None),
+        _ => ops::add_ui(&ctx, &ops::UiArgs { kit: None, api: None, prefix: None }),
+    };
+    edit.and_then(|edit| ops::commit(&ctx, &edit)).map_err(|failure| match failure {
+        ops::Failure::Usage(message) => message,
+        ops::Failure::Invalid { diags } => diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" "),
+    })
 }
 
 /// The steps an app still needs, as `doctor` finds them, each as one line.
@@ -2106,7 +2177,7 @@ fn todo_steps(root: &Path, lang: &str) -> Vec<String> {
     }
 }
 
-fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
+fn init(root: &Path, name: Option<&str>, lang: Option<&str>, database: Option<&str>, pages: bool) -> u8 {
     let project = Project { root: root.to_path_buf() };
     if project.dir().join("app.json").exists() {
         eprintln!("error: {DIR}/app.json already exists here. This project is already set up.");
@@ -2114,6 +2185,11 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
     }
     if let Some(lang) = lang.filter(|l| !check::LANGUAGES.contains(l)) {
         eprintln!("error: `{lang}` is not a language Highlevel knows. Use php, go or rust.");
+        return FAILED;
+    }
+    let database = database.unwrap_or("sqlite");
+    if !check::DB_DRIVERS.contains(&database) {
+        eprintln!("error: `{database}` is not a database Laravel knows. Use {}.", check::DB_DRIVERS.join(", "));
         return FAILED;
     }
     // The app in the folder says which language its code is generated in.
@@ -2124,14 +2200,14 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "app".to_string());
-    let name = names::snake(name.unwrap_or(&folder)).replace(['-', ' ', '.'], "_");
+    let name = Some(wizard::app_name(name.unwrap_or(&folder))).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string());
     let app = json!({
         "kind": "app",
         "name": name,
         project::PIN: project::shown_minor(project::this_minor()),
         "targets": [target],
         "timezone": "UTC",
-        "connections": { "default": "sqlite" },
+        "connections": { "default": database },
         "primitives": { "queue": "database", "scheduler": "cron" },
     });
     let files = [
@@ -2145,10 +2221,26 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
             return FAILED;
         }
     }
+    // The pages, and the API they are drawn from, as `add api v1` and `add ui` write them.
+    if pages {
+        for add in [&["add", "api", "v1"][..], &["add", "ui"][..]] {
+            if let Err(e) = quietly(root, add) {
+                eprintln!("error: {DIR}/ was written, but `highlevel {}` failed: {e}", add.join(" "));
+                return FAILED;
+            }
+        }
+    }
+    let with = if pages { ", its API v1" } else { "" };
     println!("Created {DIR}/ in {}", root.display());
-    println!("  {DIR}/app.json         the app, its targets, connections and primitives, pinned to Highlevel {}", project::shown_minor(project::this_minor()));
+    println!("  {DIR}/app.json         the app, its targets, connections and primitives{with}, pinned to Highlevel {}", project::shown_minor(project::this_minor()));
+    if pages {
+        println!("  {DIR}/ui.json          the pages: a list, a form and a record page for each model the API serves");
+    }
     println!("  {DIR}/skills/spec.md   the entry reference, for people and agents");
     println!("  {DIR}/.gitignore       keeps {DIR}/.cache/ out of version control");
+    if database != "sqlite" {
+        println!("\nThe app's database is {database}: its address goes in the app's .env, as `highlevel doctor` says once the app is made.");
+    }
     match &found {
         Some(kit) if kit.lang == target => println!("\nFound {} here, so the app is generated in {target}.", kit.name),
         Some(kit) => println!(
@@ -2169,7 +2261,9 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>) -> u8 {
     println!("  highlevel add model Order total:money 'status:enum(draft,paid)=draft'");
     println!("  highlevel add policy Order list,show,create,update=authenticated delete=role:admin");
     println!("  highlevel add resource Order");
-    println!("  highlevel add ui                 the app's own pages, on the kit");
+    if !pages {
+        println!("  highlevel add ui                 the app's own pages, on the kit");
+    }
     println!("  highlevel plan");
     println!("  highlevel apply");
     println!("  highlevel doctor                 what the app still needs around the code");

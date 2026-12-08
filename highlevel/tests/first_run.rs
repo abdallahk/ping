@@ -925,3 +925,86 @@ fn new_makes_go_and_rust_apps_from_a_kit_or_the_laravel_cli() {
     assert!(wrong.err.contains("not a rust one"), "{}", wrong.err);
     assert!(!dir.join("other").exists());
 }
+
+/// `highlevel <args>` run from inside `dir` at a terminal, as `script` gives
+/// it one, with `typed` as what is typed and then Ctrl-D: what the terminal
+/// shows, and the exit code. None where `script` is not there to run.
+#[cfg(target_os = "linux")]
+fn at_terminal(dir: &Path, args: &str, typed: &str, path: Option<&str>) -> Option<(String, i32)> {
+    use std::io::Write;
+    use std::process::Stdio;
+    if Command::new("script").arg("--version").output().is_err() {
+        return None;
+    }
+    let mut command = Command::new("timeout");
+    command.args(["60", "script", "-qec", &format!("{} {args}", env!("CARGO_BIN_EXE_highlevel")), "/dev/null"]);
+    command.current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    let mut child = command.spawn().ok()?;
+    child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    Some((String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), output.status.code().unwrap_or(-1)))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn init_and_new_ask_at_a_terminal_what_no_flag_says() {
+    let dir = folder("asked");
+    let app = |at: &Path| serde_json::from_str::<serde_json::Value>(&fs::read_to_string(at.join("highlevel/app.json")).unwrap()).unwrap();
+
+    // `init`: Enter takes the name, then Go, PostgreSQL, and the pages.
+    let shop = dir.join("book-shop");
+    fs::create_dir_all(&shop).unwrap();
+    let Some((said, code)) = at_terminal(&shop, "init", "\n2\n3\n\n", None) else { return };
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("The app's name [book_shop]: "), "{said}");
+    assert!(said.contains("The same, without asking: highlevel init --name book_shop --lang go --database pgsql --pages\n"), "{said}");
+    assert!(said.contains("The app's database is pgsql: its address goes in the app's .env"), "{said}");
+    assert!(!said.contains("highlevel add ui "), "the pages are on already: {said}");
+    let entry = app(&shop);
+    assert_eq!((&entry["targets"], &entry["connections"]["default"], &entry["apis"][0]["version"]), (&serde_json::json!(["go"]), &serde_json::json!("pgsql"), &serde_json::json!("v1")));
+    assert!(shop.join("highlevel/ui.json").is_file());
+    assert_eq!(highlevel(&shop, &["check"]).code, 0);
+
+    // Ctrl-D before the last answer: nothing is written.
+    let left = dir.join("left");
+    fs::create_dir_all(&left).unwrap();
+    let (said, code) = at_terminal(&left, "init", "shop\n", None).unwrap();
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("stopped before every question was answered. Nothing was written."), "{said}");
+    assert_eq!(fs::read_dir(&left).unwrap().count(), 0);
+
+    // A flag, `--yes`, or no terminal: nothing is asked.
+    let flagged = dir.join("flagged");
+    fs::create_dir_all(&flagged).unwrap();
+    let (said, code) = at_terminal(&flagged, "init --lang rust", "", None).unwrap();
+    assert_eq!(code, 0, "{said}");
+    assert!(!said.contains("A few questions"), "{said}");
+    assert!(!flagged.join("highlevel/ui.json").exists(), "no pages unless asked for");
+    let yes = dir.join("yes");
+    fs::create_dir_all(&yes).unwrap();
+    let run = inside(&yes, &["init", "--yes"], None);
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert!(!run.out.contains("A few questions") && yes.join("highlevel/ui.json").is_file(), "{}", run.out);
+    assert_eq!(app(&yes)["targets"], serde_json::json!(["php"]));
+
+    // `new` in an empty folder: PHP, without the pages, made with the stand-ins.
+    let bin = fake_bin(&dir, TOOLS);
+    let path = with_path(&bin);
+    let made = dir.join("made");
+    fs::create_dir_all(&made).unwrap();
+    let (said, code) = at_terminal(&made, "new", "1\nn\n", Some(&path)).unwrap();
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("Making a new app in this folder. A few questions first"), "{said}");
+    assert!(said.contains("The same, without asking: highlevel new --lang php --no-pages\n"), "{said}");
+    assert!(said.contains("Made the app in"), "{said}");
+    assert!(made.join("artisan").is_file() && !made.join("highlevel/ui.json").exists());
+
+    // Around entries, they say what the app is: nothing is asked.
+    // (Without Go and the Laravel CLI on the way, where a computer has them installed.)
+    let (said, code) = at_terminal(&shop, "new", "", Some(&format!("{}:/usr/bin:/bin", bin.display()))).unwrap();
+    assert_eq!(code, 1, "{said}");
+    assert!(!said.contains("A few questions") && (said.contains("to make a go app") || said.contains("made by the Laravel CLI")) && said.contains("Nothing was made."), "{said}");
+}
