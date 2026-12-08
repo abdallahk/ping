@@ -310,31 +310,46 @@ return new class extends Migration
 /// `config/database.php`. Every value that differs per environment is read
 /// from the environment, so no secret is ever written to a file.
 fn connection_config(name: &str, driver: &str) -> String {
-    let env = format!("DB_{}", name.to_uppercase());
-    let server = |port: &str, user: &str, extra: &str| {
-        format!(
-            "            'url' => env('{env}_URL'),\n            'host' => env('{env}_HOST', '127.0.0.1'),\n            'port' => env('{env}_PORT', '{port}'),\n            'database' => env('{env}_DATABASE', {db}),\n            'username' => env('{env}_USERNAME', '{user}'),\n            'password' => env('{env}_PASSWORD', ''),\n{extra}            'prefix' => '',\n",
-            db = q(name),
-        )
+    let env = connection_env(name);
+    // Where the database is: the settings the generated tests compare with `.env`.
+    let place: String = connection_place(name, driver)
+        .iter()
+        .map(|(key, default)| match default {
+            Some(default) => format!("            '{key}' => env('{env}_{}', {default}),\n", key.to_uppercase()),
+            None => format!("            '{key}' => env('{env}_{}'),\n", key.to_uppercase()),
+        })
+        .collect();
+    let server = |user: &str, extra: &str| {
+        format!("{place}            'username' => env('{env}_USERNAME', '{user}'),\n            'password' => env('{env}_PASSWORD', ''),\n{extra}            'prefix' => '',\n")
     };
     let body = match driver {
-        "sqlite" => format!(
-            "            'url' => env('{env}_URL'),\n            'database' => env('{env}_DATABASE', database_path({})),\n            'prefix' => '',\n            'foreign_key_constraints' => true,\n",
-            q(&format!("{name}.sqlite"))
-        ),
-        "pgsql" => server(
-            "5432",
-            "postgres",
-            "            'charset' => 'utf8',\n            'search_path' => 'public',\n            'sslmode' => 'prefer',\n",
-        ),
-        "sqlsrv" => server("1433", "sa", "            'charset' => 'utf8',\n"),
-        _ => server(
-            "3306",
-            "root",
-            "            'charset' => 'utf8mb4',\n            'collation' => 'utf8mb4_unicode_ci',\n            'strict' => true,\n",
-        ),
+        "sqlite" => format!("{place}            'prefix' => '',\n            'foreign_key_constraints' => true,\n"),
+        "pgsql" => server("postgres", "            'charset' => 'utf8',\n            'search_path' => 'public',\n            'sslmode' => 'prefer',\n"),
+        "sqlsrv" => server("sa", "            'charset' => 'utf8',\n"),
+        _ => server("root", "            'charset' => 'utf8mb4',\n            'collation' => 'utf8mb4_unicode_ci',\n            'strict' => true,\n"),
     };
     format!("        {} => [\n            'driver' => {},\n{body}        ],\n", q(name), q(driver))
+}
+
+/// The prefix of a named connection's settings in `.env`: `DB_ANALYTICS`.
+pub(super) fn connection_env(name: &str) -> String {
+    format!("DB_{}", name.to_uppercase())
+}
+
+/// The settings that say where a named connection's database is, in the
+/// order `config/highlevel.php` has them, each with its default in PHP
+/// when `.env` leaves it out: `url`, and `database` (a file in SQLite), or
+/// `host`, `port` and `database` (a server's).
+pub(super) fn connection_place(name: &str, driver: &str) -> Vec<(&'static str, Option<String>)> {
+    if driver == "sqlite" {
+        return vec![("url", None), ("database", Some(format!("database_path({})", q(&format!("{name}.sqlite")))))];
+    }
+    let port = match driver {
+        "pgsql" => "5432",
+        "sqlsrv" => "1433",
+        _ => "3306",
+    };
+    vec![("url", None), ("host", Some("'127.0.0.1'".into())), ("port", Some(format!("'{port}'"))), ("database", Some(q(name)))]
 }
 
 /// The models whose search engine needs to be told how each index is used.

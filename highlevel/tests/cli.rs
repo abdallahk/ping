@@ -1909,7 +1909,11 @@ fn tests_written_on_actions_are_generated_as_phpunit_tests() {
     // One base for every generated test; the API's and the actions' own on top of it.
     let base = fs::read_to_string(tests.join("HighlevelTestCase.php")).unwrap();
     assert!(base.contains("abstract class HighlevelTestCase extends TestCase") && base.contains("use RefreshDatabase;"), "{base}");
-    let api = fs::read_to_string(tests.join("ApiTestCase.php")).unwrap();
+    // A named connection is emptied only once it is not the database .env gives it.
+    assert!(base.contains("'analytics' => [['driver' => 'sqlite', 'url' => $env['DB_ANALYTICS_URL'] ?? null, 'database' => $env['DB_ANALYTICS_DATABASE'] ?? database_path('analytics.sqlite')], 'DB_ANALYTICS', ':memory:'],"), "{base}");
+    let guard = base.find("$this->keepOutOfTheDatabasesInEnv();").expect("the guard is called");
+    assert!(guard < base.find("Artisan::call('db:wipe'").unwrap(), "{base}");
+    let api =fs::read_to_string(tests.join("ApiTestCase.php")).unwrap();
     assert!(api.contains("abstract class ApiTestCase extends HighlevelTestCase"), "{api}");
     let dry = fs::read_to_string(tests.join("DryRunTestCase.php")).unwrap();
     assert!(dry.contains("abstract class DryRunTestCase extends HighlevelTestCase"), "{dry}");
