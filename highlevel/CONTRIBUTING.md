@@ -10,6 +10,8 @@ The source is not run through `rustfmt`: keep to the style of the lines around a
 cargo test
 ```
 
+A few unit tests read the starter kits' own files: clone [shadcn/laravel-starter-kits](https://github.com/shadcn/laravel-starter-kits) and set `HIGHLEVEL_KITS` to the clone.
+
 The unit tests cover the source reader, the checker, every kind of step, the standard functions, the app manifest, the operations, the OpenAPI document, the change watcher, the dry run, the MCP tool table, the console's guard on its API and the reading of an agent's output.
 
 `tests/cli.rs` drives the binary through whole projects:

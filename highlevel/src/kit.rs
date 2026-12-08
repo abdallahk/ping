@@ -958,7 +958,12 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::BTreeMap;
 
-    const KIT: &str = "/home/user/shadcn/laravel-starter-kits/php-react";
+    /// A starter kit's own files: under HIGHLEVEL_KITS, a checkout of
+    /// shadcn/laravel-starter-kits, or where they are kept on the machine these tests were written on.
+    fn kit_dir(kit: &str) -> String {
+        let root = std::env::var("HIGHLEVEL_KITS").unwrap_or_else(|_| "/home/user/shadcn/laravel-starter-kits".to_string());
+        format!("{root}/{kit}")
+    }
 
     struct Memory(RefCell<BTreeMap<String, String>>);
 
@@ -984,7 +989,7 @@ mod tests {
     fn kit() -> Memory {
         let mut files = BTreeMap::new();
         for path in [CSS, SIDEBAR, HEADER, SIDEBAR_HEADER, LAYOUT, START, TABS, SETTINGS] {
-            if let Ok(text) = std::fs::read_to_string(format!("{KIT}/{path}")) {
+            if let Ok(text) = std::fs::read_to_string(format!("{}/{path}", kit_dir("php-react"))) {
                 files.insert(path.to_string(), text);
             }
         }
@@ -1055,7 +1060,7 @@ mod tests {
     #[test]
     fn sign_up_takes_an_email_address_as_the_app_does() {
         const RULES: &str = "<?php\n\nnamespace App\\Concerns;\n\nuse App\\Models\\User;\nuse Illuminate\\Contracts\\Validation\\ValidationRule;\nuse Illuminate\\Validation\\Rule;\n\ntrait ProfileValidationRules\n{\n    protected function nameRules(): array\n    {\n        return ['required', 'string', 'max:255'];\n    }\n\n    protected function emailRules(?int $userId = null): array\n    {\n        return [\n            'required',\n            'string',\n            'email',\n            'max:255',\n            Rule::unique(User::class),\n        ];\n    }\n}\n";
-        let kit = std::fs::read_to_string(format!("{KIT}/{PROFILE_RULES}")).ok();
+        let kit = std::fs::read_to_string(format!("{}/{PROFILE_RULES}", kit_dir("php-react"))).ok();
         for text in [Some(RULES.to_string()), kit].into_iter().flatten() {
             let files = Memory(RefCell::new(BTreeMap::from([(PROFILE_RULES.to_string(), text.clone())])));
             let out = unwire(&files).unwrap();
@@ -1079,8 +1084,6 @@ mod tests {
         assert!(out.notes.iter().any(|n| n.contains("<HighlevelNav />")), "{:?}", out.notes);
     }
 
-    const RUST_KIT: &str = "/home/user/shadcn/laravel-starter-kits/rust-react";
-
     /// rust-react's files `wire_rust` edits, as the kit has them, for when its repository is not at hand.
     const RUST_TEXTS: [(&str, &str); 6] = [
         (START, "import '../css/app.css';\nimport { createInertiaApp, router } from '@inertiajs/react';\n\nvoid createInertiaApp({\n    serverHead: true,\n});\n\nif (import.meta.env.DEV && typeof document !== 'undefined') {\n    document.addEventListener('laravel:restarted', (event) => {\n        event.preventDefault();\n        router.reload();\n    });\n}\n"),
@@ -1095,7 +1098,7 @@ mod tests {
     fn rust_kit() -> Memory {
         let files = kit();
         for (path, text) in RUST_TEXTS {
-            let text = std::fs::read_to_string(format!("{RUST_KIT}/{path}")).unwrap_or_else(|_| text.to_string());
+            let text = std::fs::read_to_string(format!("{}/{path}", kit_dir("rust-react"))).unwrap_or_else(|_| text.to_string());
             files.0.borrow_mut().insert(path.to_string(), text);
         }
         files.0.borrow_mut().insert(crate::gen::rust_front::MODULE.to_string(), "pub mod shell;\n".to_string());
