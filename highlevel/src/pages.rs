@@ -1126,6 +1126,7 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
         put(&mut out, "span", json!(span.clamp(1, 4)));
     }
     let model = ctx.model_of(b);
+    let unseen = ctx.public && component(&kind).is_some_and(|c| c.server) && model.as_deref().is_some_and(|m| !anyone_lists(app, m));
     match kind.as_str() {
         "header" => {
             put(&mut out, "title", b.get("title").cloned().unwrap_or_else(|| json!(ctx.title)));
@@ -1345,7 +1346,16 @@ fn normalize(ctx: &mut Ctx, given: &Value) -> Option<Value> {
     if component(&kind).is_some_and(|c| c.props.iter().any(|p| p.name == "icon")) {
         copy(&mut out, b, &["icon"]);
     }
+    // On a page open to anyone, a block of records a visitor may not list is left out for them.
+    if unseen {
+        put(&mut out, "guest", json!(false));
+    }
     Some(Value::Object(out))
+}
+
+/// Whether a visitor, nobody signed in, may list a model: its policy says `public`.
+pub fn anyone_lists(app: &AppManifest, model: &str) -> bool {
+    app.policies.iter().find(|p| p.entity == model).and_then(|p| p.rules.get("list")).is_some_and(|rule| rule.iter().any(|allow| matches!(allow, Allow::Public)))
 }
 
 /// How a column shows a field of a kind when it does not say.

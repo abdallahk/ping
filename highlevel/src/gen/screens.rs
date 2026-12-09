@@ -1239,6 +1239,14 @@ mod tests {
         assert!(page.contains("import PublicLayout from '@/components/highlevel/public-layout';") && page.contains("CatalogPage.layout = PublicLayout;"), "{page}");
         let nav = file("resources/js/components/highlevel/nav.tsx");
         assert!(nav.contains("title: 'Overview'") && !nav.contains("Catalog"), "{nav}");
+        // A block of records a visitor may not list is marked, and left out for them: orders are for
+        // signed-in users, products for anyone. No other page marks a block.
+        let orders = page.split("id: 'orders',").nth(1).unwrap().split("},").next().unwrap();
+        assert!(orders.contains("guest: false,"), "{page}");
+        assert_eq!(page.matches("guest:").count(), 1, "{page}");
+        assert_eq!(files.iter().filter(|f| f.content.contains("guest: false")).count(), 1);
+        let library = file("resources/js/components/highlevel/page.tsx");
+        assert!(library.contains("const blocks = auth.user ? all : left(all);") && library.contains("if (b.guest === false) {"), "{library}");
 
         // An app with no such page has neither the group nor the layout.
         let (_, mut closed) = shop();
