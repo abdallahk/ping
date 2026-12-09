@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "PollVote",
+  "domain": "Polls",
+  "fields": [
+    {"name": "poll", "type": "belongs_to", "model": "Poll"},
+    {"name": "option", "type": "belongs_to", "model": "PollOption"},
+    {"name": "voter", "type": "belongs_to", "model": "User"}
+  ]
+}

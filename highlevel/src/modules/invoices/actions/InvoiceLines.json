@@ -1,0 +1,86 @@
+{
+  "kind": "action",
+  "name": "InvoiceLines",
+  "domain": "Invoices",
+  "params": [
+    {"name": "invoice", "type": "Invoice"}
+  ],
+  "returns": {"type": "InvoiceLine", "list": true},
+  "steps": [
+    {"query": "InvoiceLine", "where": {"invoice": "$invoice"}, "sort": "id", "as": "lines"},
+    {"return": "$lines"}
+  ],
+  "tests": [
+    {
+      "name": "an invoice's lines, in order",
+      "given": {"invoice": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {"id": 1, "customer": 2, "status": "draft", "total": "0.00"},
+          {"id": 2, "customer": 2, "status": "draft", "total": "0.00"}
+        ],
+        "InvoiceLine": [
+          {
+            "id": 1,
+            "invoice": 1,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          },
+          {
+            "id": 2,
+            "invoice": 2,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          },
+          {
+            "id": 3,
+            "invoice": 1,
+            "description": "Hosting",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": [
+          {"id": 1, "description": "Design work"},
+          {"id": 3, "description": "Hosting"}
+        ]
+      }
+    },
+    {
+      "name": "a new invoice has none",
+      "given": {"invoice": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {"id": 1, "customer": 2, "status": "draft", "total": "0.00"},
+          {"id": 2, "customer": 2, "status": "draft", "total": "0.00"}
+        ],
+        "InvoiceLine": [
+          {
+            "id": 1,
+            "invoice": 1,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          }
+        ]
+      },
+      "expect": {"returns": []}
+    }
+  ]
+}

@@ -934,6 +934,16 @@ impl<'a> Ck<'a> {
         for action in &self.src.actions {
             let file = action.file.as_str();
             self.class_name(&mut seen, "action", file, &action.name, action.name.clone());
+            // PHP brings the model and the action into the same files by their names.
+            if self.model_names().contains(&action.name.as_str()) {
+                self.err_help(
+                    "name",
+                    file,
+                    action.name.clone(),
+                    format!("action `{}` has the name of a model", action.name),
+                    format!("name it for what it does to the model, such as `Add{0}` or `Find{0}`", action.name),
+                );
+            }
             self.domain(file, &action.name, &action.domain);
             self.params(file, &action.name, &action.params);
             if let Some(returns) = &action.returns {

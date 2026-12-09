@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "SendTaskReminders",
+  "domain": "Tasks",
+  "steps": [
+    {"call": "RemindDueTasks", "args": []}
+  ]
+}

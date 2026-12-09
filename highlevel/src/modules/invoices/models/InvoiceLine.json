@@ -1,0 +1,12 @@
+{
+  "kind": "model",
+  "name": "InvoiceLine",
+  "domain": "Invoices",
+  "fields": [
+    {"name": "invoice", "type": "belongs_to", "model": "Invoice"},
+    {"name": "description", "type": "text", "max": 200},
+    {"name": "quantity", "type": "integer"},
+    {"name": "unit_price", "type": "money"},
+    {"name": "amount", "type": "money"}
+  ]
+}

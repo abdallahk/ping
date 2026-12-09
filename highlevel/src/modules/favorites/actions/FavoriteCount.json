@@ -1,0 +1,51 @@
+{
+  "kind": "action",
+  "name": "FavoriteCount",
+  "domain": "Favorites",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "returns": {"type": "integer"},
+  "steps": [
+    {
+      "count": "Favorite",
+      "where": {"subject": "$subject", "subject_id": "$subject_id"},
+      "as": "keepers"
+    },
+    {"return": "$keepers"}
+  ],
+  "tests": [
+    {
+      "name": "how many people keep it",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 1, "subject": "Product", "subject_id": 12},
+          {"id": 2, "user": 2, "subject": "Product", "subject_id": 12},
+          {"id": 3, "user": 1, "subject": "Product", "subject_id": 15},
+          {"id": 4, "user": 1, "subject": "Post", "subject_id": 12}
+        ]
+      },
+      "expect": {"returns": 2}
+    },
+    {
+      "name": "nobody yet",
+      "given": {"subject": "Product", "subject_id": 99},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 1, "subject": "Product", "subject_id": 12}
+        ]
+      },
+      "expect": {"returns": 0}
+    }
+  ]
+}

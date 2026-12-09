@@ -1,0 +1,18 @@
+{
+  "kind": "controller",
+  "name": "FollowController",
+  "domain": "Social",
+  "api": "v1",
+  "model": "Follow",
+  "operations": ["list", "show", "delete"],
+  "resource": "FollowResource",
+  "filters": ["follower", "followed"],
+  "sorts": ["created_at"],
+  "endpoints": [
+    {"name": "follow", "on": "collection", "action": "FollowUser"},
+    {"name": "unfollow", "on": "collection", "action": "UnfollowUser"},
+    {"name": "followers", "on": "collection", "method": "get", "action": "FollowersOf"},
+    {"name": "following", "on": "collection", "method": "get", "action": "FollowedBy"},
+    {"name": "mutual", "on": "collection", "method": "get", "action": "FollowsBack"}
+  ]
+}

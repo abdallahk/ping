@@ -17,8 +17,9 @@ const TAB: usize = 4;
 /// The widest a call's arguments, a chain or an array stay on one line,
 /// rustfmt's 60% at the kit's width.
 const SMALL: usize = 72;
-/// The widest a struct literal's fields stay on one line (18%).
-const STRUCT_LIT: usize = 21;
+/// The widest a struct literal's fields, joined by `, `, stay on one line:
+/// 22 at the kit's width, as rustfmt keeps them (18%, rounded up).
+const STRUCT_LIT: usize = 22;
 /// An item of a list this narrow may share a line with others.
 const SHORT_ITEM: usize = 10;
 
@@ -884,6 +885,14 @@ mod tests {
             assigned("let a =", &sum, ";", 4),
             "    let a = text_of(&aaaaaaaaaaaaaaaaaaaaaaa)\n        + &text_of(&bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)\n        + &text_of(&cccccccccccccccccccccccccccccc);\n"
         );
+    }
+
+    #[test]
+    fn a_struct_of_fields_22_wide_stays_on_a_line() {
+        let at = R::Struct("NewFollowerNotification".into(), vec![("follow".into(), a("follow").method("clone", vec![]))]);
+        assert_eq!(statement(&at.method("send", vec![a("person")]).awaited(), ";", 8), "        NewFollowerNotification { follow: follow.clone() }.send(person).await?;\n");
+        let over = R::Struct("NewFollowerNotification".into(), vec![("follows".into(), a("follow").method("clone", vec![]))]);
+        assert!(statement(&over, ";", 8).starts_with("        NewFollowerNotification {\n"));
     }
 
     #[test]

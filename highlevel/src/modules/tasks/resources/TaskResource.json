@@ -1,0 +1,19 @@
+{
+  "kind": "resource",
+  "name": "TaskResource",
+  "domain": "Tasks",
+  "api": "v1",
+  "model": "Task",
+  "fields": [
+    "id",
+    "owner.name",
+    "assignee.name",
+    "title",
+    "notes",
+    "status",
+    "priority",
+    "due_at",
+    "completed_at",
+    "created_at"
+  ]
+}

@@ -1,0 +1,90 @@
+{
+  "kind": "action",
+  "name": "FollowUser",
+  "domain": "Social",
+  "params": [
+    {"name": "person", "type": "User"}
+  ],
+  "returns": {"type": "Follow"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to follow someone.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "fail": "You cannot follow yourself.",
+      "status": 422,
+      "when": {"call": "is.equal", "args": ["$person.id", "$user.id"]}
+    },
+    {"first": "Follow", "where": {"follower": "$user", "followed": "$person"}, "as": "already"},
+    {"return": "$already", "when": {"call": "is.present", "args": ["$already"]}},
+    {"create": "Follow", "set": {"follower": "$user", "followed": "$person"}, "as": "follow"},
+    {"notify": "$person", "with": "NewFollower", "args": ["$follow"]},
+    {"return": "$follow"}
+  ],
+  "tests": [
+    {
+      "name": "following someone tells them",
+      "as": "1",
+      "given": {"person": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": []
+      },
+      "expect": {
+        "returns": {"follower": 1, "followed": 2},
+        "tells": ["NewFollower"],
+        "records": {"Follow": [{"id": 1, "follower": 1, "followed": 2}]}
+      }
+    },
+    {
+      "name": "following again changes nothing",
+      "as": "1",
+      "given": {"person": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2}
+        ]
+      },
+      "expect": {"returns": {"id": 1}, "tells": [], "records": {"Follow": [{"id": 1}]}}
+    },
+    {
+      "name": "not yourself",
+      "as": "1",
+      "given": {"person": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": []
+      },
+      "expect": {"fails": "You cannot follow yourself.", "status": 422, "records": {"Follow": []}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"person": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": []
+      },
+      "expect": {"fails": "Sign in to follow someone.", "status": 401}
+    }
+  ]
+}

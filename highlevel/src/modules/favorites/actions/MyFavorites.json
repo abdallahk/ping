@@ -1,0 +1,122 @@
+{
+  "kind": "action",
+  "name": "MyFavorites",
+  "domain": "Favorites",
+  "params": [
+    {"name": "subject", "type": "text", "optional": true}
+  ],
+  "returns": {"type": "Favorite", "list": true},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to see your favorites.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "if": {"call": "is.present", "args": ["$subject"]},
+      "then": [
+        {
+          "query": "Favorite",
+          "where": {"user": "$user", "subject": "$subject"},
+          "sort": "-created_at",
+          "as": "some"
+        },
+        {"return": "$some"}
+      ]
+    },
+    {"query": "Favorite", "where": {"user": "$user"}, "sort": "-created_at", "as": "every"},
+    {"return": "$every"}
+  ],
+  "tests": [
+    {
+      "name": "every kind, newest first",
+      "as": "1",
+      "given": {},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {
+            "id": 1,
+            "user": 1,
+            "subject": "Product",
+            "subject_id": 12,
+            "created_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "user": 1,
+            "subject": "Post",
+            "subject_id": 4,
+            "created_at": "2030-05-03 09:00:00"
+          },
+          {
+            "id": 3,
+            "user": 2,
+            "subject": "Product",
+            "subject_id": 12,
+            "created_at": "2030-05-04 09:00:00"
+          },
+          {
+            "id": 4,
+            "user": 1,
+            "subject": "Product",
+            "subject_id": 15,
+            "created_at": "2030-05-02 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 2}, {"id": 4}, {"id": 1}]}
+    },
+    {
+      "name": "one kind",
+      "as": "1",
+      "given": {"subject": "Product"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {
+            "id": 1,
+            "user": 1,
+            "subject": "Product",
+            "subject_id": 12,
+            "created_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "user": 1,
+            "subject": "Post",
+            "subject_id": 4,
+            "created_at": "2030-05-03 09:00:00"
+          },
+          {
+            "id": 3,
+            "user": 1,
+            "subject": "Product",
+            "subject_id": 15,
+            "created_at": "2030-05-02 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 3, "subject_id": 15}, {"id": 1, "subject_id": 12}]}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": []
+      },
+      "expect": {"fails": "Sign in to see your favorites.", "status": 401}
+    }
+  ]
+}

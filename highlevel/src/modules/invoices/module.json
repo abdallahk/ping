@@ -1,0 +1,22 @@
+{
+  "kind": "module",
+  "name": "invoices",
+  "title": "Invoices",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Billing",
+  "summary": "Invoices with lines and a total, numbered without gaps as they are issued, then paid or voided, with an email when one is ready.",
+  "about": "The admins draft an invoice for a customer with DraftInvoice and add its lines with AddInvoiceLine: what it is for, how many and the price of one; each line's amount and the invoice's total are kept as they go. IssueInvoice gives a draft the next number, `INV-00001` and on, with no gaps, and the days the customer has to pay, and tells the customer by email; once issued an invoice is not changed. PayInvoice marks it paid, and VoidInvoice voids one that is not paid, which keeps its number. OverdueInvoices gives the issued ones past their date, the oldest first. A customer sees their own invoices with MyInvoices, and the lines of each with InvoiceLines. The API's `draft`, `line`, `issue`, `pay`, `void`, `overdue`, `mine` and `lines` endpoints serve them.",
+  "credits": [
+    {
+      "name": "elegantly/laravel-invoices",
+      "url": "https://github.com/ElegantEngineeringTech/laravel-invoices",
+      "licence": "MIT"
+    },
+    {
+      "name": "laraveldaily/laravel-invoices",
+      "url": "https://github.com/LaravelDaily/laravel-invoices",
+      "licence": "GPL-3.0-only"
+    }
+  ]
+}

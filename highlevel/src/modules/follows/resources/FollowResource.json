@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "FollowResource",
+  "domain": "Social",
+  "api": "v1",
+  "model": "Follow",
+  "fields": ["id", "follower.name", "followed.name", "created_at"]
+}

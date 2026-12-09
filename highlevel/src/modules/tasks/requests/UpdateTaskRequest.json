@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateTaskRequest",
+  "domain": "Tasks",
+  "api": "v1",
+  "model": "Task",
+  "operation": "update",
+  "fields": ["title", "notes", "priority", "due_at"]
+}

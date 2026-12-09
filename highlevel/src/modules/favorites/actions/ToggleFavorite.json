@@ -1,0 +1,88 @@
+{
+  "kind": "action",
+  "name": "ToggleFavorite",
+  "domain": "Favorites",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "returns": {"type": "boolean"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to change your favorites.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"call": "str.trim", "args": ["$subject"], "as": "kind"},
+    {
+      "fail": "Name the kind of record, such as Product.",
+      "when": {"call": "is.empty", "args": ["$kind"]}
+    },
+    {
+      "first": "Favorite",
+      "where": {"user": "$user", "subject": "$kind", "subject_id": "$subject_id"},
+      "as": "favorite"
+    },
+    {
+      "if": {"call": "is.present", "args": ["$favorite"]},
+      "then": [
+        {"delete": "$favorite"},
+        {"return": false}
+      ]
+    },
+    {
+      "create": "Favorite",
+      "set": {"user": "$user", "subject": "$kind", "subject_id": "$subject_id"}
+    },
+    {"return": true}
+  ],
+  "tests": [
+    {
+      "name": "kept now",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 2, "subject": "Product", "subject_id": 12}
+        ]
+      },
+      "expect": {
+        "returns": true,
+        "records": {"Favorite": [{"id": 1, "user": 2}, {"id": 2, "user": 1}]}
+      }
+    },
+    {
+      "name": "let go now",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 1, "subject": "Product", "subject_id": 12},
+          {"id": 2, "user": 2, "subject": "Product", "subject_id": 12}
+        ]
+      },
+      "expect": {"returns": false, "records": {"Favorite": [{"id": 2, "user": 2}]}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": []
+      },
+      "expect": {"fails": "Sign in to change your favorites.", "status": 401}
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "kind": "action",
+  "name": "RemoveFavorite",
+  "domain": "Favorites",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to change your favorites.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "first": "Favorite",
+      "where": {"user": "$user", "subject": "$subject", "subject_id": "$subject_id"},
+      "as": "favorite"
+    },
+    {
+      "fail": "It is not among your favorites.",
+      "status": 404,
+      "when": {"call": "is.empty", "args": ["$favorite"]}
+    },
+    {"delete": "$favorite"}
+  ],
+  "tests": [
+    {
+      "name": "let go, and only theirs",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 1, "subject": "Product", "subject_id": 12},
+          {"id": 2, "user": 2, "subject": "Product", "subject_id": 12}
+        ]
+      },
+      "expect": {"records": {"Favorite": [{"id": 2, "user": 2}]}}
+    },
+    {
+      "name": "only one they keep",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 13},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Favorite": [
+          {"id": 1, "user": 1, "subject": "Product", "subject_id": 12}
+        ]
+      },
+      "expect": {"fails": "It is not among your favorites.", "status": 404}
+    }
+  ]
+}

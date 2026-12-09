@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "InvoiceLineResource",
+  "domain": "Invoices",
+  "api": "v1",
+  "model": "InvoiceLine",
+  "fields": ["id", "invoice.number", "description", "quantity", "unit_price", "amount"]
+}

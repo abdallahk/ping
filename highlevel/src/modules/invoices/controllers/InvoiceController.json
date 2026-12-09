@@ -1,0 +1,21 @@
+{
+  "kind": "controller",
+  "name": "InvoiceController",
+  "domain": "Invoices",
+  "api": "v1",
+  "model": "Invoice",
+  "operations": ["list", "show"],
+  "resource": "InvoiceResource",
+  "filters": ["customer", "status"],
+  "sorts": ["created_at", "total"],
+  "endpoints": [
+    {"name": "draft", "on": "collection", "action": "DraftInvoice"},
+    {"name": "line", "action": "AddInvoiceLine"},
+    {"name": "issue", "action": "IssueInvoice"},
+    {"name": "pay", "action": "PayInvoice"},
+    {"name": "void", "action": "VoidInvoice"},
+    {"name": "overdue", "on": "collection", "method": "get", "action": "OverdueInvoices"},
+    {"name": "mine", "on": "collection", "method": "get", "action": "MyInvoices"},
+    {"name": "lines", "method": "get", "action": "InvoiceLines"}
+  ]
+}

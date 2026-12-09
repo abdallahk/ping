@@ -1,0 +1,76 @@
+{
+  "kind": "action",
+  "name": "MyInvoices",
+  "domain": "Invoices",
+  "params": [],
+  "returns": {"type": "Invoice", "list": true},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to see your invoices.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "query": "Invoice",
+      "where": {"customer": "$user", "status": {"in": ["issued", "paid", "void"]}},
+      "sort": "-issued_at",
+      "as": "theirs"
+    },
+    {"return": "$theirs"}
+  ],
+  "tests": [
+    {
+      "name": "theirs once issued, newest first",
+      "as": "2",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "issued",
+            "total": "0.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "customer": 2,
+            "status": "paid",
+            "total": "0.00",
+            "number": "INV-00002",
+            "issued_at": "2030-04-10 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          },
+          {"id": 3, "customer": 2, "status": "draft", "total": "0.00"},
+          {
+            "id": 4,
+            "customer": 1,
+            "status": "issued",
+            "total": "0.00",
+            "number": "INV-00003",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 2, "status": "paid"}, {"id": 1, "status": "issued"}]}
+    },
+    {
+      "name": "someone is signed in",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": []
+      },
+      "expect": {"fails": "Sign in to see your invoices.", "status": 401}
+    }
+  ]
+}

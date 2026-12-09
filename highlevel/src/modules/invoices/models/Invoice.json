@@ -1,0 +1,22 @@
+{
+  "kind": "model",
+  "name": "Invoice",
+  "domain": "Invoices",
+  "fields": [
+    {"name": "customer", "type": "belongs_to", "model": "User"},
+    {"name": "number", "type": "text", "max": 20, "optional": true, "unique": true},
+    {
+      "name": "status",
+      "type": "enum",
+      "values": ["draft", "issued", "paid", "void"],
+      "default": "draft"
+    },
+    {"name": "total", "type": "money", "default": 0},
+    {"name": "notes", "type": "text", "optional": true},
+    {"name": "issued_at", "type": "datetime", "optional": true},
+    {"name": "due_at", "type": "datetime", "optional": true},
+    {"name": "paid_at", "type": "datetime", "optional": true},
+    {"name": "lines", "type": "has_many", "model": "InvoiceLine"}
+  ],
+  "searchable": ["number"]
+}

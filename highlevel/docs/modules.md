@@ -81,6 +81,11 @@ Each module's action tests are played in the dry run, as the PHPUnit tests of a 
 | `coupons` · Billing | Codes that take a share or an amount off, with an end date, a limit, and one use a person. | Coupon, Redemption; ValidCoupon, CouponDiscount, PriceWithCoupon, RedeemCoupon; the API's `price` and `redeem` endpoints; the admins' coupon pages | — |
 | `tickets` · Support | A help desk: people open tickets, the admins answer them, and quiet ones close themselves. | Ticket, TicketReply; OpenTicket, ReplyToTicket, CloseTicket, RepliesOn, CloseQuietTickets; the email when an admin answers; quiet tickets closed nightly | — |
 | `bookings` · Scheduling | Book a room, a table or someone's time: no double booking, cancelling, and a reminder the day before. | Bookable, Booking; Book, CancelBooking, TakenBetween, RemindBookings; the API's `taken` endpoint; the reminder email, sent hourly for the next day | — |
+| `follows` · Social | People follow one another: who follows whom, who follows back, and an email for each new follower. | Follow; FollowUser, UnfollowUser, FollowersOf, FollowedBy, FollowsBack; the API's `follow`, `unfollow`, `followers`, `following` and `mutual` endpoints; the email to the person followed | — |
+| `favorites` · Social | People keep the records they like, such as products or posts, and each record says how many keep it. | Favorite; AddFavorite, RemoveFavorite, ToggleFavorite, MyFavorites, FavoriteCount; the API's `favorite`, `unfavorite`, `toggle`, `mine` and `count` endpoints | — |
+| `tasks` · Productivity | To-dos with someone to do them, a priority and a due date: started, done and reopened, with an email when one is handed over and a day before it is due. | Task; AddTask, AssignTask, StartTask, CompleteTask, ReopenTask, MyTasks, RemindDueTasks; the email when a task is handed over, and a day before it is due, from a check every hour | — |
+| `invoices` · Billing | Invoices with lines and a total, numbered without gaps as they are issued, then paid or voided, with an email when one is ready. | Invoice, InvoiceLine; DraftInvoice, AddInvoiceLine, IssueInvoice, PayInvoice, VoidInvoice, OverdueInvoices, MyInvoices, InvoiceLines; the email when one is issued | — |
+| `polls` · Content | A question with answers to choose from: one vote a person, a closing time, and the results. | Poll, PollOption, PollVote; StartPoll, Vote, ClosePoll, PollResults; the API's `start`, `vote`, `close` and `results` endpoints | — |
 
 ### Integrations
 
@@ -129,5 +134,9 @@ The features are written from nothing as Highlevel entries, in PHP, Go and Rust 
 | `coupons` | [zgabievi/laravel-promocodes](https://github.com/zgabievi/laravel-promocodes), [frittenkeez/laravel-vouchers](https://github.com/FrittenKeeZ/laravel-vouchers) | MIT |
 | `tickets` | [coderflex/laravel-ticket](https://github.com/coderflexx/laravel-ticket), [kordy/ticketit](https://github.com/thekordy/ticketit) | MIT |
 | `bookings` | [laraveljutsu/zap](https://github.com/ludoguenet/laravel-zap), [rinvex/laravel-bookings](https://github.com/rinvex/laravel-bookings) | MIT |
+| `follows` | [overtrue/laravel-follow](https://github.com/overtrue/laravel-follow) | MIT |
+| `favorites` | [overtrue/laravel-favorite](https://github.com/overtrue/laravel-favorite), [christiankuri/laravel-favorite](https://github.com/ChristianKuri/laravel-favorite) | MIT |
+| `invoices` | [elegantly/laravel-invoices](https://github.com/ElegantEngineeringTech/laravel-invoices), [laraveldaily/laravel-invoices](https://github.com/LaravelDaily/laravel-invoices) | MIT; GPL-3.0 |
+| `polls` | [inani/larapoll](https://github.com/akiyamaSM/larapoll) | MIT |
 
-Each feature names them in its `module.json` (`credits`), and `highlevel modules <name>` and its page in the console show them. An integration speaks to its service's own API, as that service's documentation describes it; each names its documentation in `docs`.
+`tasks` follows no one package: it is the to-do list most apps write for themselves. Each feature names its packages in its `module.json` (`credits`), and `highlevel modules <name>` and its page in the console show them. An integration speaks to its service's own API, as that service's documentation describes it; each names its documentation in `docs`.

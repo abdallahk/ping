@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "PollOptionResource",
+  "domain": "Polls",
+  "api": "v1",
+  "model": "PollOption",
+  "fields": ["id", "poll.id", "label", "votes"]
+}

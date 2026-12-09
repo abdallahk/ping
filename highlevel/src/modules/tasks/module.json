@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "tasks",
+  "title": "Tasks",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Productivity",
+  "summary": "To-dos with someone to do them, a priority and a due date: started, done and reopened, with an email when one is handed over and a day before it is due.",
+  "about": "AddTask gives the signed-in person a task of their own: a title, notes if they like, a priority (low, normal or high) and a date it is due, which is not in the past. AssignTask hands it to someone else, who is told by email. StartTask, CompleteTask and ReopenTask move it from to do, to under way, to done and back, and a task that is done keeps when it was. MyTasks gives the person's tasks that are not done yet, oldest first. A day before a task is due, whoever has it is told by email, once, from a check every hour. The API's `add`, `assign`, `start`, `complete`, `reopen` and `mine` endpoints serve them, and whoever made a task or has it changes its title, notes, priority and date; the admins see every task."
+}

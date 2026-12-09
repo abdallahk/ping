@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "FavoriteResource",
+  "domain": "Favorites",
+  "api": "v1",
+  "model": "Favorite",
+  "fields": ["id", "user.name", "subject", "subject_id", "created_at"]
+}

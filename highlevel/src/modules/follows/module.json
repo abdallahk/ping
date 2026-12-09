@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "follows",
+  "title": "Follows",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Social",
+  "summary": "People follow one another: who follows whom, who follows back, and an email for each new follower.",
+  "about": "FollowUser has the signed-in person follow someone else; following them again changes nothing, and the person followed is told by email. UnfollowUser stops it. FollowersOf and FollowedBy give a person's followers and the people they follow, newest first, and FollowsBack whether two people follow each other; the API's `follow`, `unfollow`, `followers`, `following` and `mutual` endpoints serve them. The admins see every follow.",
+  "credits": [
+    {
+      "name": "overtrue/laravel-follow",
+      "url": "https://github.com/overtrue/laravel-follow",
+      "licence": "MIT"
+    }
+  ]
+}

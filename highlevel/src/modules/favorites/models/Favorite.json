@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "Favorite",
+  "domain": "Favorites",
+  "fields": [
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "subject", "type": "text", "max": 100},
+    {"name": "subject_id", "type": "integer"}
+  ]
+}

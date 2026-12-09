@@ -1,0 +1,9 @@
+{
+  "kind": "model",
+  "name": "Follow",
+  "domain": "Social",
+  "fields": [
+    {"name": "follower", "type": "belongs_to", "model": "User"},
+    {"name": "followed", "type": "belongs_to", "model": "User"}
+  ]
+}

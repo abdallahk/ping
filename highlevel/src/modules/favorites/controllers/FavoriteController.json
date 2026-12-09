@@ -1,0 +1,18 @@
+{
+  "kind": "controller",
+  "name": "FavoriteController",
+  "domain": "Favorites",
+  "api": "v1",
+  "model": "Favorite",
+  "operations": ["list", "show", "delete"],
+  "resource": "FavoriteResource",
+  "filters": ["user", "subject"],
+  "sorts": ["created_at"],
+  "endpoints": [
+    {"name": "favorite", "on": "collection", "action": "AddFavorite"},
+    {"name": "unfavorite", "on": "collection", "action": "RemoveFavorite"},
+    {"name": "toggle", "on": "collection", "action": "ToggleFavorite"},
+    {"name": "mine", "on": "collection", "method": "get", "action": "MyFavorites"},
+    {"name": "count", "on": "collection", "method": "get", "action": "FavoriteCount"}
+  ]
+}

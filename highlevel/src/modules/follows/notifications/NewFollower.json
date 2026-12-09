@@ -1,0 +1,11 @@
+{
+  "kind": "notification",
+  "name": "NewFollower",
+  "domain": "Social",
+  "to": "User",
+  "params": [
+    {"name": "follow", "type": "Follow"}
+  ],
+  "subject": "{follow.follower.name} follows you",
+  "lines": ["{follow.follower.name} started following you."]
+}

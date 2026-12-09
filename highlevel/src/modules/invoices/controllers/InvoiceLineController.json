@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "InvoiceLineController",
+  "domain": "Invoices",
+  "api": "v1",
+  "model": "InvoiceLine",
+  "operations": ["list", "show"],
+  "resource": "InvoiceLineResource",
+  "filters": ["invoice"],
+  "sorts": ["amount"]
+}

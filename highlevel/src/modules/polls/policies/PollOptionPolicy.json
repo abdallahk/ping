@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "PollOptionPolicy",
+  "domain": "Polls",
+  "model": "PollOption",
+  "rules": {"list": ["authenticated"], "show": ["authenticated"]}
+}

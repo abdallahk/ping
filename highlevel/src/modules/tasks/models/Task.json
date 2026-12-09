@@ -1,0 +1,17 @@
+{
+  "kind": "model",
+  "name": "Task",
+  "domain": "Tasks",
+  "fields": [
+    {"name": "owner", "type": "belongs_to", "model": "User"},
+    {"name": "assignee", "type": "belongs_to", "model": "User"},
+    {"name": "title", "type": "text", "max": 200},
+    {"name": "notes", "type": "text", "optional": true},
+    {"name": "status", "type": "enum", "values": ["todo", "doing", "done"], "default": "todo"},
+    {"name": "priority", "type": "enum", "values": ["low", "normal", "high"], "default": "normal"},
+    {"name": "due_at", "type": "datetime", "optional": true},
+    {"name": "completed_at", "type": "datetime", "optional": true},
+    {"name": "reminded", "type": "boolean", "default": false}
+  ],
+  "searchable": ["title"]
+}

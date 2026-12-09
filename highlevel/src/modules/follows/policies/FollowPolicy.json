@@ -1,0 +1,16 @@
+{
+  "kind": "policy",
+  "name": "FollowPolicy",
+  "domain": "Social",
+  "model": "Follow",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:follower", "owner:followed", "role:admin"],
+    "follow": ["authenticated"],
+    "unfollow": ["authenticated"],
+    "followers": ["authenticated"],
+    "following": ["authenticated"],
+    "mutual": ["authenticated"],
+    "delete": ["owner:follower", "role:admin"]
+  }
+}

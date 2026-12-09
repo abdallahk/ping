@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "PollResource",
+  "domain": "Polls",
+  "api": "v1",
+  "model": "Poll",
+  "fields": ["id", "author.name", "question", "closes_at", "closed", "created_at"]
+}

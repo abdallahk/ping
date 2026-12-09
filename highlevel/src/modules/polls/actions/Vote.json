@@ -1,0 +1,192 @@
+{
+  "kind": "action",
+  "name": "Vote",
+  "domain": "Polls",
+  "params": [
+    {"name": "poll", "type": "Poll"},
+    {"name": "option", "type": "PollOption"}
+  ],
+  "returns": {"type": "PollVote"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {"fail": "Sign in to vote.", "status": 401, "when": {"call": "is.empty", "args": ["$user"]}},
+    {
+      "fail": "That is not an answer to this poll.",
+      "when": {
+        "call": "is.not",
+        "args": [
+          {"call": "is.equal", "args": ["$option.poll.id", "$poll.id"]}
+        ]
+      }
+    },
+    {"fail": "This poll has closed.", "status": 410, "when": "$poll.closed"},
+    {
+      "if": {"call": "is.present", "args": ["$poll.closes_at"]},
+      "then": [
+        {
+          "fail": "This poll has closed.",
+          "status": 410,
+          "when": {"call": "date.is_past", "args": ["$poll.closes_at"]}
+        }
+      ]
+    },
+    {"count": "PollVote", "where": {"poll": "$poll", "voter": "$user"}, "as": "voted"},
+    {
+      "fail": "You have voted in this poll.",
+      "status": 409,
+      "when": {"call": "is.greater", "args": ["$voted", 0]}
+    },
+    {
+      "create": "PollVote",
+      "set": {"poll": "$poll", "option": "$option", "voter": "$user"},
+      "as": "vote"
+    },
+    {"update": "$option", "set": {"votes": {"call": "num.add", "args": ["$option.votes", 1]}}},
+    {"return": "$vote"}
+  ],
+  "tests": [
+    {
+      "name": "counted",
+      "as": "1",
+      "now": "2030-05-02 09:00:00",
+      "given": {"poll": 1, "option": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {
+            "id": 1,
+            "author": 2,
+            "question": "Where shall we meet?",
+            "closed": false,
+            "closes_at": "2030-05-08 09:00:00"
+          }
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+        ],
+        "PollVote": []
+      },
+      "expect": {
+        "returns": {"poll": 1, "option": 2, "voter": 1},
+        "records": {"PollOption": [{"id": 1, "votes": 0}, {"id": 2, "votes": 1}]}
+      }
+    },
+    {
+      "name": "once a person",
+      "as": "1",
+      "given": {"poll": 1, "option": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": false}
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 1}
+        ],
+        "PollVote": [
+          {"id": 1, "poll": 1, "option": 1, "voter": 1}
+        ]
+      },
+      "expect": {
+        "fails": "You have voted in this poll.",
+        "status": 409,
+        "records": {"PollOption": [{"id": 1}, {"id": 2, "votes": 1}]}
+      }
+    },
+    {
+      "name": "an answer to this poll",
+      "as": "1",
+      "given": {"poll": 2, "option": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": false},
+          {"id": 2, "author": 2, "question": "Where shall we meet?", "closed": false}
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+        ],
+        "PollVote": []
+      },
+      "expect": {"fails": "That is not an answer to this poll.", "records": {"PollVote": []}}
+    },
+    {
+      "name": "not once it is closed",
+      "as": "1",
+      "given": {"poll": 1, "option": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": true}
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+        ],
+        "PollVote": []
+      },
+      "expect": {"fails": "This poll has closed.", "status": 410}
+    },
+    {
+      "name": "not past its time",
+      "as": "1",
+      "now": "2030-05-09 09:00:00",
+      "given": {"poll": 1, "option": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {
+            "id": 1,
+            "author": 2,
+            "question": "Where shall we meet?",
+            "closed": false,
+            "closes_at": "2030-05-08 09:00:00"
+          }
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+        ],
+        "PollVote": []
+      },
+      "expect": {"fails": "This poll has closed.", "status": 410}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"poll": 1, "option": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": false}
+        ],
+        "PollOption": [
+          {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+          {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+        ],
+        "PollVote": []
+      },
+      "expect": {"fails": "Sign in to vote.", "status": 401}
+    }
+  ]
+}

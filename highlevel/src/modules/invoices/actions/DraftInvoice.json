@@ -1,0 +1,61 @@
+{
+  "kind": "action",
+  "name": "DraftInvoice",
+  "domain": "Invoices",
+  "params": [
+    {"name": "customer", "type": "User"},
+    {"name": "notes", "type": "text", "optional": true}
+  ],
+  "returns": {"type": "Invoice"},
+  "steps": [
+    {"create": "Invoice", "set": {"customer": "$customer", "notes": "$notes"}, "as": "invoice"},
+    {"return": "$invoice"}
+  ],
+  "tests": [
+    {
+      "name": "a draft for a customer, beside others",
+      "given": {"customer": 2, "notes": "For May"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {"id": 1, "customer": 2, "status": "draft", "total": "0.00"}
+        ]
+      },
+      "expect": {
+        "returns": {
+          "id": 2,
+          "customer": 2,
+          "status": "draft",
+          "total": "0.00",
+          "notes": "For May",
+          "number": null
+        },
+        "records": {"Invoice": [{"id": 1}, {"id": 2, "status": "draft"}]}
+      }
+    },
+    {
+      "name": "a draft with no notes",
+      "given": {"customer": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": []
+      },
+      "expect": {
+        "returns": {
+          "id": 1,
+          "customer": 2,
+          "status": "draft",
+          "total": "0.00",
+          "notes": null,
+          "number": null
+        }
+      }
+    }
+  ]
+}

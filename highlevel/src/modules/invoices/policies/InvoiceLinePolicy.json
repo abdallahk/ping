@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "InvoiceLinePolicy",
+  "domain": "Invoices",
+  "model": "InvoiceLine",
+  "rules": {"list": ["role:admin"], "show": ["role:admin"]}
+}

@@ -1,0 +1,150 @@
+{
+  "kind": "action",
+  "name": "IssueInvoice",
+  "domain": "Invoices",
+  "params": [
+    {"name": "invoice", "type": "Invoice"},
+    {"name": "days", "type": "integer"}
+  ],
+  "returns": {"type": "Invoice"},
+  "steps": [
+    {
+      "fail": "Only a draft is issued.",
+      "status": 409,
+      "when": {
+        "call": "is.not",
+        "args": [
+          {"call": "is.equal", "args": ["$invoice.status", "draft"]}
+        ]
+      }
+    },
+    {"fail": "The days to pay are 0 or more.", "when": {"call": "is.less", "args": ["$days", 0]}},
+    {"count": "InvoiceLine", "where": {"invoice": "$invoice"}, "as": "lines"},
+    {"fail": "An invoice has a line at least.", "when": {"call": "is.less", "args": ["$lines", 1]}},
+    {
+      "update": "$invoice",
+      "set": {
+        "status": "issued",
+        "issued_at": {"call": "date.now"},
+        "due_at": {"call": "date.add_days", "args": [{"call": "date.now"}, "$days"]}
+      }
+    },
+    {"count": "Invoice", "where": {"status": {"in": ["issued", "paid", "void"]}}, "as": "numbered"},
+    {"call": "str.pad_left", "args": [{"text": "{numbered}"}, 5, "0"], "as": "padded"},
+    {"update": "$invoice", "set": {"number": {"text": "INV-{padded}"}}},
+    {"notify": "$invoice.customer", "with": "InvoiceIssued", "args": ["$invoice"]},
+    {"return": "$invoice"}
+  ],
+  "tests": [
+    {
+      "name": "the next number, and the customer told",
+      "now": "2030-05-01 09:00:00",
+      "given": {"invoice": 2, "days": 14},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "issued",
+            "total": "10.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          },
+          {"id": 2, "customer": 2, "status": "draft", "total": "13.50"},
+          {"id": 3, "customer": 2, "status": "draft", "total": "0.00"}
+        ],
+        "InvoiceLine": [
+          {
+            "id": 1,
+            "invoice": 1,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          },
+          {
+            "id": 2,
+            "invoice": 2,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "13.50",
+            "amount": "13.50"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {
+          "id": 2,
+          "status": "issued",
+          "number": "INV-00002",
+          "issued_at": "2030-05-01 09:00:00",
+          "due_at": "2030-05-15 09:00:00"
+        },
+        "tells": ["InvoiceIssued"],
+        "records": {
+          "Invoice": [
+            {"id": 1, "number": "INV-00001"},
+            {"id": 2, "number": "INV-00002"},
+            {"id": 3, "number": null}
+          ]
+        }
+      }
+    },
+    {
+      "name": "a line at least",
+      "given": {"invoice": 1, "days": 14},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {"id": 1, "customer": 2, "status": "draft", "total": "0.00"}
+        ],
+        "InvoiceLine": []
+      },
+      "expect": {
+        "fails": "An invoice has a line at least.",
+        "tells": [],
+        "records": {"Invoice": [{"id": 1, "status": "draft"}]}
+      }
+    },
+    {
+      "name": "only a draft",
+      "given": {"invoice": 1, "days": 14},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "issued",
+            "total": "10.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "InvoiceLine": [
+          {
+            "id": 1,
+            "invoice": 1,
+            "description": "Design work",
+            "quantity": 1,
+            "unit_price": "10.00",
+            "amount": "10.00"
+          }
+        ]
+      },
+      "expect": {"fails": "Only a draft is issued.", "status": 409}
+    }
+  ]
+}

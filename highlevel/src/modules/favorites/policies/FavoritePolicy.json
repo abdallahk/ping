@@ -1,0 +1,16 @@
+{
+  "kind": "policy",
+  "name": "FavoritePolicy",
+  "domain": "Favorites",
+  "model": "Favorite",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:user", "role:admin"],
+    "favorite": ["authenticated"],
+    "unfavorite": ["authenticated"],
+    "toggle": ["authenticated"],
+    "mine": ["authenticated"],
+    "count": ["authenticated"],
+    "delete": ["owner:user", "role:admin"]
+  }
+}

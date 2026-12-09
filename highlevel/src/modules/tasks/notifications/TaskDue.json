@@ -1,0 +1,15 @@
+{
+  "kind": "notification",
+  "name": "TaskDue",
+  "domain": "Tasks",
+  "to": "User",
+  "params": [
+    {"name": "task", "type": "Task"}
+  ],
+  "subject": "Due soon: {task.title}",
+  "lines": [
+    "Hello {task.assignee.name},",
+    "{task.title} is due at {task.due_at}.",
+    "Mark it done when it is, or move its date."
+  ]
+}

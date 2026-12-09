@@ -1,0 +1,19 @@
+{
+  "kind": "resource",
+  "name": "InvoiceResource",
+  "domain": "Invoices",
+  "api": "v1",
+  "model": "Invoice",
+  "fields": [
+    "id",
+    "customer.name",
+    "number",
+    "status",
+    "total",
+    "notes",
+    "issued_at",
+    "due_at",
+    "paid_at",
+    "created_at"
+  ]
+}

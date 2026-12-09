@@ -1557,6 +1557,9 @@ impl<'a> Writer<'a> {
             self.before.push(format!("{name} := {}", list.g.go()));
             G::atom(name)
         };
+        // What the list needs is written before the loop, not in its body,
+        // whose first step would take it.
+        let prelude = std::mem::take(&mut self.before);
         let used = steps.iter().any(|s| mentions(s, item));
         self.open();
         let head = match &list.ty {
@@ -1588,7 +1591,8 @@ impl<'a> Writer<'a> {
         };
         let body = self.steps(steps);
         self.close();
-        let mut lines = head;
+        let mut lines = prelude;
+        lines.extend(head);
         lines.extend(pad(body));
         lines.push("}".to_string());
         lines

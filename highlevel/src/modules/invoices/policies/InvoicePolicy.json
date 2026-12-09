@@ -1,0 +1,18 @@
+{
+  "kind": "policy",
+  "name": "InvoicePolicy",
+  "domain": "Invoices",
+  "model": "Invoice",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:customer", "role:admin"],
+    "draft": ["role:admin"],
+    "line": ["role:admin"],
+    "issue": ["role:admin"],
+    "pay": ["role:admin"],
+    "void": ["role:admin"],
+    "overdue": ["role:admin"],
+    "mine": ["authenticated"],
+    "lines": ["owner:customer", "role:admin"]
+  }
+}

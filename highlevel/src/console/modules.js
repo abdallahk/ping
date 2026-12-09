@@ -18,6 +18,7 @@ const MODULE_ICONS = {
   Content: 'MessagesSquare',
   Support: 'LifeBuoy',
   Scheduling: 'CalendarClock',
+  Social: 'Heart',
   Payments: 'CreditCard',
   Messaging: 'MessageSquare',
   Marketing: 'Megaphone',

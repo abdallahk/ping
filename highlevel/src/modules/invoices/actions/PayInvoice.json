@@ -1,0 +1,62 @@
+{
+  "kind": "action",
+  "name": "PayInvoice",
+  "domain": "Invoices",
+  "params": [
+    {"name": "invoice", "type": "Invoice"}
+  ],
+  "returns": {"type": "Invoice"},
+  "steps": [
+    {
+      "fail": "Only an issued invoice is paid.",
+      "status": 409,
+      "when": {
+        "call": "is.not",
+        "args": [
+          {"call": "is.equal", "args": ["$invoice.status", "issued"]}
+        ]
+      }
+    },
+    {"update": "$invoice", "set": {"status": "paid", "paid_at": {"call": "date.now"}}},
+    {"return": "$invoice"}
+  ],
+  "tests": [
+    {
+      "name": "paid, and when",
+      "now": "2030-04-20 15:00:00",
+      "given": {"invoice": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "issued",
+            "total": "10.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"id": 1, "status": "paid", "paid_at": "2030-04-20 15:00:00"}}
+    },
+    {
+      "name": "not a draft",
+      "given": {"invoice": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {"id": 1, "customer": 2, "status": "draft", "total": "0.00"}
+        ]
+      },
+      "expect": {"fails": "Only an issued invoice is paid.", "status": 409}
+    }
+  ]
+}

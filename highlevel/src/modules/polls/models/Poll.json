@@ -1,0 +1,13 @@
+{
+  "kind": "model",
+  "name": "Poll",
+  "domain": "Polls",
+  "fields": [
+    {"name": "author", "type": "belongs_to", "model": "User"},
+    {"name": "question", "type": "text", "max": 200},
+    {"name": "closes_at", "type": "datetime", "optional": true},
+    {"name": "closed", "type": "boolean", "default": false},
+    {"name": "options", "type": "has_many", "model": "PollOption"}
+  ],
+  "searchable": ["question"]
+}

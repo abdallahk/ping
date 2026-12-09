@@ -1,0 +1,22 @@
+{
+  "kind": "module",
+  "name": "favorites",
+  "title": "Favorites",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Social",
+  "summary": "People keep the records they like, such as products or posts, and each record says how many keep it.",
+  "about": "AddFavorite keeps any record of the app, named by its model and id, such as `Product` and `12`, among the signed-in person's favorites; keeping it again changes nothing. RemoveFavorite lets it go, and ToggleFavorite does whichever is due and says whether the record is kept now, for a heart button. MyFavorites gives the person's favorites, newest first, of one kind of record or of every kind, and FavoriteCount how many people keep a record. The API's `favorite`, `unfavorite`, `toggle`, `mine` and `count` endpoints serve them; the admins see every favorite.",
+  "credits": [
+    {
+      "name": "overtrue/laravel-favorite",
+      "url": "https://github.com/overtrue/laravel-favorite",
+      "licence": "MIT"
+    },
+    {
+      "name": "christiankuri/laravel-favorite",
+      "url": "https://github.com/ChristianKuri/laravel-favorite",
+      "licence": "MIT"
+    }
+  ]
+}

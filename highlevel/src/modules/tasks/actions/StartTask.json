@@ -1,0 +1,88 @@
+{
+  "kind": "action",
+  "name": "StartTask",
+  "domain": "Tasks",
+  "params": [
+    {"name": "task", "type": "Task"}
+  ],
+  "returns": {"type": "Task"},
+  "steps": [
+    {
+      "fail": "This task is done.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$task.status", "done"]}
+    },
+    {
+      "fail": "This task is under way already.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$task.status", "doing"]}
+    },
+    {"update": "$task", "set": {"status": "doing"}},
+    {"return": "$task"}
+  ],
+  "tests": [
+    {
+      "name": "under way",
+      "given": {"task": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": [
+          {
+            "id": 1,
+            "owner": 1,
+            "assignee": 1,
+            "title": "Write the report",
+            "status": "todo",
+            "priority": "normal"
+          }
+        ]
+      },
+      "expect": {"returns": {"id": 1, "status": "doing"}}
+    },
+    {
+      "name": "once",
+      "given": {"task": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": [
+          {
+            "id": 1,
+            "owner": 1,
+            "assignee": 1,
+            "title": "Write the report",
+            "status": "doing",
+            "priority": "normal"
+          }
+        ]
+      },
+      "expect": {"fails": "This task is under way already.", "status": 409}
+    },
+    {
+      "name": "not once it is done",
+      "given": {"task": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": [
+          {
+            "id": 1,
+            "owner": 1,
+            "assignee": 1,
+            "title": "Write the report",
+            "status": "done",
+            "priority": "normal"
+          }
+        ]
+      },
+      "expect": {"fails": "This task is done.", "status": 409}
+    }
+  ]
+}

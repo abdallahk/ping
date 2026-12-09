@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "PollVoteController",
+  "domain": "Polls",
+  "api": "v1",
+  "model": "PollVote",
+  "operations": ["list", "show"],
+  "resource": "PollVoteResource",
+  "filters": ["poll", "option", "voter"],
+  "sorts": ["created_at"]
+}

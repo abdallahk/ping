@@ -1,0 +1,47 @@
+{
+  "kind": "action",
+  "name": "FollowedBy",
+  "domain": "Social",
+  "params": [
+    {"name": "person", "type": "User"}
+  ],
+  "returns": {"type": "Follow", "list": true},
+  "steps": [
+    {"query": "Follow", "where": {"follower": "$person"}, "sort": "-created_at", "as": "following"},
+    {"return": "$following"}
+  ],
+  "tests": [
+    {
+      "name": "the people they follow, newest first",
+      "given": {"person": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2, "created_at": "2030-05-01 09:00:00"},
+          {"id": 2, "follower": 1, "followed": 3, "created_at": "2030-05-02 09:00:00"},
+          {"id": 3, "follower": 2, "followed": 1}
+        ]
+      },
+      "expect": {"returns": [{"id": 2, "followed": 3}, {"id": 1, "followed": 2}]}
+    },
+    {
+      "name": "nobody yet",
+      "given": {"person": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2}
+        ]
+      },
+      "expect": {"returns": []}
+    }
+  ]
+}

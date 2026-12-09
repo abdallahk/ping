@@ -48,6 +48,11 @@ pub const CATALOGUE: &[Packed] = &[
     packed!("coupons": "actions/CouponDiscount.json", "actions/PriceWithCoupon.json", "actions/RedeemCoupon.json", "actions/ValidCoupon.json", "controllers/CouponController.json", "controllers/RedemptionController.json", "models/Coupon.json", "models/Redemption.json", "policies/CouponPolicy.json", "policies/RedemptionPolicy.json", "requests/StoreCouponRequest.json", "requests/UpdateCouponRequest.json", "resources/CouponResource.json", "resources/RedemptionResource.json"),
     packed!("tickets": "actions/CloseQuietTickets.json", "actions/CloseTicket.json", "actions/OpenTicket.json", "actions/RepliesOn.json", "actions/ReplyToTicket.json", "controllers/TicketController.json", "controllers/TicketReplyController.json", "jobs/CloseQuietWeekOld.json", "models/Ticket.json", "models/TicketReply.json", "notifications/TicketAnswered.json", "policies/TicketPolicy.json", "policies/TicketReplyPolicy.json", "resources/TicketReplyResource.json", "resources/TicketResource.json", "schedules/tickets.json"),
     packed!("bookings": "actions/Book.json", "actions/CancelBooking.json", "actions/RemindBookings.json", "actions/TakenBetween.json", "controllers/BookableController.json", "controllers/BookingController.json", "jobs/SendBookingReminders.json", "models/Bookable.json", "models/Booking.json", "notifications/BookingReminder.json", "policies/BookablePolicy.json", "policies/BookingPolicy.json", "requests/StoreBookableRequest.json", "requests/UpdateBookableRequest.json", "resources/BookableResource.json", "resources/BookingResource.json", "schedules/bookings.json"),
+    packed!("follows": "actions/FollowUser.json", "actions/FollowedBy.json", "actions/FollowersOf.json", "actions/FollowsBack.json", "actions/UnfollowUser.json", "controllers/FollowController.json", "models/Follow.json", "notifications/NewFollower.json", "policies/FollowPolicy.json", "resources/FollowResource.json"),
+    packed!("favorites": "actions/AddFavorite.json", "actions/FavoriteCount.json", "actions/MyFavorites.json", "actions/RemoveFavorite.json", "actions/ToggleFavorite.json", "controllers/FavoriteController.json", "models/Favorite.json", "policies/FavoritePolicy.json", "resources/FavoriteResource.json"),
+    packed!("tasks": "actions/AddTask.json", "actions/AssignTask.json", "actions/CompleteTask.json", "actions/MyTasks.json", "actions/RemindDueTasks.json", "actions/ReopenTask.json", "actions/StartTask.json", "controllers/TaskController.json", "jobs/SendTaskReminders.json", "models/Task.json", "notifications/TaskAssigned.json", "notifications/TaskDue.json", "policies/TaskPolicy.json", "requests/UpdateTaskRequest.json", "resources/TaskResource.json", "schedules/tasks.json"),
+    packed!("invoices": "actions/AddInvoiceLine.json", "actions/DraftInvoice.json", "actions/InvoiceLines.json", "actions/IssueInvoice.json", "actions/MyInvoices.json", "actions/OverdueInvoices.json", "actions/PayInvoice.json", "actions/VoidInvoice.json", "controllers/InvoiceController.json", "controllers/InvoiceLineController.json", "models/Invoice.json", "models/InvoiceLine.json", "notifications/InvoiceIssued.json", "policies/InvoiceLinePolicy.json", "policies/InvoicePolicy.json", "resources/InvoiceLineResource.json", "resources/InvoiceResource.json"),
+    packed!("polls": "actions/ClosePoll.json", "actions/PollResults.json", "actions/StartPoll.json", "actions/Vote.json", "controllers/PollController.json", "controllers/PollOptionController.json", "controllers/PollVoteController.json", "models/Poll.json", "models/PollOption.json", "models/PollVote.json", "policies/PollOptionPolicy.json", "policies/PollPolicy.json", "policies/PollVotePolicy.json", "resources/PollOptionResource.json", "resources/PollResource.json", "resources/PollVoteResource.json"),
     // Integrations: actions that speak to a service.
     packed!("stripe": "actions/StripeCheckout.json", "actions/StripePaid.json", "actions/StripeRefund.json"),
     packed!("paddle": "actions/PaddleCheckout.json", "actions/PaddlePaid.json"),
@@ -666,7 +671,13 @@ mod tests {
             // A feature credits the packages it follows; an integration, the
             // service's own documentation. Each is named in the docs.
             if decl.r#type == "feature" {
-                assert!(!decl.credits.is_empty(), "{}: a feature names the packages whose design it follows", packed.name);
+                // Or the docs say it follows none, as for what most apps write for themselves.
+                let none = format!("`{}` follows no one package", packed.name);
+                assert!(
+                    !decl.credits.is_empty() || include_str!("../docs/modules.md").contains(&none),
+                    "{}: a feature names the packages whose design it follows, or the docs say it follows none",
+                    packed.name
+                );
             } else {
                 assert!(decl.docs.as_deref().is_some_and(|d| d.starts_with("https://")), "{}: an integration names its service's documentation", packed.name);
             }

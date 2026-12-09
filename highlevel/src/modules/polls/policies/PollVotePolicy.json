@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "PollVotePolicy",
+  "domain": "Polls",
+  "model": "PollVote",
+  "rules": {"list": ["role:admin"], "show": ["owner:voter", "role:admin"]}
+}

@@ -1,0 +1,18 @@
+{
+  "kind": "policy",
+  "name": "TaskPolicy",
+  "domain": "Tasks",
+  "model": "Task",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:owner", "owner:assignee", "role:admin"],
+    "update": ["owner:owner", "owner:assignee", "role:admin"],
+    "delete": ["owner:owner", "role:admin"],
+    "add": ["authenticated"],
+    "assign": ["owner:owner", "role:admin"],
+    "start": ["owner:owner", "owner:assignee", "role:admin"],
+    "complete": ["owner:owner", "owner:assignee", "role:admin"],
+    "reopen": ["owner:owner", "owner:assignee", "role:admin"],
+    "mine": ["authenticated"]
+  }
+}

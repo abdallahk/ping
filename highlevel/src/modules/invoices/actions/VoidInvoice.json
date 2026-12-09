@@ -1,0 +1,69 @@
+{
+  "kind": "action",
+  "name": "VoidInvoice",
+  "domain": "Invoices",
+  "params": [
+    {"name": "invoice", "type": "Invoice"}
+  ],
+  "returns": {"type": "Invoice"},
+  "steps": [
+    {
+      "fail": "A paid invoice stays as it is.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$invoice.status", "paid"]}
+    },
+    {
+      "fail": "This invoice is void already.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$invoice.status", "void"]}
+    },
+    {"update": "$invoice", "set": {"status": "void"}},
+    {"return": "$invoice"}
+  ],
+  "tests": [
+    {
+      "name": "void, with its number",
+      "given": {"invoice": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "issued",
+            "total": "10.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"id": 1, "status": "void", "number": "INV-00001"}}
+    },
+    {
+      "name": "not once paid",
+      "given": {"invoice": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "admin"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Invoice": [
+          {
+            "id": 1,
+            "customer": 2,
+            "status": "paid",
+            "total": "10.00",
+            "number": "INV-00001",
+            "issued_at": "2030-04-01 09:00:00",
+            "due_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "A paid invoice stays as it is.", "status": 409}
+    }
+  ]
+}

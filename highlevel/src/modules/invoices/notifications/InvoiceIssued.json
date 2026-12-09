@@ -1,0 +1,15 @@
+{
+  "kind": "notification",
+  "name": "InvoiceIssued",
+  "domain": "Invoices",
+  "to": "User",
+  "params": [
+    {"name": "invoice", "type": "Invoice"}
+  ],
+  "subject": "Invoice {invoice.number}",
+  "lines": [
+    "Hello {invoice.customer.name},",
+    "Invoice {invoice.number}, for {invoice.total}, is ready.",
+    "It is due by {invoice.due_at}."
+  ]
+}

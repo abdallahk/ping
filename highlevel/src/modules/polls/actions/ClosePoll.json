@@ -1,0 +1,44 @@
+{
+  "kind": "action",
+  "name": "ClosePoll",
+  "domain": "Polls",
+  "params": [
+    {"name": "poll", "type": "Poll"}
+  ],
+  "returns": {"type": "Poll"},
+  "steps": [
+    {"fail": "This poll has closed already.", "status": 409, "when": "$poll.closed"},
+    {"update": "$poll", "set": {"closed": true}},
+    {"return": "$poll"}
+  ],
+  "tests": [
+    {
+      "name": "closed",
+      "given": {"poll": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": false}
+        ]
+      },
+      "expect": {"returns": {"id": 1, "closed": true}}
+    },
+    {
+      "name": "once",
+      "given": {"poll": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [
+          {"id": 1, "author": 2, "question": "Where shall we meet?", "closed": true}
+        ]
+      },
+      "expect": {"fails": "This poll has closed already.", "status": 409}
+    }
+  ]
+}

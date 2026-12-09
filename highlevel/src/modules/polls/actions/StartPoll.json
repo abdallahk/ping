@@ -1,0 +1,130 @@
+{
+  "kind": "action",
+  "name": "StartPoll",
+  "domain": "Polls",
+  "params": [
+    {"name": "question", "type": "text"},
+    {"name": "answers", "type": "text"},
+    {"name": "closes_at", "type": "datetime", "optional": true}
+  ],
+  "returns": {"type": "Poll"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to start a poll.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"call": "str.trim", "args": ["$question"], "as": "asked"},
+    {"fail": "Ask a question.", "when": {"call": "is.empty", "args": ["$asked"]}},
+    {
+      "if": {"call": "is.present", "args": ["$closes_at"]},
+      "then": [
+        {
+          "fail": "A poll does not close in the past.",
+          "when": {"call": "date.is_past", "args": ["$closes_at"]}
+        }
+      ]
+    },
+    {
+      "create": "Poll",
+      "set": {"author": "$user", "question": "$asked", "closes_at": "$closes_at"},
+      "as": "poll"
+    },
+    {
+      "each": {"call": "str.split", "args": ["$answers", "\n"]},
+      "as": "answer",
+      "do": [
+        {
+          "create": "PollOption",
+          "set": {"poll": "$poll", "label": {"call": "str.trim", "args": ["$answer"]}},
+          "when": {"call": "is.present", "args": [{"call": "str.trim", "args": ["$answer"]}]}
+        }
+      ]
+    },
+    {"count": "PollOption", "where": {"poll": "$poll"}, "as": "given"},
+    {
+      "fail": "A poll has two answers at least, one a line.",
+      "when": {"call": "is.less", "args": ["$given", 2]}
+    },
+    {"return": "$poll"}
+  ],
+  "tests": [
+    {
+      "name": "a question and its answers",
+      "as": "1",
+      "now": "2030-05-01 09:00:00",
+      "given": {
+        "question": "Where shall we meet? ",
+        "answers": "The office\n\n The park ",
+        "closes_at": "2030-05-08 09:00:00"
+      },
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [],
+        "PollOption": []
+      },
+      "expect": {
+        "returns": {
+          "author": 1,
+          "question": "Where shall we meet?",
+          "closes_at": "2030-05-08 09:00:00",
+          "closed": false
+        },
+        "records": {
+          "PollOption": [
+            {"id": 1, "poll": 1, "label": "The office", "votes": 0},
+            {"id": 2, "poll": 1, "label": "The park", "votes": 0}
+          ]
+        }
+      }
+    },
+    {
+      "name": "two answers at least",
+      "as": "1",
+      "given": {"question": "Where shall we meet?", "answers": "The office\n  \n"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [],
+        "PollOption": []
+      },
+      "expect": {
+        "fails": "A poll has two answers at least, one a line.",
+        "records": {"Poll": [], "PollOption": []}
+      }
+    },
+    {
+      "name": "a question",
+      "as": "1",
+      "given": {"question": " ", "answers": "The office\nThe park"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [],
+        "PollOption": []
+      },
+      "expect": {"fails": "Ask a question.", "records": {"Poll": []}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"question": "Where shall we meet?", "answers": "The office\nThe park"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Poll": [],
+        "PollOption": []
+      },
+      "expect": {"fails": "Sign in to start a poll.", "status": 401}
+    }
+  ]
+}

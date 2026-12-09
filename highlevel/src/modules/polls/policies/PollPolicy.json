@@ -1,0 +1,14 @@
+{
+  "kind": "policy",
+  "name": "PollPolicy",
+  "domain": "Polls",
+  "model": "Poll",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["authenticated"],
+    "start": ["authenticated"],
+    "vote": ["authenticated"],
+    "close": ["owner:author", "role:admin"],
+    "results": ["authenticated"]
+  }
+}

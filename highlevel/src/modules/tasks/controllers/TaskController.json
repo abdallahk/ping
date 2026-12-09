@@ -1,0 +1,20 @@
+{
+  "kind": "controller",
+  "name": "TaskController",
+  "domain": "Tasks",
+  "api": "v1",
+  "model": "Task",
+  "operations": ["list", "show", "update", "delete"],
+  "resource": "TaskResource",
+  "requests": {"update": "UpdateTaskRequest"},
+  "filters": ["owner", "assignee", "status", "priority"],
+  "sorts": ["created_at", "title"],
+  "endpoints": [
+    {"name": "add", "on": "collection", "action": "AddTask"},
+    {"name": "assign", "action": "AssignTask"},
+    {"name": "start", "action": "StartTask"},
+    {"name": "complete", "action": "CompleteTask"},
+    {"name": "reopen", "action": "ReopenTask"},
+    {"name": "mine", "on": "collection", "method": "get", "action": "MyTasks"}
+  ]
+}

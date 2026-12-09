@@ -323,7 +323,7 @@ A job with no parameters can be run by hand through a command entry.
 }
 ```
 
-An action is a piece of work with a name. A step calls it like a function (`{"call": "PayOrder", "args": ["$order"]}`), and a controller can serve it as an [endpoint of its own](#endpoints-of-your-own).
+An action is a piece of work with a name. A step calls it like a function (`{"call": "PayOrder", "args": ["$order"]}`), and a controller can serve it as an [endpoint of its own](#endpoints-of-your-own). Its name says what it does, `PayOrder` and not `Order`: an action named as one of the models is refused, since the PHP app brings both into the same files by their names.
 
 | Key | Meaning |
 | --- | --- |

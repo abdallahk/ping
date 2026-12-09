@@ -1,0 +1,167 @@
+{
+  "kind": "action",
+  "name": "AddTask",
+  "domain": "Tasks",
+  "params": [
+    {"name": "title", "type": "text"},
+    {"name": "notes", "type": "text", "optional": true},
+    {"name": "priority", "type": "text", "optional": true},
+    {"name": "due_at", "type": "datetime", "optional": true}
+  ],
+  "returns": {"type": "Task"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to add a task.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"call": "str.trim", "args": ["$title"], "as": "named"},
+    {"fail": "Give the task a title.", "when": {"call": "is.empty", "args": ["$named"]}},
+    {
+      "if": {"call": "is.present", "args": ["$priority"]},
+      "then": [
+        {
+          "fail": "A task is low, normal or high.",
+          "when": {
+            "call": "is.both",
+            "args": [
+              {"call": "is.not", "args": [{"call": "is.equal", "args": ["$priority", "low"]}]},
+              {
+                "call": "is.both",
+                "args": [
+                  {
+                    "call": "is.not",
+                    "args": [
+                      {"call": "is.equal", "args": ["$priority", "normal"]}
+                    ]
+                  },
+                  {"call": "is.not", "args": [{"call": "is.equal", "args": ["$priority", "high"]}]}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "if": {"call": "is.present", "args": ["$due_at"]},
+      "then": [
+        {
+          "fail": "A task is not due in the past.",
+          "when": {"call": "date.is_past", "args": ["$due_at"]}
+        }
+      ]
+    },
+    {
+      "create": "Task",
+      "set": {
+        "owner": "$user",
+        "assignee": "$user",
+        "title": "$named",
+        "notes": "$notes",
+        "due_at": "$due_at"
+      },
+      "as": "task"
+    },
+    {
+      "update": "$task",
+      "set": {"priority": "$priority"},
+      "when": {"call": "is.present", "args": ["$priority"]}
+    },
+    {"return": "$task"}
+  ],
+  "tests": [
+    {
+      "name": "a task of your own",
+      "as": "1",
+      "now": "2030-05-01 09:00:00",
+      "given": {"title": " Write the report "},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {
+        "returns": {
+          "owner": 1,
+          "assignee": 1,
+          "title": "Write the report",
+          "status": "todo",
+          "priority": "normal"
+        },
+        "records": {"Task": [{"id": 1, "title": "Write the report"}]}
+      }
+    },
+    {
+      "name": "with a priority and a date",
+      "as": "1",
+      "now": "2030-05-01 09:00:00",
+      "given": {"title": "Pay the rent", "priority": "high", "due_at": "2030-05-03 12:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {
+        "returns": {"title": "Pay the rent", "priority": "high", "due_at": "2030-05-03 12:00:00"}
+      }
+    },
+    {
+      "name": "a title",
+      "as": "1",
+      "given": {"title": "  "},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {"fails": "Give the task a title.", "records": {"Task": []}}
+    },
+    {
+      "name": "a priority it may have",
+      "as": "1",
+      "given": {"title": "Pay the rent", "priority": "soon"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {"fails": "A task is low, normal or high."}
+    },
+    {
+      "name": "not due in the past",
+      "as": "1",
+      "now": "2030-05-01 09:00:00",
+      "given": {"title": "Pay the rent", "due_at": "2030-04-30 12:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {"fails": "A task is not due in the past."}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"title": "Pay the rent"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Task": []
+      },
+      "expect": {"fails": "Sign in to add a task.", "status": 401}
+    }
+  ]
+}

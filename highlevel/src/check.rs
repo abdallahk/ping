@@ -1794,6 +1794,14 @@ mod tests {
     }
 
     #[test]
+    fn an_action_does_not_take_a_model_name() {
+        let msgs = messages(&format!(r#"[{NOTE}, {{"kind": "action", "name": "Note", "steps": []}}, {{"kind": "action", "name": "User", "steps": []}}]"#));
+        let all = msgs.join("\n");
+        assert!(all.contains("action `Note` has the name of a model | name it for what it does to the model, such as `AddNote` or `FindNote`"), "{all}");
+        assert_eq!(msgs.iter().filter(|m| m.contains("has the name of a model")).count(), 2, "{all}");
+    }
+
+    #[test]
     fn jobs_need_a_way_to_run() {
         let msgs = messages(
             r#"[{"kind": "service", "name": "work"},

@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "PollController",
+  "domain": "Polls",
+  "api": "v1",
+  "model": "Poll",
+  "operations": ["list", "show"],
+  "resource": "PollResource",
+  "filters": ["author", "closed"],
+  "sorts": ["created_at"],
+  "endpoints": [
+    {"name": "start", "on": "collection", "action": "StartPoll"},
+    {"name": "vote", "action": "Vote"},
+    {"name": "close", "action": "ClosePoll"},
+    {"name": "results", "method": "get", "action": "PollResults"}
+  ]
+}

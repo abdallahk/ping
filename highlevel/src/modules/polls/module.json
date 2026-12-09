@@ -1,0 +1,13 @@
+{
+  "kind": "module",
+  "name": "polls",
+  "title": "Polls",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Content",
+  "summary": "A question with answers to choose from: one vote a person, a closing time, and the results.",
+  "about": "StartPoll asks a question with two answers or more, one a line, and may close at a time it is given. Vote takes the signed-in person's answer, one a person for each poll, and counts it; a poll closed, or past its time, takes no more. Whoever started a poll, or an admin, closes it with ClosePoll. PollResults gives a poll's answers with their votes, the most first. The API's `start`, `vote`, `close` and `results` endpoints serve them; anyone signed in sees the polls and their answers, and the admins see who voted for what.",
+  "credits": [
+    {"name": "inani/larapoll", "url": "https://github.com/akiyamaSM/larapoll", "licence": "MIT"}
+  ]
+}

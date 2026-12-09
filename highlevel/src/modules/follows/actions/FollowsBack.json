@@ -1,0 +1,57 @@
+{
+  "kind": "action",
+  "name": "FollowsBack",
+  "domain": "Social",
+  "params": [
+    {"name": "person", "type": "User"},
+    {"name": "other", "type": "User"}
+  ],
+  "returns": {"type": "boolean"},
+  "steps": [
+    {"count": "Follow", "where": {"follower": "$person", "followed": "$other"}, "as": "one"},
+    {"count": "Follow", "where": {"follower": "$other", "followed": "$person"}, "as": "back"},
+    {
+      "return": {
+        "call": "is.both",
+        "args": [
+          {"call": "is.greater", "args": ["$one", 0]},
+          {"call": "is.greater", "args": ["$back", 0]}
+        ]
+      }
+    }
+  ],
+  "tests": [
+    {
+      "name": "each follows the other",
+      "given": {"person": 1, "other": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2},
+          {"id": 2, "follower": 2, "followed": 1}
+        ]
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "one way only",
+      "given": {"person": 1, "other": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 3},
+          {"id": 2, "follower": 2, "followed": 1}
+        ]
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

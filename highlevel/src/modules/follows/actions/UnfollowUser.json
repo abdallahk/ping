@@ -1,0 +1,58 @@
+{
+  "kind": "action",
+  "name": "UnfollowUser",
+  "domain": "Social",
+  "params": [
+    {"name": "person", "type": "User"}
+  ],
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to unfollow someone.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"first": "Follow", "where": {"follower": "$user", "followed": "$person"}, "as": "follow"},
+    {
+      "fail": "You do not follow them.",
+      "status": 404,
+      "when": {"call": "is.empty", "args": ["$follow"]}
+    },
+    {"delete": "$follow"}
+  ],
+  "tests": [
+    {
+      "name": "the follow is gone",
+      "as": "1",
+      "given": {"person": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2},
+          {"id": 2, "follower": 2, "followed": 1}
+        ]
+      },
+      "expect": {"records": {"Follow": [{"id": 2, "follower": 2, "followed": 1}]}}
+    },
+    {
+      "name": "only someone they follow",
+      "as": "1",
+      "given": {"person": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Follow": [
+          {"id": 1, "follower": 1, "followed": 2}
+        ]
+      },
+      "expect": {"fails": "You do not follow them.", "status": 404}
+    }
+  ]
+}
