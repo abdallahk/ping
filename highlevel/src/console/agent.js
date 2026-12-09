@@ -1,6 +1,6 @@
 // The Highlevel console: the agent, docked beside every section.
 //
-// It is the coding agent chosen, Claude Code or OpenCode, as installed on
+// It is the coding agent chosen, Claude Code, OpenCode or Grok Build, as installed on
 // this computer, run with Highlevel's operations as its tools. It is told what is open in the console, what it
 // writes is shown as it writes it, and each run ends with what it changed:
 // to look over, to apply, or to take back.
@@ -12,6 +12,8 @@ const HARNESSES = {
     about: 'It works with a Claude subscription or an API key.' },
   opencode: { name: 'OpenCode', install: 'curl -fsSL https://opencode.ai/v2/install | bash', variable: 'HIGHLEVEL_OPENCODE',
     about: 'It works with the model provider you sign it in to, or with a provider’s API key in the environment.' },
+  grok: { name: 'Grok Build', install: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash', variable: 'HIGHLEVEL_GROK',
+    about: 'It works with a Grok account or an xAI API key.' },
 };
 /// The agent this console runs: the one chosen, of those it can run.
 const harnessKey = () => (HARNESSES[chosenAgent()] ? chosenAgent() : 'claude');
@@ -353,7 +355,7 @@ function DockBody() {
         workspace && button('Install it with Setup', () => location.assign('/#/setup/tools'), 'primary'),
         button(a.checking ? 'Checking…' : 'Check again', agentStatus, workspace ? '' : 'primary')))];
   }
-  if (!st.signed_in) return [harnessKey() === 'opencode' ? OpenCodeSignIn(st) : LoginCard()];
+  if (!st.signed_in) return [harnessKey() === 'opencode' ? OpenCodeSignIn(st) : harnessKey() === 'grok' ? GrokSignIn(st) : LoginCard()];
   const turns = agentTurns();
   if (!turns.length) {
     return [h('div', { class: 'dock-empty' },
@@ -397,6 +399,17 @@ function OpenCodeSignIn(st) {
     para('OpenCode is installed (' + (st.version || 'its version unknown') + ') and has no provider yet. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.'),
     h('pre', {}, 'opencode auth login'),
     para('Or set a provider’s key, such as ', code('ANTHROPIC_API_KEY'), ' or ', code('OPENAI_API_KEY'), ', in the terminal before starting Highlevel.'),
+    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')));
+}
+
+/// Grok Build signs in in a terminal, where its sign-in waits for the browser to finish.
+function GrokSignIn(st) {
+  const a = S.agent;
+  return h('div', { class: 'connect' },
+    h('h4', {}, 'Sign in to Grok'),
+    para('Grok Build is installed (' + (st.version || 'its version unknown') + ') and not signed in. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.'),
+    h('pre', {}, 'grok login'),
+    para('Or set ', code('XAI_API_KEY'), ' in the terminal before starting Highlevel, and Grok Build uses it.'),
     h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')));
 }
 

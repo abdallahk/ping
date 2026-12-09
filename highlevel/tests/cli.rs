@@ -1475,6 +1475,173 @@ fn the_console_serves_the_same_operations() {
     let _ = console.wait();
 }
 
+/// A stand-in for Grok Build: an ACP agent that answers with a message, uses
+/// one of Highlevel's tools, asks to run a command and to edit a native
+/// function, asks for a file through the console, and stays until it is ended.
+#[cfg(unix)]
+fn fake_grok(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-grok");
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys, time
+log = open(sys.argv[0] + ".log", "a")
+def note(*what): log.write(json.dumps(what) + "\n"); log.flush()
+if sys.argv[1:] == ["--version"]:
+    print("grok 9.9.9"); sys.exit(0)
+note("args", sys.argv[1:], {k: v for k, v in os.environ.items() if k.startswith("GROK_")})
+def send(message): sys.stdout.write(json.dumps(message) + "\n"); sys.stdout.flush()
+def update(u): send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "g1", "update": u}})
+def ask(id, method, params):
+    send({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+    while True:
+        answer = json.loads(sys.stdin.readline())
+        if answer.get("id") == id: return answer
+cwd = None
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        time.sleep(30); sys.exit(0)
+    m = json.loads(line); method = m.get("method"); id = m.get("id"); params = m.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}, "authMethods": [{"id": "cached_token"}, {"id": "xai.api_key"}]}})
+    elif method == "authenticate":
+        note("authenticate", params.get("methodId"))
+        send({"jsonrpc": "2.0", "id": id, "result": {}})
+    elif method in ("session/new", "session/resume"):
+        note(method, params)
+        cwd = params["cwd"]
+        if method == "session/resume" and params.get("sessionId") != "g1":
+            send({"jsonrpc": "2.0", "id": id, "error": {"code": -32002, "message": "no such session"}})
+        else:
+            send({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "g1"} if method == "session/new" else {}})
+    elif method == "session/prompt":
+        text = params["prompt"][0]["text"]
+        if text == "wait": time.sleep(60)
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "heard: "}})
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+        if text == "hello":
+            update({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "highlevel__check", "kind": "other", "status": "pending", "rawInput": {}})
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "fine"}}]})
+            options = [{"optionId": "a1", "name": "Allow", "kind": "allow_once"}, {"optionId": "r1", "name": "Reject", "kind": "reject_once"}]
+            run = {"toolCallId": "c2", "title": "Run ls", "kind": "execute", "status": "pending", "rawInput": {"command": "ls"}}
+            update(dict(run, sessionUpdate="tool_call"))
+            note("run", ask(100, "session/request_permission", {"sessionId": "g1", "toolCall": run, "options": options})["result"])
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "c2", "status": "failed"})
+            native = cwd + "/highlevel/native/Discount.php"
+            edit = {"toolCallId": "c3", "title": "Edit Discount.php", "kind": "edit", "status": "pending", "locations": [{"path": native}], "rawInput": {"file_path": native}}
+            update(dict(edit, sessionUpdate="tool_call"))
+            note("edit", ask(101, "session/request_permission", {"sessionId": "g1", "toolCall": edit, "options": options})["result"])
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "c3", "status": "completed", "content": [{"type": "diff", "path": native, "oldText": "", "newText": "x"}]})
+            note("read", ask(102, "fs/read_text_file", {"sessionId": "g1", "path": "/etc/hostname"}).get("error"))
+            update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Done."}})
+        send({"jsonrpc": "2.0", "id": id, "result": {"stopReason": "end_turn"}})
+        # Its last words, after the end of the turn.
+        update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Bye."}})
+"#;
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn the_console_runs_grok_build_over_acp() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("console-grok");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("grok-home")).unwrap();
+    fs::write(dir.join("grok-home/auth.json"), "{}").unwrap();
+    assert_eq!(highlevel(&dir, &["init", "--name", "desk"]).code, 0);
+    let grok = fake_grok(&dir);
+    let mut console = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+        .arg("-C")
+        .arg(&dir)
+        .args(["console", "--port", "0"])
+        .env("HIGHLEVEL_GROK", &grok)
+        .env("GROK_HOME", dir.join("grok-home"))
+        .env_remove("XAI_API_KEY")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(console.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let addr = first.trim().trim_start_matches("Highlevel console: http://").trim_end_matches('/').to_string();
+    let value = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body}"));
+    let token = token_in(&http(&addr, "GET", "/", "", "").1);
+    let get = |path: &str| value(&http(&addr, "GET", path, &token, "").1);
+    let post = |path: &str, body: &str| value(&http(&addr, "POST", path, &token, body).1);
+    let events = |after: usize| get(&format!("/api/agent/events?after={after}"));
+    let log = || fs::read_to_string(dir.join("fake-grok.log")).unwrap_or_default();
+
+    // Installed, and signed in with what `grok login` kept; its sign-in is in a terminal.
+    let agent = get("/api/agent");
+    let agent = &agent["agents"]["grok"];
+    assert_eq!(agent["installed"], true, "{agent}");
+    assert_eq!(agent["version"], "grok 9.9.9");
+    assert_eq!(agent["signed_in"], true);
+    assert_eq!(agent["method"], "with its own sign-in");
+    let login = post("/api/agent/login", r#"{"harness": "grok"}"#);
+    assert_eq!(login["ok"], false);
+    assert!(login["text"].as_str().unwrap_or_default().contains("grok login"), "{login}");
+    assert!(post("/api/agent/send", r#"{"prompt": "hi", "harness": "cursor"}"#)["text"].as_str().unwrap_or_default().contains("Grok Build"));
+
+    // A turn: what it writes, Highlevel's tool, a command refused, a native function's edit allowed.
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "hello", "harness": "grok"}"#)["ok"], true);
+    wait_for("Grok's answer", || events(0)["events"].as_array().unwrap().iter().any(|e| e["kind"] == "done"));
+    wait_for("the run to end", || events(0)["running"] == false);
+    let said = events(0);
+    let said = said["events"].as_array().unwrap();
+    let kinds: Vec<&str> = said.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user", "text", "tool", "result", "tool", "result", "tool", "result", "text", "done"], "{said:?}");
+    assert_eq!(said[1]["text"], "heard: hello");
+    assert_eq!((said[2]["name"].as_str(), said[2]["ours"].as_bool()), (Some("check"), Some(true)));
+    assert_eq!(said[3]["text"], "fine");
+    assert_eq!((said[4]["name"].as_str(), said[4]["ours"].as_bool()), (Some("Bash"), Some(false)));
+    assert_eq!(said[5]["ok"], false);
+    assert!(said[5]["text"].as_str().unwrap().contains("runs no commands"), "{}", said[5]);
+    assert_eq!(said[6]["name"], "Edit");
+    assert!(said[7]["text"].as_str().unwrap().starts_with("Edited "), "{}", said[7]);
+    assert_eq!(said[8]["text"], " Done. Bye.");
+    assert_eq!(said[9]["ok"], true);
+    assert_eq!(said[9]["turns"], 3);
+    let log = log();
+    assert!(log.contains(r#"["args", ["agent", "--no-leader", "stdio"]"#), "{log}");
+    for setting in [r#""GROK_WEB_FETCH": "0""#, r#""GROK_SUBAGENTS": "0""#, r#""GROK_CLAUDE_MCPS_ENABLED": "0""#, r#""GROK_DISABLE_AUTOUPDATER": "1""#] {
+        assert!(log.contains(setting), "{setting} not in {log}");
+    }
+    assert!(log.contains(r#"["authenticate", "cached_token"]"#), "{log}");
+    let opened: serde_json::Value = log.lines().find(|l| l.starts_with(r#"["session/new""#)).map(|l| value(l)[1].clone()).unwrap();
+    assert_eq!(opened["mcpServers"][0]["name"], "highlevel");
+    assert_eq!(opened["mcpServers"][0]["args"].as_array().unwrap()[2..], [serde_json::json!("mcp"), serde_json::json!("--no-deploy")]);
+    assert_eq!((opened["_meta"]["yoloMode"].as_bool(), opened["_meta"]["autoMode"].as_bool()), (Some(false), Some(false)));
+    assert!(opened["_meta"]["rules"].as_str().unwrap().contains("Highlevel"));
+    assert!(log.contains(r#"["run", {"outcome": {"outcome": "selected", "optionId": "r1"}}]"#), "{log}");
+    assert!(log.contains(r#"["edit", {"outcome": {"outcome": "selected", "optionId": "a1"}}]"#), "{log}");
+    assert!(log.contains(r#"["read", {"code": -32601"#), "{log}");
+
+    // The next request takes the session up again, with no new rules.
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "again", "harness": "grok"}"#)["ok"], true);
+    wait_for("the second answer", || events(10)["events"].as_array().unwrap().iter().any(|e| e["kind"] == "done"));
+    assert_eq!(events(10)["events"][1]["text"], "heard: again Bye.");
+    let resumed: serde_json::Value = fs::read_to_string(dir.join("fake-grok.log")).unwrap().lines().find(|l| l.starts_with(r#"["session/resume""#)).map(|l| value(l)[1].clone()).unwrap();
+    assert_eq!(resumed["sessionId"], "g1");
+    assert!(resumed["_meta"].get("rules").is_none());
+
+    // A turn at work is stopped as any other agent's.
+    wait_for("the run to end", || events(0)["running"] == false);
+    assert_eq!(post("/api/agent/reset", "{}")["ok"], true);
+    assert_eq!(post("/api/agent/send", r#"{"prompt": "wait", "harness": "grok"}"#)["ok"], true);
+    wait_for("Grok to start", || fs::read_to_string(dir.join("fake-grok.log")).unwrap_or_default().matches("session/new").count() == 2);
+    assert_eq!(post("/api/agent/stop", "{}")["ok"], true);
+    wait_for("Grok to stop", || events(0)["running"] == false);
+    let stopped = events(0);
+    assert_eq!(stopped["events"].as_array().unwrap().last().unwrap()["text"], "The agent was stopped.");
+
+    assert!(Command::new("kill").args(["-TERM", &console.id().to_string()]).status().unwrap().success());
+    let _ = console.wait();
+}
+
 #[test]
 fn agents_use_the_operations_over_mcp() {
     use std::io::Write;

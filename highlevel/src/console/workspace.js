@@ -24,10 +24,10 @@ const DATABASES = [
 ];
 
 const chosenStack = () => localStorage.getItem('highlevel-stack') || 'php';
-/// The agent chosen to build with: claude, opencode, or no.
+/// The agent chosen to build with: claude, opencode, grok, or no.
 const chosenAgent = () => {
   const v = localStorage.getItem('highlevel-agent');
-  return v === 'no' || v === 'opencode' ? v : 'claude';
+  return v === 'no' || v === 'opencode' || v === 'grok' ? v : 'claude';
 };
 const withAgent = () => chosenAgent() !== 'no';
 
@@ -291,8 +291,11 @@ function StackStep() {
 const AGENTS = [
   ['claude', 'Claude Code', 'Signs in with your Claude account.', 'agent'],
   ['opencode', 'OpenCode', 'Open source, with the model provider you choose.', 'agent-opencode'],
-  ['cursor', 'Cursor CLI', 'Cursor’s command line is becoming Grok Build. It joins when that settles.', 'agent-cursor'],
+  ['grok', 'Grok Build', 'xAI’s agent, with Cursor’s harness underneath. Signs in with your Grok account.', 'agent-grok'],
 ];
+
+/// An agent's mark, where there is one drawn free to use, or a terminal's.
+const agentMark = (key) => (MARKS[key] ? Mark(key) : Icon('Terminal', 'agent-term'));
 
 /// The agent to build with: optional, and installed with the rest of the stack.
 function AgentPick() {
@@ -313,7 +316,7 @@ function AgentPick() {
         const soon = !offered(stack);
         const on = !soon && chosen === key;
         return h('button', { type: 'button', role: 'radio', 'aria-checked': String(on), class: 'agent-option' + (on ? ' on' : '') + (soon ? ' soon' : ''), disabled: soon, onclick: () => choose(key) },
-          h('span', { class: 'agent-option-mark' }, Mark(key)),
+          h('span', { class: 'agent-option-mark' }, agentMark(key)),
           h('span', { class: 'agent-option-text' }, h('strong', {}, name, soon && h('span', { class: 'soon-tag' }, 'Soon')), h('span', {}, line)),
           !soon && state(stack));
       }),

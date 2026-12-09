@@ -36,7 +36,7 @@ The console's nouns are the entries' own: model, job, action, hook (a job starte
 - [Functions](#functions)
 - [Design](#design) and [Pages](#pages)
 - [Review and apply](#review-and-apply)
-- [The agent panel](#the-agent-panel): [Claude Code](#claude-code), [OpenCode](#opencode), [attaching files](#attaching-files) and [change sets](#change-sets)
+- [The agent panel](#the-agent-panel): [Claude Code](#claude-code), [OpenCode](#opencode), [Grok Build](#grok-build), [attaching files](#attaching-files) and [change sets](#change-sets)
 - [Sounds, and what the page fetches](#sounds-and-what-the-page-fetches)
 - [Extending the console](#extending-the-console)
 
@@ -59,7 +59,7 @@ Open it in your browser? [Y/n]:
 **The first visit** says what Highlevel is, with an entry and the plan made from it, then asks three things, each once:
 
 1. **The stack**: PHP (Laravel), Go (Laravel for Go) or Rust (Laravel for Rust). The same entries build all three. This is the default for new projects; each project can choose its own.
-2. **An agent**, optional and recommended: Claude Code, OpenCode, or none. Either works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)). Cursor's is shown and marked as coming: its command line is becoming Grok Build, and joins when that settles.
+2. **An agent**, optional and recommended: Claude Code, OpenCode, Grok Build, or none. Each works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)).
 3. **The tools** the stack and the agent need, as this computer has them: each with the version found, or the button that installs it. Each installer is the tool's official one, into your home folder, with no administrator password; **What runs** shows the command before it runs, and its output is shown line by line as it comes. Tools are installed one after the other. **Check again** looks for them anew, for one installed in another terminal.
 
 The first visit can be skipped (**Open my projects**), and the tools are at **Tools** in the header at any time.
@@ -289,7 +289,7 @@ Under `dev`, Review does not ask for a consent `dev` gives each apply (`--allow-
 
 ## The agent panel
 
-The agent is docked at the right of the studio, and the Agent button (⌘J, or Ctrl J) shows and hides it. It is a conversation with a coding agent, which works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is **Claude Code** or **OpenCode**, whichever Settings says is in use; a conversation is with one of them, and changing it starts the next anew.
+The agent is docked at the right of the studio, and the Agent button (⌘J, or Ctrl J) shows and hides it. It is a conversation with a coding agent, which works on the app with Highlevel's operations as its tools, so the storyboard changes as it works. The agent is **Claude Code**, **OpenCode** or **Grok Build**, whichever Settings says is in use; a conversation is with one of them, and changing it starts the next anew.
 
 Highlevel does not talk to a model itself, and holds no key and no sign-in. The agent is the one installed on this computer, run without its screen.
 
@@ -325,6 +325,23 @@ For each request the console runs `opencode run --format json --standalone` in t
 
 The brief is the first message of a conversation, as OpenCode takes none of its own. Each tool call is shown as it happens, and each step's cost is added up when the run ends. `HIGHLEVEL_OPENCODE` names another program to run as OpenCode.
 
+### Grok Build
+
+Grok Build is xAI's agent, the Grok and Cursor command lines in one. It signs in from a terminal: run `grok login`, which opens the browser, or start Highlevel with `XAI_API_KEY` set. Settings shows which it uses.
+
+For each request the console runs `grok agent --no-leader stdio` in the project, and talks with it over the [Agent Client Protocol](https://agentclientprotocol.com). Nothing is written into the project or into Grok Build's own settings:
+
+| Setting | Why |
+| --- | --- |
+| Highlevel's MCP server, handed to the session as it opens | the same operations as Claude Code, and as you |
+| Grok Build's asking left on (`yoloMode` and `autoMode` off), and each time it asks, the console answers | Highlevel's tools, reading the project and the files attached, and edits under `highlevel/native/` are allowed once. A command, a web request or another server's tool is refused, and the reason is shown with the call |
+| no web fetch, helper agents or memories for the run, no other tool's MCP servers, and no update while it runs | nothing reaches past the operations |
+| the brief as the session's rules | Grok Build takes it beside its own |
+
+A conversation carries on from one request to the next: the console takes Grok Build's session up again where it was left. `HIGHLEVEL_GROK` names another program to run as Grok Build.
+
+The console answers only what Grok Build asks. What your own Grok settings allow without asking, `[permission]` rules in `~/.grok/config.toml`, and the approvals it remembers from its own screen, run without the console seeing them. Keep those to reading, or off, for a project you open in the console.
+
 ### Attaching files
 
 A request can carry files: a screenshot of a page to build, a PDF of a spec, a CSV of the data to model. The paperclip picks them, and they can be dropped on the agent or pasted into the box. Each kind is held to the most it may weigh:
@@ -337,7 +354,7 @@ A request can carry files: a screenshot of a page to build, a PDF of a spec, a C
 
 Up to 10 go with one message. A file of another kind, or larger than its kind allows, is refused before it is sent, and the console refuses one that does not hold what its name says, such as a `.png` that is no image.
 
-The files are kept outside the project, in a folder under the computer's temporary folder that only you can open, until the conversation ends. The agent is told where they are, and reads them with its own Read tool: Claude Code is let into that folder for reading alone (`--add-dir`, and a Read rule for it), and OpenCode reads it as a folder outside the project. Nothing attached is written into the project, and a new conversation removes the folder.
+The files are kept outside the project, in a folder under the computer's temporary folder that only you can open, until the conversation ends. The agent is told where they are, and reads them with its own Read tool: Claude Code is let into that folder for reading alone (`--add-dir`, and a Read rule for it), OpenCode reads it as a folder outside the project, and Grok Build is allowed to read it when it asks. Nothing attached is written into the project, and a new conversation removes the folder.
 
 ### Change sets
 

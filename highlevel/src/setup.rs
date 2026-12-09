@@ -28,7 +28,7 @@ pub struct Tool {
     pub link: &'static str,
 }
 
-pub const TOOLS: [Tool; 10] = [
+pub const TOOLS: [Tool; 11] = [
     Tool { key: "php", name: "PHP", about: "runs Laravel apps", need: "8.3", link: "https://www.php.net/downloads" },
     Tool { key: "composer", name: "Composer", about: "installs PHP packages", need: "2", link: "https://getcomposer.org/download/" },
     Tool { key: "node", name: "Node.js", about: "builds the pages", need: "20", link: "https://nodejs.org/en/download" },
@@ -38,16 +38,18 @@ pub const TOOLS: [Tool; 10] = [
     Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/docs" },
     Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
     Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
+    Tool { key: "grok", name: "Grok Build", about: "an agent, signed in with your Grok account or an xAI API key", need: "", link: "https://docs.x.ai/build/overview" },
     Tool { key: "cloud", name: "Laravel Cloud CLI", about: "deploys the app to Laravel Cloud", need: "", link: crate::deploy::DOCS },
 ];
 
 /// What each kind of app needs: its key, its name, its framework and its tools.
-pub const STACKS: [(&str, &str, &str, &[&str]); 5] = [
+pub const STACKS: [(&str, &str, &str, &[&str]); 6] = [
     ("php", "PHP", "Laravel", &["php", "composer", "node", "pnpm"]),
     ("go", "Go", "Laravel for Go", &["laravel", "go", "node"]),
     ("rust", "Rust", "Laravel for Rust", &["laravel", "rust", "node"]),
     ("agent", "Agent", "Claude Code", &["claude"]),
     ("agent-opencode", "Agent", "OpenCode", &["opencode"]),
+    ("agent-grok", "Agent", "Grok Build", &["grok"]),
 ];
 
 /// Names a shell command to run in place of a tool's installer: under test,
@@ -71,7 +73,7 @@ fn installed_in() -> Vec<PathBuf> {
         if let Some(roaming) = var("APPDATA") {
             out.push(roaming.join("npm"));
         }
-        out.extend([home.join(".cargo/bin"), home.join(".local/bin"), home.join("go/bin")]);
+        out.extend([home.join(".cargo/bin"), home.join(".local/bin"), home.join("go/bin"), var("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("bin")]);
         if let Some(programs) = var("ProgramFiles") {
             out.extend([programs.join("Go/bin"), programs.join("nodejs")]);
         }
@@ -86,6 +88,7 @@ fn installed_in() -> Vec<PathBuf> {
         home.join(".cargo/bin"),
         home.join(".laravel/bin"),
         home.join(".opencode/bin"),
+        var("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("bin"),
         home.join(".config/composer/vendor/bin"),
         home.join(".composer/vendor/bin"),
     ]);
@@ -179,6 +182,9 @@ fn found(key: &str) -> (Option<String>, Option<String>) {
         }
         "claude" => output(&Harness::Claude.program(), &["--version"], &[]).and_then(|t| word(t, 0)),
         "opencode" => output(&Harness::OpenCode.program(), &["--version"], &[]).and_then(|t| t.split_whitespace().last().map(|v| v.trim_start_matches('v').to_string())),
+        // The first word that reads as a version: `grok 2.0.15`, or `v2.0.15`.
+        "grok" => output(&Harness::Grok.program(), &["--version"], &[])
+            .and_then(|t| t.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.starts_with(|c: char| c.is_ascii_digit())).map(str::to_string)),
         "cloud" => return crate::deploy::found(),
         _ => None,
     };
@@ -219,6 +225,8 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
         ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), "Claude Code's own installer, in your home folder."),
         ("opencode", "windows") => return None,
         ("opencode", _) => ("curl -fsSL https://opencode.ai/v2/install | bash".to_string(), "OpenCode's own installer, in your home folder."),
+        ("grok", "windows") => ("irm https://x.ai/cli/unified/install.ps1 | iex".to_string(), "Grok Build's own installer, in your home folder."),
+        ("grok", _) => ("curl -fsSL https://x.ai/cli/unified/install.sh | bash".to_string(), "Grok Build's own installer, in your home folder."),
         ("cloud", "windows") => ("npm install --global @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, for your user. It needs Node.js 22 or later."),
         ("cloud", _) => ("npm install --global --prefix \"$HOME/.local\" @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, into ~/.local. It needs Node.js 22 or later."),
         _ => return None,

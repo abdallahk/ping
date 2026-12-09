@@ -3,8 +3,8 @@
 //!
 //! Highlevel does not talk to a model itself and holds no key or sign-in. It
 //! runs a coding agent installed on this computer, without its screen, and
-//! gives it Highlevel's MCP server as its tools: Claude Code or OpenCode,
-//! which the person chooses. Each is signed in the way its owner
+//! gives it Highlevel's MCP server as its tools: Claude Code, OpenCode or
+//! Grok Build, which the person chooses. Each is signed in the way its owner
 //! signed it in, and signing in is the agent's own, started from the console
 //! where it can be.
 
@@ -22,6 +22,7 @@ pub const PROGRAM: &str = "HIGHLEVEL_CLAUDE";
 pub enum Harness {
     Claude,
     OpenCode,
+    Grok,
 }
 
 impl Harness {
@@ -29,6 +30,7 @@ impl Harness {
         match self {
             Harness::Claude => "claude",
             Harness::OpenCode => "opencode",
+            Harness::Grok => "grok",
         }
     }
 
@@ -37,8 +39,9 @@ impl Harness {
         match key {
             "" | "claude" => Ok(Harness::Claude),
             "opencode" => Ok(Harness::OpenCode),
-            "cursor" => Err("Cursor's agent is not offered yet: Cursor's CLI is becoming Grok Build, and its headless output is not documented. Choose Claude Code or OpenCode.".to_string()),
-            other => Err(format!("`{other}` is not an agent the console runs: claude or opencode.")),
+            "grok" => Ok(Harness::Grok),
+            "cursor" => Err("Cursor's command line is now Grok Build: choose grok.".to_string()),
+            other => Err(format!("`{other}` is not an agent the console runs: claude, opencode or grok.")),
         }
     }
 
@@ -46,6 +49,7 @@ impl Harness {
         match self {
             Harness::Claude => "Claude Code",
             Harness::OpenCode => "OpenCode",
+            Harness::Grok => "Grok Build",
         }
     }
 
@@ -54,6 +58,7 @@ impl Harness {
         match self {
             Harness::Claude => PROGRAM,
             Harness::OpenCode => "HIGHLEVEL_OPENCODE",
+            Harness::Grok => "HIGHLEVEL_GROK",
         }
     }
 
@@ -167,6 +172,8 @@ fn events_for(harness: Harness, line: &str) -> (Vec<Value>, Option<String>) {
     match harness {
         Harness::Claude => events_of(line),
         Harness::OpenCode => opencode_events_of(line),
+        // A conversation over ACP: see `converse`.
+        Harness::Grok => (Vec::new(), None),
     }
 }
 
@@ -413,6 +420,163 @@ fn opencode_status() -> Value {
     json!({ "installed": true, "program": program, "version": version, "signed_in": method.is_some(), "method": method.unwrap_or_default() })
 }
 
+/// Grok Build's own folder: its settings and its sign-in.
+fn grok_home() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("GROK_HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|h| !h.is_empty()).map(|h| PathBuf::from(h).join(".grok"))
+}
+
+/// Whether Grok Build is installed, and how it is signed in: with what
+/// `grok login` kept, or with an xAI API key. Whether a key is set, never the key.
+fn grok_status() -> Value {
+    let program = Harness::Grok.program();
+    let Some(version) = Harness::Grok.version() else { return json!({ "installed": false, "program": program }) };
+    let login = grok_home().is_some_and(|home| home.join("auth.json").is_file());
+    let key = std::env::var_os("XAI_API_KEY").is_some_and(|k| !k.is_empty());
+    let method = if login { "with its own sign-in" } else if key { "with XAI_API_KEY" } else { "" };
+    json!({ "installed": true, "program": program, "version": version, "signed_in": login || key, "method": method })
+}
+
+/// The longest the agent's last words may follow the end of its turn.
+const TRAILING: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// One run of a conversation with Grok Build over ACP: sign in, open the
+/// session or take up the last one, ask, and answer each permission request
+/// as the run goes. Each line's events go to `take`, with the session once
+/// it is open; `take` says false once the run is no longer the console's.
+fn converse(out: impl Read + Send + 'static, mut input: ChildStdin, asked: &str, resume: Option<String>, exe: &Path, root: &Path, attached: Option<&Path>, mut take: impl FnMut(Vec<Value>, Option<String>) -> bool) {
+    use crate::acp;
+    // The lines as they come, so that the end of a turn can wait a moment for its last words.
+    let (lines, read) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut send = |line: String| {
+        let _ = input.write_all(line.as_bytes()).and_then(|_| input.write_all(b"\n")).and_then(|_| input.flush());
+    };
+    let started = std::time::Instant::now();
+    let servers = acp::servers(exe, root);
+    let (initialize, authenticate, take_up, load, open, ask) = (1, 2, 3, 4, 5, 6);
+    send(acp::request(initialize, "initialize", acp::initialize()));
+    let mut turn = acp::Turn::default();
+    let mut session: Option<String> = None;
+    let mut can_load = false;
+    // While a session is loaded, its past comes again as updates: the console has it already.
+    let mut replaying = false;
+    let mut done: Option<Value> = None;
+    let mut until: Option<std::time::Instant> = None;
+    loop {
+        let line = match until {
+            None => read.recv().ok(),
+            Some(at) => read.recv_timeout(at.saturating_duration_since(std::time::Instant::now())).ok(),
+        };
+        let Some(line) = line else { break };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let method = message.get("method").and_then(Value::as_str);
+        let id = message.get("id").cloned();
+        let mut events = Vec::new();
+        match (method, id) {
+            (Some("session/update"), _) => {
+                if !replaying {
+                    events = turn.update(message.pointer("/params/update").unwrap_or(&Value::Null), clip);
+                }
+            }
+            (Some("session/request_permission"), Some(id)) => {
+                let params = message.get("params").unwrap_or(&Value::Null);
+                let (answer, refused) = acp::decide(params, root, attached);
+                if let Some(why) = refused {
+                    turn.refuse(params.get("toolCall").unwrap_or(&Value::Null), why);
+                }
+                send(acp::response(&id, answer));
+            }
+            (Some(_), Some(id)) => send(acp::refusal(&id, "Highlevel's console does not offer this.")),
+            (Some(_), None) => {}
+            (None, Some(id)) => {
+                let failed = message.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+                let result = message.get("result").cloned().unwrap_or(Value::Null);
+                let open_session = |send: &mut dyn FnMut(String)| match &resume {
+                    Some(id) => send(acp::request(take_up, "session/resume", acp::session(root, &servers, Some(id), None))),
+                    None => send(acp::request(open, "session/new", acp::session(root, &servers, None, Some(GUIDE)))),
+                };
+                match id.as_u64() {
+                    Some(n) if n == initialize => match failed {
+                        Some(why) => done = Some(json!({ "kind": "done", "ok": false, "text": format!("Grok Build did not start: {why}") })),
+                        None => {
+                            can_load = result.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool) == Some(true);
+                            let key = std::env::var_os("XAI_API_KEY").is_some_and(|k| !k.is_empty());
+                            match acp::sign_in(&result, key) {
+                                Ok(Some(way)) => send(acp::request(authenticate, "authenticate", json!({ "methodId": way, "_meta": { "headless": true } }))),
+                                Ok(None) => open_session(&mut send),
+                                Err(why) => done = Some(json!({ "kind": "done", "ok": false, "text": why })),
+                            }
+                        }
+                    },
+                    Some(n) if n == authenticate => match failed {
+                        Some(why) => done = Some(json!({ "kind": "done", "ok": false, "text": format!("Grok Build did not sign in: {why}. Run `grok login` in a terminal, or start Highlevel with XAI_API_KEY set.") })),
+                        None => open_session(&mut send),
+                    },
+                    // A session taken up where it was left; else loaded, its past
+                    // passed over; else a new one, the conversation starting afresh.
+                    Some(n) if n == take_up => match (failed, &resume) {
+                        (None, Some(id)) => {
+                            session = Some(id.clone());
+                            send(acp::request(ask, "session/prompt", acp::prompt(id, asked)));
+                        }
+                        (_, Some(id)) if can_load => {
+                            replaying = true;
+                            send(acp::request(load, "session/load", acp::session(root, &servers, Some(id), None)));
+                        }
+                        _ => send(acp::request(open, "session/new", acp::session(root, &servers, None, Some(GUIDE)))),
+                    },
+                    Some(n) if n == load => {
+                        replaying = false;
+                        match (failed, &resume) {
+                            (None, Some(id)) => {
+                                session = Some(id.clone());
+                                send(acp::request(ask, "session/prompt", acp::prompt(id, asked)));
+                            }
+                            _ => send(acp::request(open, "session/new", acp::session(root, &servers, None, Some(GUIDE)))),
+                        }
+                    }
+                    Some(n) if n == open => match (failed, result.get("sessionId").and_then(Value::as_str)) {
+                        (None, Some(id)) => {
+                            session = Some(id.to_string());
+                            send(acp::request(ask, "session/prompt", acp::prompt(id, asked)));
+                        }
+                        (failed, _) => done = Some(json!({ "kind": "done", "ok": false, "text": format!("Grok Build did not open a session: {}", failed.unwrap_or_else(|| "it gave no session".to_string())) })),
+                    },
+                    Some(n) if n == ask => {
+                        let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        done = Some(match failed {
+                            Some(why) => json!({ "kind": "done", "ok": false, "text": clip(&why) }),
+                            None => acp::ended(&result, turn.tools, ms),
+                        });
+                        // Its last words may come just after: wait a moment for them.
+                        until = Some(std::time::Instant::now() + TRAILING);
+                    }
+                    _ => {}
+                }
+                if done.is_some() && until.is_none() {
+                    break;
+                }
+            }
+            (None, None) => {}
+        }
+        if !take(events, session.clone()) {
+            return;
+        }
+    }
+    let mut events = turn.flush();
+    events.extend(done);
+    take(events, session);
+}
+
 impl Agent {
     pub fn new(root: &Path) -> Arc<Agent> {
         Arc::new(Agent { root: root.to_path_buf(), inner: Mutex::new(Inner::default()) })
@@ -426,11 +590,13 @@ impl Agent {
     pub fn status(&self) -> Value {
         let claude = std::thread::spawn(claude_status);
         let opencode = std::thread::spawn(opencode_status);
+        let grok = std::thread::spawn(grok_status);
         let claude = claude.join().unwrap_or_else(|_| json!({ "installed": false }));
         let opencode = opencode.join().unwrap_or_else(|_| json!({ "installed": false }));
+        let grok = grok.join().unwrap_or_else(|_| json!({ "installed": false }));
         let inner = self.inner();
         json!({
-            "agents": { "claude": claude, "opencode": opencode },
+            "agents": { "claude": claude, "opencode": opencode, "grok": grok },
             "claude": claude,
             // Whether a key is set, never the key.
             "api_key": std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|k| !k.is_empty()),
@@ -550,13 +716,33 @@ impl Agent {
                     None => format!("{GUIDE}\n\n{asked}"),
                 }
             }
+            Harness::Grok => {
+                // A conversation over ACP, with no leader process shared with
+                // a terminal's Grok, and none of what Grok would add on its own:
+                // another tool's servers, web requests, helpers, or memories.
+                command
+                    .args(["agent", "--no-leader", "stdio"])
+                    .env("GROK_DISABLE_AUTOUPDATER", "1")
+                    .env("GROK_CLAUDE_MCPS_ENABLED", "0")
+                    .env("GROK_CURSOR_MCPS_ENABLED", "0")
+                    .env("GROK_WEB_FETCH", "0")
+                    .env("GROK_SUBAGENTS", "0")
+                    .env("GROK_MEMORY", "0");
+                asked
+            }
         };
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         grouped(&mut command);
         let mut child = command.spawn().map_err(|e| format!("cannot start `{program}`: {e}. Is {} installed?", harness.name()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(asked.as_bytes());
-        }
+        // Grok Build is asked over its input as the conversation goes; the others read the request and start.
+        let input = child.stdin.take().and_then(|mut stdin| match harness {
+            Harness::Grok => Some(stdin),
+            _ => {
+                let _ = stdin.write_all(asked.as_bytes());
+                None
+            }
+        });
+        let resume = inner.session.clone();
         let (out, err) = (child.stdout.take(), child.stderr.take());
         inner.run += 1;
         inner.finished = false;
@@ -580,33 +766,44 @@ impl Agent {
         std::thread::spawn(move || {
             // What OpenCode's steps cost, and how many there were: it says each, and no total.
             let (mut cost, mut steps) = (0.0, 0u64);
-            if let Some(out) = out {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    let (events, session) = events_for(harness, &line);
-                    let mut inner = agent.inner();
-                    if inner.run != run {
-                        return;
+            // A line's events, into the conversation; false once the run is no longer the console's.
+            let mut take = |events: Vec<Value>, session: Option<String>| {
+                let mut inner = agent.inner();
+                if inner.run != run {
+                    return false;
+                }
+                if session.is_some() {
+                    inner.session = session;
+                }
+                inner.finished |= events.iter().any(|e| e["kind"] == "done");
+                for event in events {
+                    match event["kind"].as_str() {
+                        Some("delta") => inner.partial.push_str(event["text"].as_str().unwrap_or("")),
+                        Some("cost") => {
+                            cost += event["cost"].as_f64().unwrap_or(0.0);
+                            steps += 1;
+                        }
+                        Some(_) => {
+                            // A whole message, or a tool at work: what was being written is in it, or done.
+                            inner.partial.clear();
+                            inner.events.push(event);
+                        }
+                        None => {}
                     }
-                    if session.is_some() {
-                        inner.session = session;
-                    }
-                    inner.finished |= events.iter().any(|e| e["kind"] == "done");
-                    for event in events {
-                        match event["kind"].as_str() {
-                            Some("delta") => inner.partial.push_str(event["text"].as_str().unwrap_or("")),
-                            Some("cost") => {
-                                cost += event["cost"].as_f64().unwrap_or(0.0);
-                                steps += 1;
-                            }
-                            Some(_) => {
-                                // A whole message, or a tool at work: what was being written is in it, or done.
-                                inner.partial.clear();
-                                inner.events.push(event);
-                            }
-                            None => {}
+                }
+                true
+            };
+            match (out, input) {
+                (Some(out), Some(input)) => converse(out, input, &asked, resume, &exe, &root, kept_in.as_deref(), &mut take),
+                (Some(out), None) => {
+                    for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        let (events, session) = events_for(harness, &line);
+                        if !take(events, session) {
+                            return;
                         }
                     }
                 }
+                _ => {}
             }
             let mut inner = agent.inner();
             if inner.run != run {
@@ -620,7 +817,13 @@ impl Agent {
                 inner.events.push(json!({ "kind": "changes", "run": run, "files": changes }));
                 inner.runs.insert(run, (before, after));
             }
-            let status = inner.child.take().and_then(|mut child| child.wait().ok());
+            let status = inner.child.take().and_then(|mut child| {
+                // Grok Build stays for the next request: this run's is over.
+                if harness == Harness::Grok {
+                    end(&mut child);
+                }
+                child.wait().ok()
+            });
             if !inner.finished {
                 let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if harness == Harness::OpenCode && status.is_some_and(|s| s.success()) {
@@ -672,10 +875,14 @@ impl Agent {
 
     /// Start Claude Code's own sign-in. It opens the browser itself; what it
     /// prints, the address to visit included, is shown in the console.
-    /// OpenCode's asks which provider, and the console has no terminal to ask in.
+    /// OpenCode's asks which provider, and Grok Build's waits at a terminal,
+    /// and the console has no terminal to ask in.
     pub fn login(self: &Arc<Self>, harness: Harness) -> Result<(), String> {
         if harness == Harness::OpenCode {
             return Err("OpenCode signs in from a terminal: run `opencode auth login` and choose a provider, or start Highlevel with a provider's key set, such as ANTHROPIC_API_KEY.".to_string());
+        }
+        if harness == Harness::Grok {
+            return Err("Grok Build signs in from a terminal: run `grok login`, or start Highlevel with XAI_API_KEY set.".to_string());
         }
         let mut inner = self.inner();
         if inner.login.is_some() {
@@ -850,8 +1057,10 @@ mod tests {
         assert_eq!(Harness::from_key(""), Ok(Harness::Claude));
         assert_eq!(Harness::from_key("opencode"), Ok(Harness::OpenCode));
         assert!(Harness::from_key("cursor").unwrap_err().contains("Grok Build"));
-        assert!(Harness::from_key("gpt").unwrap_err().contains("claude or opencode"));
+        assert_eq!(Harness::from_key("grok"), Ok(Harness::Grok));
+        assert!(Harness::from_key("gpt").unwrap_err().contains("claude, opencode or grok"));
         assert_eq!(Harness::OpenCode.name(), "OpenCode");
+        assert_eq!((Harness::Grok.name(), Harness::Grok.variable()), ("Grok Build", "HIGHLEVEL_GROK"));
     }
 
     #[test]

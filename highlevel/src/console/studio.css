@@ -697,7 +697,7 @@ canvas.field.on { opacity: 1; }
 .stack-top { display: flex; align-items: center; width: 100%; margin-bottom: 14px; }
 .stack-logo { width: 46px; height: 46px; border-radius: 11px; display: grid; place-items: center; background: var(--paper); border: 1px solid var(--line); }
 .stack-logo .brand-mark { width: 30px; height: 30px; }
-.stack-logo .mark-rust path, .stack-logo .mark-cursor path, .stack-logo .mark-opencode path { fill: var(--ink); }
+.stack-logo .mark-rust path, .stack-logo .mark-opencode path { fill: var(--ink); }
 .stack-check { margin-left: auto; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-2); display: grid; place-items: center; color: transparent; transition: background .2s, border-color .2s, color .2s; }
 .stack-check .lu { width: 12px; height: 12px; stroke-width: 3; }
 .stack-card.on .stack-check { background: var(--glow); border-color: var(--glow); color: #fff; }
@@ -727,7 +727,8 @@ canvas.field.on { opacity: 1; }
 .agent-option.soon { cursor: default; opacity: .62; }
 .agent-option-mark { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; flex: none; background: var(--paper); border: 1px solid var(--line); color: var(--ink-3); }
 .agent-option-mark .brand-mark { width: 19px; height: 19px; }
-.agent-option-mark .mark-cursor path, .agent-option-mark .mark-opencode path { fill: var(--ink); }
+.agent-option-mark .mark-opencode path { fill: var(--ink); }
+.agent-option-mark .agent-term { width: 19px; height: 19px; color: var(--ink); }
 .agent-option-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .agent-option-text strong { font-weight: 600; font-size: 13.5px; display: flex; align-items: center; gap: 8px; }
 .agent-option-text > span { color: var(--ink-2); font-size: 12.5px; }

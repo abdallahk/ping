@@ -158,6 +158,10 @@ async function main() {
   check('a stack picked is the one kept', await page.isVisible('.stack-card[data-stack="go"].on') && (await page.evaluate(() => localStorage.getItem('highlevel-stack'))) === 'go');
   check('an agent is offered, optional and recommended, Claude Code first', (await page.innerText('.agent-pick .rec')) === 'Optional, recommended' && (await page.getAttribute('.agent-option:has-text("Claude Code")', 'aria-checked')) === 'true');
   check('and it can be skipped', await page.isVisible('.agent-option.none:has-text("Skip for now")'));
+  check('Claude Code, OpenCode and Grok Build are each offered', (await page.$$eval('.agent-option:not(.none):not(.soon) strong', (els) => els.map((e) => e.textContent))).join() === 'Claude Code,OpenCode,Grok Build');
+  await page.click('.agent-option:has-text("Grok Build")');
+  check('Grok Build chosen is the one kept, and Setup installs it', (await page.evaluate(() => localStorage.getItem('highlevel-agent'))) === 'grok');
+  await page.click('.agent-option:has-text("Claude Code")');
   await shot('ws-2-stack');
   await press('Continue');
   await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
