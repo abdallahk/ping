@@ -29,7 +29,7 @@ The first run, from installing Highlevel to an app made and signed in to, is rev
 - **`highlevel doctor` before an app** says what `new` needs: the Laravel CLI or pnpm, Node.js, and the C compiler for Rust.
 - **The right copy of a tool.** Where the first `php`, `go` or `cargo` on the PATH is older than needed and a newer one is there, the newer one is used; rustup's `cargo` comes before another.
 - **A program that hangs when asked its version** is stopped after 15 seconds, and is not taken for missing.
-- **Setup's Install all carries on after a reload.** The tools still to install stay queued in the tab, where a reload left only the one installing.
+- **Setup's Install all carries on after a reload.** The tools still to install stay queued in the tab, where a reload left only the one installing, and a page reloaded mid-install draws that tool installing, not missing.
 
 ### Making the app
 

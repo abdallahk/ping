@@ -74,8 +74,10 @@ async function openProject() {
 function openWorkspace() {
   if (!S.ws) {
     S.ws = { setup: null, log: { run: null, lines: [], next: 0, running: false, ok: null, key: null }, queue: savedQueue(), form: null };
-    // Installs queued before a reload carry on: after the one that runs, or now.
-    Promise.all([loadSetup(), setupPoll(true)]).then(() => { if (S.ws.queue.length && !S.ws.log.running) nextInstall(); });
+    // What is installing is read before the tools are drawn, so that a reload
+    // mid-install draws it installing, not missing; then installs queued
+    // before the reload carry on: after the one that runs, or now.
+    setupPoll(true).then(loadSetup).then(() => nextInstall());
     setInterval(workspacePoll, 2500);
     setInterval(setupPoll, 700);
   }
@@ -426,20 +428,28 @@ function savedQueue() {
 }
 
 async function nextInstall() {
-  while (S.ws.queue.length) {
-    const key = S.ws.queue[0];
-    const tool = S.ws.setup && S.ws.setup.tools.find((t) => t.key === key);
-    if (tool && tool.ok) { setQueue(S.ws.queue.slice(1)); continue; }
-    const r = await hubApi('POST', '/api/setup/install', { tool: key });
-    if (!r.ok) { setQueue([]); toast(r.text, 'bad'); renderWorkspace(); return; }
-    setQueue(S.ws.queue.slice(1));
-    S.ws.log.running = true;
-    S.ws.log.key = key;
+  // One install at a time: none while one runs, or while the next is being started.
+  if (S.ws.log.running || S.ws.starting) return;
+  S.ws.starting = true;
+  try {
+    while (S.ws.queue.length) {
+      const key = S.ws.queue[0];
+      const tool = S.ws.setup && S.ws.setup.tools.find((t) => t.key === key);
+      if (tool && tool.ok) { setQueue(S.ws.queue.slice(1)); continue; }
+      let r;
+      try { r = await hubApi('POST', '/api/setup/install', { tool: key }); } catch (e) { r = { ok: false, text: 'The console did not answer, so ' + (tool ? tool.name : key) + ' was not installed.' }; }
+      if (!r.ok) { setQueue([]); toast(r.text, 'bad'); renderWorkspace(); return; }
+      setQueue(S.ws.queue.slice(1));
+      S.ws.log.running = true;
+      S.ws.log.key = key;
+      renderWorkspace();
+      setupPoll(true);
+      return;
+    }
     renderWorkspace();
-    setupPoll(true);
-    return;
+  } finally {
+    S.ws.starting = false;
   }
-  renderWorkspace();
 }
 
 async function setupPoll(force) {

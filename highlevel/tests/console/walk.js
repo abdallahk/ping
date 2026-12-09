@@ -227,7 +227,8 @@ async function main() {
   fs.writeFileSync(path.join(qBin, 'npm'), '#!/bin/sh\necho 10.9.0\n', { mode: 0o755 });
   const goAt = path.join(qHome, '.local', 'go', 'bin', 'go');
   const laravelBin = path.join(qHome, '.laravel', 'bin', 'laravel');
-  const installer = (said, at, version) => `echo "==> ${said}"; sleep 2; mkdir -p '${path.dirname(at)}'; printf '#!/bin/sh\\necho "${version}"\\n' > '${at}'; chmod +x '${at}'; echo "Installed."`;
+  // QUEUE_SLEEP shortens the installs, to see a reload that comes after the first has ended.
+  const installer = (said, at, version) => `echo "==> ${said}"; sleep ${process.env.QUEUE_SLEEP || 5}; mkdir -p '${path.dirname(at)}'; printf '#!/bin/sh\\necho "${version}"\\n' > '${at}'; chmod +x '${at}'; echo "Installed."`;
   const qWs = await workspaceIn((fs.mkdirSync(path.join(work, 'queue-projects')), path.join(work, 'queue-projects')), {
     HOME: qHome,
     PATH: qBin,
@@ -245,10 +246,12 @@ async function main() {
   check('one installs while the other waits its turn', (await page.locator('.tool-version:text-is("Installing")').count()) === 1);
   await page.reload();
   await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
-  check('reloaded, the one still to come is still waiting', await page.isVisible('.tool-version:text-is("Waiting")') || (await page.locator('.tool-row.missing').count()) === 0);
+  // However far the installs got before the reload, it draws each tool as done, installing or waiting: none is dropped.
+  const states = await page.$$eval('.tool-row', (rows) => rows.map((r) => (r.classList.contains('ok') ? 'done' : r.classList.contains('now') ? 'installing' : r.querySelector('.tool-version').textContent)));
+  check('reloaded, the one still to come is still waiting, or installing: ' + states.join(', '), states.every((s) => ['done', 'installing', 'Waiting'].includes(s)));
   await page.waitForSelector('.tools-step h1:text-is("Laravel for Go is ready on this machine")', { timeout: 30000 });
   check('and both are installed, one after the other', fs.existsSync(goAt) && fs.existsSync(laravelBin) && (await page.locator('.tool-row.missing').count()) === 0);
-  check('with nothing left queued', (await page.evaluate(() => sessionStorage.getItem('highlevel-install-queue'))) === null);
+  check('with nothing left queued, and no install refused', (await page.evaluate(() => sessionStorage.getItem('highlevel-install-queue'))) === null && !(await page.isVisible('.toast.bad')));
   await page.goto('about:blank');
   await qWs.stop();
 
