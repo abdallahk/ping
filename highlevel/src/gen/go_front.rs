@@ -256,10 +256,10 @@ struct Module {
 }
 
 /// JavaScript's reserved words, which a route takes as `<name>Method`, as Wayfinder names them.
-const RESERVED: [&str; 38] = [
+const RESERVED: [&str; 46] = [
     "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false",
     "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected",
-    "public", "return", "static", "super", "switch", "this", "throw",
+    "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield",
 ];
 
 /// The route modules the pages import, as Wayfinder writes them for the
@@ -879,5 +879,22 @@ mod tests {
         assert!(out.contains("export const show = route(['get', 'head'], '/overview');\n"), "{out}");
         assert!(out.contains("const importMethod = route(['post'], '/overview/import/{block}', ['block']);\nexport { importMethod as import };\n"), "{out}");
         assert!(out.ends_with("const OverviewController = {\n    show,\n    import: importMethod,\n};\n\nexport default OverviewController;\n"), "{out}");
+    }
+
+    /// Every word Wayfinder takes as `<name>Method`, to the end of its list:
+    /// an invoice's `void` endpoint is a route the pages build.
+    #[test]
+    fn a_route_named_as_any_reserved_word_is_renamed() {
+        for word in ["true", "try", "typeof", "var", "void", "while", "with", "yield"] {
+            assert!(RESERVED.contains(&word), "{word}");
+        }
+        let m = Module {
+            path: "actions/App/Domains/Invoices/Http/Controllers/Web/InvoiceController".into(),
+            default: Some("InvoiceController".into()),
+            routes: vec![("void".into(), "post".into(), "/invoices/{record}/void".into(), String::new())],
+        };
+        let out = module(&m);
+        assert!(out.contains("const voidMethod = route(['post'], '/invoices/{record}/void', ['record']);\nexport { voidMethod as void };\n"), "{out}");
+        assert!(!out.contains("export const void"), "{out}");
     }
 }
