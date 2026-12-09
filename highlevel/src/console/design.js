@@ -345,10 +345,10 @@ function Design() {
   const d = S.design;
   const dirty = designDirty();
   return h('main', { class: 'design dz-room', 'data-view': 'design' },
-    h('header', { class: 'dz-top' },
-      h('div', {},
+    h('header', { class: 'dz-top page-head slim' },
+      h('div', { class: 'page-head-main' },
         h('h1', {}, t('Design')),
-        h('p', { class: 'muted' }, t('The app’s own pages sit on the shadcn Laravel starter kit, and look as its design tokens say. Change a token and see it at once, in light and dark; what you leave alone stays the kit’s.'))),
+        h('p', { class: 'page-sub' }, t('The app’s own pages sit on the shadcn Laravel starter kit, and look as its design tokens say. Change a token and see it at once, in light and dark; what you leave alone stays the kit’s.'))),
       ui && h('div', { class: 'dz-actions' },
         d.changedUnder && h('span', { class: 'pill warn', title: t('Something else changed highlevel/ui.json while this draft was open. Saving puts the draft in its place.') }, t('Changed on disk')),
         dirty ? h('span', { class: 'pill quiet' }, t('Not saved')) : h('span', { class: 'pill ok' }, t('Saved')),

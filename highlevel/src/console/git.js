@@ -433,8 +433,8 @@ function GitMain() {
 }
 
 function GitNoGit() {
-  return h('section', { class: 'card git-hero' },
-    h('span', { class: 'big-state quiet' }, Icon('GitBranch')),
+  return h('section', { class: 'card git-hero empty-state' },
+    EmptyArt('history'),
     h('h2', {}, t('Git is not installed')),
     h('p', { class: 'muted' }, t('The console keeps the app’s history with git, and Laravel Cloud deploys from a git repository. Install it, then come back.')),
     h('a', { class: 'btn primary', href: 'https://git-scm.com/downloads', target: '_blank', rel: 'noreferrer' }, Icon('Download'), t('Get git')));
@@ -443,8 +443,8 @@ function GitNoGit() {
 /// A folder that is not a repository yet.
 function GitStart(st) {
   const g = S.git;
-  return h('section', { class: 'card git-hero' },
-    h('span', { class: 'big-state quiet' }, Icon('GitBranch')),
+  return h('section', { class: 'card git-hero empty-state' },
+    EmptyArt('history'),
     h('h2', {}, t('Start the app’s history')),
     h('p', { class: 'muted' }, t('Make this folder a git repository, on {branch}. Then each change can be committed, pushed to GitHub, GitLab or Bitbucket, and deployed from there. The app’s {gitignore} keeps its dependencies and secrets out.', { branch: code(st.default_branch || 'main'), gitignore: code('.gitignore') })),
     button(g.busy === 'init' ? [Icon('LoaderCircle', 'spin'), t('Starting…')] : [Icon('GitBranch'), t('Make it a repository')], () => gitAct('init'), 'primary git-init', { disabled: !!g.busy }));

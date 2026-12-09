@@ -186,7 +186,7 @@ function ProjectSwitcher() {
   const name = projectTitle(appEntry().name || S.state.folder || S.folder);
   const lang = LANGS[appLang()] || LANGS.php;
   const workspace = S.hub && S.hub.mode === 'workspace';
-  const label = [h('span', { class: 'proj-lang lang-' + appLang(), title: lang.framework }, Mark(appLang()), lang.name), h('span', { class: 'proj-name' }, name)];
+  const label = [h('span', { class: 'proj-mark lang-' + appLang(), title: lang.name + ' · ' + lang.framework }, Mark(appLang())), h('span', { class: 'proj-name' }, name)];
   if (!workspace) return h('div', { class: 'project-switch fixed', title: S.state.root }, label);
   return h('div', { class: 'project-switch-wrap' },
     h('button', { class: 'project-switch', 'aria-haspopup': 'menu', 'aria-expanded': String(!!S.switcher), onclick: toggleSwitcher }, label, Icon('ChevronsUpDown')),
@@ -258,7 +258,7 @@ function StudioNav() {
   const item = (s) => {
     const n = s.count ? s.count() : null;
     return h('a', { class: 'nav-item' + (s.id === on ? ' on' : ''), href: hashFor(s.id), title: s.label + (s.keys ? '  (g ' + s.keys + ')' : ''), 'aria-current': s.id === on ? 'page' : null, 'data-section': s.id },
-      Icon(s.icon), h('span', { class: 'nav-label' }, s.label), n ? h('span', { class: 'nav-n' }, n) : '');
+      Icon(s.icon), h('span', { class: 'nav-label' }, s.label), h('span', { class: 'nav-end' }, n ? h('span', { class: 'nav-n' }, n) : '', s.keys && h('kbd', { class: 'nav-keys', 'aria-hidden': 'true' }, 'g ' + s.keys)));
   };
   const groups = [];
   for (const s of SECTIONS.filter((x) => !x.bottom && (!x.shown || x.shown()))) {
@@ -306,11 +306,16 @@ function renderStudio() {
   const rail = sec.rail ? sec.rail() : null;
   root.className = 'studio' + (S.drawer ? ' with-drawer' : '') + (dockOpen() ? ' dock-open' : '') + (rail ? '' : ' no-rail');
   root.style.setProperty('--dock-w', S.dock.width + 'px');
+  // A section settles in as it is opened; drawn again as things change, it stays still.
+  const here = sec.id + '/' + (S.route.item || '');
+  const arriving = S.arrived !== here;
+  S.arrived = here;
   root.replaceChildren(
     StudioTop(),
     StudioNav(),
-    h('div', { class: 'work sec-' + sec.id }, rail, sec.main(), drawer),
+    h('div', { class: 'work sec-' + sec.id + (arriving ? ' enter' : '') }, rail, sec.main(), drawer),
     dock);
+  if (arriving) root.querySelector('.nav').classList.add('moved');
   if (!dockOpen()) dock.hidden = true; else dock.hidden = false;
   restoreScrolls();
   if (sec.settle) sec.settle(kept);
@@ -466,20 +471,22 @@ function Home() {
   const lang = LANGS[appLang()] || LANGS.php;
   const conn = (appEntry().connections || {}).default || 'sqlite';
   return h('main', { class: 'studio-page home' },
+    h('div', { class: 'home-band', 'aria-hidden': 'true' }, Contours({ w: 1440, h: 360, seed: 7, lines: 12, level: 6, scale: 460 })),
     h('div', { class: 'home-inner' },
       h('header', { class: 'home-head' },
         h('div', {},
           h('h1', {}, name),
           h('p', { class: 'home-meta' },
-            h('span', { class: 'proj-lang lang-' + appLang() }, Mark(appLang()), lang.name), lang.framework, h('span', { class: 'dot-sep' }), t('Database: {name}', { name: { sqlite: 'SQLite', mysql: 'MySQL', pgsql: 'PostgreSQL', mariadb: 'MariaDB', sqlsrv: 'SQL Server' }[conn] || conn }),
+            h('span', { class: 'proj-mark lang-' + appLang(), title: lang.name }, Mark(appLang())), lang.framework, h('span', { class: 'dot-sep' }), t('Database: {name}', { name: { sqlite: 'SQLite', mysql: 'MySQL', pgsql: 'PostgreSQL', mariadb: 'MariaDB', sqlsrv: 'SQL Server' }[conn] || conn }),
             h('span', { class: 'dot-sep' }), h('span', { class: 'muted mono', title: st.root }, st.root))),
         h('div', { class: 'home-actions' },
           st.app && h('a', { class: 'btn', href: st.app, target: '_blank', rel: 'noreferrer' }, Icon('ExternalLink'), t('Open the app')))),
       AskHero(),
       !madeHere() && MakeCard(),
+      Overview(),
       h('div', { class: 'home-grid' },
-        h('div', { class: 'home-col' }, Overview(), Health()),
-        h('div', { class: 'home-col' }, Checklist(), Activity()))));
+        h('div', { class: 'home-col' }, Checklist()),
+        h('div', { class: 'home-col' }, Health(), Activity()))));
 }
 
 /// The agent, as the first thing on the home page.
@@ -509,7 +516,12 @@ function AskHero() {
         oninput: (e) => { S.home.input = e.target.value; },
         onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } } }),
       ready ? h('button', { class: 'send', 'aria-label': t('Ask the agent'), onclick: send }, Icon('ArrowUp')) : button(t('Connect'), () => openDock(true), 'primary')),
-    ready && !dockOpen() && h('div', { class: 'ideas row' }, agentIdeas().map((idea) => h('button', { class: 'idea', onclick: () => askAgent(idea) }, Icon('Sparkles'), h('span', {}, idea)))));
+    ready && !dockOpen() && h('div', { class: 'ideas row' }, agentIdeas().map(Idea)));
+}
+
+/// Something to ask the agent, as a quiet line of words that points on when the pointer is over it.
+function Idea(idea) {
+  return h('button', { class: 'idea', onclick: () => askAgent(idea) }, h('span', {}, idea), Icon('ArrowRight', 'idea-go'));
 }
 
 function MakeCard() {
@@ -673,16 +685,78 @@ function afterMade() {
 function Overview() {
   const ui = S.state.ui || {};
   const tiles = [
-    [t('Models'), models().length, () => navigate('models')],
-    [t('Endpoints'), routes().length, () => navigate('api')],
-    [t('Jobs'), jobs().length, () => navigate('storyboard')],
-    [t('Actions'), actions().length, () => navigate('storyboard')],
-    [t('Notifications'), notifications().length, () => navigate('storyboard')],
-    [t('Pages'), (ui.pages || []).length, () => navigate('pages')],
+    [t('Models'), models().length, 'Database', () => navigate('models')],
+    [t('Endpoints'), routes().length, 'Webhook', () => navigate('api')],
+    [t('Jobs'), jobs().length, 'Clock', () => navigate('storyboard')],
+    [t('Actions'), actions().length, 'Zap', () => navigate('storyboard')],
+    [t('Notifications'), notifications().length, 'Bell', () => navigate('storyboard')],
+    [t('Pages'), (ui.pages || []).length, 'AppWindow', () => navigate('pages')],
   ];
-  return h('section', { class: 'card' },
+  const sketch = SchemaSketch(schemaNames().map((name) => ({ name, kit: !named('model', name), to: fieldsOf(name).filter((f) => f.type === 'belongs_to').map((f) => f.model) })));
+  return h('section', { class: 'card app-card' + (sketch ? ' with-sketch' : '') },
     h('header', { class: 'card-head' }, h('h3', {}, t('The app'))),
-    h('div', { class: 'tiles' }, tiles.map(([label, n, go]) => h('button', { class: 'tile', onclick: go }, h('strong', {}, n), h('span', {}, label)))));
+    h('div', { class: 'app-body' },
+      sketch && h('button', { class: 'schema-sketch', title: t('Schema'), 'aria-label': t('Schema'), onclick: () => navigate('models') }, sketch),
+      h('div', { class: 'tiles' }, tiles.map(([label, n, icon, go]) => h('button', { class: 'tile' + (n ? '' : ' none'), onclick: go },
+        h('span', { class: 'tile-label' }, Icon(icon), label), h('strong', {}, n))))));
+}
+
+/// An app's models, drawn small: a box for each, a line for each "belongs to",
+/// in columns by how far down a chain of them each is, as the Schema screen
+/// puts them. `nodes` are `{ name, to, kit }`; nothing is drawn for none.
+function SchemaSketch(nodes, small) {
+  if (!nodes || !nodes.length) return null;
+  const W = small ? 76 : 116, H = small ? 20 : 30, GX = small ? 22 : 40, GY = small ? 7 : 12, MOST = small ? 4 : 5;
+  const by = Object.fromEntries(nodes.map((n) => [n.name, n]));
+  const depth = {};
+  const of = (name, seen) => {
+    if (depth[name] !== undefined) return depth[name];
+    if (seen.has(name)) return 0;
+    seen.add(name);
+    const ups = (by[name].to || []).filter((m) => m !== name && by[m]).map((m) => of(m, seen) + 1);
+    return (depth[name] = ups.length ? Math.max(...ups) : 0);
+  };
+  for (const n of nodes) of(n.name, new Set());
+  // Each depth a column, cut into short columns so that the drawing stays low.
+  const columns = [];
+  for (const d of [...new Set(Object.values(depth))].sort((x, y) => x - y)) {
+    const here = nodes.filter((n) => depth[n.name] === d).map((n) => n.name);
+    for (let i = 0; i < here.length; i += MOST) columns.push(here.slice(i, i + MOST));
+  }
+  const tall = Math.max(...columns.map((c) => c.length));
+  const at = {};
+  columns.forEach((col, c) => col.forEach((n, i) => { at[n] = [c * (W + GX) + 1, ((tall - col.length) / 2 + i) * (H + GY) + 1]; }));
+  const width = columns.length * (W + GX) - GX + 2;
+  const height = tall * (H + GY) - GY + 2;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text) e.textContent = text; return e; };
+  const svg = el('svg', { class: 'sketch' + (small ? ' small' : ''), viewBox: `0 0 ${width} ${height}`, width, height, 'aria-hidden': 'true' });
+  const seen = new Set();
+  for (const n of nodes) {
+    for (const to of n.to || []) {
+      if (!at[to] || seen.has(n.name + '>' + to)) continue;
+      seen.add(n.name + '>' + to);
+      const [x1, y1] = at[n.name];
+      const [x2, y2] = at[to];
+      const a = y1 + H / 2;
+      const b = y2 + H / 2;
+      let d;
+      if (to === n.name) d = `M${x1 + W},${a - H / 5} c${GX / 2},0 ${GX / 2},${(2 * H) / 5} 0,${(2 * H) / 5}`;
+      else if (x2 + W <= x1) { const bend = (x1 - x2 - W) / 2; d = `M${x1},${a} C${x1 - bend},${a} ${x2 + W + bend},${b} ${x2 + W},${b}`; }
+      else if (x2 >= x1 + W) { const bend = (x2 - x1 - W) / 2; d = `M${x1 + W},${a} C${x1 + W + bend},${a} ${x2 - bend},${b} ${x2},${b}`; }
+      else d = `M${x1},${a} C${x1 - GX / 2},${a} ${x2 - GX / 2},${b} ${x2},${b}`;
+      svg.append(el('path', { class: 'sketch-edge', d }));
+    }
+  }
+  const most = small ? 10 : 15;
+  for (const n of nodes) {
+    const [x, y] = at[n.name];
+    const g = el('g', { class: 'sketch-box' + (n.kit ? ' kit' : '') });
+    g.append(el('rect', { x, y, width: W, height: H, rx: small ? 5 : 7 }));
+    g.append(el('text', { x: x + (small ? 7 : 12), y: y + H / 2 + (small ? 3.5 : 4) }, n.name.length > most ? n.name.slice(0, most - 1) + '…' : n.name));
+    svg.append(g);
+  }
+  return svg;
 }
 
 function Health() {
@@ -720,15 +794,17 @@ function Checklist() {
   const steps = [
     [ms.length > 0, t('Describe the data'), t('Models and their fields'), () => (ms.length ? navigate('models') : askAgent(t('Help me describe the data this app keeps: suggest the models and their fields.')))],
     [!!guarded, t('Decide who may do what'), t('A policy for each model'), () => navigate('models')],
-    [madeHere(), t('Make the app'), t('The {framework} app around the entries', { framework: (LANGS[appLang()] || LANGS.php).framework }), () => navigate('home')],
+    // Made from the card above it, while there is one.
+    [madeHere(), t('Make the app'), t('The {framework} app around the entries', { framework: (LANGS[appLang()] || LANGS.php).framework }), null],
     [madeHere() && !pendingCount() && !blockers().length, t('Apply the entries'), t('Write the code they ask for'), () => openPanel('review')],
     [!!S.state.app, t('Run it'), t('Run `highlevel dev` in the project’s folder'), null],
   ];
   const done = steps.filter((s) => s[0]).length;
+  const next = steps.findIndex((s) => !s[0]);
   return h('section', { class: 'card' },
     h('header', { class: 'card-head' }, h('h3', {}, t('Getting started')), h('span', { class: 'muted' }, t('{done} of {total}', { done, total: steps.length }))),
     h('div', { class: 'progress' }, h('i', { style: 'width:' + Math.round((done / steps.length) * 100) + '%' })),
-    h('ol', { class: 'checklist' }, steps.map(([ok, label, sub, go]) => h('li', { class: ok ? 'ok' : '' },
+    h('ol', { class: 'checklist' }, steps.map(([ok, label, sub, go], i) => h('li', { class: ok ? 'ok' : i === next ? 'next' : '', style: '--i:' + i },
       h('i', {}, ok ? Icon('Check') : ''), h('span', { class: 'grow', title: sub }, label),
       !ok && go && h('button', { class: 'linkbtn', onclick: go }, t('Start'))))));
 }
@@ -760,8 +836,8 @@ function SettingsPage() {
   }
   const row = (label, value, action) => h('div', { class: 'set-row' }, h('span', { class: 'set-label' }, label), h('span', { class: 'set-value' }, value), action || '');
   return h('main', { class: 'studio-page settings' },
+    h('header', { class: 'page-head slim' }, h('div', { class: 'page-head-main' }, h('h1', {}, t('Settings')))),
     h('div', { class: 'page-inner' },
-      h('h1', { class: 'page-title' }, t('Settings')),
       h('section', { class: 'card' },
         h('header', { class: 'card-head' }, h('h3', {}, t('Project'))),
         row(t('Name'), app.name || '—', button(t('Edit'), () => openPanel('app'))),

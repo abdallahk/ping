@@ -33,6 +33,23 @@ const MODULE_ICONS = {
   Records: 'ScrollText',
 };
 
+/// A feature's own icon, and an integration's that is not a brand's; any
+/// other shows its category's.
+const MODULE_OWN_ICONS = {
+  teams: 'Users', activity: 'History', settings: 'Settings2', flags: 'Flag', subscriptions: 'Repeat', wallets: 'Wallet',
+  comments: 'MessageSquareText', reviews: 'Star', coupons: 'TicketPercent', tickets: 'LifeBuoy', bookings: 'CalendarCheck',
+  follows: 'UserPlus', favorites: 'Heart', tasks: 'ListTodo', invoices: 'Receipt', polls: 'Vote',
+  calendar: 'CalendarPlus', frankfurter: 'ArrowLeftRight', vat: 'Landmark', webhooks: 'Webhook',
+};
+
+/// A module's mark: the service's own, for an integration Simple Icons draws;
+/// otherwise its icon.
+function ModMark(mod, cls) {
+  const brand = !modFeature(mod) && MARKS[mod.name];
+  return h('span', { class: 'mod-mark' + (brand ? ' is-brand' : '') + (cls ? ' ' + cls : ''), 'data-category': mod.category },
+    brand ? Mark(mod.name) : Icon(MODULE_OWN_ICONS[mod.name] || MODULE_ICONS[mod.category] || 'Box'));
+}
+
 /// The section's state, a project's own: another project starts afresh.
 function modState() {
   if (!S.mods || S.mods.folder !== (S.folder || '')) {
@@ -225,8 +242,8 @@ function ModCatalogue() {
   ].map(([kind, title, sub]) => ({ kind, title, sub, mods: shown.filter((mod) => !modAdded(mod) && modOfKind(mod, kind)) })).filter((k) => k.mods.length > 0);
   const headed = m.category !== 'added' && (added.length > 0 || kinds.length > 1);
   return [
-    shown.length === 0 && h('section', { class: 'card empty-card mod-none' },
-      Icon('Search'), h('h3', {}, m.category === 'added' && !want ? t('No module in this app yet') : t('No module matches')),
+    shown.length === 0 && h('section', { class: 'card empty-card empty-state mod-none' },
+      EmptyArt(), h('h3', {}, m.category === 'added' && !want ? t('No module in this app yet') : t('No module matches')),
       h('p', { class: 'card-sub' }, m.category === 'added' && !want ? t('Add one from the catalogue: its actions arrive with their tests, ready to call from any step.') : t('Try another word, or look through every category.')),
       button(t('See every module'), () => { m.filter = ''; m.category = 'all'; modDraw(); }, 'small')),
     added.length > 0 && m.category !== 'added' && [h('h2', { class: 'mod-group-head' }, t('In this app'), h('span', { class: 'n' }, added.length)), grid(added)],
@@ -243,7 +260,7 @@ function ModTile(mod) {
   const unset = modAdded(mod) ? modUnset(mod) : [];
   return h('a', { class: 'mod-tile' + (modAdded(mod) ? ' added' : ''), href: hashFor('modules', mod.name), 'data-module': mod.name },
     h('div', { class: 'mod-tile-top' },
-      h('span', { class: 'mod-mark', 'data-category': mod.category }, Icon(MODULE_ICONS[mod.category] || 'Box')),
+      ModMark(mod),
       h('strong', { class: 'mod-tile-name', lang: 'en' }, mod.title),
       standing && h('span', { class: 'mod-state ' + standing.tone }, standing.tone === 'ok' && Icon('Check'), standing.words)),
     h('p', { class: 'mod-tile-sum', lang: 'en' }, mod.summary),
@@ -387,11 +404,11 @@ function ModMain() {
       : h('section', { class: 'card deploy-skeleton', 'aria-busy': 'true' }, h('div', { class: 'deploy-skel-row' }, h('i'), h('span'), h('span')), h('p', { class: 'muted' }, t('Reading the catalogue…')));
   } else if (S.route.item && !mod) {
     head = ModHead(t('Modules'), null, [], true);
-    body = h('section', { class: 'card empty-card' }, Icon('Search'), h('h3', {}, t('No module “{name}”', { name: S.route.item })), button(t('See every module'), () => navigate('modules'), 'small'));
+    body = h('section', { class: 'card empty-card empty-state' }, EmptyArt(), h('h3', {}, t('No module “{name}”', { name: S.route.item })), button(t('See every module'), () => navigate('modules'), 'small'));
   } else if (mod) {
     const added = modAdded(mod);
     const p = mod.project || {};
-    head = ModHead(mod.title, [h('span', { class: 'mod-kicker' }, h('span', { class: 'mod-mark small', 'data-category': mod.category }, Icon(MODULE_ICONS[mod.category] || 'Box')), modFeature(mod) ? [t('Feature'), ' · '] : '', modCategory(mod.category), ' · ', added ? t('version {version} in this app', { version: p.version }) : t('version {version}', { version: mod.version })), mod.summary], [
+    head = ModHead([ModMark(mod, 'big'), h('span', {}, mod.title)], [h('span', { class: 'mod-kicker' }, modFeature(mod) ? [t('Feature'), ' · '] : '', modCategory(mod.category), ' · ', added ? t('version {version} in this app', { version: p.version }) : t('version {version}', { version: mod.version })), mod.summary], [
       added && button([Icon('Trash2'), t('Remove')], () => modRemove(mod), 'small ghost mod-remove', { disabled: !!S.busy }),
       !added && button([Icon('Plus'), t('Add to the app')], () => modAdd(mod), 'small primary mod-add', { disabled: !!S.busy }),
       added && p.update && button([Icon('RefreshCw'), t('Update')], () => modAdd(mod), 'small primary mod-update', { disabled: !!S.busy }),

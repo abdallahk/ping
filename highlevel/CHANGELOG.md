@@ -21,15 +21,23 @@ What arrived in each version of Highlevel. The commands themselves are described
 - **What the server says is translated too**: Setup's notes and problems, the agent's sign-in, deploy's reasons, the standard functions and the page blocks. Your own names, the module catalogue, the generated app, program output, the CLI and the MCP server stay in English.
 - **A test holds every language to every sentence.** A sentence added to the console, or one the server sends, fails the tests until each language says it, with the same placeholders and the same code.
 
-### Lighter cards
+### The console's look
 
-- **Cards say less, and say it once.** Setup's stacks and agents, the projects, the modules and a project's home each show a name, one line and where it stands. The labels set in code type, the numbered points, the tinted icons, the stack logos behind the cards and the home's second copy of the agent's suggestions are gone, and the home's counts and steps are plain lines.
+- **A project's home starts with the question to the agent**, set large on the page, over the level lines the welcome is drawn with. Under it are the next step, and the app itself: its models sketched with the lines between them, beside its counts.
+- **Each project's card shows its schema**, small, as a document shows its first page.
+- **A module shows what it is.** Each feature has an icon of its own, and each integration its service's own mark, as Simple Icons draws it; a service Simple Icons does not draw keeps an icon.
+- **The agent's panel shows the mark of the agent in use**, with its suggestions beside the message box.
+- **Everything answers the pointer**: buttons, cards, tiles, rows and the side rail respond to hover, to a press and to the keyboard's focus, and a section settles in as it opens. None of it moves when the system asks for less motion.
+- **Cards say less, and say it once.** Setup's stacks and agents, the projects and the modules each show a name, one line and where it stands; the stack chosen is outlined in its own colour. The labels set in code type, the numbered points, the tinted icons and the stack logos behind the cards are gone.
+- **One page header, one empty state, one select.** Functions, Design and Settings are headed as the other sections are, an empty section opens with a small drawing in the same lines, and every drop-down is drawn alike.
 
 ### Fixes
 
 - The email box for the first admin, on a project's home and in New project, is drawn like the other boxes.
 - The note under Settings' agents sits inside its card.
 - Setup names its tools in the page's language wherever it lists them, "C compiler" included.
+- The API table wraps who may call an endpoint, where a long list was cut off at the table's edge.
+- A page's preview in a narrow column stacks its blocks, where a row of figures was squeezed into slivers.
 
 ## 0.2.1 (9 December 2026)
 

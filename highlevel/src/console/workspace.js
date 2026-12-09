@@ -115,7 +115,7 @@ function renderWorkspace() {
   root.replaceChildren(WorkspaceTop(screen), page);
   // The level lines: full behind the welcome, quieter behind the steps, glowing in the stack chosen.
   const glow = STACK_GLOW[screen === 'tools' ? toolsStack() : chosenStack()];
-  const field = { welcome: { strength: 1, mode: 0, tint: null }, stack: { strength: 0.8, mode: 1, tint: glow }, tools: { strength: 0.45, mode: 1, tint: glow } }[screen];
+  const field = { welcome: { strength: 1, mode: 0, tint: null }, stack: { strength: 0.8, mode: 1, tint: glow }, tools: { strength: 0.45, mode: 1, tint: glow }, projects: { strength: 0.4, mode: 1, tint: null }, new: { strength: 0.4, mode: 1, tint: null } }[screen];
   if (field) Field.show(field); else Field.hide();
   if (screen === 'new') openNewProject(); else closeNewProject();
   const log = root.querySelector('.setup-log');
@@ -491,8 +491,8 @@ function ProjectsPage() {
         h('a', { class: 'btn small', href: '/#/setup/tools' }, t('Install them'))),
       list.length
         ? h('div', { class: 'project-grid' }, list.map(ProjectCard))
-        : h('div', { class: 'projects-empty' },
-          h('div', { class: 'empty-art' }, Icon('FolderPlus')),
+        : h('div', { class: 'projects-empty empty-state' },
+          EmptyArt(),
           h('h2', {}, t('No projects yet')),
           h('p', { class: 'muted' }, t('A project is one app in one folder, with its own entries, code, database and agent. Nothing is shared between projects.')),
           button([Icon('Plus'), t('New project')], () => { location.hash = '#/new'; }, 'primary big'))));
@@ -504,14 +504,19 @@ function ProjectCard(p) {
   const state = p.making ? h('span', { class: 'pstate now' }, Icon('LoaderCircle', 'spin'), t('Making')) : p.agent ? h('span', { class: 'pstate now' }, h('i', { class: 'spark working' }), t('Agent working'))
     : p.made ? h('span', { class: 'pstate ok' }, h('i', { class: 'dot' }), t('Made'))
     : p.unfinished ? h('span', { class: 'pstate warn', title: t.n(p.unfinished.total, '{done} of {n} steps done', '{done} of {n} steps done', { done: p.unfinished.done }) }, h('i', { class: 'dot' }), t('Not finished'))
-    : h('span', { class: 'pstate' }, t('Not made yet'));
+    : h('span', { class: 'pstate' }, h('i', { class: 'dot' }), t('Not made yet'));
+  // Its schema, small, as a document's thumbnail; the kit's user model where one of them points at it.
+  const nodes = (p.schema || []).map((m) => ({ name: m.name, to: m.to || [] }));
+  if (!nodes.some((m) => m.name === 'User') && nodes.some((m) => m.to.includes('User'))) nodes.unshift({ name: 'User', to: [], kit: true });
   return h('a', { class: 'project-card', href: '/#/p/' + encodeURIComponent(p.folder), title: p.folder },
-    h('div', { class: 'project-card-top' },
-      h('span', { class: 'project-mark', title: l.name }, Mark(p.lang)),
-      h('strong', { class: 'project-name' }, projectTitle(p.name || p.folder)),
-      state),
-    h('span', { class: 'project-meta' }, l.framework, h('span', { class: 'dot-sep' }), DB_NAMES[p.database] || p.database,
-      h('span', { class: 'dot-sep' }), t.n(kinds.model || 0, '{n} model', '{n} models'), h('span', { class: 'dot-sep' }), ago(p.modified)));
+    h('div', { class: 'project-thumb' + (nodes.length ? '' : ' empty') }, SchemaSketch(nodes, true) || Contours({ w: 360, h: 120, seed: (p.folder.length % 7) + 2, lines: 6, scale: 150 })),
+    h('div', { class: 'project-card-body' },
+      h('div', { class: 'project-card-top' },
+        h('span', { class: 'project-mark', title: l.name }, Mark(p.lang)),
+        h('strong', { class: 'project-name' }, projectTitle(p.name || p.folder)),
+        state),
+      h('span', { class: 'project-meta' }, l.framework, h('span', { class: 'dot-sep' }), DB_NAMES[p.database] || p.database,
+        h('span', { class: 'dot-sep' }), t.n(kinds.model || 0, '{n} model', '{n} models'), h('span', { class: 'dot-sep' }), ago(p.modified))));
 }
 
 /// The projects as they are now: making, the agent at work, and new ones.
@@ -586,9 +591,9 @@ function openNewProject() {
         h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('Stack')),
           h('div', { class: 'choice-row', role: 'radiogroup' }, ['php', 'go', 'rust'].map((key) => {
             const short = missing(key);
-            return h('button', { type: 'button', role: 'radio', 'aria-checked': String(f.lang === key), class: 'choice' + (f.lang === key ? ' on' : ''),
+            return h('button', { type: 'button', role: 'radio', 'aria-checked': String(f.lang === key), class: 'choice stack-choice' + (f.lang === key ? ' on' : ''), style: '--glow:' + STACK_GLOW[key],
               onclick: () => { f.lang = key; f.make = checked() ? !missing(key).length : null; draw(); } },
-            h('span', { class: 'proj-lang lang-' + key }, Mark(key), LANGS[key].name), h('span', { class: 'choice-name' }, LANGS[key].framework),
+            h('span', { class: 'choice-mark', title: LANGS[key].name }, Mark(key)), h('span', { class: 'choice-name' }, LANGS[key].framework),
             !checked() ? h('span', { class: 'choice-state' }, t('Checking…')) : h('span', { class: 'choice-state ' + (short.length ? 'warn' : 'ok') }, short.length ? t('Needs tools') : t('Ready')));
           }))),
         h('div', { class: 'row2' },

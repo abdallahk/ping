@@ -1954,7 +1954,15 @@ async function main() {
     await p.waitForSelector('.welcome');
     check('a browser that speaks Arabic is answered in Arabic, right to left', (await p.getAttribute('html', 'lang')) === 'ar' && (await p.getAttribute('html', 'dir')) === 'rtl');
     check('the welcome says what it says in the Arabic catalogue', !!ar['Describe it high level.'] && (await p.innerText('.welcome h1')).includes(ar['Describe it high level.']) && (await p.innerText('.welcome .lead')).includes(ar['Write your models, rules and pages as short JSON entries. Highlevel generates the app you would have written by hand, and keeps it in step as the entries change.'].slice(0, 20)));
-    const box = async (sel) => p.locator(sel).first().boundingBox();
+    // The workspace draws its top bar afresh as its state arrives: measured between two draws, an element has no box yet.
+    const box = async (sel) => {
+      for (let tries = 0; tries < 40; tries++) {
+        const found = await p.locator(sel).first().boundingBox();
+        if (found) return found;
+        await p.waitForTimeout(50);
+      }
+      throw new Error('never laid out: ' + sel);
+    };
     check('the page is laid out from the right: the brand on the right, the controls on the left', (await box('.ws-brand')).x > (await box('.ws-top-end')).x);
     check('code stays left to right inside it', await p.evaluate(() => getComputedStyle(document.querySelector('.welcome-where code')).direction === 'ltr'));
     check('the picker names the language in itself, and offers all ten', (await p.innerText('.lang-pick .lang-name')) === 'العربية' && (await p.locator('.lang-pick option').count()) === 10 && (await p.inputValue('.lang-pick select')) === 'ar');

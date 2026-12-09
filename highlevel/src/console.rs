@@ -61,7 +61,7 @@ const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 107] = [
+const UI_ICONS: [&str; 120] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -71,6 +71,7 @@ const UI_ICONS: [&str; 107] = [
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
     "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
     "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt", "MessagesSquare", "LifeBuoy", "CalendarClock", "Heart", "Languages",
+    "Settings2", "Flag", "Repeat", "Wallet", "MessageSquareText", "Star", "TicketPercent", "CalendarCheck", "UserPlus", "ListTodo", "Vote", "CalendarPlus", "Landmark",
 ];
 
 fn icons_script() -> String {
@@ -1132,14 +1133,14 @@ fn summary(dir: &Path, folder: &str) -> Option<Value> {
     let app: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(DIR).join("app.json")).ok()?).ok()?;
     let mut kinds: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     let mut newest = 0u64;
-    fn walk(dir: &Path, kinds: &mut std::collections::BTreeMap<String, u64>, newest: &mut u64) {
+    fn walk(dir: &Path, kinds: &mut std::collections::BTreeMap<String, u64>, schema: &mut Vec<Value>, newest: &mut u64) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
                 if !matches!(name.as_str(), "state" | ".cache" | "skills") {
-                    walk(&path, kinds, newest);
+                    walk(&path, kinds, schema, newest);
                 }
                 continue;
             }
@@ -1158,10 +1159,20 @@ fn summary(dir: &Path, folder: &str) -> Option<Value> {
                 if let Some(kind) = item.get("kind").and_then(Value::as_str) {
                     *kinds.entry(kind.to_string()).or_default() += 1;
                 }
+                // Each model and the models it belongs to: enough to sketch the schema on the project's card.
+                if let (Some("model"), Some(name)) = (item.get("kind").and_then(Value::as_str), item.get("name").and_then(Value::as_str)) {
+                    let to: Vec<&str> = item.get("fields").and_then(Value::as_array).into_iter().flatten()
+                        .filter(|f| f.get("type").and_then(Value::as_str) == Some("belongs_to"))
+                        .filter_map(|f| f.get("model").and_then(Value::as_str))
+                        .collect();
+                    schema.push(json!({ "name": name, "to": to }));
+                }
             }
         }
     }
-    walk(&dir.join(DIR), &mut kinds, &mut newest);
+    let mut schema = Vec::new();
+    walk(&dir.join(DIR), &mut kinds, &mut schema, &mut newest);
+    schema.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let lang = app.pointer("/targets/0").and_then(Value::as_str).unwrap_or("php").to_string();
     let unfinished = crate::create::unfinished(dir);
     let made = unfinished.is_none()
@@ -1179,6 +1190,7 @@ fn summary(dir: &Path, folder: &str) -> Option<Value> {
         "unfinished": unfinished.map(|u| json!({ "done": u.done, "total": u.total, "next": u.next })),
         "pages": dir.join(DIR).join("ui.json").is_file(),
         "kinds": kinds,
+        "schema": schema,
         "modified": newest,
     }))
 }

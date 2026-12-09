@@ -360,9 +360,9 @@ function DockBody() {
   const turns = agentTurns();
   if (!turns.length) {
     return [h('div', { class: 'dock-empty' },
-      h('div', { class: 'hello' }, h('i', { class: 'spark big' }), h('h4', {}, t('What should change?')),
+      h('div', { class: 'hello' }, h('span', { class: 'hello-mark agent-' + harnessKey() }, agentMark(harnessKey())), h('h4', {}, t('What should change?')),
         para(t('Ask in plain words. The agent works with the same operations as this console, so every check and refusal applies to it, and you see each file it changes.'))),
-      h('div', { class: 'ideas' }, agentIdeas().map((idea) => h('button', { class: 'idea', onclick: () => askAgent(idea) }, Icon('Sparkles'), h('span', {}, idea)))))];
+      h('div', { class: 'ideas' }, agentIdeas().map(Idea)))];
   }
   return turns.map((t, i) => Turn(t, i === turns.length - 1));
 }

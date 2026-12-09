@@ -156,9 +156,9 @@ function Library() {
   const groups = libraryGroups();
   const mine = groups.filter((g) => !g.standard);
   const made = h('main', { class: 'library', 'data-view': 'library' },
-    h('header', { class: 'lib-top' },
-      h('div', {}, h('h1', {}, t('Function library')),
-        h('p', { class: 'muted' }, t('Everything a step can call. Open one to call it with arguments: a dry run, in which nothing is written, sent or started.'))),
+    h('header', { class: 'lib-top page-head slim' },
+      h('div', { class: 'page-head-main' }, h('h1', {}, t('Function library')),
+        h('p', { class: 'page-sub' }, t('Everything a step can call. Open one to call it with arguments: a dry run, in which nothing is written, sent or started.'))),
       TestsSummary()),
     mine.map((g) => h('section', { class: 'lib-group lib-own', id: 'lib-' + g.key },
       h('header', { class: 'lib-head' }, h('h2', {}, g.label), h('span', { class: 'n' }, g.items.length), h('p', { class: 'muted' }, g.about),

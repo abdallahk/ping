@@ -38,8 +38,8 @@ function ModelsMain() {
   if (!S.route.item) return SchemaPage();
   const ref = named('model', S.route.item);
   if (!ref) {
-    return h('main', { class: 'studio-page' }, h('div', { class: 'page-inner empty-page' },
-      Icon('Database', 'huge'), h('h2', {}, t('No model called {name}', { name: S.route.item })), para(t('It may have been renamed or removed.')),
+    return h('main', { class: 'studio-page' }, h('div', { class: 'page-inner empty-page empty-state' },
+      EmptyArt(), h('h2', {}, t('No model called {name}', { name: S.route.item })), para(t('It may have been renamed or removed.')),
       button(t('See the schema'), () => navigate('models'), 'primary')));
   }
   return ModelPage(ref);
@@ -178,8 +178,8 @@ const endpointKey = (r) => r.method + ' ' + r.path;
 function ModelApiTab(name, ctrls) {
   const rs = routes().filter((r) => r.model === name);
   if (!ctrls.length) {
-    return h('div', { class: 'tab-cards' }, h('section', { class: 'card empty-card' },
-      Icon('Webhook', 'huge'), h('h3', {}, t('Not in the API yet')),
+    return h('div', { class: 'tab-cards' }, h('section', { class: 'card empty-card empty-state' },
+      EmptyArt(), h('h3', {}, t('Not in the API yet')),
       h('p', { class: 'card-sub' }, t('{a_model} has no endpoints. Serving it adds its requests, resource and controller: list, show, create, update and delete, as its policy allows.', { a_model: An(name) })),
       h('div', { class: 'actions center' },
         policyOf(name) ? button(t('Serve it in the API'), () => act(tool('add_resource', { model: name })), 'primary') : button(t('Add a policy first'), () => openPanel('access', { model: name }), 'primary'),
@@ -256,8 +256,8 @@ function schemaLayout(names) {
 function SchemaPage() {
   const names = schemaNames();
   if (!names.length) {
-    return h('main', { class: 'studio-page' }, h('div', { class: 'page-inner empty-page' },
-      Icon('Network', 'huge'), h('h2', {}, t('No models yet')),
+    return h('main', { class: 'studio-page' }, h('div', { class: 'page-inner empty-page empty-state' },
+      EmptyArt(), h('h2', {}, t('No models yet')),
       para(t('Models are the data the app keeps: each one a table, its fields the columns. Add the first, or describe the app and let the agent set them up.')),
       h('div', { class: 'actions center' }, button([Icon('Plus'), t('Add a model')], () => openPanel('new-entity'), 'primary'), button([Icon('Sparkles'), t('Describe it to the agent')], () => openDock(true)), button(t('Use the wizard'), () => startWizard()))));
   }
@@ -436,7 +436,7 @@ function ApiMain() {
       h('div', { class: 'page-actions' }, q && button([Icon('X'), t('Clear the filter')], () => { S.api.filter = ''; render(); }, 'small'), routes().length > 0 && ExportMenu(apis))),
     routes().length
       ? h('section', { class: 'card flush' }, RoutesTable(rs, true), !rs.length && h('p', { class: 'card-sub pad' }, t('No endpoint matches “{filter}”.', { filter: S.api.filter })))
-      : h('div', { class: 'page-inner empty-page' }, Icon('Webhook', 'huge'), h('h2', {}, t('No endpoints yet')),
+      : h('div', { class: 'page-inner empty-page empty-state' }, EmptyArt(), h('h2', {}, t('No endpoints yet')),
         para(t('Serve a model in the API from its page, under API: list, show, create, update and delete, as its policy allows.')),
         models().length > 0 && button(t('Open the models'), () => navigate('models'), 'primary')));
 }
@@ -493,7 +493,7 @@ function RoutesTable(rs, withModel) {
       h('td', { class: 'c-path' }, h('code', {}, pathParts(r.path))),
       withModel && h('td', {}, h('a', { href: hashFor('models', r.model), onclick: (e) => e.stopPropagation() }, r.model)),
       h('td', {}, r.action ? [h('span', { class: 'type-chip' }, 'action'), ' ', r.action] : r.operation),
-      h('td', {}, whoList(r.allowed)),
+      h('td', { class: 'c-who' }, whoList(r.allowed)),
       h('td', { class: 'muted' }, authWords(r.auth)),
       h('td', { class: 'c-act' }, h('span', { class: 'row-hint' }, Icon('ChevronRight'))))))));
 }

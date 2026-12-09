@@ -290,3 +290,95 @@ void main() {
 
   return { show, hide, ring, tint: tintWith };
 })();
+
+/// The same land, drawn once and kept still: contour lines as an SVG, for the
+/// pages inside a project and for empty states. `w` by `h` in its own units,
+/// `seed` choosing the land; `lines` levels, of which the one at `level` (if
+/// given) is drawn in the accent. Each is made once and copied after that.
+const Contours = (() => {
+  const made = {};
+  const hash = (x, y, seed) => {
+    const s = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const smooth = (x, y, seed) => {
+    const xi = Math.floor(x); const yi = Math.floor(y);
+    const xf = x - xi; const yf = y - yi;
+    const u = xf * xf * (3 - 2 * xf); const v = yf * yf * (3 - 2 * yf);
+    const a = hash(xi, yi, seed); const b = hash(xi + 1, yi, seed);
+    const c = hash(xi, yi + 1, seed); const d = hash(xi + 1, yi + 1, seed);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+  const land = (x, y, seed) => {
+    let v = 0; let amp = 0.55; let f = 1;
+    for (let i = 0; i < 4; i++) { v += amp * smooth(x * f, y * f, seed + i * 13); f *= 2.03; amp *= 0.5; }
+    return v;
+  };
+  /// The segments where the land crosses `level`, cell by cell (marching squares).
+  function trace(grid, cols, rows, step, level) {
+    let d = '';
+    const at = (i, j) => grid[j * (cols + 1) + i];
+    const cut = (a, b) => (level - a) / (b - a);
+    const r = (n) => Math.round(n * 10) / 10;
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        const a = at(i, j); const b = at(i + 1, j); const c = at(i + 1, j + 1); const e = at(i, j + 1);
+        const k = (a > level ? 8 : 0) | (b > level ? 4 : 0) | (c > level ? 2 : 0) | (e > level ? 1 : 0);
+        if (k === 0 || k === 15) continue;
+        const x = i * step; const y = j * step;
+        const top = [x + cut(a, b) * step, y]; const right = [x + step, y + cut(b, c) * step];
+        const bottom = [x + cut(e, c) * step, y + step]; const left = [x, y + cut(a, e) * step];
+        const pairs = { 1: [[left, bottom]], 2: [[bottom, right]], 3: [[left, right]], 4: [[top, right]], 5: [[left, top], [bottom, right]], 6: [[top, bottom]], 7: [[left, top]],
+          8: [[left, top]], 9: [[top, bottom]], 10: [[left, bottom], [top, right]], 11: [[top, right]], 12: [[left, right]], 13: [[bottom, right]], 14: [[left, bottom]] }[k];
+        for (const [p, q] of pairs) d += 'M' + r(p[0]) + ' ' + r(p[1]) + 'L' + r(q[0]) + ' ' + r(q[1]);
+      }
+    }
+    return d;
+  }
+  function make(w, hgt, seed, lines, level, scale) {
+    const step = 8;
+    const cols = Math.ceil(w / step); const rows = Math.ceil(hgt / step);
+    const grid = new Float32Array((cols + 1) * (rows + 1));
+    for (let j = 0; j <= rows; j++) for (let i = 0; i <= cols; i++) grid[j * (cols + 1) + i] = land((i * step) / scale, (j * step) / scale, seed);
+    let lo = Infinity; let hi = -Infinity;
+    for (const v of grid) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    const out = [];
+    for (let n = 1; n <= lines; n++) out.push(trace(grid, cols, rows, step, lo + ((hi - lo) * n) / (lines + 1)));
+    return out;
+  }
+  return function Contours(opts) {
+    const { w = 1200, h: hgt = 280, seed = 3, lines = 11, level = null, scale = 220, cls = '' } = opts || {};
+    const key = [w, hgt, seed, lines, scale].join(':');
+    const paths = made[key] || (made[key] = make(w, hgt, seed, lines, level, scale));
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'contours' + (cls ? ' ' + cls : ''));
+    svg.setAttribute('viewBox', '0 0 ' + w + ' ' + hgt);
+    svg.setAttribute('preserveAspectRatio', 'xMidYMin slice');
+    svg.setAttribute('aria-hidden', 'true');
+    paths.forEach((d, i) => {
+      if (!d) return;
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('class', i === level ? 'level' : i % 4 === 3 ? 'index' : '');
+      svg.append(p);
+    });
+    return svg;
+  };
+})();
+
+/// The drawing an empty state opens with, in the same thin lines: for the
+/// app's history, a short commit graph whose next commit is the accent's;
+/// otherwise a patch of the land.
+function EmptyArt(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+  if (kind === 'history') {
+    const svg = el('svg', { class: 'empty-art-svg history', viewBox: '0 0 132 56', width: 132, height: 56, 'aria-hidden': 'true' });
+    svg.append(el('path', { class: 'ea-line', d: 'M6 38H126' }), el('path', { class: 'ea-line', d: 'M52 38C64 38 64 16 78 16H104' }));
+    for (const x of [22, 52, 82]) svg.append(el('circle', { class: 'ea-dot', cx: x, cy: 38, r: 4.5 }));
+    svg.append(el('circle', { class: 'ea-dot next', cx: 108, cy: 16, r: 4.5 }));
+    return svg;
+  }
+  const art = Contours({ w: 168, h: 72, seed: 11, lines: 7, scale: 64, level: 3, cls: 'empty-art-svg land' });
+  return art;
+}

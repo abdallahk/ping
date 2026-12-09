@@ -29,6 +29,12 @@
   --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
   --shadow: 0 1px 2px rgba(15, 15, 25, .05);
   --shadow-2: 0 1px 2px rgba(15, 15, 25, .06), 0 12px 32px -12px rgba(15, 15, 25, .22);
+  /* A surface that sits on the page, a little above it. */
+  --shadow-soft: 0 1px 2px rgba(15, 15, 25, .04), 0 8px 24px -14px rgba(15, 15, 25, .22);
+  --on-accent: #ffffff;
+  /* The level lines, faint, and every fourth one a little less so. */
+  --contour: color-mix(in srgb, var(--ink) 8%, transparent);
+  --contour-2: color-mix(in srgb, var(--ink) 14%, transparent);
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", "Arabic in code", monospace;
 }
@@ -59,6 +65,8 @@
   --on-solid: #ececef;
   --shadow: 0 1px 2px rgba(0, 0, 0, .5);
   --shadow-2: 0 0 0 1px rgba(255, 255, 255, .03), 0 14px 36px -10px rgba(0, 0, 0, .75);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px -14px rgba(0, 0, 0, .8);
+  --on-accent: #0b1230;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -87,6 +95,8 @@
     --on-solid: #ececef;
     --shadow: 0 1px 2px rgba(0, 0, 0, .5);
     --shadow-2: 0 0 0 1px rgba(255, 255, 255, .03), 0 14px 36px -10px rgba(0, 0, 0, .75);
+    --shadow-soft: 0 1px 2px rgba(0, 0, 0, .35), 0 10px 28px -14px rgba(0, 0, 0, .8);
+    --on-accent: #0b1230;
   }
 }
 
@@ -1442,7 +1452,10 @@ details.more > summary:hover { color: var(--ink); }
 .pv-select { font: inherit; font-size: 11.5px; padding: 3px 6px; border: 1px solid var(--t-border); border-radius: var(--r-md); background: var(--t-background); color: var(--t-foreground); }
 .pv-seg.live button.on { background: var(--t-background); color: var(--t-foreground); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); font-weight: 500; }
 
-.pv-grid { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 14px; }
+/* As many columns as asked where there is room for them; in a narrow preview fewer, never slivers. */
+.pv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(132px, calc((100% - (var(--cols) - 1) * 14px) / var(--cols))), 1fr)); gap: 14px; }
+.pv-page { container-type: inline-size; }
+@container (max-width: 300px) { .pv-grid > .pv-block { grid-column: auto !important; } }
 .pv-section { display: flex; flex-direction: column; gap: 12px; }
 .pv-section h5 { margin: 0; font-size: 14px; font-weight: 500; }
 .pv-tabs { display: flex; flex-direction: column; gap: 14px; }
