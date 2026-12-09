@@ -213,6 +213,45 @@ async function main() {
   await page.goto('about:blank');
   await ws.stop();
 
+  console.log('Setup installs one tool after another, and a reload does not lose the rest');
+  // A PATH of the system's own commands and stand-ins only, so that Go and the
+  // Laravel CLI are missing whatever this machine has; each installer takes a moment.
+  const qHome = path.join(work, 'queue-home');
+  const qBin = path.join(work, 'queue-bin');
+  for (const dir of [qHome, qBin]) fs.mkdirSync(dir, { recursive: true });
+  for (const name of ['sh', 'bash', 'cat', 'chmod', 'mkdir', 'sleep', 'sed', 'grep', 'uname', 'env', 'head', 'tr', 'cut', 'ls', 'rm', 'mv', 'cp', 'touch', 'dirname', 'basename', 'id', 'awk']) {
+    const at = require('child_process').execFileSync('sh', ['-c', 'command -v ' + name + ' || true']).toString().trim();
+    if (at.startsWith('/')) fs.symlinkSync(at, path.join(qBin, name));
+  }
+  fs.writeFileSync(path.join(qBin, 'node'), '#!/bin/sh\necho v22.11.0\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(qBin, 'npm'), '#!/bin/sh\necho 10.9.0\n', { mode: 0o755 });
+  const goAt = path.join(qHome, '.local', 'go', 'bin', 'go');
+  const laravelBin = path.join(qHome, '.laravel', 'bin', 'laravel');
+  const installer = (said, at, version) => `echo "==> ${said}"; sleep 2; mkdir -p '${path.dirname(at)}'; printf '#!/bin/sh\\necho "${version}"\\n' > '${at}'; chmod +x '${at}'; echo "Installed."`;
+  const qWs = await workspaceIn((fs.mkdirSync(path.join(work, 'queue-projects')), path.join(work, 'queue-projects')), {
+    HOME: qHome,
+    PATH: qBin,
+    HIGHLEVEL_SETUP_GO: installer('Installing Go', goAt, 'go version go1.27.0 linux/amd64'),
+    HIGHLEVEL_SETUP_LARAVEL: installer('Installing the Laravel CLI', laravelBin, 'Laravel CLI 1.0.0'),
+  }).catch((e) => { throw e; });
+  await page.goto(qWs.url);
+  await page.evaluate(() => { localStorage.setItem('highlevel-welcomed', 'yes'); localStorage.setItem('highlevel-stack', 'go'); localStorage.setItem('highlevel-agent', 'no'); });
+  await page.goto(qWs.url.replace(/\/?$/, '/') + '#/setup/tools');
+  await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
+  const missing = await page.$$eval('.tool-row.missing', (rows) => rows.map((r) => r.textContent));
+  check('with Go and the Laravel CLI missing, Setup offers to install both', missing.length === 2 && missing.some((t) => t.includes('Go')) && missing.some((t) => t.includes('Laravel CLI')) && await page.isVisible('button:has-text("Install all 2")'));
+  await press('Install all 2');
+  await page.waitForSelector('.tool-version:text-is("Waiting")');
+  check('one installs while the other waits its turn', (await page.locator('.tool-version:text-is("Installing")').count()) === 1);
+  await page.reload();
+  await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
+  check('reloaded, the one still to come is still waiting', await page.isVisible('.tool-version:text-is("Waiting")') || (await page.locator('.tool-row.missing').count()) === 0);
+  await page.waitForSelector('.tools-step h1:text-is("Laravel for Go is ready on this machine")', { timeout: 30000 });
+  check('and both are installed, one after the other', fs.existsSync(goAt) && fs.existsSync(laravelBin) && (await page.locator('.tool-row.missing').count()) === 0);
+  check('with nothing left queued', (await page.evaluate(() => sessionStorage.getItem('highlevel-install-queue'))) === null);
+  await page.goto('about:blank');
+  await qWs.stop();
+
   console.log('Making a Go app from the work directory, start to finish, with no agent');
   // Stand-ins for every program `highlevel new` runs for Go: the Laravel CLI
   // writes the go-react kit's files that matter here, Go answers each command

@@ -73,11 +73,11 @@ async function openProject() {
 /// The work directory's own pages.
 function openWorkspace() {
   if (!S.ws) {
-    S.ws = { setup: null, log: { run: null, lines: [], next: 0, running: false, ok: null, key: null }, queue: [], form: null };
-    loadSetup();
+    S.ws = { setup: null, log: { run: null, lines: [], next: 0, running: false, ok: null, key: null }, queue: savedQueue(), form: null };
+    // Installs queued before a reload carry on: after the one that runs, or now.
+    Promise.all([loadSetup(), setupPoll(true)]).then(() => { if (S.ws.queue.length && !S.ws.log.running) nextInstall(); });
     setInterval(workspacePoll, 2500);
     setInterval(setupPoll, 700);
-    setupPoll(true);
   }
   document.title = 'Highlevel';
   renderWorkspace();
@@ -405,18 +405,34 @@ const SetupLines = () => S.ws.log.lines.map((line) => (/^(==> |\$ )/.test(line) 
 /// Install tools one after the other: each waits for the one before, and
 /// one that another's installer brought along is not installed twice.
 function installTools(keys) {
-  S.ws.queue = keys.slice();
+  setQueue(keys.slice());
   nextInstall();
+}
+
+/// The installs still to come, kept for this tab: a reload carries on with them.
+function setQueue(keys) {
+  S.ws.queue = keys;
+  if (keys.length) sessionStorage.setItem('highlevel-install-queue', JSON.stringify(keys));
+  else sessionStorage.removeItem('highlevel-install-queue');
+}
+
+function savedQueue() {
+  try {
+    const keys = JSON.parse(sessionStorage.getItem('highlevel-install-queue') || '[]');
+    return Array.isArray(keys) ? keys.filter((k) => typeof k === 'string') : [];
+  } catch (e) {
+    return [];
+  }
 }
 
 async function nextInstall() {
   while (S.ws.queue.length) {
     const key = S.ws.queue[0];
     const tool = S.ws.setup && S.ws.setup.tools.find((t) => t.key === key);
-    if (tool && tool.ok) { S.ws.queue.shift(); continue; }
+    if (tool && tool.ok) { setQueue(S.ws.queue.slice(1)); continue; }
     const r = await hubApi('POST', '/api/setup/install', { tool: key });
-    if (!r.ok) { S.ws.queue = []; toast(r.text, 'bad'); renderWorkspace(); return; }
-    S.ws.queue.shift();
+    if (!r.ok) { setQueue([]); toast(r.text, 'bad'); renderWorkspace(); return; }
+    setQueue(S.ws.queue.slice(1));
     S.ws.log.running = true;
     S.ws.log.key = key;
     renderWorkspace();
@@ -450,7 +466,7 @@ async function setupPoll(force) {
     await loadSetup();
     if (log.ok && S.ws.queue.length) nextInstall();
     else {
-      if (!log.ok) S.ws.queue = [];
+      if (!log.ok) setQueue([]);
       if (!S.state) renderWorkspace();
     }
     return;
