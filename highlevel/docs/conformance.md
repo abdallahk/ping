@@ -51,7 +51,7 @@ A list is searched for a word one record holds, and for one several hold: in the
 
 Every page is played as `page data` plays it:
 
-- a guest is let in nowhere;
+- a guest is let in only by a page open to anyone (`"allow": ["public"]`), and reads from each of its blocks what a guest may;
 - each user is let in or refused, the page and each of its blocks;
 - a page that opens draws its component and its record, asked for as the browser asks once the app is loaded;
 - a page refused is Laravel's error page (403, `This action is unauthorized.`); the first page refused is also loaded in full, as a browser loads an address typed in, and asked for as JSON, which gets Laravel's message;

@@ -1,0 +1,32 @@
+{
+  "kind": "page",
+  "name": "Catalog",
+  "path": "catalog",
+  "icon": "Store",
+  "allow": ["public"],
+  "blocks": [
+    {"type": "header", "description": "What the shop sells. Anyone can look; sign in to order."},
+    {
+      "type": "grid",
+      "columns": 4,
+      "blocks": [
+        {"type": "stat", "id": "products", "label": "Products", "model": "Product"},
+        {"type": "stat", "id": "orders", "label": "Orders placed", "model": "Order"}
+      ]
+    },
+    {
+      "type": "table",
+      "id": "range",
+      "title": "The range",
+      "model": "Product",
+      "columns": [
+        "name",
+        "labels",
+        {"field": "body", "limit": 80}
+      ],
+      "filters": ["labels"],
+      "sort": "name",
+      "per_page": 10
+    }
+  ]
+}

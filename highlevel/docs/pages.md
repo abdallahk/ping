@@ -130,6 +130,34 @@ The endpoints behind the blocks follow from them, and none is written by hand:
 
 It is at `/overview` unless `path` says otherwise. It opens for signed-in users unless `allow` says who, as a policy writes it, and is in the sidebar unless `nav` is `false`.
 
+**A page open to anyone** has `"allow": ["public"]`: a visitor opens it without signing in, and so does a user who is signed in. The example's `Catalog` is one:
+
+```json
+{
+  "kind": "page",
+  "name": "Catalog",
+  "path": "catalog",
+  "icon": "Store",
+  "allow": ["public"],
+  "blocks": [
+    {"type": "header", "description": "What the shop sells. Anyone can look; sign in to order."},
+    {"type": "table", "id": "range", "title": "The range", "model": "Product", "columns": ["name", "labels"], "filters": ["labels"], "sort": "name"}
+  ]
+}
+```
+
+- **It has a layout of its own**, served outside the signed-in pages: the app's mark and name, the pages open to anyone (the ones whose `nav` is not `false`), the light/dark button, and the way in: **Log in** for a visitor, **Dashboard** for a user signed in. It is not in the app's sidebar.
+- **Each block reads what its model's policy lets a guest read.** Products are shown to everyone once `ProductPolicy` says `"list": ["public"]`. A block of a model that only signed-in users may list is left out for a visitor, and drawn for a user who may list it. The page opens nothing up by itself: the policies decide, as they do for the API.
+- **It only shows.** `check` refuses on it what needs someone signed in: a `form` or an `action` block, a header button that makes or changes a record (a link goes anywhere: `{"label": "Sign in", "to": "/login"}`), a table's `actions`, `bulk`, `import` and editable columns, a kanban's `movable`, and a condition that reads `auth.user()`. A filter by a relation chooses from the related records, so anyone must be let to list those too.
+
+```console
+$ highlevel page data Catalog --block orders
+Catalog at /catalog, as nobody signed in
+
+  stat orders Orders placed (Order)
+    hidden: nobody signed in may not list Order: it is for a signed-in user
+```
+
 **A model's page** is changed by an entry that names it, `{"kind": "page", "resource": "Order", "view": "list", "blocks": […]}`, beside the model (`highlevel/domains/sales/pages/Order.list.json`). Without one, it has its default blocks. A block without an `id` is known by its type, and the next of the same type by `_2`, `_3`: `grid`, `grid_2`.
 
 ```console
@@ -140,6 +168,7 @@ $ highlevel page list
   Order.create           /orders/create             2 blocks, 0 reading records  (default)
   Order.record           /orders/{record}           5 blocks, 1 reading records  (default)
 …
+  Catalog                /catalog                   5 blocks, 3 reading records  (written)
   Overview               /overview                  15 blocks, 10 reading records  (written)
 ```
 
@@ -212,7 +241,7 @@ Overview at /overview, as nobody signed in, over 30d
 
 **The tests `apply` writes from it.** In PHP, `apply` writes each page as a PHPUnit test of the generated app, in `tests/Feature/Highlevel/Pages/{Page}Test.php` (`Order.list` is `OrderListTest`), held to (asserted against) this dry run. It starts from a smaller sample: eight of every model, sixteen of one that belongs to another, at the moment tests are played (2026-01-15 09:00). It checks:
 
-- that a guest is answered 401 by the page and by each of its blocks;
+- that a guest is answered 401 by the page and by each of its blocks; or, for a page open to anyone, that a guest opens it and reads from each block what the dry run reads for a guest;
 - that each user of the sample opens the page, drawn by the page's component, or is refused it and its blocks (403), as the dry run says;
 - for each user it opens for, that the record a record's page shows, and what each block reads, are what the dry run shows and reads; a block hidden from the user reads nothing.
 
@@ -447,7 +476,7 @@ error: The icon Ledger is still drawn: `Order` and the brand's mark. Give them o
 
 ## What `apply` changes in the kit
 
-What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the sidebar's groups, the header's menus, the light/dark button and the account menu in `resources/js/components/highlevel/`. It wires them into the kit's files with one-line changes:
+What only says the same as the kit is left out of `highlevel/ui.json`. `apply` writes the sidebar's groups, the header's menus, the light/dark button and the account menu in `resources/js/components/highlevel/`, and beside them the layout of the pages open to anyone (`public-layout.tsx`) when the app has one. It wires them into the kit's files with one-line changes:
 
 - the layout `resources/js/layouts/app-layout.tsx` imports them;
 - the `<Sidebar>`'s `variant` and `collapsible`, and its foot without the kit's account menu (`<NavUser />`), which is in the top bar;

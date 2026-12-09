@@ -320,9 +320,9 @@ fn case_of(name: String, method: &str, path: &str, played: &Value) -> Option<Cas
     })
 }
 
-/// Every page and each of its blocks: a guest is let in nowhere, and each
-/// user of the sample is let in or refused as `page data` says, and reads
-/// what it reads.
+/// Every page and each of its blocks: a guest is let in only by a page open
+/// to anyone, and each user of the sample is let in or refused as
+/// `page data` says, and reads what it reads.
 pub fn page_cases(app: &AppManifest) -> Vec<Case> {
     let records = crate::dry::page::test_records(app);
     // With a bell, every page is given where the user's notifications are and how many are unread.
@@ -367,9 +367,19 @@ pub fn page_cases(app: &AppManifest) -> Vec<Case> {
         let Some(url) = first["url"].as_str().map(str::to_string) else { continue };
         let component = crate::gen::pages::place(app, page).map(|p| p.page).unwrap_or_default();
         let blocks: Vec<String> = page.server_blocks().iter().filter_map(|b| b["id"].as_str()).map(str::to_string).collect();
-        out.push(get(format!("page {} as a guest", page.name), &url, None, By::Web, 401, unauthenticated()));
-        for block in &blocks {
-            out.push(get(format!("page {}, block {block}, as a guest", page.name), &format!("{url}/data/{block}"), None, By::Web, 401, unauthenticated()));
+        if page.is_public() {
+            // A page open to anyone opens for a visitor, each block as its model's policy lets a guest read it.
+            let seen = read(&page.name, Some("guest".into())).unwrap_or(Value::Null);
+            out.push(get(format!("page {} as a guest", page.name), &url, None, By::Page, 200, Want::Body(json!({"component": component}))));
+            for (block, read) in seen["blocks"].as_object().into_iter().flatten() {
+                let want = if read.get("hidden").is_some() { Want::Empty } else { Want::Body(read["data"].clone()) };
+                out.push(get(format!("page {}, block {block}, as a guest", page.name), &format!("{url}/data/{block}"), None, By::Web, 200, want));
+            }
+        } else {
+            out.push(get(format!("page {} as a guest", page.name), &url, None, By::Web, 401, unauthenticated()));
+            for block in &blocks {
+                out.push(get(format!("page {}, block {block}, as a guest", page.name), &format!("{url}/data/{block}"), None, By::Web, 401, unauthenticated()));
+            }
         }
         let mut opener: Option<(u64, String)> = None;
         for user in first["scenario"]["users"].as_array().into_iter().flatten() {
@@ -2094,6 +2104,16 @@ mod tests {
         assert_eq!((whole.by, whole.status, &whole.body), (By::Browser, 403, &Want::refused_page()));
         let asked = named("page PageView.list, asked for as JSON, as Grace Hopper (staff)");
         assert_eq!((asked.by, &asked.body), (By::Web, &Want::Body(json!({"message": "This action is unauthorized."}))));
+        // A page open to anyone: a visitor opens it, and reads each block as a guest may.
+        let open = named("page Catalog as a guest");
+        assert_eq!((open.path.as_str(), open.who, open.by, open.status), ("/catalog", None, By::Page, 200));
+        assert_eq!(open.body, Want::Body(json!({"component": "highlevel/pages/catalog"})));
+        let counted = named("page Catalog, block products, as a guest");
+        assert_eq!((counted.path.as_str(), counted.who, counted.status), ("/catalog/data/products", None, 200));
+        assert!(matches!(&counted.body, Want::Body(read) if read["value"] == json!(8)), "{:?}", counted.body);
+        // Orders are for signed-in users: the block reads nothing for a visitor, and its count for a user.
+        assert_eq!(named("page Catalog, block orders, as a guest").body, Want::Empty);
+        assert!(matches!(named("page Catalog, block orders, as Ada Lovelace (admin)").body, Want::Body(_)));
         assert_eq!(pages.iter().filter(|c| c.by == By::Browser).count(), 1);
         // A record that is not there: the page that says so, and the record named in JSON.
         let missing = named("page Order.record for a record that is not there, as Ada Lovelace (admin)");

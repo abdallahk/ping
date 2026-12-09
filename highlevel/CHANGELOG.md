@@ -13,7 +13,7 @@ What arrived in each version of Highlevel. The commands themselves are described
 
 ## 0.3.0 (9 December 2026)
 
-Installing Highlevel goes on to what your first app needs, with a yes or no before each tool, and the command line has a look of its own at a terminal.
+Installing Highlevel goes on to what your first app needs, with a yes or no before each tool; the command line has a look of its own at a terminal; and a page can be open to anyone, signed in or not.
 
 - **A project made with 0.2 moves to 0.3 with `highlevel upgrade --apply`.** Highlevel 0.3 reads a project pinned to 0.2 and leaves writing to it until `highlevel upgrade` has shown what 0.3 writes differently from the same entries and `upgrade --apply` has written it and moved the pin to `"0.3"`. See [`docs/change.md`](docs/change.md#upgrade).
 
@@ -32,6 +32,16 @@ Installing Highlevel goes on to what your first app needs, with a yes or no befo
 - **`highlevel` alone, `setup`, and the questions of `new` and `init` start with the name and version**, and each question stands apart from the answer before it, with what Enter takes in brackets.
 - **`highlevel modules` lines every summary up in one column**, past the longest name.
 - **`highlevel` outside a project names `highlevel setup`** beside `highlevel dev` and `highlevel new`.
+
+### Pages open to anyone
+
+- **A page of its own with `"allow": ["public"]` opens for a visitor who is not signed in**, in PHP, Go and Rust alike: a catalogue, a status page, a price list. Until now every page was for signed-in users. See [`docs/pages.md`](docs/pages.md#pages-made-of-components).
+- **It has a layout of its own**: the app's mark and name, the other pages open to anyone, the light/dark button, and **Log in**, or **Dashboard** for a user already signed in. It is served outside the signed-in pages and is not in the app's sidebar.
+- **Each block reads what its model's policy lets a guest read.** A table of a model with `"list": ["public"]` is shown to everyone; a block of a model for signed-in users is left out for a visitor and drawn for a user who may list it. The page opens nothing up by itself.
+- **It only shows.** `check` refuses on it a form, an action, a table's row actions, bulk actions, import and editable cells, a kanban whose cards move, and a condition that reads `auth.user()`, each with the line to change. A filter by a relation needs the related records to be listable by anyone.
+- **`page data` reads it as a visitor**, the tests `apply` writes in PHP hold what a guest opens and reads, and `conform` plays the same against a Go or Rust app.
+- **The console previews it in that layout**, as nobody signed in or as any user, says "Opens for anyone, signed in or not" at its head, and leaves forms and actions out of the blocks it offers for it.
+- **The example shop has one**: `Catalog`, at `/catalog`, with the products anyone may list.
 
 ## 0.2.1 (9 December 2026)
 

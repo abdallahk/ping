@@ -35,6 +35,13 @@ function pg() {
   return S.pg;
 }
 
+/// True for a page anyone opens, signed in or not.
+const opensForAnyone = (page) => (page.allow || []).includes('public');
+
+/// Where a page's link is: the app's sidebar, or, for a page open to anyone,
+/// the header those pages share.
+const navWord = (page) => (opensForAnyone(page) ? t('In the header of the pages open to anyone') : t('In the sidebar'));
+
 // ---------------------------------------------------------------- reading
 
 /// Ask for what the view shows: once per revision of the entries, and again
@@ -271,7 +278,9 @@ function Pages() {
         h('p', {},
           h('span', { class: 'mono' }, data && data.url ? data.url : page.url),
           h('span', { class: 'muted' }, page.view === 'custom' ? t('A page of its own') : t('{view} of {models}', { view: VIEW_WORD[page.view] || page.view, models: many(page.model) })),
-          data && data.for && h('span', { class: 'muted' }, t('Opens for {who}', { who: h('code', {}, data.for) })))),
+          opensForAnyone(page)
+            ? h('span', { class: 'muted' }, t('Opens for anyone, signed in or not'))
+            : data && data.for && h('span', { class: 'muted' }, t('Opens for {who}', { who: h('code', {}, data.for) })))),
       h('div', { class: 'pg-actions' },
         page.view === 'custom'
           ? button(P.armed === 'page' ? t('Remove {name}?', { name: page.name }) : t('Remove page'), () => {
@@ -990,11 +999,12 @@ function PagePreview(page, data) {
   // The breadcrumbs as the app has them: `Orders / A-1001`, `Orders / New order`.
   const titled = page.view === 'custom' || page.view === 'create';
   const crumbs = (page.crumbs || [page.title]).map((c, i, all) => fill(titled && i === all.length - 1 ? shown.title || c : c, ctx.record).trim() || c);
-  const framed = P.chrome === false ? body : AppShell({
-    scope: 'page', main: body, mode, current: P.name, crumbs,
-    onpick: (item) => pickPage(item.page),
-    onlook: () => { P.mode = mode === 'dark' ? 'light' : 'dark'; sessionStorage.setItem('highlevel-design-mode', P.mode); render(); },
-  });
+  const onlook = () => { P.mode = mode === 'dark' ? 'light' : 'dark'; sessionStorage.setItem('highlevel-design-mode', P.mode); render(); };
+  // A page open to anyone has a layout of its own: no sidebar, no account.
+  const framed = P.chrome === false ? body : opensForAnyone(page)
+    ? PublicShell({ main: body, mode, current: P.name, user: !!(data && data.as), onlook, onpick: (name) => pickPage(name),
+      links: (P.list || []).filter((p) => p.view === 'custom' && p.nav && opensForAnyone(p)) })
+    : AppShell({ scope: 'page', main: body, mode, current: P.name, crumbs, onpick: (item) => pickPage(item.page), onlook });
   return h('div', { class: 'pg-frame-wrap' },
     h('div', { class: 'pg-frame dz-' + mode, style: previewVars(mode), 'data-mode': mode, onclick: (e) => { if (!e.target.closest('.pv-block')) pickBlock(null); } },
       h('div', { class: 'pv-url' }, h('i'), h('i'), h('i'), h('span', { class: 'mono' }, (data && data.url) || page.url), data && data.as && h('span', { class: 'pv-who' }, data.as.name)),
@@ -1560,8 +1570,9 @@ DRAWERS['page-new'] = (d) => {
       h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('Range')),
         Choice(a.range || '', [['', t('None')], ...PAGE_RANGES.map((r) => [r, RANGE_SAID[r]])], (r) => { a.range = r || undefined; redrawDrawer(); }, t('Range')),
         h('span', { class: 'hint' }, t('A date control above the blocks, starting here. Blocks with the range “page” follow it.'))),
-      field(t('Who may open it'), input((a.allow || []).join(', '), (v) => { a.allow = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'authenticated' }), t('As a policy writes it: authenticated, role:admin. Several with commas.')),
-      h('div', { class: 'pg-inline' }, Switch(a.nav !== false, (v) => { a.nav = v; redrawDrawer(); }, t('In the sidebar')), h('span', {}, t('In the sidebar'))),
+      field(t('Who may open it'), input((a.allow || []).join(', '), (v) => { const was = opensForAnyone(a); a.allow = v.split(',').map((x) => x.trim()).filter(Boolean); if (was !== opensForAnyone(a)) redrawDrawer(); }, { placeholder: 'authenticated' }), t('As a policy writes it: authenticated, role:admin, or public for anyone. Several with commas.')),
+      opensForAnyone(a) && h('p', { class: 'hint' }, t('A page open to anyone only shows: tables, charts and text, with no forms and no actions on rows.')),
+      h('div', { class: 'pg-inline' }, Switch(a.nav !== false, (v) => { a.nav = v; redrawDrawer(); }, navWord(a)), h('span', {}, navWord(a))),
     ],
     foot: [
       button(t('Cancel'), closeDrawer),
@@ -1591,7 +1602,9 @@ DRAWERS['page-block'] = (d) => {
       title: t('Add a block'),
       body: groups.map(([g, label]) => {
         const list = comps.filter((c) => (g === 'record' ? !['layout', 'data', 'custom'].includes(c.group) : c.group === g))
-          .filter((c) => !c.views.length || (page && c.views.includes(page.view)));
+          .filter((c) => !c.views.length || (page && c.views.includes(page.view)))
+          // A page open to anyone only shows: what needs someone signed in is not offered.
+          .filter((c) => !(page && opensForAnyone(page) && ['form', 'action'].includes(c.name)));
         return list.length > 0 && h('div', { class: 'sec' },
           h('h4', {}, label),
           h('div', { class: 'pg-palette' }, list.map((c) => h('button', {

@@ -1207,6 +1207,12 @@ details.more > summary:hover { color: var(--ink); }
 .sh-drop-link:hover, .sh-drop-link.on { background: var(--t-accent); color: var(--t-accent-foreground); }
 .sh-grow { flex: 1; }
 .sh-head .sh-buttons { margin-left: 0; }
+/* A page open to anyone: the app's mark, the open pages, and the way in. */
+.sh-open .sh-tabs { align-items: center; }
+.sh-open-link { padding: 4px 9px; border-radius: var(--r-md); color: var(--t-muted-foreground); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.sh-open-link:hover, .sh-open-link.on { color: var(--t-foreground); }
+.sh-open .sh-buttons { gap: 8px; }
+.sh-way { cursor: default; }
 /* The breadcrumbs under the header, when there are two or more. */
 .sh-trail { display: flex; align-items: center; height: calc(34px * var(--d, 1)); flex: none; padding: 0 14px; border-bottom: 1px solid color-mix(in oklab, var(--t-sidebar-border) 70%, transparent); }
 

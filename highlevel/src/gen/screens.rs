@@ -284,6 +284,9 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     if has_bell(app) {
         files.push(GenFile::new("app/Http/Controllers/Web/Highlevel/NotificationsController.php", NOTIFICATIONS_PHP).of("ui", "nav"));
     }
+    if let Some(layout) = public_layout(app, ui) {
+        files.push(layout.of("ui", "nav"));
+    }
     if !ui.own_icons.is_empty() {
         files.push(own_icons(ui).of("ui", "icons"));
     }
@@ -568,6 +571,8 @@ pub struct WebRoute {
     pub name: String,
     /// What goes before it in the file: a blank line, with a comment or without.
     pub before: &'static str,
+    /// It is served to anyone, outside the signed-in pages: a page open to anyone, and what it reads.
+    pub open: bool,
 }
 
 const OPTIONS: &str = "App\\Http\\Controllers\\Web\\Highlevel\\OptionsController";
@@ -590,8 +595,10 @@ fn route_table(app: &AppManifest, screens: &[Screen]) -> Vec<WebRoute> {
             .collect()
     };
     let mut out: Vec<WebRoute> = Vec::new();
+    // Whether the routes pushed now are a page's that is open to anyone.
+    let open = std::cell::Cell::new(false);
     let mut push = |verb: &str, path: String, class: &str, method: Option<&str>, name: String, before: &'static str| {
-        out.push(WebRoute { verb: verb.into(), path, class: class.into(), method: method.map(String::from), name, before });
+        out.push(WebRoute { verb: verb.into(), path, class: class.into(), method: method.map(String::from), name, before, open: open.get() });
     };
     // A page's own routes name their method as PHP calls it: `[OrderController::class, 'indexData']`.
     let method_of = |action: &str| action.rsplit(", '").next().unwrap_or_default().trim_end_matches("']").to_string();
@@ -632,13 +639,26 @@ fn route_table(app: &AppManifest, screens: &[Screen]) -> Vec<WebRoute> {
     }
     // Pages of their own, each with a controller of its own.
     let custom: Vec<_> = app.pages.iter().filter(|p| p.is_custom()).filter_map(|p| pages::place(app, p).map(|place| (p, place))).collect();
-    for (i, (page, place)) in custom.iter().enumerate() {
-        for (j, (verb, path, action, name)) in pages::routes(page, place).into_iter().enumerate() {
-            let before = if i == 0 && j == 0 { "\n" } else { "" };
+    // A blank line before the first of them for signed-in users; the ones open to anyone are in a group of their own.
+    let mut spaced = false;
+    for (page, place) in &custom {
+        open.set(page.is_public());
+        for (verb, path, action, name) in pages::routes(page, place) {
+            let before = if !spaced && !page.is_public() { "\n" } else { "" };
+            spaced = spaced || !page.is_public();
             push(&verb, path, &place.class, Some(&method_of(&action)), name, before);
         }
     }
-    push("get", "_options/{model}".into(), OPTIONS, None, "options".into(), "\n        // The records a combobox chooses from, as the user types.\n");
+    // A filter on a page open to anyone chooses from records too: a visitor is
+    // answered as the model's policy lets a guest list them.
+    open.set(pages::options_open(app));
+    let before = if open.get() {
+        "\n        // The records a combobox chooses from, as the user types: a visitor's\n        // too, where the model's policy lets anyone list them.\n"
+    } else {
+        "\n        // The records a combobox chooses from, as the user types.\n"
+    };
+    push("get", "_options/{model}".into(), OPTIONS, None, "options".into(), before);
+    open.set(false);
     if has_bell(app) {
         let before = "\n        // The signed-in user's notifications, for the bell in the header.\n";
         push("get", "_notifications".into(), NOTIFICATIONS, Some("index"), "notifications.index".into(), before);
@@ -654,23 +674,36 @@ fn routes(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
     let mut uses: Vec<String> = screens.iter().map(|s| format!("use {};", s.controller_class())).collect();
     uses.extend(table.iter().map(|r| format!("use {};", r.class)));
     uses.push("use Illuminate\\Support\\Facades\\Route;".into());
-    let mut lines = String::new();
+    let (mut lines, mut open) = (String::new(), String::new());
     for r in &table {
         let short = r.class.rsplit('\\').next().unwrap_or(&r.class);
         let action = match &r.method {
             Some(method) => format!("[{short}::class, '{method}']"),
             None => format!("{short}::class"),
         };
+        let lines = if r.open { &mut open } else { &mut lines };
         lines.push_str(r.before);
         lines.push_str(&format!("        Route::{}('{}', {action})->name('{}');\n", r.verb, r.path, r.name));
     }
     uses.sort();
     uses.dedup();
     let prefix = ui.prefix.as_deref().map(|p| format!("\n    ->prefix({})", q(p))).unwrap_or_default();
-    let content = format!(
-        "{HEADER}{}\n\n// The app's own pages, for signed-in users, beside the starter kit's.\nRoute::middleware(['web', 'auth', 'verified']){prefix}\n    ->name('highlevel.')\n    ->group(function (): void {{\n{lines}    }});\n",
-        uses.join("\n")
-    );
+    // A group starts at its first route, with no line left blank before it.
+    let (lines, open) = (lines.trim_start_matches('\n'), open.trim_start_matches('\n'));
+    let signed_in = if lines.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n// The app's own pages, for signed-in users, beside the starter kit's.\nRoute::middleware(['web', 'auth', 'verified']){prefix}\n    ->name('highlevel.')\n    ->group(function (): void {{\n{lines}    }});\n"
+        )
+    };
+    // The pages open to anyone are served without signing in, and read as their policies let a guest.
+    let open = if open.is_empty() {
+        String::new()
+    } else {
+        format!("\n// The pages open to anyone, signed in or not.\nRoute::middleware('web'){prefix}\n    ->name('highlevel.')\n    ->group(function (): void {{\n{open}    }});\n")
+    };
+    let content = format!("{HEADER}{}\n{signed_in}{open}", uses.join("\n"));
     GenFile::new("routes/highlevel/web.php", content)
 }
 
@@ -723,7 +756,8 @@ fn menu_items(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> Vec<MenuIte
     let group_of = |domain: &Option<String>| domain.clone().map(|d| words(&d)).unwrap_or_else(|| words(&app.name));
     let group_icon = |domain: &Option<String>| domain.as_ref().and_then(|d| ui.icon(&format!("domain:{d}"))).map(|i| i.name.clone());
     let mut items = Vec::new();
-    for page in app.pages.iter().filter(|p| p.is_custom() && p.nav) {
+    // A page open to anyone is in the header of the pages open to anyone, not in the app's navigation.
+    for page in app.pages.iter().filter(|p| p.is_custom() && p.nav && !p.is_public()) {
         let Some(place) = pages::place(app, page) else { continue };
         items.push(MenuItem {
             group: group_of(&page.domain),
@@ -952,6 +986,117 @@ fn nav(app: &AppManifest, ui: &UiInfo, screens: &[Screen]) -> GenFile {
     GenFile::new("resources/js/components/highlevel/nav.tsx", content)
 }
 
+/// The layout of the pages open to anyone.
+pub const PUBLIC_LAYOUT: &str = "resources/js/components/highlevel/public-layout.tsx";
+
+const PUBLIC_TSX: &str = r#"type PublicLink = { title: string; href: string };
+
+/** The pages open to anyone that have a place in the header. */
+{links}
+
+/**
+ * The layout of a page open to anyone, signed in or not: the app's mark and
+ * name, the pages open to anyone, the light/dark button, and the way in:
+ * Log in for a visitor, the dashboard for a user signed in.
+ */
+export default function PublicLayout({ children }: { children: ReactNode }) {
+    const { auth } = usePage().props;
+    const { isCurrentUrl } = useCurrentUrl();
+
+    return (
+        <div className="flex min-h-screen w-full flex-col">
+            <header className="sticky top-0 z-10 border-b border-sidebar-border/50 bg-background">
+                <div className="mx-auto flex h-14 w-full max-w-7xl items-center gap-4 px-4 md:px-6">
+                    <Link href="/" className="flex shrink-0 items-center">
+                        <AppLogo />
+                    </Link>
+                    <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                        {links.map((link) => (
+                            <Link
+                                key={link.title}
+                                href={link.href}
+                                prefetch
+                                aria-current={
+                                    isCurrentUrl(link.href) ? 'page' : undefined
+                                }
+                                className={cn(
+                                    'rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground',
+                                    isCurrentUrl(link.href) && 'text-foreground',
+                                )}
+                            >
+                                {link.title}
+                            </Link>
+                        ))}
+                    </nav>
+                    <div className="flex shrink-0 items-center gap-2">
+                        <AppearanceToggle />
+                        {auth.user ? (
+                            <Link
+                                href={dashboard()}
+                                className={buttonVariants({
+                                    variant: 'outline',
+                                    size: 'sm',
+                                })}
+                            >
+                                Dashboard
+                            </Link>
+                        ) : (
+                            <Link
+                                href={login()}
+                                className={buttonVariants({ size: 'sm' })}
+                            >
+                                Log in
+                            </Link>
+                        )}
+                    </div>
+                </div>
+            </header>
+            <main className="flex w-full flex-1 flex-col">{children}</main>
+        </div>
+    );
+}
+"#;
+
+/// The layout of the pages open to anyone, when the app has one: the brand,
+/// the ones with a place in the navigation, and the way in.
+fn public_layout(app: &AppManifest, ui: &UiInfo) -> Option<GenFile> {
+    let open: Vec<&crate::pages::PageInfo> = app.pages.iter().filter(|p| p.is_custom() && p.is_public()).collect();
+    if open.is_empty() {
+        return None;
+    }
+    let mut links: Vec<Value> = Vec::new();
+    let mut actions: Vec<(String, String)> = Vec::new();
+    for page in open.iter().filter(|p| p.nav) {
+        let Some(place) = pages::place(app, page) else { continue };
+        links.push(json!({ "title": page.title, "href": raw(&format!("{}.show.url()", place.short())) }));
+        actions.push((place.short().to_string(), place.actions_import()));
+    }
+    actions.sort_by(|a, b| a.1.cmp(&b.1));
+    actions.dedup();
+    let mut lines: Vec<String> = vec!["import { Link, usePage } from '@inertiajs/react';".into(), "import type { ReactNode } from 'react';".into()];
+    lines.extend(actions.iter().map(|(name, from)| format!("import {name} from '{from}';")));
+    // The brand's mark and name where the app has its own, as the sidebar draws them; the kit's otherwise.
+    let own = ui.brand.replaces_logo();
+    if !own {
+        lines.push("import AppLogo from '@/components/app-logo';".into());
+    }
+    lines.extend(
+        [
+            "import { buttonVariants } from '@/components/ui/button';",
+            "import { useCurrentUrl } from '@/hooks/use-current-url';",
+            "import { cn } from '@/lib/utils';",
+            "import { dashboard, login } from '@/routes';",
+            "import { AppearanceToggle } from './appearance';",
+        ]
+        .map(String::from),
+    );
+    if own {
+        lines.push("import AppLogo from './brand';".into());
+    }
+    let body = PUBLIC_TSX.replace("{links}", &constant("links", "PublicLink[]", &Value::Array(links)));
+    Some(GenFile::new(PUBLIC_LAYOUT, format!("{TS_HEADER}{}\n\n{body}", lines.join("\n"))))
+}
+
 /// Where the app's own icons are drawn from, beside the navigation and the mark.
 pub const OWN_ICONS: &str = "resources/js/components/highlevel/icons.tsx";
 
@@ -1068,11 +1213,48 @@ mod tests {
     }
 
     #[test]
+    fn a_page_open_to_anyone_is_served_outside_the_signed_in_pages() {
+        let (_, app) = shop();
+        let files = generate(&app);
+        let file = |path: &str| files.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path}")).content.clone();
+        // Its routes are a group of their own, with no `auth` before them.
+        let routes = file("routes/highlevel/web.php");
+        assert!(
+            routes.contains(
+                "\n// The pages open to anyone, signed in or not.\nRoute::middleware('web')\n    ->name('highlevel.')\n    ->group(function (): void {\n        Route::get('catalog', [CatalogController::class, 'show'])->name('pages.catalog');\n"
+            ),
+            "{routes}"
+        );
+        let signed_in = routes.split("// The pages open to anyone").next().unwrap();
+        assert!(signed_in.contains("Route::middleware(['web', 'auth', 'verified'])") && !signed_in.contains("catalog"), "{routes}");
+        // Nothing on it chooses from records, so the options stay with the signed-in pages.
+        assert!(signed_in.contains("Route::get('_options/{model}', OptionsController::class)->name('options');"), "{routes}");
+
+        // The layout those pages share: the open pages, and the way in.
+        let layout = file(PUBLIC_LAYOUT);
+        assert!(layout.contains("const links: PublicLink[] = [\n    { title: 'Catalog', href: CatalogController.show.url() },\n];"), "{layout}");
+        assert!(layout.contains("{auth.user ? (") && layout.contains("href={login()}") && layout.contains("href={dashboard()}"), "{layout}");
+        // The page is drawn in it, and is not in the app's sidebar.
+        let page = files.iter().find(|f| f.path.ends_with("pages/highlevel/pages/catalog.tsx")).unwrap().content.clone();
+        assert!(page.contains("import PublicLayout from '@/components/highlevel/public-layout';") && page.contains("CatalogPage.layout = PublicLayout;"), "{page}");
+        let nav = file("resources/js/components/highlevel/nav.tsx");
+        assert!(nav.contains("title: 'Overview'") && !nav.contains("Catalog"), "{nav}");
+
+        // An app with no such page has neither the group nor the layout.
+        let (_, mut closed) = shop();
+        closed.pages.retain(|p| !p.is_public());
+        let files = generate(&closed);
+        assert!(!files.iter().any(|f| f.path == PUBLIC_LAYOUT));
+        let routes = files.iter().find(|f| f.path == "routes/highlevel/web.php").unwrap().content.clone();
+        assert!(!routes.contains("open to anyone"), "{routes}");
+    }
+
+    #[test]
     fn the_registry_imports_each_icon_the_pages_draw_by_its_name() {
         let (_, app) = shop();
         let file = registry(&app);
         assert!(
-            file.contains("import type { LucideIcon } from 'lucide-react';\nimport {\n    ChartLine,\n    CircleCheck,\n    CreditCard,\n    FilePen,\n    LayoutDashboard,\n    Package,\n    Plus,\n    Receipt,\n    Truck,\n    Users,\n} from 'lucide-react';\n"),
+            file.contains("import type { LucideIcon } from 'lucide-react';\nimport {\n    ChartLine,\n    CircleCheck,\n    CreditCard,\n    FilePen,\n    LayoutDashboard,\n    Package,\n    Plus,\n    Receipt,\n    Store,\n    Truck,\n    Users,\n} from 'lucide-react';\n"),
             "{file}"
         );
         assert!(file.contains("export const icons: Record<string, LucideIcon> = {\n    ChartLine,\n    CircleCheck,\n"), "{file}");

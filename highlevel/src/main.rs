@@ -1186,7 +1186,7 @@ enum Add {
         /// The range a date control above the blocks starts at: 7d, 30d, 90d, 12m or all
         #[arg(long)]
         range: Option<String>,
-        /// Who may open it, as a policy writes it: authenticated, role:admin (default: signed-in users)
+        /// Who may open it, as a policy writes it: authenticated, role:admin, or public for anyone (default: signed-in users)
         #[arg(long)]
         allow: Vec<String>,
         /// Keep it out of the sidebar

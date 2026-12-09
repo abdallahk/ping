@@ -868,6 +868,13 @@ pub fn option_models(page: &PageInfo) -> Vec<String> {
     out
 }
 
+/// True when a page open to anyone has a filter that chooses from records:
+/// the options are then served to a visitor too, as each model's policy
+/// lets a guest list them.
+pub fn options_open(app: &AppManifest) -> bool {
+    app.pages.iter().any(|p| p.is_public() && !option_models(p).is_empty())
+}
+
 /// The fields a table's rows carry: each column's, the lines under them, the groups' labels.
 pub fn table_paths(b: &Value) -> Vec<String> {
     let mut columns: Vec<String> = Vec::new();
@@ -1204,6 +1211,8 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
     let mut crumbs: Vec<Value> = Vec::new();
     let mut imports: Vec<(String, String)> = Vec::new();
     match page.view.as_str() {
+        // A page open to anyone is drawn in the layout of those pages, which has no breadcrumbs.
+        "custom" if page.is_public() => {}
         "custom" => {
             crumbs.push(json!({ "title": page.title, "href": raw(&format!("{}.show.url()", place.short())) }));
             imports.push((place.short().to_string(), place.actions_import()));
@@ -1230,6 +1239,9 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
         format!("import {{ BlockPage{} }} from '@/components/highlevel/page';", if filled { ", breadcrumbs" } else { "" }),
         "import type { Block, PageProps } from '@/components/highlevel/page';".to_string(),
     ];
+    if page.is_public() {
+        lines.push("import PublicLayout from '@/components/highlevel/public-layout';".to_string());
+    }
     // The developer's own components, drawn where a `custom` block names them.
     let own = page.custom_components();
     for name in &own {
@@ -1262,7 +1274,9 @@ pub fn page_file(app: &AppManifest, page: &PageInfo, place: &Place) -> GenFile {
         format!("    return (\n        <BlockPage\n{lines}        />\n    );")
     };
     // The layout's breadcrumbs: as they are, or with the record's fields put in.
-    let layout = if filled {
+    let layout = if page.is_public() {
+        format!("{name}.layout = PublicLayout;")
+    } else if filled {
         let head = format!("{name}.layout = breadcrumbs(");
         format!("{head}{});", ts_value(&Value::Array(crumbs), 0, head.len(), 2))
     } else {

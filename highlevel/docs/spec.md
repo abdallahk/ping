@@ -945,8 +945,8 @@ A page made of blocks, drawn when `ui` is on. One of its own has a `name`; a mod
 | `title` | the name in words | the page's title; on a record's page `{field}` reads the record: `Order {number}`, or `{name}` alone for a record with a name, the breadcrumb above saying what it is |
 | `path` | the name in kebab case | where a page of its own is, under the `ui` prefix. A model's page is where its controller is |
 | `icon` | | its icon in the sidebar and beside its title at its head (`LayoutGrid` when left out): lucide's, by its lucide-react name, or one of the app's own. A model's page takes one only on its list, in place of the model's |
-| `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. A model's page follows the model's policy |
-| `nav` | `true` | whether a page of its own is in the sidebar |
+| `allow` | `authenticated` | who may open a page of its own, as a policy writes it: `["role:admin"]`. `["public"]` opens it to anyone, signed in or not: such a page only shows, in a layout of its own, each block as its model's policy lets a guest read it. A model's page follows the model's policy |
+| `nav` | `true` | whether a page of its own is in the sidebar, or, for a page open to anyone, in the header those pages share |
 | `range` | none | a range control above the blocks, starting here: `7d`, `30d`, `90d`, `12m`, `all`, or any of `ranges` |
 | `ranges` | `7d`, `30d`, `90d`, `12m`, `all` | the ranges that control offers, of all nine (below): `["today", "mtd", "qtd", "ytd"]`. Five or fewer sit on a bar; more are a menu |
 | `domain` | | files a page of its own under a domain |

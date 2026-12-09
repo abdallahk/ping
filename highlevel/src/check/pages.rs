@@ -26,6 +26,8 @@ struct Place<'p> {
     view: &'p str,
     /// The model of a model's page.
     model: Option<String>,
+    /// Anyone may open it, signed in or not.
+    public: bool,
     ids: HashSet<String>,
 }
 
@@ -140,6 +142,7 @@ impl<'a> Ck<'a> {
         }
         let mut view = "custom";
         let mut model: Option<String> = None;
+        let mut public = false;
         match (&d.name, &d.resource) {
             (Some(_), Some(_)) => {
                 self.err_help("page", file, label.clone(), "a page has a name or a resource, not both", "a custom page has a name and a path; a model's page has `resource` and `view`");
@@ -179,9 +182,12 @@ impl<'a> Ck<'a> {
                 paths.push((name.clone(), path));
                 for (i, who) in d.allow.iter().enumerate() {
                     match crate::check::parse_who(who) {
-                        Err(e) => self.err_help("page", file, format!("{name}: allow.{i}"), e, "authenticated, role:<name>"),
+                        Err(e) => self.err_help("page", file, format!("{name}: allow.{i}"), e, "public, authenticated, role:<name>"),
                         Ok(crate::app::Allow::Public) => {
-                            self.err_help("page", file, format!("{name}: allow.{i}"), "the pages are for signed-in users", "leave `allow` out for any signed-in user, or name a role: `role:admin`")
+                            public = true;
+                            if d.allow.len() > 1 {
+                                self.err_help("page", file, format!("{name}: allow.{i}"), "`public` lets everyone in, so the rules beside it let in nobody new", "`\"allow\": [\"public\"]`, or leave `public` out");
+                            }
                         }
                         Ok(crate::app::Allow::Owner { .. }) => {
                             self.err_help("page", file, format!("{name}: allow.{i}"), "a custom page has no record to be the owner of", "name a role: `role:admin`")
@@ -268,7 +274,7 @@ impl<'a> Ck<'a> {
         if d.blocks.is_empty() && d.name.is_some() {
             self.err_help("page", file, label.clone(), format!("page `{label}` is empty"), "add a block: `{\"type\": \"header\"}`");
         }
-        let mut place = Place { file, page: label, view, model, ids: HashSet::new() };
+        let mut place = Place { file, page: label, view, model, public, ids: HashSet::new() };
         for (i, b) in d.blocks.iter().enumerate() {
             self.block(&mut place, b, &format!("blocks.{i}"));
         }
@@ -309,6 +315,9 @@ impl<'a> Ck<'a> {
         if !c.views.is_empty() && !c.views.contains(&place.view) {
             self.err_help("page", file, place.at(&at), format!("`{kind}` shows the record of a record's page, and this page has none"), "put it on a model's record page: `\"resource\": \"Order\", \"view\": \"record\"`");
         }
+        if place.public {
+            self.shows_only(place, kind, map, &at);
+        }
         for (key, value) in map {
             if key == "type" || key == "id" {
                 continue;
@@ -342,6 +351,80 @@ impl<'a> Ck<'a> {
             self.err_help("page", file, place.at(&at), format!("a {kind} needs `model`: this page is not a model's"), "`\"model\": \"Order\"`");
         }
         self.semantics(place, kind, map, &at);
+    }
+
+    /// A page open to anyone only shows: nothing on it changes a record, and
+    /// nothing on it reads who is signed in, since nobody need be.
+    fn shows_only(&mut self, place: &Place, kind: &str, map: &serde_json::Map<String, Value>, at: &str) {
+        let file = place.file;
+        let signed_in = "put it on a page for signed-in users";
+        let refuse = |ck: &mut Self, at: String, what: String, help: &str| {
+            ck.err_help("page", file, place.at(&at), format!("a page open to anyone only shows: {what}"), help.to_string());
+        };
+        match kind {
+            "form" | "action" => refuse(self, at.to_string(), format!("{} `{kind}` is for someone signed in", if kind == "action" { "an" } else { "a" }), signed_in),
+            "header" => {
+                for (i, item) in map.get("buttons").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    if let Some(text) = item.as_str() {
+                        refuse(self, format!("{at}.buttons.{i}"), format!("`{text}` is for someone signed in"), "a link goes anywhere: `{\"label\": \"Sign in\", \"to\": \"/login\"}`");
+                    }
+                }
+            }
+            "table" => {
+                for key in ["actions", "bulk"] {
+                    if map.get(key).is_some_and(|v| v != &json!(false) && v != &json!([])) {
+                        refuse(self, format!("{at}.{key}"), "its rows are not acted on".into(), &format!("leave `{key}` out"));
+                    }
+                }
+                if map.get("import") == Some(&json!(true)) {
+                    refuse(self, format!("{at}.import"), "records are not made from a file here".into(), "leave `import` out");
+                }
+                for (i, col) in map.get("columns").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    if col.get("editable") == Some(&json!(true)) {
+                        refuse(self, format!("{at}.columns.{i}.editable"), "a cell is not changed here".into(), "leave `editable` out");
+                    }
+                }
+                self.filters_a_visitor_can_use(place, map, at);
+            }
+            "kanban" if map.get("movable") == Some(&json!(true)) => refuse(self, format!("{at}.movable"), "its cards are not moved".into(), "leave `movable` out"),
+            _ => {}
+        }
+        // The blocks inside it are looked at on their own.
+        let own: serde_json::Map<String, Value> = map.iter().filter(|(k, _)| *k != "blocks" && *k != "tabs").map(|(k, v)| (k.clone(), v.clone())).collect();
+        if Value::Object(own).to_string().contains("auth.user(") {
+            self.err_help(
+                "page",
+                file,
+                place.at(at),
+                "`auth.user()` is the user signed in, and a page open to anyone has visitors who are not",
+                "leave the condition out, or let only signed-in users open the page",
+            );
+        }
+    }
+
+    /// A filter by a relation chooses from the related records. Where a
+    /// visitor sees the table, they must be let to list those too, or the
+    /// filter is one that only works for someone signed in.
+    fn filters_a_visitor_can_use(&mut self, place: &Place, map: &serde_json::Map<String, Value>, at: &str) {
+        let anyone_lists = |ck: &Self, model: &str| {
+            ck.src.policies.iter().find(|p| p.model == model).and_then(|p| p.rules.get("list")).is_some_and(|who| who.iter().any(|w| w == "public"))
+        };
+        let Some(model) = Self::block_model(place, map) else { return };
+        if !anyone_lists(self, &model) {
+            return;
+        }
+        for (i, name) in map.get("filters").and_then(Value::as_array).into_iter().flatten().enumerate() {
+            let Some(name) = name.as_str() else { continue };
+            let target = self.src.model(&model).and_then(|m| m.field(name)).filter(|f| f.kind == "belongs_to").and_then(|f| f.model.clone());
+            let Some(target) = target.filter(|t| !anyone_lists(self, t)) else { continue };
+            self.err_help(
+                "page",
+                place.file,
+                place.at(&format!("{at}.filters.{i}")),
+                format!("`{name}` chooses from the {target} records, and a visitor may not list them"),
+                format!("let anyone list them (`\"list\": [\"public\"]` in {target}'s policy), or leave the filter out"),
+            );
+        }
     }
 
     /// The model a block reads.

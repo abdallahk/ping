@@ -268,7 +268,8 @@ pub struct PageDecl {
     /// Where a custom page is, under the pages' prefix: `overview`.
     pub path: Option<String>,
     pub domain: Option<String>,
-    /// Who may open a custom page, as a policy writes it. Signed-in users by default.
+    /// Who may open a custom page, as a policy writes it. Signed-in users by
+    /// default; `public` opens it to anyone.
     #[serde(default)]
     pub allow: Vec<String>,
     /// Its icon in the sidebar: a lucide-react name.

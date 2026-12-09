@@ -1728,21 +1728,40 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         }
     }
     let custom: Vec<(&PageInfo, Place)> = app.pages.iter().filter(|p| p.is_custom()).filter_map(|p| pages::place(app, p).map(|place| (p, place))).collect();
-    if !custom.is_empty() {
+    if custom.iter().any(|(page, _)| !page.is_public()) {
         lines.push('\n');
     }
+    // The pages open to anyone are served outside the signed-in pages, as PHP serves them.
+    let mut open = String::new();
     for (page, place) in &custom {
         let pkg = page_package(page);
         let alias = format!("{pkg}page");
         imports.push((alias.clone(), format!("app/handlers/web/pages/{pkg}")));
         for (verb, path, handler, name) in page_routes(&alias, page, place) {
-            line(&mut lines, &verb, &path, &handler, &name);
+            if page.is_public() {
+                open.push_str(&format!("\tanyone.{verb}({}, {handler}).Name({})\n", quote(&format!("/{path}")), quote(&format!("highlevel.{name}"))));
+            } else {
+                line(&mut lines, &verb, &path, &handler, &name);
+            }
         }
     }
     imports.push(("shared".into(), "app/handlers/web/shared".into()));
     imports.push(("shell".into(), "app/handlers/web/shell".into()));
-    lines.push_str("\n\t// The records a combobox chooses from, as the user types.\n");
-    line(&mut lines, "Get", "_options/{model}", "shared.Options", "options");
+    if pages::options_open(app) {
+        // A filter on a page open to anyone chooses from records too.
+        open.push_str("\n\t// The records a combobox chooses from, as the user types: a visitor's\n\t// too, where the model's policy lets anyone list them.\n");
+        open.push_str(&format!("\tanyone.Get({}, shared.Options).Name({})\n", quote("/_options/{model}"), quote("highlevel.options")));
+    } else {
+        lines.push_str("\n\t// The records a combobox chooses from, as the user types.\n");
+        line(&mut lines, "Get", "_options/{model}", "shared.Options", "options");
+    }
+    if !open.is_empty() {
+        let group = match ui.prefix.as_deref() {
+            Some(prefix) => format!("route.Prefix({})", quote(&format!("/{prefix}"))),
+            None => "route".to_string(),
+        };
+        open = format!("\n\t// The pages open to anyone, signed in or not.\n\tanyone := {group}\n{open}");
+    }
     if has_bell(app) {
         lines.push_str("\n\t// The signed-in user's notifications, for the bell in the header.\n");
         line(&mut lines, "Get", "_notifications", "shared.Notifications", "notifications.index");
@@ -1752,6 +1771,9 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
     }
     // A form with files, and a file of rows to import, are read in the order they were sent, as PHP reads them.
     let files = app.entities.iter().any(|e| e.fields.iter().any(|f| f.is_file())) || app.pages.iter().any(|p| p.server_blocks().iter().any(|b| pages::imports(b)));
+    // With every page open to anyone, there is no group for signed-in users.
+    let signed_in = !lines.trim().is_empty();
+    let files = files && signed_in;
     if files {
         imports.push(("highlevel".into(), "app/internal/highlevel".into()));
     }
@@ -1766,8 +1788,11 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         Some(prefix) => format!("route.Prefix({}).Middleware({middleware})", quote(&format!("/{prefix}"))),
         None => format!("route.Middleware({middleware})"),
     };
+    // A function starts at its first line: no blank one before it.
+    let lines = if signed_in { format!("\tpages := {group}\n{lines}") } else { String::new() };
+    let open = if signed_in { open } else { open.trim_start_matches('\n').to_string() };
     let content = format!(
-        "{HEADER}package routes\n\nimport (\n\t\"go.laravel.com/auth\"\n\t\"go.laravel.com/middleware\"\n\t\"go.laravel.com/routing\"\n\n{own})\n\n// HighlevelWeb adds the app's own pages, for signed-in users with a verified\n// email, beside the starter kit's, and the shell the PHP kit has around\n// them. Each page is named under `highlevel.`, so no route of your own\n// takes its name.\nfunc HighlevelWeb(route *routing.Router) {{\n\tpages := {group}\n{lines}{shell}}}\n",
+        "{HEADER}package routes\n\nimport (\n\t\"go.laravel.com/auth\"\n\t\"go.laravel.com/middleware\"\n\t\"go.laravel.com/routing\"\n\n{own})\n\n// HighlevelWeb adds the app's own pages, for signed-in users with a verified\n// email, beside the starter kit's, and the shell the PHP kit has around\n// them. Each page is named under `highlevel.`, so no route of your own\n// takes its name.\nfunc HighlevelWeb(route *routing.Router) {{\n{lines}{open}{shell}}}\n",
         shell = super::go_front::shell_routes()
     );
     GenFile::new("routes/highlevel_web_gen.go", content).of("ui", "routes")

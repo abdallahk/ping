@@ -70,6 +70,8 @@ fn base(app: &AppManifest) -> GenFile {
         tables.push_str(&table_php(app, &model, &class, &rows, "        "));
     }
     let uses: String = uses.iter().map(|u| format!("use {u};\n")).collect();
+    // Only an app with a page open to anyone asks for one without signing in.
+    let visitor = if app.pages.iter().any(PageInfo::is_public) { VISITOR } else { "" };
     let content = format!(
         r#"{HEADER}namespace Tests\Feature\Highlevel;
 
@@ -111,7 +113,7 @@ abstract class PageTestCase extends DryRunTestCase
         }}
     }}
 
-    /** That a record's page shows what its dry run shows of the record. */
+{visitor}    /** That a record's page shows what its dry run shows of the record. */
     protected function assertShows(string $url, mixed $record): void
     {{
         $response = $this->page($url);
@@ -175,6 +177,18 @@ abstract class PageTestCase extends DryRunTestCase
     GenFile::new("tests/Feature/Highlevel/PageTestCase.php", content)
 }
 
+/// What a page open to anyone is held to, for a visitor who is not signed in.
+const VISITOR: &str = r#"    /** That a page open to anyone opens for a visitor who is not signed in. */
+    protected function assertOpensForAnyone(string $url, string $component): void
+    {
+        $response = $this->page($url);
+        $status = $response->status();
+        $this->check($status === 200, "{$url} answered {$status} to a visitor, where it was to open.");
+        $this->check($response->json('component') === $component, "{$url} drew ".$this->shown($response->json('component')).", where {$component} was expected.");
+    }
+
+"#;
+
 /// The dry run of a page, from the sample records at the moment tests are played.
 fn read(app: &AppManifest, page: &PageInfo, who: Option<String>, records: &Value) -> Result<Value, String> {
     let scenario = PageScenario {
@@ -228,8 +242,13 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str, records: &Value) -
                     }
                 }
             }
-            let mut body = format!("        $this->startFrom({moment}, self::RECORDS);\n\n        $this->getJson({})->assertUnauthorized();\n", q(&url));
-            for block in &blocks {
+            // A visitor who is not signed in is let in only by a page open to anyone.
+            let mut body = if page.is_public() {
+                format!("        $this->startFrom({moment}, self::RECORDS);\n\n        $this->assertOpensForAnyone({}, {});\n", q(&url), q(&component))
+            } else {
+                format!("        $this->startFrom({moment}, self::RECORDS);\n\n        $this->getJson({})->assertUnauthorized();\n", q(&url))
+            };
+            for block in blocks.iter().filter(|_| !page.is_public()) {
                 body.push_str(&format!("        $this->getJson({})->assertUnauthorized();\n", q(block)));
             }
             let listed: Vec<String> = opens.iter().map(|(id, open)| format!("{id} => {open}")).collect();
@@ -247,11 +266,27 @@ fn page_file(app: &AppManifest, page: &PageInfo, class: &str, records: &Value) -
                 call
             });
             let rule = first["for"].as_str().unwrap_or_default();
-            methods.push(format!(
-                "    /** A guest is let in nowhere; a user as the page's rule says: {}. */\n    public function {}(): void\n    {{\n{body}    }}\n",
-                rule.replace("*/", "* /"),
-                method_name("who may open it", &mut taken)
-            ));
+            let said = if page.is_public() { "Anyone opens it, signed in or not.".to_string() } else { format!("A guest is let in nowhere; a user as the page's rule says: {}.", rule.replace("*/", "* /")) };
+            methods.push(format!("    /** {said} */\n    public function {}(): void\n    {{\n{body}    }}\n", method_name("who may open it", &mut taken)));
+
+            // What a visitor sees of a page open to anyone: each block as its model's policy lets a guest read it.
+            let visitor = if page.is_public() { read(app, page, Some("guest".into()), records).ok() } else { None };
+            if let Some(seen) = visitor.filter(|seen| seen["opens"] == true && seen["blocks"].as_object().is_some_and(|b| !b.is_empty())) {
+                let mut body = format!("        $this->startFrom({moment}, self::RECORDS);\n\n");
+                for (block, read) in seen["blocks"].as_object().into_iter().flatten() {
+                    let address = q(&format!("{url}/data/{block}"));
+                    if read.get("hidden").is_some() {
+                        body.push_str(&format!("        $this->assertHidden({address});\n"));
+                        continue;
+                    }
+                    let start = format!("        $this->assertReads({address}, ");
+                    body.push_str(&format!("{start}{});\n", php(&read["data"], 2, start.len())));
+                }
+                methods.push(format!(
+                    "    /** What a visitor sees, signed in as nobody: what the dry run reads for a guest. */\n    public function {}(): void\n    {{\n{body}    }}\n",
+                    method_name("what a visitor sees", &mut taken)
+                ));
+            }
 
             // What each user it opens for sees: the record, and each block's records.
             let user_class = model_class(app, USER);

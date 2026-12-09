@@ -3092,6 +3092,14 @@ fn go_is_written_with_its_conformance_host() {
     assert!(wiring.contains("routes.HighlevelWeb(route)"), "{wiring}");
     let web = fs::read_to_string(dir.join("routes/highlevel_web_gen.go")).unwrap();
     assert!(web.contains("pages := route.Middleware(auth.Authenticate{}, auth.RequireVerifiedEmail{}, highlevel.KeepForm{})"), "{web}");
+    // A page open to anyone is served with no middleware before it, and opens for whoever asks.
+    assert!(
+        web.contains("\t// The pages open to anyone, signed in or not.\n\tanyone := route\n\tanyone.Get(\"/catalog\", catalogpage.Show).Name(\"highlevel.pages.catalog\")\n"),
+        "{web}"
+    );
+    assert!(!web.contains("pages.Get(\"/catalog\""), "{web}");
+    let open = fs::read_to_string(dir.join("policies/pages_gen.go")).unwrap();
+    assert!(open.contains("func OpenCatalog(_ *models.User) bool {\n\treturn true\n}"), "{open}");
     for line in [
         "pages.Get(\"/orders/data/{block}\", orders.IndexData).Name(\"highlevel.orders.index.data\")",
         "pages.Post(\"/orders/act/{block}\", orders.IndexAct).Name(\"highlevel.orders.index.act\")",

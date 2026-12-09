@@ -4,7 +4,7 @@
   "domain": "Sales",
   "model": "Product",
   "rules": {
-    "list": ["authenticated"],
+    "list": ["public"],
     "show": ["authenticated"],
     "create": ["authenticated"],
     "update": ["authenticated"],

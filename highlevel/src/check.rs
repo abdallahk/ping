@@ -1857,6 +1857,63 @@ mod tests {
     }
 
     #[test]
+    fn a_page_open_to_anyone_only_shows() {
+        let page = |allow: &str, blocks: &str| format!(r#"[{TICKET}, {{"kind": "page", "name": "Desk", "path": "desk", "allow": {allow}, "blocks": [{blocks}]}}]"#);
+        let good = messages(&page(
+            r#"["public"]"#,
+            r#"{"type": "header", "buttons": [{"label": "Sign in", "to": "/login"}]},
+               {"type": "stat", "model": "Ticket", "label": "All"},
+               {"type": "table", "model": "Ticket", "actions": false, "filters": ["status"]},
+               {"type": "kanban", "model": "Ticket", "group": "status"}"#,
+        ));
+        assert!(good.is_empty(), "{good:?}");
+
+        let all = messages(&page(
+            r#"["public", "role:admin"]"#,
+            r#"{"type": "header", "buttons": ["create:Ticket"]},
+               {"type": "form", "model": "Ticket"},
+               {"type": "table", "model": "Ticket", "actions": ["delete"], "bulk": ["delete"], "import": true, "columns": ["title", {"field": "urgent", "editable": true}]},
+               {"type": "kanban", "model": "Ticket", "group": "status", "movable": true},
+               {"type": "grid", "blocks": [{"type": "list", "model": "Ticket", "where": {"title": "auth.user().name"}}]}"#,
+        ))
+        .join("\n");
+        for expected in [
+            "`public` lets everyone in, so the rules beside it let in nobody new",
+            "a page open to anyone only shows: `create:Ticket` is for someone signed in | a link goes anywhere",
+            "a page open to anyone only shows: a `form` is for someone signed in | put it on a page for signed-in users",
+            "a page open to anyone only shows: its rows are not acted on | leave `actions` out",
+            "a page open to anyone only shows: its rows are not acted on | leave `bulk` out",
+            "a page open to anyone only shows: records are not made from a file here",
+            "a page open to anyone only shows: a cell is not changed here",
+            "a page open to anyone only shows: its cards are not moved",
+            "`auth.user()` is the user signed in, and a page open to anyone has visitors who are not",
+        ] {
+            assert!(all.contains(expected), "missing: {expected}\n{all}");
+        }
+        // The grid is not blamed for what a block inside it reads.
+        assert_eq!(all.matches("`auth.user()` is the user signed in").count(), 1, "{all}");
+        // A page for signed-in users keeps all of it.
+        let signed_in = messages(&page(r#"["authenticated"]"#, r#"{"type": "form", "model": "Ticket"}, {"type": "table", "model": "Ticket", "import": true}"#));
+        assert!(signed_in.is_empty(), "{signed_in:?}");
+
+        // A filter by a relation chooses from records a visitor must be let to list.
+        let shelf = |topics: &str| {
+            format!(
+                r#"[{{"kind": "model", "name": "Topic", "fields": [{{"name": "name", "type": "text"}}]}},
+                {{"kind": "policy", "name": "TopicPolicy", "model": "Topic", "rules": {{"list": ["{topics}"]}}}},
+                {{"kind": "model", "name": "Guide", "fields": [{{"name": "title", "type": "text"}}, {{"name": "topic", "type": "belongs_to", "model": "Topic"}}]}},
+                {{"kind": "policy", "name": "GuidePolicy", "model": "Guide", "rules": {{"list": ["public"]}}}},
+                {{"kind": "ui"}},
+                {{"kind": "page", "name": "Guides", "path": "guides", "allow": ["public"], "blocks": [{{"type": "table", "model": "Guide", "filters": ["topic"]}}]}}]"#
+            )
+        };
+        let closed = messages(&shelf("authenticated")).join("\n");
+        assert!(closed.contains("`topic` chooses from the Topic records, and a visitor may not list them | let anyone list them (`\"list\": [\"public\"]` in Topic's policy), or leave the filter out"), "{closed}");
+        let open = messages(&shelf("public"));
+        assert!(open.is_empty(), "{open:?}");
+    }
+
+    #[test]
     fn blocks_and_pages_offer_the_ranges_they_name() {
         let today = messages(&format!(r#"[{TICKET}, {{"kind": "page", "name": "Desk", "path": "desk", "range": "today", "blocks": [{{"type": "stat", "model": "Ticket", "label": "A", "range": "page"}}]}}]"#)).join("\n");
         assert!(today.contains("the page starts at `today`, which its control does not offer | offer it"), "{today}");

@@ -1610,11 +1610,27 @@ fn page_policies(app: &AppManifest) -> GenFile {
     GenFile::new("src/policies/pages.rs", format!("{HEADER}//! Who may open the app's own pages.\n\n{imports}{funcs}")).of("pages", "policies")
 }
 
+/// Lines of routes and the comments before them, each line that far in; a
+/// line left blank stays blank.
+fn inset(lines: &[String], by: &str) -> String {
+    let mut out = String::new();
+    for line in lines.iter().flat_map(|l| l.split_inclusive('\n')) {
+        if line != "\n" {
+            out.push_str(by);
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The pages' routes, as PHP declares them in routes/highlevel/web.php: every
 /// model's, then the pages of the app's own, then what every page asks, for
-/// signed-in users with a verified email, under the prefix.
+/// signed-in users with a verified email, under the prefix; and after them
+/// the pages open to anyone.
 fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
     let mut lines = String::new();
+    // The routes of the pages open to anyone, which are served outside the signed-in pages, as PHP serves them.
+    let mut open: Vec<String> = Vec::new();
     let mut modules: BTreeSet<String> = BTreeSet::new();
     let mut pending = "";
     for r in web_routes(app) {
@@ -1624,15 +1640,29 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
             }
             continue;
         };
+        let root = module.split("::").next().unwrap_or(&module).to_string();
+        modules.insert(if root == "web" { "self".to_string() } else { root });
+        let handler = if module == "web" { format!("web::{func}") } else { format!("{module}::{func}") };
+        let line = format!("route.{}({}, {handler});\n", r.verb, lit(&format!("/{}", r.path)));
+        if r.open {
+            // What PHP says before it, 8 in there.
+            open.push(format!("{}{line}", r.before.replace("\n        //", "\n//")));
+            continue;
+        }
         let before = if r.before.is_empty() { pending } else { r.before };
         pending = "";
         // PHP's lines are 8 in, the group's here 12.
         lines.push_str(&before.replace("\n        //", "\n            //"));
-        let root = module.split("::").next().unwrap_or(&module).to_string();
-        modules.insert(if root == "web" { "self".to_string() } else { root });
-        let handler = if module == "web" { format!("web::{func}") } else { format!("{module}::{func}") };
-        lines.push_str(&format!("            route.{}({}, {handler});\n", r.verb, lit(&format!("/{}", r.path))));
+        lines.push_str(&format!("            {line}"));
     }
+    // Under the prefix they are a group of their own; without one, routes like any other.
+    let open = match (open.is_empty(), ui.prefix.as_deref()) {
+        (true, _) => String::new(),
+        (false, Some(prefix)) => {
+            format!("\n    // The pages open to anyone, signed in or not.\n    route.prefix({}).group(|route| {{\n{}    }});\n", lit(&format!("/{prefix}")), inset(&open, "        "))
+        }
+        (false, None) => format!("\n    // The pages open to anyone, signed in or not.\n{}", inset(&open, "    ")),
+    };
     // A form with files is read in the order it was sent, as PHP reads it, a file to import included.
     let files = app.entities.iter().any(|e| e.fields.iter().any(FieldInfo::is_file))
         || app.pages.iter().any(|p| p.server_blocks().iter().any(|b| super::pages::imports(b)));
@@ -1650,7 +1680,7 @@ fn routes(app: &AppManifest, ui: &crate::app::UiInfo) -> GenFile {
         &[("crate::highlevel", &kit), ("crate::http::handlers::web", &modules)],
     );
     let content = format!(
-        "{HEADER}//! The routes of the app's pages, as its entries describe them.\n\n{imports}\n{}pub fn routes(route: &mut Router) {{\n{}{group}        .group(|route| {{\n{lines}        }});\n}}\n",
+        "{HEADER}//! The routes of the app's pages, as its entries describe them.\n\n{imports}\n{}pub fn routes(route: &mut Router) {{\n{}{group}        .group(|route| {{\n{lines}        }});\n{open}}}\n",
         comment(
             "The app's own pages, for signed-in users with a verified email, beside the starter kit's, each named under `highlevel.` as PHP names it in `crate::highlevel::named`. The bell's notifications are not served yet.",
             "",
@@ -1752,6 +1782,13 @@ mod tests {
         assert!(routes.contains("        .middleware(KeepForm)\n"), "{routes}");
         assert!(routes.contains("            route.get(\"/orders/{record}/data/{block}\", orders::show_data);\n"), "{routes}");
         assert!(!routes.contains("{endpoint}"), "{routes}");
+        // A page open to anyone is served after the group for signed-in users, outside it.
+        let open = "        });\n\n    // The pages open to anyone, signed in or not.\n    route.get(\"/catalog\", pages::catalog::show);\n    route.get(\"/catalog/data/{block}\", pages::catalog::data);\n";
+        assert!(routes.contains(open), "{routes}");
+        // It opens for a visitor: the user is whoever is signed in, or nobody.
+        let catalog = file("src/http/handlers/web/pages/catalog.rs");
+        assert!(catalog.contains("    let user: Option<User> = request.user().await?;\n    if !policies::open_catalog(user.as_ref()) {\n"), "{catalog}");
+        assert!(file("src/policies/pages.rs").contains("pub fn open_catalog(_user: Option<&User>) -> bool {\n    true\n}"), "{}", file("src/policies/pages.rs"));
         let orders = file("src/http/handlers/web/orders.rs");
         for line in [
             "pub async fn show(request: Request) -> laravel::Result<Response> {\n",

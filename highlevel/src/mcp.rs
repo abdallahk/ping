@@ -661,7 +661,7 @@ const TOOLS: &[Tool] = &[
             Arg::Opt("path", "--path", "Under the pages' prefix. Default: from its name, `sales-report`."),
             Arg::Opt("icon", "--icon", "Its sidebar icon, a lucide-react name: `LayoutDashboard`."),
             Arg::Opt("range", "--range", "Where a date control above its blocks starts: 7d, 30d, 90d, 12m or all. Blocks with `\"range\": \"page\"` follow it."),
-            Arg::Repeated("allow", "--allow", "Who may open it, as a policy says it: `authenticated`, `role:admin`. Default: signed-in users."),
+            Arg::Repeated("allow", "--allow", "Who may open it, as a policy says it: `authenticated`, `role:admin`, or `public` for anyone, signed in or not (such a page only shows). Default: signed-in users."),
             Arg::Flag("no_nav", "--no-nav", "Keep it out of the sidebar."),
             Arg::Opt("domain", "--domain", DOMAIN),
         ],

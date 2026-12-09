@@ -1242,6 +1242,28 @@ async function main() {
   };
   // Grids are named by where they are (grid, grid_2, …), not in the entry.
   const thirdGrid = () => overview().blocks.filter((b) => b.type === 'grid')[2];
+  // A page open to anyone: the layout those pages share, as a visitor sees it and as a user does.
+  await page.click('.pg-link[data-page="Catalog"]');
+  await page.waitForSelector('.sh-open .pv-block[data-block="products"] .pv-big');
+  check('a page open to anyone says so, and is drawn in the layout of those pages, with no sidebar',
+    (await page.innerText('.pg-top .pg-title')).includes('Opens for anyone, signed in or not')
+    && (await page.innerText('.sh-open .sh-open-link.on')) === 'Catalog' && (await page.locator('.pg-frame .sh-side').count()) === 0);
+  check('a visitor is offered the way in, and reads only what anyone may list',
+    (await page.inputValue('.pg-as select')) === 'guest' && (await page.innerText('.sh-open .sh-way')) === 'Log in'
+    && /\d/.test(await page.innerText('.pv-block[data-block="products"] .pv-big'))
+    && (await page.innerText('.pv-block[data-block="orders"]')).includes('nobody signed in may not list Order'));
+  await page.selectOption('.pg-as select', '1');
+  await page.waitForFunction(() => document.querySelector('.sh-open .sh-way').textContent === 'Dashboard');
+  await page.waitForSelector('.pv-block[data-block="orders"] .pv-big');
+  check('a user signed in is offered the dashboard, and reads what they may list',
+    /^Ada Lovelace/.test(await page.innerText('.pv-who')) && /\d/.test(await page.innerText('.pv-block[data-block="orders"] .pv-big')));
+  await page.click('button:has-text("Add a block")');
+  await page.waitForSelector('.pg-palette');
+  const offered = await page.locator('.pg-tile b').allInnerTexts();
+  check('it only shows: no form and no action is offered for it', offered.includes('Table') && offered.includes('Chart') && !offered.includes('Form') && !offered.includes('Action'));
+  await page.click('.drawer button:has-text("Cancel")');
+  await page.click('.pg-link[data-page="Overview"]');
+  await page.waitForSelector('.pv-block[data-block="revenue"] .pv-big');
   check('a page of its own opens with its blocks, and what they read', (await page.locator('.pg-row').count()) === 15 && /\d/.test(await page.innerText('.pv-block[data-block="revenue"] .pv-big')));
   await page.click('.pv-block[data-block="sales"]');
   check('a block chosen in the page is chosen in the outline', await page.isVisible('.pg-row.on[data-id="sales"]'));

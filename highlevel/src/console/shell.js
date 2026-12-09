@@ -565,6 +565,27 @@ function AppShell(opts) {
       opts.main));
 }
 
+/// The layout of a page open to anyone, as the app draws it: the app's mark
+/// and name, the open pages its header links to, the light/dark button, and
+/// the way in: Log in for a visitor, the dashboard for a user signed in.
+function PublicShell(opts) {
+  const look = shellLook();
+  const dark = look.dark && opts.mode === 'dark';
+  const switchTo = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  const onlook = (e) => { if (opts.onlook) { e.stopPropagation(); opts.onlook(); } };
+  const pick = (name) => (e) => { e.preventDefault(); if (opts.onpick) { e.stopPropagation(); opts.onpick(name); } };
+  return h('div', { class: 'sh sh-top sh-open' },
+    h('header', { class: 'sh-head' },
+      ShellBrand(),
+      h('nav', { class: 'sh-tabs' },
+        (opts.links || []).map((l) => h('a', { href: '#', class: 'sh-open-link' + (l.name === opts.current ? ' on' : ''), title: l.url || null, onclick: pick(l.name) }, l.title))),
+      h('span', { class: 'sh-grow' }),
+      h('div', { class: 'sh-buttons' },
+        look.toggle && look.dark && h('button', { type: 'button', class: 'sh-iconbtn sh-toggle', 'aria-label': switchTo, title: switchTo, onclick: onlook }, ShellIcon(dark ? 'Moon' : 'Sun')),
+        h('span', { class: 'pv-btn sh-way ' + (opts.user ? 'outline' : 'primary') }, opts.user ? 'Dashboard' : 'Log in'))),
+    h('div', { class: 'sh-main' }, opts.main));
+}
+
 // A menu left open closes at the next press elsewhere.
 document.addEventListener('click', (e) => {
   if (S && S.shellOpen && !e.target.closest('.sh-menu')) { S.shellOpen = null; render(); }
