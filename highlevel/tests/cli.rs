@@ -1141,9 +1141,37 @@ fn dev_runs_the_app_and_applies_changes() {
     let calls = || fs::read_to_string(&log).unwrap_or_default();
 
     // Without a Laravel app there is nothing to run.
-    let none = highlevel(&dir, &["dev"]);
+    let none = highlevel(&dir, &["dev", "--no-console"]);
     assert_eq!(none.code, 1);
-    assert!(none.err.contains("not a Laravel app"), "{}", none.err);
+    assert!(none.err.contains("There is no app here to run yet") && none.err.contains("`highlevel new`"), "{}", none.err);
+    // With the console, it serves the console alone, and says why.
+    {
+        use std::io::BufRead;
+        let mut alone = Command::new(env!("CARGO_BIN_EXE_highlevel"))
+            .arg("-C")
+            .arg(&dir)
+            .args(["dev", "--console-port", "0"])
+            .env("PATH", with_path(&bin))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut said = String::new();
+        let mut lines = std::io::BufReader::new(alone.stdout.take().unwrap()).lines();
+        while let Some(Ok(line)) = lines.next() {
+            said.push_str(&line);
+            said.push('\n');
+            if line.starts_with("Highlevel console: ") {
+                break;
+            }
+        }
+        let _ = alone.kill();
+        let _ = alone.wait();
+        assert!(said.contains("There is no app here to run yet") && said.contains("the console is served alone"), "{said}");
+        let url = said.lines().find_map(|l| l.strip_prefix("Highlevel console: http://")).unwrap().trim_end_matches('/').to_string();
+        assert!(url.starts_with("127.0.0.1:"), "{said}");
+        assert!(!calls().contains("artisan serve"), "{}", calls());
+    }
 
     fs::write(dir.join("artisan"), "").unwrap();
     let mut dev = Command::new(env!("CARGO_BIN_EXE_highlevel"))
@@ -1161,7 +1189,9 @@ fn dev_runs_the_app_and_applies_changes() {
         let calls = calls();
         ["artisan serve --host 127.0.0.1 --port 8123", "artisan queue:listen", "artisan schedule:work"].iter().all(|c| calls.contains(c))
     });
-    assert!(calls().starts_with("--version\nartisan migrate --force\n"), "{}", calls());
+    // (Before them, only questions of its version: which PHP to start.)
+    let asked: Vec<String> = calls().lines().filter(|l| !l.contains("PHP_VERSION")).map(str::to_string).collect();
+    assert_eq!(asked[..2], ["--version", "artisan migrate --force"], "{}", calls());
     assert!(dir.join("app/Domains/Sales/Models/Order.php").exists());
 
     // The console is served beside the app and knows where the app runs.

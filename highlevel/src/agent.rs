@@ -69,7 +69,9 @@ impl Harness {
 
     /// Its version, if it is installed here and answers.
     pub fn version(self) -> Option<String> {
-        let out = Command::new(self.program()).arg("--version").env("PATH", crate::setup::path()).stdin(Stdio::null()).output().ok()?;
+        let mut command = Command::new(self.program());
+        command.arg("--version").env("PATH", crate::setup::path());
+        let out = crate::setup::finished(command, crate::setup::ASKED)?;
         let said = String::from_utf8_lossy(&out.stdout);
         out.status.success().then(|| said.lines().next().unwrap_or("").trim().to_string())
     }
@@ -198,7 +200,7 @@ fn end(child: &mut Child) {
             libc::kill(-group, libc::SIGTERM);
         }
     }
-    let _ = child.kill();
+    crate::make::end_tree(child);
 }
 
 fn clip(text: &str) -> String {
@@ -394,14 +396,9 @@ fn opencode_config(exe: &Path, root: &Path) -> Value {
 fn claude_status() -> Value {
     let program = program();
     let Some(version) = Harness::Claude.version() else { return json!({ "installed": false, "program": program }) };
-    let auth = Command::new(&program)
-        .args(["auth", "status", "--json"])
-        .env("PATH", crate::setup::path())
-        .stdin(Stdio::null())
-        .output()
-        .ok()
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-        .unwrap_or(Value::Null);
+    let mut asked = Command::new(&program);
+    asked.args(["auth", "status", "--json"]).env("PATH", crate::setup::path());
+    let auth = crate::setup::finished(asked, crate::setup::ASKED).and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok()).unwrap_or(Value::Null);
     json!({
         "installed": true,
         "program": program,

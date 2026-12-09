@@ -69,12 +69,48 @@ async function api(method, path, body) {
 }
 
 async function hubApi(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    consoleGone('down');
+    throw e;
+  }
+  // The page's token is the console's it came from: a console started again has another.
+  if (response.status === 403) {
+    consoleGone('restarted');
+    throw new Error('The console was started again.');
+  }
+  consoleBack();
   return response.json();
+}
+
+/// The command that starts this console again, and the folder to run it in.
+function consoleCommand() {
+  if (S.hub && S.hub.mode === 'workspace') return { command: 'highlevel dev', folder: S.hub.root };
+  const st = S.state || {};
+  return { command: st.app ? 'highlevel dev' : 'highlevel console', folder: st.root };
+}
+
+/// Said across the top while the console cannot be reached, until it can.
+function consoleGone(why) {
+  const { command, folder } = consoleCommand();
+  const text = why === 'restarted'
+    ? ['The console was started again since this page was opened. Reload the page to carry on.']
+    : ['The console is not answering: it was stopped. Start it again with ', h('code', {}, command), folder ? [' in ', h('code', {}, folder)] : '', ', then reload this page.'];
+  const bar = h('div', { class: 'gone-bar', role: 'alert' }, Icon('CircleAlert'), h('span', { class: 'grow' }, text),
+    h('button', { class: 'btn small', onclick: () => location.reload() }, 'Reload'));
+  const was = document.querySelector('.gone-bar');
+  if (was) was.replaceWith(bar); else document.body.append(bar);
+}
+
+function consoleBack() {
+  const bar = document.querySelector('.gone-bar');
+  if (bar) bar.remove();
 }
 
 const tool = (name, args) => api('POST', '/api/tool/' + name, args || {});
@@ -740,6 +776,11 @@ async function makePoll(force) {
   m.next = got.next;
   m.running = got.running;
   m.ok = got.ok;
+  // The email a run was given is the one to make it again with, until it is changed.
+  if (got.command !== m.command) {
+    const admin = /--admin (\S+)/.exec(got.command || '');
+    if (admin && !m.admin.trim()) m.admin = admin[1];
+  }
   m.command = got.command;
   m.stopping = got.stopping;
   if (was && !m.running) {
@@ -758,6 +799,12 @@ async function makePoll(force) {
     if (atEnd) log.scrollTop = log.scrollHeight;
   }
   for (const took of document.querySelectorAll('.make-took')) took.textContent = makeTook();
+  // The steps follow the run: each as it starts.
+  const steps = document.querySelector('.make-steps');
+  if (steps && typeof MakeSteps === 'function') {
+    const now = MakeSteps();
+    if (now.textContent !== steps.textContent) steps.replaceWith(now);
+  }
 }
 
 /// How long the run has taken, while it runs.
@@ -772,8 +819,87 @@ function makeTook() {
 function makeLacks() {
   const m = S.make;
   if (m.running || m.ok !== false || m.stopping) return null;
-  const lacks = m.lines.some((l) => /^error: (these programs are needed|\w+ apps are made by the Laravel CLI)/.test(l));
-  return lacks && S.hub && S.hub.mode === 'workspace' ? '/#/setup/tools' : lacks ? '' : null;
+  const lacks = m.lines.some((l) => /^error: this computer is not ready to make a/.test(l));
+  return lacks && S.hub && S.hub.mode === 'workspace' ? '/#/setup/tools/' + appLang() + '/' + encodeURIComponent(S.folder || '') : lacks ? '' : null;
+}
+
+/// What making the app again does after a run that did not finish: it
+/// carries on where some steps were done, and starts afresh where the run
+/// made nothing, as when the starter kit's own download failed.
+function makingAgain() {
+  return S.state && S.state.unfinished ? 'Making it again carries on from the step that stopped.' : 'Nothing was made, so making it again starts afresh.';
+}
+
+/// Causes people often meet, read from the output of the step that failed:
+/// what it says, a title, what to do, and a command or a page that helps.
+const MAKE_TROUBLES = [
+  {
+    when: /Could not authenticate against github\.com|API rate limit exceeded|api\.github\.com.*\b(403|429)\b/i,
+    title: 'GitHub turned Composer away',
+    text: 'Composer downloads the starter kit’s packages from GitHub, and GitHub refused it: it limits the downloads it serves to a network, and a slow or filtered connection makes Composer ask more. Wait a few minutes and make it again, or give Composer a GitHub token, which lifts the limit. A token with no scopes will do:',
+    command: 'composer config --global --auth github-oauth.github.com <token>',
+    link: ['Make a token on GitHub', 'https://github.com/settings/tokens/new?description=Composer'],
+  },
+  {
+    when: /curl error (6|7|28|35|52|56)\b|Could not resolve host|Connection (timed out|refused)|Proxy CONNECT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|getaddrinfo|network is unreachable|i\/o timeout|dial tcp|TLS handshake timeout|failed to fetch|unable to get local issuer certificate/i,
+    title: 'A download did not get through',
+    text: 'The network did not let a download through: it timed out, a host could not be found, or a proxy cut it off. Check the connection, and any proxy, VPN or firewall, then make it again.',
+  },
+  {
+    when: /No space left on device|ENOSPC|Disk quota exceeded/i,
+    title: 'The disk is full',
+    text: 'A step could not write: the disk has no space left. Free some space, then make it again.',
+  },
+  {
+    when: /requires ext-([a-z0-9_]+)|PHP extension ([a-z0-9_]+) is missing|ext-([a-z0-9_]+) \* -> it is missing/i,
+    title: 'PHP lacks an extension',
+    text: (found) => 'PHP has no `' + (found[1] || found[2] || found[3]) + '` extension, and the starter kit needs it. Install PHP with Setup (php.new’s PHP has the extensions Laravel uses), or turn the extension on in your php.ini, then make it again.',
+  },
+  {
+    when: /requires php [^\n]*but your php version \(([\d.]+)\)|Root composer\.json requires php ([^\s,]+)/i,
+    title: 'This PHP is the wrong version',
+    text: 'Composer says the starter kit needs another version of PHP than the one found here. Install PHP with Setup, then make it again; its last lines name the version it needs.',
+  },
+  {
+    when: /requires rustc ([\d.]+)/i,
+    title: 'Rust is too old',
+    text: (found) => 'This app needs Rust ' + found[1] + ' or later. Run `rustup update`, then make it again.',
+  },
+  {
+    when: /go\.mod requires go >= ([\d.]+)/i,
+    title: 'Go is too old',
+    text: (found) => 'This app needs Go ' + found[1] + ' or later, and this Go may not fetch it (GOTOOLCHAIN is local). Install a newer Go with Setup, then make it again.',
+  },
+  {
+    when: /EACCES|Permission denied|EPERM|Operation not permitted/i,
+    title: 'A file could not be written',
+    text: 'A step was not allowed to write a file. Check that the project’s folder is yours, and that the `.npm` and `.composer` folders in your home folder are too: a past `sudo npm` or `sudo composer` leaves them owned by root. Then make it again.',
+  },
+];
+
+/// Why `highlevel new` stopped, where the output of the step that failed shows
+/// a cause people often meet: null when it does not, and its last lines say why.
+function makeTrouble() {
+  const m = S.make;
+  if (m.running || m.ok !== false || m.stopping || makeLacks() !== null) return null;
+  let from = 0;
+  m.lines.forEach((line, i) => { if (/^==> /.test(line)) from = i; });
+  const out = m.lines.slice(from).join('\n');
+  for (const t of MAKE_TROUBLES) {
+    const found = t.when.exec(out);
+    if (found) return { title: t.title, text: typeof t.text === 'function' ? t.text(found) : t.text, command: t.command, link: t.link };
+  }
+  return null;
+}
+
+/// What stopped the run, and the way on, above its output.
+function MakeTrouble() {
+  const t = makeTrouble();
+  if (!t) return null;
+  return h('div', { class: 'make-trouble', role: 'note' }, Icon('CircleAlert'),
+    h('div', { class: 'grow' }, h('strong', {}, t.title), h('p', {}, About(t.text)),
+      t.command && h('pre', { class: 'code' }, t.command),
+      t.link && h('a', { href: t.link[1], target: '_blank', rel: 'noreferrer' }, t.link[0], Icon('ExternalLink'))));
 }
 
 function MakeLines() {
@@ -801,6 +927,21 @@ async function stopMake() {
   render();
 }
 
+/// How to run the app made here, as this console stands: `highlevel dev`
+/// in the project's folder, which runs the app with a console of its own
+/// beside it (in a work directory) or in place of this one. `brief` gives
+/// one line, for the health card.
+function RunAdvice(brief) {
+  const runs = appLang() === 'php' ? 'the app, its queue worker and its scheduler' : ['the kit’s ', code('npm run dev'), ': the app, its queue worker and Vite'];
+  const workspace = S.hub && S.hub.mode === 'workspace';
+  const folder = S.state.root || S.folder || '';
+  if (brief) return ['Run ', code('highlevel dev'), workspace ? [' in ', h('span', { title: folder }, 'its folder')] : ' here', ' to run it.'];
+  const said = workspace
+    ? ['In a terminal. It runs ', runs, ', with a console of its own beside it that applies each change as you make it.']
+    : ['Stop this console first (Ctrl+C where it runs): ', code('highlevel dev'), ' runs ', runs, ', with this console beside it, applying each change as you make it.'];
+  return [h('pre', { class: 'code run-commands' }, workspace ? 'cd ' + folder + '\nhighlevel dev' : 'highlevel dev'), h('span', { class: 'run-said' }, said)];
+}
+
 /// Make the app around the entries, in this folder, with `highlevel new`:
 /// a button, and its output as it runs. The same command can be run in a
 /// terminal instead, and either carries on from where the other stopped.
@@ -822,27 +963,29 @@ function MakeApp(lang, pages) {
     return h('div', { class: 'make-app' },
       h('div', { class: 'make-head' }, tag('Made', 'ok'), code(m.command)),
       scrolled(log),
-      h('p', { class: 'para' }, 'The ' + l.framework + ' app is in this folder, around these entries. ',
-        php
-          ? ['To run it, stop this console (Ctrl+C where it runs) and start ', code('highlevel dev'), ' here: it runs the app, its queue worker and scheduler, with this console beside it, and applies each change as you make it.']
-          : ['To run it, run ', code('npm run dev'), ' in a terminal in this folder: the app, its queue worker and Vite. Keep this console open beside it, and apply after each change.']));
+      h('p', { class: 'para' }, 'The ' + l.framework + ' app is in this folder, around these entries. To run it:'), RunAdvice());
   }
   const failed = m.ok === false;
   const stopped = failed && m.stopping;
   return h('div', { class: 'make-app' },
     failed && h('div', { class: 'make-head' }, stopped ? tag('Stopped') : tag('Did not finish', 'delete'), code(m.command)),
+    failed && !stopped && MakeTrouble(),
     failed && scrolled(log),
     h('p', { class: 'para' }, stopped
-      ? 'Stopped before it finished. Make it again to carry on from the step it stopped at.'
+      ? 'Stopped before it finished. ' + makingAgain()
+      : failed && makeTrouble()
+      ? makeTrouble().title + '. Once that is put right, make it again. ' + makingAgain()
       : failed && makeLacks() !== null
       ? 'A program it needs is missing; its last lines say which. ' + (makeLacks() ? 'Install it with Setup, then make the app again.' : 'Install it, then make the app again.')
       : failed
-      ? 'Its last lines say why. Once that is fixed, make it again: it carries on from the step that stopped.'
+      ? 'Its last lines say why. Once that is fixed, make it again. ' + makingAgain()
+      : S.state.unfinished
+      ? ['Making the app stopped part-way: ' + S.state.unfinished.done + ' of ' + S.state.unfinished.total + ' steps are done, and ', code(S.state.unfinished.next), ' is next. Make it again to carry on from there; nothing done is done twice.']
       : ['Makes the ' + l.framework + ' app in this folder from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '') + '. It takes a few minutes, and needs ' + (NEEDS[lang] || NEEDS.php) + ': ', code('highlevel doctor'), ' says what is missing.']),
     field('Your email, to sign in with', input(m.admin, (v) => { m.admin = v; }, { type: 'email', placeholder: 'you@example.com', 'aria-label': 'The first admin’s email' }), 'Optional. Made last, as the app’s first admin, with a password shown once at the end.'),
     h('div', { class: 'actions' },
       makeLacks() && button([Icon('Download'), 'Install it with Setup'], () => location.assign(makeLacks()), 'primary'),
-      button(failed ? 'Make the app again' : 'Make the app', startMake, makeLacks() ? '' : 'primary')),
+      button(S.state.unfinished ? 'Finish making the app' : failed ? 'Make the app again' : 'Make the app', startMake, makeLacks() ? '' : 'primary')),
     h('details', { class: 'more' }, h('summary', {}, 'Or in a terminal'),
       h('pre', { class: 'commands' }, 'highlevel new' + (pages ? '' : ' --no-pages')),
       h('p', { class: 'para' }, 'In this folder: the same steps, with the same output. Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + l.kit + '.')));
@@ -944,14 +1087,16 @@ async function start() {
   try {
     await reload();
   } catch (e) {
-    root.replaceChildren(h('p', { class: 'loading' }, 'The console is not answering. Start it again with `highlevel console`.'));
+    root.replaceChildren(h('p', { class: 'loading' }, 'The console is not answering. Start it again (', h('code', {}, 'highlevel dev'), ' in your work directory or project), then reload this page.'));
     return;
   }
   // A folder with no entries yet is started by the wizard; a project, however new, opens on its home.
   if (!S.state.project) startWizard();
+  // A run of `highlevel new` begun before this page was opened is followed
+  // from its first line, read before the first draw: the page draws what it
+  // will show, not the project's home and then the run over it.
+  await makePoll(true);
   render();
-  // A run of `highlevel new` begun before this page was opened is followed from its first line.
-  makePoll(true);
   setInterval(poll, 1500);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.drawer && !S.wizard && !S.asking) closeDrawer(); });
 }

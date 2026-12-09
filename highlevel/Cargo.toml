@@ -1,6 +1,6 @@
 [package]
 name = "highlevel"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Describe an app at a high level; generate the Laravel code for it."
 license = "MIT"

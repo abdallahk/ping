@@ -54,7 +54,7 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start in an empty folder with `highlevel console`, whose wizard asks the language first, or `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app yet. `highlevel new`, run in the same folder, makes the app around them; `highlevel new --lang <php|go|rust>` in an empty folder makes one at once. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. `highlevel deploy` deploys it to Laravel Cloud."
+    after_help = "Start with `highlevel dev`. Outside a project it opens the console in your browser, where your stack's tools are installed and projects are made; in a project it runs the app with the console beside it. From the terminal instead, `highlevel new <name>` makes an app in a new folder (it asks PHP, Go or Rust, or pass `--lang`), and `highlevel init` writes the entries alone, with no app yet, which `highlevel new` in the same folder later makes the app around. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. `highlevel deploy` deploys it to Laravel Cloud."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -423,6 +423,9 @@ struct DevArgs {
     /// Do not run the scheduler
     #[arg(long)]
     no_schedule: bool,
+    /// Do not run Vite, which rebuilds a PHP app's pages as they change
+    #[arg(long)]
+    no_vite: bool,
     /// Do not migrate the database after applying
     #[arg(long)]
     no_migrate: bool,
@@ -1233,6 +1236,10 @@ const OK: u8 = 0;
 const FAILED: u8 = 1;
 
 fn main() -> ExitCode {
+    // `highlevel` alone: where to start, rather than every command.
+    if std::env::args_os().len() == 1 {
+        return ExitCode::from(start_here());
+    }
     let cli = Cli::parse();
     // `highlevel routes | head` ends quietly when the reader has enough, as other tools do.
     // `dev` and `console` keep Rust's default: they have processes to stop before
@@ -1245,6 +1252,36 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::from(run(&cli))
+}
+
+/// What `highlevel` alone prints: the first command from where it is run,
+/// in a project or not, and where every command is listed.
+fn start_here() -> u8 {
+    let version = env!("CARGO_PKG_VERSION");
+    match Project::locate(None) {
+        Ok(project) => {
+            let root = &project.root;
+            println!("Highlevel {version}, in the project at {}.", root.display());
+            println!();
+            if doctor::detect(root).is_some() {
+                println!("  highlevel dev       runs the app, with the console beside it");
+            } else {
+                println!("  highlevel dev       serves the console, whose Make the app makes the app around the entries");
+            }
+            println!("  highlevel doctor    what the app still needs, with the command for each");
+            println!("  highlevel status    what is applied, and what has changed since");
+        }
+        Err(_) => {
+            println!("Highlevel {version}: describe an app as JSON entries; get ordinary Laravel code.");
+            println!();
+            println!("  highlevel dev        opens the console in your browser: it installs what your stack needs,");
+            println!("                       makes your first project, and changes it with you");
+            println!("  highlevel new shop   or, from the terminal, makes an app in ./shop (it asks PHP, Go or Rust)");
+        }
+    }
+    println!();
+    println!("`highlevel --help` lists every command.");
+    OK
 }
 
 /// The command as typed, when it writes to the project: its entries, its
@@ -1372,7 +1409,7 @@ fn command(cli: &Cli) -> u8 {
             if asks && (*yes || wizard::terminal()) {
                 let folder = root.canonicalize().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| "app".to_string());
                 let answers = if *yes {
-                    wizard::Answers { name: Some(wizard::app_name(&folder)), lang: "php".into(), database: Some("sqlite".into()), pages: true }
+                    wizard::Answers { name: Some(wizard::folder_app_name(&folder)), lang: "php".into(), database: Some("sqlite".into()), pages: true }
                 } else {
                     let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
                     match wizard::Ask::new(&mut input, &mut out).for_init(&folder) {
@@ -2268,7 +2305,10 @@ fn init(root: &Path, name: Option<&str>, lang: Option<&str>, database: Option<&s
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
         .unwrap_or_else(|| "app".to_string());
-    let name = Some(wizard::app_name(name.unwrap_or(&folder))).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string());
+    let name = match name {
+        Some(name) => Some(wizard::app_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string()),
+        None => wizard::folder_app_name(&folder),
+    };
     let app = json!({
         "kind": "app",
         "name": name,
@@ -5122,7 +5162,7 @@ fn schedule_list(cli: &Cli, l: &Loaded) -> u8 {
 
 /// Whether PHP can be started at all.
 fn has_php() -> bool {
-    Command::new("php").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+    setup::command("php").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
 }
 
 const NO_APP: &str = "This folder is not a Laravel app (there is no `artisan` file), so there is nothing to run.";
@@ -5172,7 +5212,7 @@ fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
          try {{ \\{class}::{call}(); }} catch (\\Throwable $e) {{ fwrite(STDERR, get_class($e).': '.$e->getMessage().PHP_EOL); exit(1); }}"
     );
     let started = std::time::Instant::now();
-    let mut command = Command::new("php");
+    let mut command = setup::command("php");
     command.arg("-r").arg(&script).current_dir(&l.project.root);
     let (ok, output) = if cli.json {
         match command.output() {
@@ -5204,18 +5244,42 @@ fn schedule_run(cli: &Cli, l: &Loaded, name: &str, queue: bool) -> u8 {
 }
 
 fn dev_cmd(cli: &Cli, l: &Loaded, args: &DevArgs) -> u8 {
-    if !l.project.root.join("artisan").exists() {
-        let instead = "Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` beside it; `highlevel apply` writes each change.";
-        return fail(cli, &no_php_app(&l.project.root, "dev", instead));
-    }
-    if !has_php() {
+    let root = &l.project.root;
+    // The app made here: a PHP app's processes are Laravel's own; a Go or Rust app's, its kit's `npm run dev`.
+    let lang = match doctor::detect(root) {
+        Some(kit) => kit.lang.to_string(),
+        None => {
+            let lang = l.app.targets.first().map(|t| t.to_string()).unwrap_or_else(|| "php".into());
+            let unfinished = create::unfinished(root).map(|u| format!(" Making it stopped part-way ({} of {} steps done); `highlevel new` carries on from `{}`.", u.done, u.total, u.next)).unwrap_or_default();
+            let can_make = !unfinished.is_empty() || create::make_around(root, &lang).is_some();
+            let why = format!("There is no app here to run yet.{unfinished} {}", if unfinished.is_empty() { doctor::make_app(root, &lang) } else { String::new() }).trim_end().to_string();
+            if args.no_console || cli.json {
+                return fail(cli, &why);
+            }
+            // The console alone, until there is an app: the entries, their dry runs, and the button that makes it.
+            println!("{why}");
+            println!("{}", if can_make { "Until then the console is served alone: its Make the app button makes the app, as `highlevel new` does." } else { "Until then the console is served alone, for the entries and their dry runs." });
+            let opts = console::Options { host: "127.0.0.1".into(), port: args.console_port, open: args.open, app: None, migrate: false, allows: Vec::new(), workspace: false };
+            let ask = !args.open && wizard::terminal();
+            return match console::serve_asking(root, &opts, ask) {
+                Ok(()) => OK,
+                Err(e) => fail(cli, &e),
+            };
+        }
+    };
+    if lang == "php" && !has_php() {
         return fail(cli, NO_PHP);
     }
+    if lang != "php" && (args.port != 8000 || args.host != "127.0.0.1") {
+        println!("A {lang} app listens where APP_URL in its .env says; --host and --port are for PHP apps.");
+    }
     let opts = dev::Options {
+        lang,
         host: args.host.clone(),
         port: args.port,
         queue: !args.no_queue,
         schedule: !args.no_schedule,
+        vite: !args.no_vite,
         migrate: !args.no_migrate,
         destructive: args.allow_destructive,
         console: (!args.no_console).then_some(args.console_port),

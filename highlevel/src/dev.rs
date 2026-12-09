@@ -1,9 +1,11 @@
 //! `highlevel dev`: the app, its queue worker and its scheduler, running
 //! together, with the entries applied again whenever they change.
 //!
-//! The processes are Laravel's own: `artisan serve`, `queue:listen` and
-//! `schedule:work`. All three read the code afresh for each request, job and
-//! minute, so applying a change is enough; nothing is restarted.
+//! In PHP the processes are Laravel's own: `artisan serve`, `queue:listen`
+//! and `schedule:work`. All three read the code afresh for each request, job
+//! and minute, so applying a change is enough; nothing is restarted. In Go
+//! and Rust it is the kit's `npm run dev`: the app and its queue worker,
+//! built again as their code changes, and Vite.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, IsTerminal, Read};
@@ -22,12 +24,16 @@ pub const MIGRATES: &str = "HIGHLEVEL_DEV_MIGRATES";
 pub const CONSOLE: &str = "HIGHLEVEL_DEV_CONSOLE";
 
 pub struct Options {
+    /// The made app's language: php, go or rust.
+    pub lang: String,
     pub host: String,
     pub port: u16,
     /// Run a queue worker.
     pub queue: bool,
     /// Run the scheduler.
     pub schedule: bool,
+    /// Run Vite beside a PHP app, which rebuilds its pages as they change.
+    pub vite: bool,
     /// Migrate the database after each apply.
     pub migrate: bool,
     /// Let an apply drop tables and columns.
@@ -93,6 +99,7 @@ impl Paint {
             "web" => 36,
             "queue" => 35,
             "cron" => 33,
+            "vite" | "app" => 34,
             "apply" | "db" => 32,
             _ => 1,
         };
@@ -246,7 +253,7 @@ fn stop(mut all: Vec<Running>) {
     }
     #[cfg(not(unix))]
     for running in &mut all {
-        let _ = running.child.kill();
+        crate::make::end_tree(&mut running.child);
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     for running in &mut all {
@@ -272,9 +279,32 @@ fn stop(mut all: Vec<Running>) {
 }
 
 fn artisan(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("php");
+    let mut command = Command::new(crate::setup::program("php"));
     command.arg("artisan").args(args).current_dir(root);
     command
+}
+
+/// The made app's migration, as a person would type it, then as a command.
+fn migration(root: &Path) -> (String, Command) {
+    let lang = crate::doctor::detect(root).map(|k| k.lang.to_string()).unwrap_or_else(|| "php".into());
+    let words: Vec<&str> = match lang.as_str() {
+        "go" => vec!["go", "run", ".", "migrate"],
+        "rust" => vec!["cargo", "run", "--", "migrate"],
+        _ => vec!["php", "artisan", "migrate", "--force"],
+    };
+    let mut command = Command::new(crate::setup::program(words[0]));
+    command.args(&words[1..]).current_dir(root);
+    let shown = if lang == "php" { "php artisan migrate".to_string() } else { words.join(" ") };
+    (shown, command)
+}
+
+/// The made app's migration, run to its end: whether it succeeded, and what it said.
+pub fn migrate_once(root: &Path) -> (bool, String) {
+    let (shown, mut command) = migration(root);
+    match command.stdin(Stdio::null()).output() {
+        Ok(out) => (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
+        Err(e) => (false, format!("cannot start `{shown}`: {e}")),
+    }
 }
 
 /// Apply the entries, then migrate. What goes wrong is printed, and the app
@@ -334,17 +364,18 @@ fn apply(root: &Path, opts: &Options, console: Option<&str>, paint: &Paint, appl
 /// beside it is told what the migrator said.
 fn migrate(root: &Path, console: Option<&str>, paint: &Paint, applies: &Applies) {
     let kept: Kept = Arc::default();
-    let (ok, said) = match finish(artisan(root, &["migrate", "--force"]), "db", paint, kept.clone()) {
+    let (shown, command) = migration(root);
+    let (ok, said) = match finish(command, "db", paint, kept.clone()) {
         Ok(true) => (true, String::new()),
         Ok(false) => {
-            for line in migration_failed(console) {
+            for line in migration_failed(root, console) {
                 print(&format!("{}{line}", paint.label("db")));
             }
             (false, kept.lock().map(|lines| lines.join("\n")).unwrap_or_default())
         }
         Err(e) => {
-            print(&format!("{}cannot start php: {e}", paint.label("db")));
-            (false, format!("cannot start php: {e}"))
+            print(&format!("{}cannot start `{shown}`: {e}", paint.label("db")));
+            (false, format!("cannot start `{shown}`: {e}"))
         }
     };
     if let Some(Ok(mut a)) = applies.as_ref().map(|a| a.lock()) {
@@ -355,7 +386,7 @@ fn migrate(root: &Path, console: Option<&str>, paint: &Paint, applies: &Applies)
 /// What `dev` says when the migration after an apply fails, and the ways on.
 /// `console` is the address of the console beside it, if any; empty when
 /// the migration was asked for there.
-pub fn migration_failed(console: Option<&str>) -> [String; 2] {
+pub fn migration_failed(root: &Path, console: Option<&str>) -> [String; 2] {
     let review = match console {
         None => String::new(),
         Some("") => " (Migrate again in the console's Review does it)".to_string(),
@@ -363,7 +394,7 @@ pub fn migration_failed(console: Option<&str>) -> [String; 2] {
     };
     [
         "The migration failed: the code is applied, and the database is not up to date with it.".to_string(),
-        format!("Put the cause right, then run `php artisan migrate`{review}; or change the entries, and dev applies them and migrates again."),
+        format!("Put the cause right, then run `{}`{review}; or change the entries, and dev applies them and migrates again.", migration(root).0),
     ]
 }
 
@@ -378,7 +409,11 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
 
     // The console first: a port that is taken is found out before anything is started.
     let shown = if opts.host.contains(':') { format!("[{}]", opts.host) } else { opts.host.clone() };
-    let app = format!("http://{shown}:{}", opts.port);
+    let php = opts.lang == "php";
+    // Port 8000 taken by another app: the next free one, as `artisan serve` would find by itself had it not been named.
+    let port = if php { free_port(&opts.host, opts.port, &paint) } else { opts.port };
+    // Go's and Rust's apps listen where their settings say: APP_URL in .env.
+    let app = if php { format!("http://{shown}:{port}") } else { app_url(root) };
     let console = match opts.console {
         Some(port) => {
             // What `dev` allows each apply, an apply from the console beside it allows too.
@@ -387,8 +422,11 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
                 allows.push("allow_destructive");
             }
             let asked = crate::console::Options { host: "127.0.0.1".into(), port, open: opts.open, app: Some(app.clone()), migrate: opts.migrate, allows, workspace: false };
-            let console = crate::console::bind(root, &asked)
+            let (console, note) = crate::console::bind_free(root, &asked)
                 .map_err(|e| format!("{e}. Pass --console-port to serve the console on another port, or --no-console to leave it out."))?;
+            if let Some(note) = note {
+                print(&format!("{}{note}", paint.label("dev")));
+            }
             Some(Arc::new(console))
         }
         None => None,
@@ -405,8 +443,9 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
     }
     let mut seen = snapshot(dir);
 
-    let port = opts.port.to_string();
-    let mut wanted: Vec<(&'static str, Vec<&str>)> = vec![("web", vec!["serve", "--host", &opts.host, "--port", &port])];
+    let port_shown = port.to_string();
+    let port = port_shown.as_str();
+    let mut wanted: Vec<(&'static str, Vec<&str>)> = vec![("web", vec!["serve", "--host", &opts.host, "--port", port])];
     if opts.queue {
         // `listen` starts a fresh worker for every job, so a job always runs the code as it is now.
         wanted.push(("queue", vec!["queue:listen", "--tries=1"]));
@@ -414,10 +453,29 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
     if opts.schedule {
         wanted.push(("cron", vec!["schedule:work"]));
     }
+    if !php {
+        // The kit's own: the app and its queue worker, each built again as its code changes, and Vite.
+        let mut command = crate::setup::command("npm");
+        command.args(["run", "dev"]).current_dir(root);
+        match start(command, "app", &paint) {
+            Ok(r) => ours.running.push(r),
+            Err(e) => return Err(format!("cannot start `npm run dev`: {e}. Is Node.js installed, with npm?")),
+        }
+        wanted.clear();
+    }
     for (label, args) in wanted {
         match start(artisan(root, &args), label, &paint) {
             Ok(r) => ours.running.push(r),
             Err(e) => return Err(format!("cannot start `php artisan {}`: {e}. Is PHP installed?", args[0])),
+        }
+    }
+    // Vite, as the kit's `composer run dev` runs it: the pages an apply writes are seen at once, not at the next `npm run build`.
+    if php && opts.vite && root.join("package.json").is_file() && root.join("node_modules").is_dir() {
+        let mut command = crate::setup::command("npm");
+        command.args(["run", "dev"]).current_dir(root);
+        match start(command, "vite", &paint) {
+            Ok(r) => ours.running.push(r),
+            Err(e) => return Err(format!("cannot start `npm run dev`: {e}. Is Node.js installed, with npm? `highlevel dev --no-vite` leaves Vite out.")),
         }
     }
     print(&format!("{}App      {app}", paint.label("dev")));
@@ -436,7 +494,8 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         thread::sleep(Duration::from_millis(250));
         for r in &mut ours.running {
             if let Ok(Some(status)) = r.child.try_wait() {
-                failure = Some(format!("`{}` stopped ({status}); see its output above.", r.label));
+                let port = if php && r.label == "web" { format!(" If port {port} is taken, `highlevel dev --port <another>` serves it on another.") } else { String::new() };
+                failure = Some(format!("`{}` stopped ({status}); see its output above.{port}", r.label));
             }
         }
         // Asked to stop while asleep: no apply is begun.
@@ -469,6 +528,31 @@ pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
         Some(message) => Err(message),
         None => Ok(()),
     }
+}
+
+/// The app's port: the one asked for, or where that is Laravel's usual
+/// 8000 and something else has it, the next free one, said.
+fn free_port(host: &str, port: u16, paint: &Paint) -> u16 {
+    let taken = |p: u16| matches!(std::net::TcpListener::bind((host, p)), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse);
+    if port != 8000 || !taken(port) {
+        return port;
+    }
+    match (8001..8100).find(|p| !taken(*p)) {
+        Some(free) => {
+            print(&format!("{}Port 8000 is taken, so the app is served on {free}.", paint.label("dev")));
+            free
+        }
+        None => port,
+    }
+}
+
+/// Where a Go or Rust app listens: APP_URL in its .env, as the kit reads it.
+fn app_url(root: &Path) -> String {
+    std::fs::read_to_string(root.join(".env"))
+        .ok()
+        .and_then(|env| env.lines().find_map(|l| l.strip_prefix("APP_URL=").map(|v| v.trim().trim_matches('"').to_string())))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "http://localhost:8000".to_string())
 }
 
 /// What `dev` has started, stopped however `run` ends: asked to stop

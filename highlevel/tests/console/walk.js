@@ -213,6 +213,157 @@ async function main() {
   await page.goto('about:blank');
   await ws.stop();
 
+  console.log('Making a Go app from the work directory, start to finish, with no agent');
+  // Stand-ins for every program `highlevel new` runs for Go: the Laravel CLI
+  // writes the go-react kit's files that matter here, Go answers each command
+  // as Laravel for Go does, and a file in the home folder makes one step fail.
+  const kitHome = path.join(work, 'kit-home');
+  const kitTools = path.join(work, 'kit-tools');
+  const kitProjects = path.join(work, 'kit-projects');
+  for (const dir of [kitHome, kitTools, kitProjects]) fs.mkdirSync(dir, { recursive: true });
+  const kitTool = (name, body) => fs.writeFileSync(path.join(kitTools, name), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+  kitTool('laravel', [
+    'case "$1" in',
+    '  --version) echo "Laravel CLI 1.0.0";;',
+    '  new) echo "Creating a Laravel for Go app: $2"',
+    '    if [ -f "$HOME/offline" ]; then echo "curl error 28 while downloading https://github.com/laravel/go-react-starter-kit: Operation timed out" >&2; exit 1; fi',
+    '    mkdir -p "$2/resources/js"',
+    '    printf "module app\\n\\ngo 1.27\\n\\nrequire go.laravel.com v0.2.0\\n" > "$2/go.mod"',
+    '    printf \'{"dependencies": {"@ui-sdk/react": "^0.1.0"}}\' > "$2/package.json"',
+    '    printf "createInertiaApp({});\\n" > "$2/resources/js/app.tsx"',
+    '    printf "APP_KEY=\\nAPP_URL=http://localhost:8000\\nDATABASE_URL=postgres://postgres@127.0.0.1/laravel\\n" > "$2/.env.example"',
+    '    echo "Done.";;',
+    'esac',
+  ].join('\n'));
+  kitTool('npx', 'echo "npx $*"');
+  kitTool('npm', 'case "$1" in --version) echo 10.9.0;; install) mkdir -p node_modules; echo "added 1 package";; run) if [ "$2" = build ]; then mkdir -p public/build; echo "{}" > public/build/manifest.json; fi; echo "npm $*";; *) echo "npm $*";; esac');
+  kitTool('node', 'echo v22.11.0');
+  kitTool('go', [
+    'case "$1 $2" in',
+    '  "version"*) echo "go version go1.27.0 linux/amd64";;',
+    '  "env GOVERSION") echo go1.27.0;;',
+    '  "env GOTOOLCHAIN") echo auto;;',
+    '  "mod tidy") if [ -f "$HOME/no-modules" ]; then echo "go: go.laravel.com@v0.2.0: dial tcp: lookup proxy.golang.org: no such host" >&2; exit 1; fi; printf "\nrequire modernc.org/sqlite v1.40.0\n" >> go.mod; echo "go: tidied";;',
+    '  "run .") case "$3" in',
+    '      key:generate) sed -i "s/^APP_KEY=.*/APP_KEY=base64:c3RhbmQtaW4ta2V5LWZvci10aGUtd2Fsay10ZXN0cw==/" .env; echo "Application key set.";;',
+    '      migrate) mkdir -p database; touch database/database.sqlite; echo "Migrated.";;',
+    '      migrate:status) echo "2026_01_01_000000_create_users_table ... ran";;',
+    '      highlevel:user) echo "Made the user $4."; echo "Its password, made at random: Xy7-secret-42"; echo "It is shown this once. Run the command again with --password to set another.";;',
+    '    esac;;',
+    'esac',
+  ].join('\n'));
+  const kitWs = await workspaceIn(kitProjects, { HOME: kitHome, PATH: kitTools + path.delimiter + process.env.PATH });
+  const kitBase = kitWs.url.replace(/\/?$/, '/');
+  await page.goto(kitWs.url);
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('highlevel-welcomed', 'yes');
+    localStorage.setItem('highlevel-stack', 'go');
+    localStorage.setItem('highlevel-agent', 'no');
+  });
+  await page.goto(kitBase + '#/new');
+  await page.waitForSelector('.modal');
+  check('with the agent skipped, a new project asks no description for it', !(await page.isVisible('.modal textarea')));
+  await page.waitForFunction(() => ![...document.querySelectorAll('.modal .choice-state')].some((e) => /Checking/.test(e.textContent)), null, { timeout: 30000 });
+  check('once its tools are checked, the app is made with the project', await page.isChecked('.modal .make-now input') && !(await page.isDisabled('.modal .make-now input')));
+  await page.fill('.modal .name-input', 'Yoga Studio');
+  await page.fill('.modal input[type=email]', 'ada@example.com');
+  await press('Create project');
+  await page.waitForSelector('.making', { timeout: 30000 });
+  check('the making page names the project as it is set up', /Setting up Yoga Studio|Yoga Studio is ready/.test(await page.innerText('.making-head')));
+  await page.waitForSelector('.making-head h1:has-text("Yoga Studio is ready")', { timeout: 60000 });
+  const steps = await page.$$eval('.make-steps li', (items) => items.map((i) => i.className + ' ' + i.textContent));
+  check('every step it took is listed, and done', steps.length >= 6 && steps.every((s) => /^ok /.test(s)));
+  const notes = await page.innerText('.made-notes');
+  check('made, it says how to sign in, with the email given', notes.includes('Sign in to the app') && notes.includes('ada@example.com'));
+  check('and the password made for it, shown this once, with a way to copy it',
+    (await page.innerText('.made-notes code.secret')) === 'Xy7-secret-42' && notes.includes('Shown this once') && await page.isVisible('.made-notes button[aria-label="Copy the password"]'));
+  check('and how to run it, from the project’s folder', (await page.innerText('.made-notes .run-commands')).trim() === 'cd ' + path.join(kitProjects, 'yoga_studio') + '\nhighlevel dev');
+  const logBox = await page.evaluate(() => { const l = document.querySelector('.make-log'); return l ? l.scrollHeight - l.clientHeight - l.scrollTop : 0; });
+  check('the log is kept scrolled to its end', logBox < 4);
+  await shot('ob-1-made');
+  await press('Open the project');
+  await page.waitForSelector('.studio .home', { timeout: 15000 });
+  check('the project opens at its home, made', !(await page.isVisible('.home .make-card')));
+  check('with no agent: the home starts with the data, not a question to an agent', (await page.innerText('.ask-hero')).includes('Start with the data') && await page.isVisible('.ask-hero button:has-text("Add the first model")'));
+  check('and the agent’s dock is closed, with a way to add one', !(await page.isVisible('.dock .dock-body')) && await page.isVisible('.ask-hero button:has-text("Add an agent")'));
+  await shot('ob-2-home');
+
+  // A download that does not get through: the page says so in words, and keeps what was typed.
+  fs.writeFileSync(path.join(kitHome, 'offline'), '');
+  await page.goto(kitBase + '#/new');
+  await page.waitForSelector('.modal');
+  await page.waitForFunction(() => ![...document.querySelectorAll('.modal .choice-state')].some((e) => /Checking/.test(e.textContent)), null, { timeout: 30000 });
+  await page.fill('.modal .name-input', 'Rock Gym');
+  await page.fill('.modal input[type=email]', 'bo@example.com');
+  await press('Create project');
+  await page.waitForSelector('.making button:has-text("Make it again")', { timeout: 30000 });
+  check('a failed make says it was not finished', (await page.innerText('.making-head h1')) === 'The app was not finished');
+  const trouble = await page.innerText('.make-trouble');
+  check('and names the cause in words, with what to do', trouble.includes('A download did not get through'));
+  check('with nothing made, it says making it again starts afresh, not that it carries on', (await page.innerText('.making-head p')).includes('Nothing was made, so making it again starts afresh') && !trouble.includes('carries on'));
+  check('and with no app yet, applying is not the way on that the top bar puts first', !(await page.isVisible('header.top .btn.primary')));
+  await shot('ob-3-failed');
+  await press('Open the project');
+  await page.waitForSelector('.home .make-card');
+  check('the project’s home offers to make it again, with the email given kept', (await page.inputValue('.make-card input[type=email]')) === 'bo@example.com' && await page.isVisible('.make-card button:has-text("Make the app again")'));
+  fs.rmSync(path.join(kitHome, 'offline'));
+
+  // Stopped part-way: the project says so, and making it again carries on.
+  fs.writeFileSync(path.join(kitHome, 'no-modules'), '');
+  await page.goto(kitBase + '#/new');
+  await page.waitForSelector('.modal');
+  await page.waitForFunction(() => ![...document.querySelectorAll('.modal .choice-state')].some((e) => /Checking/.test(e.textContent)), null, { timeout: 30000 });
+  await page.fill('.modal .name-input', 'Tea Room');
+  await press('Create project');
+  await page.waitForSelector('.making button:has-text("Make it again")', { timeout: 60000 });
+  check('a make that stops part-way names the step', (await page.innerText('.make-log')).includes('go mod tidy'));
+  await page.goto(kitBase + '#/');
+  await page.waitForSelector('.project-card:has-text("Tea Room")');
+  check('the work directory marks it as not finished, not as made', (await page.innerText('.project-card:has-text("Tea Room") .pstate')).includes('Not finished'));
+  check('and the one made as made', !(await page.isVisible('.project-card:has-text("Yoga Studio") .pstate.warn')));
+  await shot('ob-4-unfinished');
+  await page.click('.project-card:has-text("Tea Room")');
+  await page.waitForSelector('.making, .home');
+  check('opened again from this tab, it shows how its make ended, without the home drawn first', await page.isVisible('.making-head h1:has-text("The app was not finished")'));
+  check('and with steps done, that making it again carries on from the one that stopped', (await page.innerText('.making-head p')).includes('carries on from the step that stopped'));
+  await press('Open the project');
+  await page.waitForSelector('.home .make-card');
+  const card = await page.innerText('.make-card');
+  check('its home says how far making it got, and what is next', card.includes('Finish making the app') && /\d+ of \d+ steps are done/.test(card) && card.includes('go mod tidy'));
+  fs.rmSync(path.join(kitHome, 'no-modules'));
+  await page.click('.make-card button:has-text("Finish making the app")');
+  await page.waitForSelector('.making', { timeout: 15000 });
+  await page.waitForSelector('.making-head h1:has-text("Tea Room is ready"), .making-head h1:has-text("The app was not finished")', { timeout: 60000 });
+  check('finishing it carries on from that step, and makes it', await page.isVisible('.making-head h1:has-text("Tea Room is ready")'));
+
+  // Setup, opened from a project, leads back to it.
+  await page.goto(kitBase + '#/setup/tools/go/yoga_studio');
+  await page.waitForSelector('.tool-row:not(.skeleton)', { timeout: 30000 });
+  check('Setup opened from a project checks that project’s stack', (await page.innerText('.tools-step h1')).includes('Laravel for Go'));
+  await page.click('button:has-text("Back to Yoga Studio")');
+  await page.waitForSelector('.studio .home', { timeout: 15000 });
+  check('and leads back to it', page.url().includes('yoga_studio'));
+
+  // The console stopped under an open page: the page says so, and how to start it again.
+  const beforeStop = errors.length;
+  await kitWs.stop();
+  await page.waitForSelector('.gone-bar', { timeout: 20000 });
+  check('a page whose console has stopped says so, with the command that starts it', (await page.innerText('.gone-bar')).includes('highlevel dev') && await page.isVisible('.gone-bar button:has-text("Reload")'));
+  await shot('ob-5-gone');
+
+  // `highlevel dev` in a project with no app serves its console alone, to make it.
+  const gym = path.join(kitProjects, 'rock_gym');
+  const alone = await workspaceIn(gym, { HOME: kitHome, PATH: kitTools + path.delimiter + process.env.PATH });
+  check('dev in a project with no app says so, and serves its console alone', alone.said().includes('There is no app here to run yet') && alone.said().includes('the console is served alone'));
+  await page.goto(alone.url);
+  // While its console was stopped, the page's polls were refused: that, and nothing else, is expected.
+  errors.splice(beforeStop, Infinity, ...errors.slice(beforeStop).filter((e) => !/^Failed to load resource: net::ERR_(EMPTY_RESPONSE|CONNECTION_REFUSED|CONNECTION_RESET)$/.test(e)));
+  await page.waitForSelector('.home .make-card');
+  check('whose home makes the app', await page.isVisible('.make-card button:has-text("Make the app")'));
+  await page.goto('about:blank');
+  await alone.stop();
+
   console.log('The wizard, from an empty folder');
   await page.goto(await consoleIn(empty, { PATH: tools + path.delimiter + process.env.PATH }));
   await page.waitForSelector('.wizard');

@@ -46,13 +46,13 @@ const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 104] = [
+const UI_ICONS: [&str; 106] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
     "PanelsTopLeft", "AppWindow", "Rocket", "Check", "TriangleAlert", "CircleAlert", "CircleCheck", "Info", "Copy", "ExternalLink", "Layers",
     "Braces", "Calendar", "Clock", "Terminal", "Mail", "Lock", "Folder", "FolderOpen", "FolderPlus", "Server", "LoaderCircle", "RefreshCw",
-    "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
+    "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "ArrowLeft", "ListChecks", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
     "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
     "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt", "MessagesSquare", "LifeBuoy", "CalendarClock", "Heart",
@@ -449,17 +449,21 @@ impl Server {
     fn state(&self) -> Value {
         let folder = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
         let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let unfinished = crate::create::unfinished(&self.root);
         let base = json!({
             "version": env!("CARGO_PKG_VERSION"),
             "root": folder.display().to_string(),
             "folder": name,
             "laravel": self.root.join("artisan").exists(),
             // Which language's app the folder already is, as `apply` looks for each.
+            // A `new` stopped part-way leaves these files, and the app is not made.
             "made": {
-                "php": self.root.join("artisan").exists(),
-                "go": self.root.join("go.mod").exists(),
-                "rust": std::fs::read_to_string(self.root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
+                "php": unfinished.is_none() && self.root.join("artisan").exists(),
+                "go": unfinished.is_none() && self.root.join("go.mod").exists(),
+                "rust": unfinished.is_none() && std::fs::read_to_string(self.root.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
             },
+            // How far a `new` that did not finish got: making it again carries on from there.
+            "unfinished": unfinished.as_ref().map(|u| json!({ "done": u.done, "total": u.total, "next": u.next })),
             // With `dev`: where the app runs. Changes are then applied as they are made.
             "app": self.app,
             // With `dev`: whether it is applying, and how its last apply ended.
@@ -591,20 +595,12 @@ impl Server {
     /// is printed in `dev`'s terminal, and how it ended is kept for the page,
     /// which shows a migration that failed until one succeeds.
     fn migrated(&self) -> Value {
-        let ran = std::process::Command::new("php")
-            .args(["artisan", "migrate", "--force"])
-            .current_dir(&self.root)
-            .stdin(std::process::Stdio::null())
-            .output();
-        let (ok, said) = match ran {
-            Ok(out) => (out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))),
-            Err(e) => (false, format!("cannot start php: {e}")),
-        };
+        let (ok, said) = crate::dev::migrate_once(&self.root);
         for line in said.trim_end().lines() {
             crate::dev::say("db", line);
         }
         if !ok {
-            for line in crate::dev::migration_failed(Some("")) {
+            for line in crate::dev::migration_failed(&self.root, Some("")) {
                 crate::dev::say("db", &line);
             }
         }
@@ -976,7 +972,7 @@ impl Server {
             return Response::refused(403, "This request did not come from the console's page.");
         }
         // While `new` makes the app, nothing else changes the folder.
-        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/env" | "/api/agent/send" | "/api/agent/undo") || request.path.starts_with("/api/tool/") || request.path.starts_with("/api/git/");
+        let changes = matches!(request.path.as_str(), "/api/write" | "/api/migrate" | "/api/env" | "/api/agent/send" | "/api/agent/undo") || request.path.strip_prefix("/api/tool/").is_some_and(|name| !mcp::reads(name)) || request.path.starts_with("/api/git/");
         if request.method == "POST" && changes && self.make.running() {
             return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
         }
@@ -1007,19 +1003,27 @@ impl Server {
 }
 
 fn open_browser(url: &str) {
-    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![url])
+    // On Linux, the desktop's own opener; under WSL, Windows' browser; else GNOME's.
+    let tried: Vec<(&str, Vec<&str>)> = if cfg!(target_os = "macos") {
+        vec![("open", vec![url])]
     } else if cfg!(windows) {
-        ("cmd", vec!["/C", "start", "", url])
+        vec![("cmd", vec!["/C", "start", "", url])]
     } else {
-        ("xdg-open", vec![url])
+        vec![("xdg-open", vec![url]), ("wslview", vec![url]), ("cmd.exe", vec!["/C", "start", "", url]), ("gio", vec!["open", url])]
     };
-    let _ = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let opened = tried.iter().any(|(program, args)| {
+        std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    });
+    if !opened {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "No program to open a browser with was found here (xdg-open): open {url} in yours.");
+    }
 }
 
 /// What the console serves: one project, or a work directory of them.
@@ -1043,7 +1047,8 @@ struct Hub {
 /// A folder name a project can have: its app's name, as `init` writes it.
 fn project_name(text: &str) -> Option<String> {
     let name = crate::wizard::app_name(text);
-    (!name.is_empty() && name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.len() <= 64).then_some(name)
+    // A folder named highlevel/ beside the others would read as the work directory's own entries.
+    (!name.is_empty() && name.starts_with(|c: char| c.is_ascii_alphabetic()) && name.len() <= 64 && name != DIR).then_some(name)
 }
 
 /// Whether a folder is an app of some language already, entries or not.
@@ -1087,17 +1092,20 @@ fn summary(dir: &Path, folder: &str) -> Option<Value> {
     }
     walk(&dir.join(DIR), &mut kinds, &mut newest);
     let lang = app.pointer("/targets/0").and_then(Value::as_str).unwrap_or("php").to_string();
-    let made = match lang.as_str() {
-        "go" => dir.join("go.mod").exists(),
-        "rust" => std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
-        _ => dir.join("artisan").exists(),
-    };
+    let unfinished = crate::create::unfinished(dir);
+    let made = unfinished.is_none()
+        && match lang.as_str() {
+            "go" => dir.join("go.mod").exists(),
+            "rust" => std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|t| t.contains("laravel-rust")),
+            _ => dir.join("artisan").exists(),
+        };
     Some(json!({
         "folder": folder,
         "name": app.get("name").and_then(Value::as_str).unwrap_or(folder),
         "lang": lang,
         "database": app.pointer("/connections/default").and_then(Value::as_str).unwrap_or("sqlite"),
         "made": made,
+        "unfinished": unfinished.map(|u| json!({ "done": u.done, "total": u.total, "next": u.next })),
         "pages": dir.join(DIR).join("ui.json").is_file(),
         "kinds": kinds,
         "modified": newest,
@@ -1192,7 +1200,12 @@ impl Hub {
         let refused = |text: String| Response::json(200, &json!({ "ok": false, "text": text }));
         let asked = text("name");
         let Some(name) = project_name(&asked) else {
-            return refused(format!("`{asked}` is not a name a project can have: it begins with a letter, then letters, digits and _."));
+            let why = if crate::wizard::app_name(&asked) == DIR {
+                "it would be a folder named highlevel/, which is where a project keeps its entries. Call it something else".to_string()
+            } else {
+                "it begins with a letter (a to z), then letters, digits and spaces. Its folder and the app's code are named after it".to_string()
+            };
+            return refused(format!("`{asked}` is not a name a project can have: {why}."));
         };
         let lang = match text("lang").as_str() {
             "" => "php".to_string(),
@@ -1309,7 +1322,7 @@ pub fn bind(root: &Path, opts: &Options) -> Result<Console, String> {
     }
     let token = new_token();
     // A work directory only when asked for and the folder is not itself a project.
-    let project = !opts.workspace || opts.app.is_some() || root.join(DIR).exists() || is_app(root);
+    let project = !opts.workspace || opts.app.is_some() || root.join(DIR).join("app.json").is_file() || is_app(root);
     let mode = if project {
         Mode::Project(Arc::new(Server::new(root, &token, &hosts, opts.app.clone(), opts.migrate, opts.allows.clone())))
     } else {
@@ -1361,6 +1374,23 @@ impl Console {
     }
 }
 
+/// The console's port unless another is asked for.
+pub const PORT: u16 = 7878;
+
+/// The console, listening: on the port asked for, or, where that is the
+/// usual one and another console has it (a work directory's, while one of
+/// its projects runs under `dev`), on a free one. Gives what to say of it.
+pub fn bind_free(root: &Path, opts: &Options) -> Result<(Console, Option<String>), String> {
+    let taken = opts.port == PORT && matches!(TcpListener::bind((opts.host.as_str(), PORT)), Err(e) if e.kind() == std::io::ErrorKind::AddrInUse);
+    if !taken {
+        return bind(root, opts).map(|c| (c, None));
+    }
+    let free = Options { host: opts.host.clone(), port: 0, open: opts.open, app: opts.app.clone(), migrate: opts.migrate, allows: opts.allows.clone(), workspace: opts.workspace };
+    let console = bind(root, &free)?;
+    let note = format!("Port {PORT} is taken (by another Highlevel console, perhaps a work directory's), so this console is at {}.", console.url);
+    Ok((console, Some(note)))
+}
+
 /// The console on its own, without the app running beside it.
 pub fn serve(root: &Path, opts: &Options) -> Result<(), String> {
     serve_asking(root, opts, false)
@@ -1368,7 +1398,10 @@ pub fn serve(root: &Path, opts: &Options) -> Result<(), String> {
 
 /// The same, and with `ask`, asked at the terminal whether to open it in the browser.
 pub fn serve_asking(root: &Path, opts: &Options, ask: bool) -> Result<(), String> {
-    let console = Arc::new(bind(root, opts).map_err(|e| format!("{e}. Pass --port to use another port, or --port 0 for any free one."))?);
+    // `dev`, in a work directory, names the console's port --console-port, as it does for a project.
+    let flag = if opts.workspace { "--console-port" } else { "--port" };
+    let (console, note) = bind_free(root, opts).map_err(|e| format!("{e}. Pass {flag} to use another port, or {flag} 0 for any free one."))?;
+    let console = Arc::new(console);
     // Whoever started the console may stop reading what it prints; it serves on regardless.
     {
         use std::io::Write;
@@ -1376,6 +1409,9 @@ pub fn serve_asking(root: &Path, opts: &Options, ask: bool) -> Result<(), String
         if let Mode::Workspace { root, .. } = &console.hub.mode {
             let shown = root.canonicalize().unwrap_or_else(|_| root.clone());
             let _ = writeln!(out, "Highlevel {}\n\nYour projects are kept in {}.", env!("CARGO_PKG_VERSION"), shown.display());
+        }
+        if let Some(note) = note {
+            let _ = writeln!(out, "{note}");
         }
         let _ = writeln!(out, "Highlevel console: {}\nPress Ctrl-C to stop.", console.url);
         let _ = out.flush();

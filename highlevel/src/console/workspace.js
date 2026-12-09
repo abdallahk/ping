@@ -90,6 +90,7 @@ async function loadSetup() {
   try { S.ws.setup = await hubApi('GET', '/api/setup'); } catch (e) { S.ws.setup = { tools: [], stacks: [], failed: true }; }
   // The welcome shows nothing of it: it is not drawn again while it comes in.
   if (!S.state && workspaceScreen() !== 'welcome') renderWorkspace();
+  if (S.ws.form && S.ws.drawForm && document.querySelector('.modal')) S.ws.drawForm();
 }
 
 /// Which of the work directory's pages the address is on.
@@ -111,7 +112,7 @@ function renderWorkspace() {
   S.ws.shown = screen === 'new' ? 'projects' : screen;
   root.replaceChildren(WorkspaceTop(screen), page);
   // The level lines: full behind the welcome, quieter behind the steps, glowing in the stack chosen.
-  const glow = STACK_GLOW[chosenStack()];
+  const glow = STACK_GLOW[screen === 'tools' ? toolsStack() : chosenStack()];
   const field = { welcome: { strength: 1, mode: 0, tint: null }, stack: { strength: 0.8, mode: 1, tint: glow }, tools: { strength: 0.45, mode: 1, tint: glow } }[screen];
   if (field) Field.show(field); else Field.hide();
   if (screen === 'new') openNewProject(); else closeNewProject();
@@ -327,7 +328,13 @@ function AgentPick() {
 
 // ---------------------------------------------------------------- its tools
 
-const stackKeys = () => [chosenStack(), ...(withAgent() ? [(AGENTS.find((a) => a[0] === chosenAgent()) || AGENTS[0])[3]] : [])];
+/// Setup opened for a project, from its making page: its language, and its folder to go back to.
+function setupFor() {
+  const [first, second, lang, folder] = location.hash.replace(/^#\/?/, '').split('/');
+  return first === 'setup' && second === 'tools' && LANGS[lang] ? { lang, folder: folder ? decodeURIComponent(folder) : '' } : null;
+}
+const toolsStack = () => (setupFor() || {}).lang || chosenStack();
+const stackKeys = () => [toolsStack(), ...(withAgent() ? [(AGENTS.find((a) => a[0] === chosenAgent()) || AGENTS[0])[3]] : [])];
 
 function ToolsStep() {
   const setup = S.ws.setup;
@@ -336,8 +343,10 @@ function ToolsStep() {
   const missing = missingFor(keys);
   const busy = log.running || S.ws.queue.length > 0;
   const installable = (missing || []).filter((t) => t.install);
-  const l = LANGS[chosenStack()];
+  const l = LANGS[toolsStack()];
   const done = missing && !missing.length;
+  const back = setupFor() && setupFor().folder;
+  const project = back && ((S.hub.projects || []).find((p) => p.folder === back) || { name: back });
   const head = !setup ? 'Checking this machine…'
     : done ? l.framework + ' is ready on this machine'
       : 'Install what ' + l.framework + ' needs';
@@ -345,7 +354,8 @@ function ToolsStep() {
     h('div', { class: 'step-inner wide' },
       h('h1', {}, head),
       h('p', { class: 'lead' }, !setup ? 'Looking for each tool and its version.' : done ? 'Every tool it needs is installed. Your first project is next.'
-        : 'Each tool comes from its official installer and goes in your home folder. It needs no administrator password, and every line is shown as it runs.'),
+        : setup.os === 'windows' ? 'Each tool comes from its official installer, and every line is shown as it runs. Some install with winget, and Windows asks to allow them: if an install seems to wait, look for its prompt behind this window.'
+          : 'Each tool comes from its official installer and goes in your home folder, with no administrator password, and every line is shown as it runs.'),
       !setup ? h('div', { class: 'tools-card loading' }, [0, 1, 2, 3].map(() => h('div', { class: 'tool-row skeleton' }, h('i'), h('span'), h('span'))))
         : h('div', { class: 'tools-card' },
           h('div', { class: 'tools-card-head' },
@@ -356,8 +366,10 @@ function ToolsStep() {
           h('ul', { class: 'tool-rows' }, setup.tools.filter((t) => (setup.stacks || []).some((s) => keys.includes(s.key) && s.needs.includes(t.key))).map((t) => ToolRowWs(t, busy)))),
       (log.running || log.lines.length > 0) && SetupLog(),
       h('div', { class: 'step-actions' },
-        h('a', { class: 'btn ghost', href: '/#/setup' }, 'Back'),
-        button(done ? ['On to projects', Icon('ArrowRight')] : 'Continue without them', () => { localStorage.setItem('highlevel-welcomed', 'yes'); location.hash = '#/'; }, done ? 'primary' : 'ghost'))));
+        back
+          ? button([Icon('ArrowLeft'), 'Back to ' + projectTitle(project.name || back)], () => location.assign('/#/p/' + encodeURIComponent(back)), done ? 'primary' : 'ghost')
+          : [h('a', { class: 'btn ghost', href: '/#/setup' }, 'Back'),
+            button(done ? ['On to projects', Icon('ArrowRight')] : 'Continue without them', () => { localStorage.setItem('highlevel-welcomed', 'yes'); location.hash = '#/'; }, done ? 'primary' : 'ghost')])));
 }
 
 function ToolRowWs(t, busy) {
@@ -384,7 +396,8 @@ function SetupLog() {
     h('div', { class: 'terminal-bar' }, h('i'), h('i'), h('i'),
       h('span', {}, log.running ? 'Installing ' + label : log.ok ? label + ' installed' : log.ok === false ? label + ' was not installed' : label),
       log.running && h('button', { class: 'terminal-stop', onclick: () => hubApi('POST', '/api/setup/stop') }, 'Stop')),
-    h('pre', { class: 'make-log terminal setup-log', 'aria-live': 'polite' }, SetupLines()));
+    h('pre', { class: 'make-log terminal setup-log', 'aria-live': 'polite' }, SetupLines()),
+    !log.running && log.still && h('div', { class: 'make-trouble setup-still', role: 'note' }, Icon('CircleAlert'), h('div', { class: 'grow' }, h('strong', {}, label + ' is still not ready'), h('p', {}, About(log.still)))));
 }
 
 const SetupLines = () => S.ws.log.lines.map((line) => (/^(==> |\$ )/.test(line) ? h('strong', {}, line + '\n') : line + '\n'));
@@ -430,6 +443,7 @@ async function setupPoll(force) {
   log.next = got.next;
   log.running = got.running;
   log.ok = got.ok;
+  log.still = got.still || null;
   log.key = got.key || log.key;
   if (was && !log.running) {
     Sound.play(log.ok ? 'done' : 'error');
@@ -496,7 +510,9 @@ function ProjectCard(p) {
     h('div', { class: 'project-card-top' },
       h('span', { class: 'proj-lang lang-' + p.lang }, Mark(p.lang), l.name),
       p.making ? h('span', { class: 'pstate now' }, Icon('LoaderCircle', 'spin'), 'Making') : p.agent ? h('span', { class: 'pstate now' }, h('i', { class: 'spark working' }), 'Agent working')
-        : p.made ? h('span', { class: 'pstate ok' }, h('i', { class: 'dot' }), 'Made') : h('span', { class: 'pstate' }, 'Not made yet')),
+        : p.made ? h('span', { class: 'pstate ok' }, h('i', { class: 'dot' }), 'Made')
+        : p.unfinished ? h('span', { class: 'pstate warn', title: p.unfinished.done + ' of ' + p.unfinished.total + ' steps done' }, h('i', { class: 'dot' }), 'Not finished')
+        : h('span', { class: 'pstate' }, 'Not made yet')),
     h('strong', { class: 'project-name' }, projectTitle(p.name || p.folder)),
     h('span', { class: 'project-meta' }, l.framework, h('span', { class: 'dot-sep' }), DB_NAMES[p.database] || p.database),
     h('div', { class: 'project-counts' },
@@ -521,15 +537,22 @@ async function workspacePoll() {
 
 // ---------------------------------------------------------------- a new project
 
-/// What the folder of a project with this name is called: as the server makes it.
-const projectFolder = (name) => String(name).trim().replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('_');
+/// What the folder of a project with this name is called, as the server
+/// makes it (`wizard::app_name`): accents taken off, a run of capitals one
+/// word (CRM is crm, HTTPServer is http_server).
+const projectFolder = (name) => String(name).trim()
+  .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/ß/g, 'ss').replace(/æ/g, 'ae').replace(/Æ/g, 'Ae').replace(/œ/g, 'oe').replace(/Œ/g, 'Oe').replace(/[øØłŁđĐı]/g, (c) => ({ ø: 'o', Ø: 'O', ł: 'l', Ł: 'L', đ: 'd', Đ: 'D', ı: 'i' })[c])
+  .replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
+  .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('_');
 
 function openNewProject() {
   if (document.querySelector('.modal-shade')) return;
   const missing = (lang) => missingFor([lang]) || [];
+  // Until Setup has looked, no stack is said to be ready, and Generate is not ticked for one that is not.
+  const checked = () => !!(S.ws.setup && !S.ws.setup.failed);
   if (!S.ws.form) {
     const lang = chosenStack();
-    S.ws.form = { name: '', lang, database: 'sqlite', pages: true, admin: '', describe: '', make: !missing(lang).length, error: null, busy: false };
+    S.ws.form = { name: '', lang, database: 'sqlite', pages: true, admin: '', describe: '', make: checked() ? !missing(lang).length : null, error: null, busy: false };
   }
   const f = S.ws.form;
   const close = () => { location.hash = '#/'; };
@@ -541,11 +564,12 @@ function openNewProject() {
   const submit = async () => {
     if (f.busy) return;
     const folder = projectFolder(f.name);
-    if (!folder || !/^[a-z]/.test(folder)) { f.error = 'Give the project a name that begins with a letter.'; draw(); return; }
+    if (!folder || !/^[a-z]/.test(folder)) { f.error = 'Give the project a name that begins with a letter (a to z), then letters, digits and spaces: its folder and the app’s code are named after it.'; draw(); return; }
+    if (folder === 'highlevel') { f.error = 'Call it something other than Highlevel: its folder would be named highlevel/, which is where a project keeps its entries.'; draw(); return; }
     if (f.admin.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(f.admin.trim())) { f.error = '`' + f.admin.trim() + '` is not an email address.'; draw(); return; }
     f.busy = true; f.error = null; draw();
     let r;
-    try { r = await hubApi('POST', '/api/projects', { name: f.name.trim(), lang: f.lang, database: f.database, pages: f.pages, admin: f.admin.trim(), make: f.make }); } catch (e) { r = { ok: false, text: 'The console is not answering.' }; }
+    try { r = await hubApi('POST', '/api/projects', { name: f.name.trim(), lang: f.lang, database: f.database, pages: f.pages, admin: f.admin.trim(), make: !!f.make }); } catch (e) { r = { ok: false, text: 'The console is not answering.' }; }
     f.busy = false;
     if (!r.ok) { f.error = r.text; draw(); return; }
     if (f.describe.trim()) sessionStorage.setItem('highlevel-describe:' + r.folder, f.describe.trim());
@@ -554,6 +578,7 @@ function openNewProject() {
     location.assign('/#/p/' + encodeURIComponent(r.folder));
   };
   const Modal = () => {
+    if (f.make === null && checked()) f.make = !missing(f.lang).length;
     const needs = missing(f.lang);
     const folder = projectFolder(f.name);
     return h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'new-project-title' },
@@ -570,9 +595,9 @@ function openNewProject() {
           h('div', { class: 'choice-row', role: 'radiogroup' }, ['php', 'go', 'rust'].map((key) => {
             const short = missing(key);
             return h('button', { type: 'button', role: 'radio', 'aria-checked': String(f.lang === key), class: 'choice' + (f.lang === key ? ' on' : ''),
-              onclick: () => { f.lang = key; f.make = !missing(key).length; draw(); } },
+              onclick: () => { f.lang = key; f.make = checked() ? !missing(key).length : null; draw(); } },
             h('span', { class: 'proj-lang lang-' + key }, Mark(key), LANGS[key].name), h('span', { class: 'choice-name' }, LANGS[key].framework),
-            h('span', { class: 'choice-state ' + (short.length ? 'warn' : 'ok') }, short.length ? 'Needs tools' : 'Ready'));
+            !checked() ? h('span', { class: 'choice-state' }, 'Checking…') : h('span', { class: 'choice-state ' + (short.length ? 'warn' : 'ok') }, short.length ? 'Needs tools' : 'Ready'));
           }))),
         h('div', { class: 'row2' },
           h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Database'),
@@ -583,24 +608,29 @@ function openNewProject() {
               h('button', { type: 'button', class: f.pages ? 'on' : '', onclick: () => { f.pages = true; draw(); } }, Icon('AppWindow'), 'With pages'),
               h('button', { type: 'button', class: f.pages ? '' : 'on', onclick: () => { f.pages = false; draw(); } }, Icon('Webhook'), 'API only')),
             h('span', { class: 'hint' }, f.pages ? 'React pages from the starter kit: tables, forms and a dashboard.' : 'Endpoints only, for another front end or for apps.'))),
-        h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Describe the app', h('span', { class: 'optional' }, 'optional')),
+        // With no agent chosen, nobody would read it.
+        withAgent() && h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Describe the app', h('span', { class: 'optional' }, 'optional')),
           h('textarea', { rows: '3', value: f.describe, placeholder: 'A booking system for a climbing gym. Members book sessions, staff approve them.',
             oninput: (e) => { f.describe = e.target.value; } }),
           h('span', { class: 'hint' }, 'The agent drafts models, policies and pages from this once the project opens. You review the change set first.')),
         h('label', { class: 'field' }, h('span', { class: 'field-label' }, 'Your email', h('span', { class: 'optional' }, 'optional')),
           h('input', { type: 'email', value: f.admin, placeholder: 'you@example.com', autocomplete: 'email', oninput: (e) => { f.admin = e.target.value; } }),
           h('span', { class: 'hint' }, 'Becomes your first login to the app, with a password shown once when it is made.')),
-        h('label', { class: 'make-now' + (needs.length ? ' off' : '') },
-          h('input', { type: 'checkbox', checked: f.make, onchange: (e) => { f.make = e.target.checked; } }),
+        h('label', { class: 'make-now' + (needs.length || !checked() ? ' off' : '') },
+          h('input', { type: 'checkbox', checked: !!f.make, disabled: !checked(), onchange: (e) => { f.make = e.target.checked; } }),
           h('div', {}, h('strong', {}, 'Generate the app now'),
-            h('span', { class: 'muted' }, needs.length
-              ? ['It needs ' + needs.map((t) => t.name).join(', ') + ' first. ', h('a', { href: '/#/setup/tools' }, 'Install them'), ', or generate it later from the project.']
+            h('span', { class: 'muted' }, !checked()
+              ? 'Checking which tools are installed…'
+              : needs.length
+              ? ['It needs ' + needs.map((t) => t.name).join(', ') + ' first. ', h('a', { href: '/#/setup/tools/' + f.lang }, 'Install them'), ', or generate it later from the project.']
               : 'The ' + LANGS[f.lang].framework + ' app, its packages and database, in a few minutes. Leave it off to start with entries only.'))),
         f.error && h('div', { class: 'refused' }, h('p', {}, 'Not made, and nothing was changed:'), h('ul', { class: 'problems' }, h('li', {}, h('strong', {}, f.error))))),
       h('footer', { class: 'modal-foot' },
         button('Cancel', close, 'ghost'),
         button(f.busy ? [Icon('LoaderCircle', 'spin'), 'Creating…'] : ['Create project', Icon('ArrowRight')], submit, 'primary', { disabled: f.busy })));
   };
+  // Drawn again once Setup's check comes in.
+  S.ws.drawForm = draw;
   const shade = h('div', { class: 'modal-shade', onmousedown: (e) => { if (e.target === shade) close(); } }, Modal());
   shade.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
   document.body.append(shade);

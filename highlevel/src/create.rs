@@ -63,6 +63,30 @@ struct Progress {
     admin: Option<String>,
 }
 
+/// How far a `new` that did not finish got in `root`: the steps done, all
+/// of them, and the one next. None where no `new` was left part-way there.
+pub struct Unfinished {
+    pub done: usize,
+    pub total: usize,
+    pub next: String,
+}
+
+pub fn unfinished(root: &Path) -> Option<Unfinished> {
+    let name = root.canonicalize().ok().and_then(|r| r.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_default();
+    let progress = match std::fs::read_to_string(root.join(MARK)) {
+        Ok(text) => serde_json::from_str::<Progress>(&text).ok()?,
+        // Stopped while the kit was made or moved in: nothing of it is done.
+        Err(_) if root.join(HOME).is_dir() => {
+            let lang = entries_lang(root).unwrap_or_else(|| "php".into());
+            Progress { lang, from: None, pages: root.join(crate::project::DIR).join("ui.json").is_file(), done: Vec::new(), admin: None }
+        }
+        Err(_) => return None,
+    };
+    let plan = steps(&progress.lang, &name, progress.from.as_deref(), progress.pages);
+    let next = plan.iter().find(|s| !progress.done.contains(&s.shown))?;
+    Some(Unfinished { done: progress.done.len().min(plan.len()), total: plan.len(), next: next.shown.clone() })
+}
+
 /// What a step does.
 enum Do {
     /// Make the app's folder with a program run in the folder above it (or,
@@ -233,6 +257,9 @@ fn steps(lang: &str, name: &str, from: Option<&Path>, pages: bool) -> Vec<Step> 
         (_, None) => {
             out.push(step(Do::Make(args(&["laravel", "new", name, &format!("--{lang}")]))));
             out.push(step(Do::Run(args(&["npx", "--yes", "shadcn", "add", &format!("shadcn/laravel-starter-kits/{}", doctor::kit_name(lang)), "--yes", "--overwrite"]))));
+            // The settings that follow are written to `.env`: made here where
+            // the Laravel CLI left none, and left alone where it made one.
+            out.push(step(Do::Env));
         }
         (_, Some(kit)) => {
             out.push(step(Do::Copy(kit.to_path_buf())));
@@ -272,13 +299,26 @@ fn steps(lang: &str, name: &str, from: Option<&Path>, pages: bool) -> Vec<Step> 
     out
 }
 
-/// Whether a program can be started at all.
+/// Whether a program can be started at all. It is asked its version, and
+/// one that does not answer in time is stopped: it was there to start.
 fn found(program: &str) -> bool {
     let arg = if program == "go" { "version" } else { "--version" };
-    !matches!(
-        Command::new(program).arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound
-    )
+    let mut command = crate::setup::command(program);
+    command.arg(arg).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match command.spawn() {
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Ok(mut child) => {
+            let started = std::time::Instant::now();
+            while matches!(child.try_wait(), Ok(None)) && started.elapsed() < crate::setup::ASKED {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            true
+        }
+    }
 }
 
 fn install_hint(program: &str) -> &'static str {
@@ -286,7 +326,7 @@ fn install_hint(program: &str) -> &'static str {
         "composer" => "Composer: https://getcomposer.org/download/",
         "php" => "PHP 8.3 or later: https://www.php.net/downloads",
         "npm" | "npx" => "Node.js, with npm: https://nodejs.org/en/download",
-        "go" => "Go 1.27 or later: https://go.dev/dl/",
+        "go" => "Go 1.21 or later: https://go.dev/dl/",
         "cargo" => "Rust, with rustup: https://rustup.rs",
         "laravel" => "the Laravel CLI: `curl -fsSL https://laravel.com/install.sh | sh` (on Windows, in PowerShell: `irm https://laravel.com/install.ps1 | iex`)",
         "pnpm" => "pnpm, which the starter kit's `shadcn add` installs packages with: `npm install -g pnpm`",
@@ -294,13 +334,51 @@ fn install_hint(program: &str) -> &'static str {
     }
 }
 
-/// Whether the Laravel CLI that makes Go and Rust apps is here, and if not, why.
-fn laravel_cli() -> Result<(), String> {
-    match crate::setup::laravel_cli() {
-        Ok(_) => Ok(()),
-        Err(crate::setup::NoLaravelCli::Missing) => Err("the Laravel CLI is not installed".to_string()),
-        Err(crate::setup::NoLaravelCli::Other { at, said }) => Err(crate::setup::other_laravel(&at, &said)),
+/// The tool in Setup's list that a program the steps run comes with.
+fn tool_key(program: &str) -> &str {
+    match program {
+        "npm" | "npx" => "node",
+        "cargo" => "rust",
+        other => other,
     }
+}
+
+/// Why a tool `new` needs will not do here (not installed, too old, or the
+/// wrong one), with how to install one that will: None when it will do.
+/// A program that runs but does not say its version is taken as it is.
+pub(crate) fn lacking(key: &str, lang: &str) -> Option<String> {
+    let tool = crate::setup::TOOLS.iter().find(|t| t.key == key)?;
+    let name = tool.name;
+    let why = if key == "laravel" {
+        match crate::setup::laravel_cli() {
+            Ok(_) => return None,
+            Err(crate::setup::NoLaravelCli::Missing) => format!("The Laravel CLI makes {lang} apps (`laravel new <name> --{lang}`), and is not installed."),
+            Err(crate::setup::NoLaravelCli::Other { at, said }) => {
+                let install = crate::setup::recipe("laravel").map(|(command, _)| command).unwrap_or_default();
+                return Some(format!(
+                    "The Laravel CLI makes {lang} apps (`laravel new <name> --{lang}`), and {}. It goes in {}, where Highlevel finds it even when the other `laravel` comes first on your PATH. Install the Laravel CLI beside it with:\n      {install}",
+                    crate::setup::other_laravel(&at, &said),
+                    if cfg!(windows) { "%USERPROFILE%\\.laravel\\bin" } else { "~/.laravel/bin" }
+                ));
+            }
+        }
+    } else if key != "cc" && key != "rust" && !found(key) {
+        format!("{name} ({}) is not installed.", tool.about)
+    } else if key == "node" && !found("npm") {
+        "npm, which installs the pages' packages, is not installed. It comes with Node.js from nodejs.org; a Node.js from a Linux system's packages may need its npm package too.".to_string()
+    } else {
+        match crate::setup::found(key) {
+            (_, Some(problem)) => problem,
+            (Some(have), None) if !crate::setup::at_least(&have, tool.need) => format!("{name} {have} is installed, and {} or later is needed.", tool.need),
+            (None, None) if key == "rust" && !found("cargo") => format!("{name} ({}) is not installed.", tool.about),
+            _ => return None,
+        }
+    };
+    // A command short enough to read and copy, on a line of its own; else the tool's own page.
+    Some(match crate::setup::recipe(key).filter(|(command, _)| command.len() <= 100) {
+        Some((command, _)) => format!("{why} Install it with:\n      {command}"),
+        None => format!("{why} Install it from {}.", tool.link),
+    })
 }
 
 /// Copy a kit, leaving out what is installed or built from it, its history and its secrets.
@@ -361,6 +439,29 @@ fn files_under(dir: &Path) -> Vec<String> {
 /// What may be in a folder that `new` makes the app in: a repository's
 /// history and the Finder's notes are kept, and nothing else may be there.
 const KEPT: [&str; 2] = [".git", ".DS_Store"];
+
+/// A few of what a folder holds, by name, for a person to see why it is
+/// not empty: `notes.txt, src/ and 4 more`.
+fn some_files(root: &Path) -> String {
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| !KEPT.iter().any(|k| e.file_name() == *k))
+                .map(|e| format!("{}{}", e.file_name().to_string_lossy(), if e.path().is_dir() { "/" } else { "" }))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let more = names.len().saturating_sub(3);
+    names.truncate(3);
+    let last = names.pop().unwrap_or_default();
+    match (names.is_empty(), more) {
+        (true, 0) => last,
+        (false, 0) => format!("{} and {last}", names.join(", ")),
+        (_, more) => format!("{}, {last} and {more} more", names.join(", ")).trim_start_matches(", ").to_string(),
+    }
+}
 
 /// Whether a folder holds nothing but what `new` keeps.
 pub fn empty(root: &Path) -> bool {
@@ -497,11 +598,12 @@ fn was_stopped(status: &std::process::ExitStatus) -> bool {
 
 fn program_with(words: &[String], dir: &Path, vars: &[(&str, String)]) -> Outcome {
     // `laravel` is the Laravel CLI wherever it is, ahead of another `laravel` on the PATH.
+    // Each program as Setup finds it: a tool it installed is found with no new terminal.
     let exe: std::ffi::OsString = match words[0].as_str() {
         "laravel" => crate::setup::laravel_cli().map(|(at, _)| at.into_os_string()).unwrap_or_else(|_| "laravel".into()),
-        other => other.into(),
+        other => crate::setup::program(other).into_os_string(),
     };
-    match Command::new(&exe).args(&words[1..]).current_dir(dir).envs(vars.iter().map(|(k, v)| (k, v))).status() {
+    match Command::new(&exe).args(&words[1..]).current_dir(dir).env("PATH", crate::setup::path()).envs(vars.iter().map(|(k, v)| (k, v))).status() {
         Ok(status) if status.success() => Outcome::Done,
         Ok(status) if was_stopped(&status) => Outcome::Failed("stopped.".into()),
         Ok(status) => Outcome::Failed(format!("`{}` failed ({status}); its output is above.", words.join(" "))),
@@ -836,7 +938,12 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
             } else {
                 "Pick another name, or remove it first.".to_string()
             };
-            let there = if opts.here { "this folder is not empty".to_string() } else { format!("{shown} already exists") };
+            let other = !root.join("highlevel/app.json").is_file() && doctor::detect(&root).is_none();
+            let there = match (opts.here, other) {
+                (true, true) => format!("this folder is not empty: it holds {}", some_files(&root)),
+                (true, false) => "this folder is not empty".to_string(),
+                _ => format!("{shown} already exists"),
+            };
             return Err(format!("{there}. {next}"));
         }
     } else {
@@ -886,22 +993,35 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         if lang == "php" && progress.from.is_none() {
             needed.push("pnpm");
         }
-        let missing: Vec<&str> = needed.iter().copied().filter(|p| *p != "laravel" && !found(p)).collect();
-        if !missing.is_empty() {
-            let list: Vec<String> = missing.iter().map(|p| format!("  {p}: install {}", install_hint(p))).collect();
-            return Err(format!("these programs are needed to make a {lang} app, and are not installed:\n{}\nNothing was made.", list.join("\n")));
+        // Rust links each app with the system's C compiler.
+        if lang == "rust" {
+            needed.push("cc");
         }
-        if needed.contains(&"laravel") {
-            if let Err(why) = laravel_cli() {
-                return Err(format!(
-                    "{lang} apps are made by the Laravel CLI (`laravel new {} --{lang}`), and {why}. Install the Laravel CLI with `{}`: it goes in {}, and Highlevel finds it there even when another `laravel` comes first on your PATH. Or make the app from a copy of the {} kit: `{}`. Nothing was made.",
-                    opts.name,
-                    crate::setup::laravel_install(),
-                    if cfg!(windows) { "%USERPROFILE%\\.laravel\\bin" } else { "~/.laravel/bin" },
+        // Each tool once, however many of its programs the steps run (npm and npx are Node.js's).
+        let mut tools: Vec<&str> = Vec::new();
+        for program in needed {
+            let key = tool_key(program);
+            if !tools.contains(&key) {
+                tools.push(key);
+            }
+        }
+        // Every tool that will not do, at once: one round of installing, not one per run.
+        let lacking: Vec<String> = tools.iter().filter_map(|key| lacking(key, &lang)).collect();
+        if !lacking.is_empty() {
+            let laravel = tools.contains(&"laravel") && lacking.iter().any(|l| l.starts_with("The Laravel CLI"));
+            let instead = if laravel {
+                format!(
+                    "\nInstead of the Laravel CLI, a copy of the {} kit will do: `{}`.",
                     doctor::kit_name(&lang),
                     again(&format!(" --lang {lang} --from <path>{}{}", if opts.pages { "" } else { " --no-pages" }, opts.admin.as_deref().map(|a| format!(" --admin {a}")).unwrap_or_default()))
-                ));
-            }
+                )
+            } else {
+                String::new()
+            };
+            return Err(format!(
+                "this computer is not ready to make a {lang} app:\n{}{instead}\nThe console's Setup installs these from their own installers, showing each as it runs: `highlevel dev`, outside a project. Nothing was made.",
+                lacking.iter().map(|l| format!("  - {l}")).collect::<Vec<_>>().join("\n")
+            ));
         }
     }
 
@@ -1015,11 +1135,11 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
     match lang.as_str() {
         "php" => {
             println!("  highlevel dev       # the app, a queue worker and the scheduler, applying each change to the entries");
-            println!("Then open http://127.0.0.1:8000. The console is at http://127.0.0.1:7878, and `npm run dev` in a second terminal rebuilds the pages as they change.");
+            println!("Then open http://127.0.0.1:8000. The console is beside it, at the address `dev` prints; `npm run dev` in a second terminal rebuilds the pages as they change.");
         }
         _ => {
-            println!("  npm run dev         # the app, a queue worker and Vite (or `laravel dev`)");
-            println!("Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.");
+            println!("  highlevel dev       # the kit's `npm run dev` (the app, a queue worker and Vite), applying each change to the entries");
+            println!("Then open http://127.0.0.1:8000. The console is beside it, at the address `dev` prints.");
             println!("`{}` runs the app alone, with no queue worker or Vite.", doctor::app_command(&lang, "serve"));
         }
     }
@@ -1115,7 +1235,7 @@ fn first_admin(root: &Path, lang: &str, email: Option<&str>, unmigrated: bool) -
         return vec![format!("\nOnce the database's tables are made, make {who}:"), format!("  {shown}")];
     }
     println!("\n==> {shown}");
-    let ran = Command::new(&command[0]).args(&command[1..]).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
+    let ran = crate::setup::command(&command[0]).args(&command[1..]).current_dir(root).stdin(Stdio::null()).stderr(Stdio::inherit()).output();
     let said = ran.as_ref().map(|out| String::from_utf8_lossy(&out.stdout).to_string()).unwrap_or_default();
     // What it said, but the password, which comes once, at the end.
     for line in said.lines().filter(|l| !l.starts_with(user_command::RANDOM_SAID) && *l != user_command::SHOWN_ONCE) {
@@ -1130,7 +1250,7 @@ fn first_admin(root: &Path, lang: &str, email: Option<&str>, unmigrated: bool) -
         Some(password) => format!("{password}   (shown this once: `{} {email} --password=<another>` sets another)", user_command::run_in(lang).join(" ")),
         None => "the one it had: the user was there already".to_string(),
     };
-    let mut lines = vec![format!("\nTo sign in as {who}:")];
+    let mut lines = vec![if role.is_some() { format!("\nTo sign in as {who}:") } else { "\nTo sign in:".to_string() }];
     lines.extend(at.map(|at| format!("  at        {at}")));
     lines.push(format!("  email     {email}"));
     lines.push(format!("  password  {password}"));
@@ -1211,7 +1331,7 @@ mod tests {
         assert_eq!(php[1], "npx --yes shadcn add shadcn/laravel-starter-kits/php-react --yes --overwrite");
         assert_eq!(php[php.len() - 3..], ["highlevel apply", "php artisan migrate --no-interaction", "npm run build"]);
         let go = shown("go", None);
-        assert_eq!(go[0], "laravel new shop --go");
+        assert_eq!(go[..3], ["laravel new shop --go", "npx --yes shadcn add shadcn/laravel-starter-kits/go-react --yes --overwrite", "cp .env.example .env"]);
         assert!(go.contains(&"go mod tidy".to_string()));
         let rust = shown("rust", Some(Path::new("/kits/rust-react")));
         assert_eq!(rust[..2], ["copy /kits/rust-react", "cp .env.example .env"]);
@@ -1243,6 +1363,22 @@ mod tests {
         let init = bare.iter().position(|s| s == "highlevel init --lang php").unwrap();
         assert_eq!(bare[init + 1..init + 3], ["php artisan install:api --without-migration-prompt --no-interaction", "add HasApiTokens to app/Models/User.php"]);
         assert!(!go.iter().chain(&rust).any(|s| s.contains("install:api") || s.contains("HasApiTokens")) && !bare.iter().any(|s| s.contains(".env")));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_empty_is_said_by_a_few_of_its_names() {
+        let dir = std::env::temp_dir().join(format!("highlevel-some-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("notes.txt"), "").unwrap();
+        assert_eq!(some_files(&dir), "notes.txt");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        assert_eq!(some_files(&dir), "notes.txt and src/");
+        for name in ["a.md", "b.md", "c.md"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert_eq!(some_files(&dir), "a.md, b.md, c.md and 2 more");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

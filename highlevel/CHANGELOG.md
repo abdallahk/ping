@@ -11,7 +11,56 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
-## Unreleased
+## 0.2.1 (9 December 2026)
+
+The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.
+
+### Starting
+
+- **One command to start with: `highlevel dev`.** The install scripts, the README and the tutorials now end with it: outside a project it opens the console's work directory, where Setup installs your stack and a new project is made. `highlevel` alone says where to start, inside a project or out of one, instead of printing the help.
+- **`dev` in a project with no app serves its console**, whose Make the app button makes the app, where it refused before. `dev --no-console` still refuses, and says why.
+- **Ports that are taken.** A second console, where 7878 is taken, is served on a free port and says which. A PHP app, where 8000 is taken, is served on the next free port, said.
+- **A browser is opened under WSL, and with `gio`**, as well as with `xdg-open`. Where none of them is there, `dev` says to open the address yourself.
+
+### Before making the app
+
+- **Every missing program at once.** `new` checks each program the language needs before it starts, and lists every one that is missing or too old, each with how to install it, and makes nothing. It used to stop at the first, part-way.
+- **A C compiler for Rust**, which links the app, is checked for and listed in Setup. Go 1.21 or later is asked for, as Laravel for Go needs. Laravel Cloud's CLI is said to need Node.js 22 where an older Node.js is the reason it does not start.
+- **`highlevel doctor` before an app** says what `new` needs: the Laravel CLI or pnpm, Node.js, and the C compiler for Rust.
+- **The right copy of a tool.** Where the first `php`, `go` or `cargo` on the PATH is older than needed and a newer one is there, the newer one is used; rustup's `cargo` comes before another.
+- **A program that hangs when asked its version** is stopped after 15 seconds, and is not taken for missing.
+
+### Making the app
+
+- **Go and Rust apps get their `.env`** from `.env.example` where the Laravel CLI leaves none, so the database's settings, the app's key and its migrations follow. Without it they were skipped.
+- **The making page says how it went.**
+  - Made: how to sign in, with the password shown once and a button that copies it, and how to run the app.
+  - Not made: the cause in words where it is a common one (a download that did not get through, GitHub turning Composer away, a full disk, a PHP extension missing), with what to do.
+  - It says that making it again carries on from the step that stopped, or, where nothing was made, that it starts afresh.
+- **A project left part-way is marked Not finished** in the work directory, not Made. Its home says how many steps are done and which is next, and Finish making the app carries on from there.
+- **Setup, opened from a project that lacks a program**, checks that project's stack and leads back to it. After an install that ended well but left the tool still not ready, it says so and what is still wrong.
+- **While the app is being made, the agent can still read**: tools that only read are let through, where every tool was held back.
+- **A project opened again** draws how its make ended, not its home and then the make over it.
+- **With no app yet, Review and apply is not the top bar's main button**: making the app is the way on.
+- After `new`, a user made where the app's policies name no role is shown under "To sign in:", where it said "To sign in as a user to sign in as:".
+
+### Names
+
+- **A project's folder is named as people expect:** accents are taken off (Café is `cafe`), a run of capitals is one word (CRM is `crm`, HTTPServer is `http_server`), and a folder that begins with a digit gives an app called `app_2025_shop`.
+- **Highlevel is refused as a project's name**, whose folder would be `highlevel/`, where a project keeps its entries. A refused name says why.
+
+### Running
+
+- **`dev` runs Vite beside a PHP app**, as the kit's `composer run dev` does, so the pages an apply writes are seen at once. `dev --no-vite` leaves it out.
+- **`dev` finds `npm` for Go and Rust apps** where Setup installed it, as it finds the other tools.
+- **On Windows, Stop ends everything a run started**, not only its first process.
+- **A page whose console has stopped says so**, with the command that starts it again and a Reload button.
+
+### Without an agent
+
+- Someone who chose to build without an agent is not asked to describe the app for one, the agent's dock starts closed, and the home starts with the data.
+
+### Go and Rust apps with the Laravel CLI
 
 - **The Laravel CLI is found behind an older `laravel`.** Laravel Herd, php.new and Composer's `laravel/installer` each bring a `laravel` that says `Laravel Installer 5.x` and makes PHP apps only, and it is often first on the PATH. `new --lang go|rust` and Setup now ask each `laravel` they find what it is, so they use the Laravel CLI in `~/.laravel/bin` wherever it stands on the PATH. With only the older one, `new` says where it is and what it says, and Setup installs the Laravel CLI beside it, on Windows too.
 - **A missing program leads to Setup.** When making the app stops for want of a program, the console says so and offers Install it with Setup before Make it again, which would stop the same way.

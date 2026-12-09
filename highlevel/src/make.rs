@@ -203,12 +203,32 @@ impl Make {
             }
             return;
         }
-        let _ = child.kill();
+        // Elsewhere there is no gentler signal: the first stop ends the tree outright.
+        #[cfg(not(unix))]
+        let _ = again;
+        end_tree(child);
     }
 
     pub fn shutdown(&self) {
         self.stop();
     }
+}
+
+/// End a process and every process it started. On Windows, ending the
+/// process alone leaves what it started running (Composer under a script,
+/// npm's node), so `taskkill /T` ends the tree; elsewhere the callers reach
+/// the tree through its process group, and this ends the process itself.
+pub fn end_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 #[cfg(test)]

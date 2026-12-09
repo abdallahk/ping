@@ -28,13 +28,15 @@ pub struct Tool {
     pub link: &'static str,
 }
 
-pub const TOOLS: [Tool; 11] = [
+pub const TOOLS: [Tool; 12] = [
     Tool { key: "php", name: "PHP", about: "runs Laravel apps", need: "8.3", link: "https://www.php.net/downloads" },
     Tool { key: "composer", name: "Composer", about: "installs PHP packages", need: "2", link: "https://getcomposer.org/download/" },
     Tool { key: "node", name: "Node.js", about: "builds the pages", need: "20", link: "https://nodejs.org/en/download" },
     Tool { key: "pnpm", name: "pnpm", about: "installs the starter kit's components", need: "", link: "https://pnpm.io/installation" },
-    Tool { key: "go", name: "Go", about: "runs Laravel for Go apps", need: "", link: "https://go.dev/dl/" },
-    Tool { key: "rust", name: "Rust", about: "runs Laravel for Rust apps", need: "", link: "https://rustup.rs" },
+    // 1.21 is the first Go that fetches the Go an app's go.mod asks for by itself.
+    Tool { key: "go", name: "Go", about: "runs Laravel for Go apps, and fetches the Go each app asks for", need: "1.21", link: "https://go.dev/dl/" },
+    Tool { key: "rust", name: "Rust", about: "runs Laravel for Rust apps, with rustup to install the Rust each app asks for", need: "", link: "https://rustup.rs" },
+    Tool { key: "cc", name: "C compiler", about: "links Rust apps", need: "", link: CC_LINK },
     Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/rust/docs/installation" },
     Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
     Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
@@ -46,11 +48,23 @@ pub const TOOLS: [Tool; 11] = [
 pub const STACKS: [(&str, &str, &str, &[&str]); 6] = [
     ("php", "PHP", "Laravel", &["php", "composer", "node", "pnpm"]),
     ("go", "Go", "Laravel for Go", &["laravel", "go", "node"]),
-    ("rust", "Rust", "Laravel for Rust", &["laravel", "rust", "node"]),
+    ("rust", "Rust", "Laravel for Rust", &["laravel", "rust", "cc", "node"]),
     ("agent", "Agent", "Claude Code", &["claude"]),
     ("agent-opencode", "Agent", "OpenCode", &["opencode"]),
     ("agent-grok", "Agent", "Grok Build", &["grok"]),
 ];
+
+/// Where a C compiler for Rust is installed by hand.
+const CC_LINK: &str = if cfg!(windows) {
+    "https://rust-lang.github.io/rustup/installation/windows-msvc.html"
+} else if cfg!(target_os = "macos") {
+    "https://developer.apple.com/xcode/resources/"
+} else {
+    "https://www.rust-lang.org/tools/install"
+};
+
+/// The least Rust the kit's Cargo.toml asks for, where no rustup installs it.
+const RUST_NEED: &str = "1.99";
 
 /// Names a shell command to run in place of a tool's installer: under test,
 /// `HIGHLEVEL_SETUP_PNPM` stands in for pnpm's.
@@ -87,6 +101,8 @@ fn installed_in() -> Vec<PathBuf> {
         home.join("go/bin"),
         home.join(".cargo/bin"),
         home.join(".laravel/bin"),
+        // Claude Code's own install, where `claude migrate-installer` puts it.
+        home.join(".claude/local"),
         home.join(".opencode/bin"),
         var("GROK_HOME").unwrap_or_else(|| home.join(".grok")).join("bin"),
         home.join(".config/composer/vendor/bin"),
@@ -103,31 +119,144 @@ fn installed_in() -> Vec<PathBuf> {
     out
 }
 
-/// The PATH for the programs the console starts: its own, then the folders
-/// the installers use that are there and not on it already.
-pub fn path() -> OsString {
+/// The shell's PATH, then the folders the installers use that are there and not on it already.
+fn searched() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     for dir in installed_in() {
         if dir.is_dir() && !dirs.contains(&dir) {
             dirs.push(dir);
         }
     }
-    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+    dirs
+}
+
+/// The names a program is found by: on Windows, with each of PATHEXT's
+/// endings (`npm` is `npm.cmd`), as the shell finds it and Rust does not.
+fn file_names(name: &str) -> Vec<String> {
+    if !cfg!(windows) || Path::new(name).extension().is_some() {
+        return vec![name.to_string()];
+    }
+    let exts = std::env::var("PATHEXT").ok().filter(|e| !e.is_empty()).unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+    exts.split(';').filter(|e| !e.is_empty()).map(|e| format!("{name}{}", e.to_ascii_lowercase())).collect()
+}
+
+/// Every file `name` could start, in the order the folders are searched.
+fn every(name: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in dirs {
+        for file in file_names(name) {
+            let at = dir.join(file);
+            if at.is_file() && !out.contains(&at) {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
+/// The tools whose version decides whether an app can be made, with the
+/// least that will do: an older one ahead of a newer one on the PATH (a
+/// system PHP 8.1 ahead of php.new's 8.4, a packaged Node.js 12 ahead of
+/// nvm's) is passed over, and the newer one's folder put first.
+const PICKED: [(&str, &str); 3] = [("php", "8.3"), ("node", "20"), ("go", "1.21")];
+
+/// A tool's version, asked of the file at `at`, with `path` as its PATH.
+fn version_at(key: &str, at: &Path, path: &OsString) -> Option<String> {
+    let program = at.to_string_lossy();
+    match key {
+        // A startup warning (an extension that will not load) goes elsewhere than the version.
+        "php" => last_version(&run(&program, &["-d", "display_errors=stderr", "-d", "display_startup_errors=0", "-r", "echo PHP_VERSION;"], &[], path)?),
+        "node" => last_version(&run(&program, &["--version"], &[], path)?),
+        "go" => last_version(&run(&program, &["env", "GOVERSION"], &[("GOTOOLCHAIN", "local")], path)?),
+        "cargo" => last_version(&run(&program, &["--version"], &[], path)?.split('(').next().unwrap_or_default().to_string()),
+        _ => None,
+    }
+}
+
+/// The last word of a program's output that reads as a version: `v22.1.0`
+/// is 22.1.0, `go1.24.7` is 1.24.7, after any lines that come before it.
+fn last_version(said: &str) -> Option<String> {
+    said.split_whitespace()
+        .map(|w| w.trim_start_matches("go").trim_start_matches('v').trim_end_matches([',', ';']))
+        .filter(|w| w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.'))
+        .next_back()
+        .map(str::to_string)
+}
+
+/// The PATH for the programs Highlevel starts, and the one its own checks
+/// use: the shell's, then the installers' folders, with the folder of a tool
+/// that will do ahead of an older one, and rustup's Cargo ahead of another.
+/// Kept a moment, as each answer asks every tool its version.
+pub fn path() -> OsString {
+    let shell = std::env::var_os("PATH").unwrap_or_default();
+    if let Some((at, of, path)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if at.elapsed() < Duration::from_secs(5) && *of == shell {
+            return path.clone();
+        }
+    }
+    let path = picked();
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), shell, path.clone()));
+    path
+}
+
+/// The last `path()`: when, for which shell PATH, and what it was.
+static KEPT: Mutex<Option<(std::time::Instant, OsString, OsString)>> = Mutex::new(None);
+
+/// The next `path()` looks again: after an install, which may have put a tool in.
+pub fn forget() {
+    *KEPT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn picked() -> OsString {
+    let mut dirs = searched();
+    let plain = std::env::join_paths(&dirs).unwrap_or_default();
+    let mut first: Vec<PathBuf> = Vec::new();
+    for (key, need) in PICKED {
+        let found = every(key, &dirs);
+        // The first is the one the shell runs: it stays first unless it is
+        // known to be too old (one whose version cannot be read is left be).
+        if !found.first().is_some_and(|at| version_at(key, at, &plain).is_some_and(|v| !at_least(&v, need))) {
+            continue;
+        }
+        if let Some(good) = found.iter().skip(1).find(|at| version_at(key, at, &plain).is_some_and(|v| at_least(&v, need))) {
+            first.extend(good.parent().map(Path::to_path_buf));
+        }
+    }
+    // rustup's Cargo reads the Rust an app pins and installs it; another Cargo does not.
+    if let Some(rustup) = every("rustup", &dirs).first() {
+        let cargo = every("cargo", &dirs);
+        if cargo.first().is_some_and(|c| c.parent() != rustup.parent()) {
+            first.extend(rustup.parent().map(Path::to_path_buf));
+        }
+    }
+    let mut out = Vec::new();
+    for dir in first.into_iter().chain(dirs.drain(..)) {
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    std::env::join_paths(out).unwrap_or(plain)
+}
+
+/// The file a program name starts, found on `path()` as a shell would find
+/// it there (on Windows, `npm` is `npm.cmd`): the name itself when there is
+/// none, for starting it to fail with NotFound.
+pub fn program(name: &str) -> PathBuf {
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path()).collect();
+    every(name, &dirs).into_iter().next().unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// A program, found as `program` finds it, to run with `path()` as its PATH.
+pub fn command(name: &str) -> Command {
+    let mut command = Command::new(program(name));
+    command.env("PATH", path());
+    command
 }
 
 /// How the Laravel CLI is installed: its own installer, which puts it in
 /// `~/.laravel/bin`.
 pub const LARAVEL_INSTALL: &str = "curl -fsSL https://laravel.com/install.sh | sh";
 pub const LARAVEL_INSTALL_WINDOWS: &str = "irm https://laravel.com/install.ps1 | iex";
-
-/// The Laravel CLI's installer for this computer.
-pub fn laravel_install() -> &'static str {
-    if cfg!(windows) {
-        LARAVEL_INSTALL_WINDOWS
-    } else {
-        LARAVEL_INSTALL
-    }
-}
 
 /// Why there is no Laravel CLI to make Go and Rust apps with.
 pub enum NoLaravelCli {
@@ -194,17 +323,59 @@ fn numbers(version: &str) -> Vec<u32> {
     version.trim().trim_start_matches(['v', 'g', 'o']).split(['.', '-', ' ', '+']).map_while(|p| p.parse().ok()).collect()
 }
 
-fn at_least(have: &str, need: &str) -> bool {
+pub(crate) fn at_least(have: &str, need: &str) -> bool {
     need.is_empty() || {
         let (have, need) = (numbers(have), numbers(need));
         !have.is_empty() && have >= need
     }
 }
 
+/// How long a question to a program (its version, whether it is signed in)
+/// is waited for: one that hangs is stopped, and taken as no answer.
+pub(crate) const ASKED: Duration = Duration::from_secs(15);
+
+/// What a command printed and how it ended, if it ends within `limit`; one
+/// that runs on longer is stopped, and gives nothing.
+pub(crate) fn finished(mut command: Command, limit: Duration) -> Option<std::process::Output> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().ok()?;
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let stderr = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(std::process::Output { status, stdout: stdout.join().ok()?, stderr: stderr.join().ok()? }),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            // What it started may hold its output open: the readers are let go, not waited for.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// What a program prints, if it can be started and ends well within a few seconds.
 pub(crate) fn output(program: &str, args: &[&str], vars: &[(&str, &str)]) -> Option<String> {
+    let path = path();
+    let found = if Path::new(program).components().count() > 1 { PathBuf::from(program) } else { every(program, &std::env::split_paths(&path).collect::<Vec<_>>()).into_iter().next()? };
+    run(&found.to_string_lossy(), args, vars, &path)
+}
+
+/// What a program prints, with `path` as its PATH, if it can be started and ends well within a few seconds.
+fn run(program: &str, args: &[&str], vars: &[(&str, &str)], path: &OsString) -> Option<String> {
     let mut command = Command::new(program);
-    command.args(args).env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(args).env("PATH", path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     command.current_dir(std::env::temp_dir());
     for (key, value) in vars {
         command.env(key, value);
@@ -234,16 +405,30 @@ pub(crate) fn output(program: &str, args: &[&str], vars: &[(&str, &str)]) -> Opt
 }
 
 /// The version of a tool found here, or why the one found will not do.
-fn found(key: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn found(key: &str) -> (Option<String>, Option<String>) {
     let word = |text: String, at: usize| text.split_whitespace().nth(at).map(str::to_string);
     let version = match key {
-        "php" => output("php", &["-r", "echo PHP_VERSION;"], &[]),
+        // A startup warning (an extension that will not load) goes elsewhere than the version.
+        "php" => output("php", &["-d", "display_errors=stderr", "-d", "display_startup_errors=0", "-r", "echo PHP_VERSION;"], &[]).and_then(|t| last_version(&t)),
         "composer" => output("composer", &["--version", "--no-ansi"], &[("COMPOSER_ALLOW_SUPERUSER", "1")])
             .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Composer version ").and_then(|v| v.split_whitespace().next()).map(str::to_string))),
-        "node" => output("node", &["--version"], &[]).map(|v| v.trim_start_matches('v').to_string()),
-        "pnpm" => output("pnpm", &["--version"], &[]),
-        "go" => output("go", &["env", "GOVERSION"], &[("GOTOOLCHAIN", "local")]).map(|v| v.trim_start_matches("go").to_string()),
-        "rust" => output("cargo", &["--version"], &[]).and_then(|t| word(t, 1)),
+        "node" => output("node", &["--version"], &[]).and_then(|t| last_version(&t)),
+        "pnpm" => output("pnpm", &["--version"], &[]).and_then(|t| last_version(&t)),
+        "go" => output("go", &["env", "GOVERSION"], &[("GOTOOLCHAIN", "local")]).and_then(|t| last_version(&t)),
+        "rust" => {
+            let cargo = output("cargo", &["--version"], &[]).and_then(|t| word(t, 1));
+            // rustup installs the Rust an app asks for by itself; another Cargo must be new enough.
+            let rustup = output("rustup", &["--version"], &[]).is_some();
+            return match cargo {
+                Some(have) if !rustup && !at_least(&have, RUST_NEED) => {
+                    (Some(have.clone()), Some(format!("Rust {have} is installed without rustup, and Laravel for Rust needs Rust {RUST_NEED} or later. Install rustup: it installs the Rust each app asks for.")))
+                }
+                Some(have) => (Some(have), None),
+                None if rustup => (None, Some("rustup is installed with no Rust yet: run `rustup default stable`.".into())),
+                None => (None, None),
+            };
+        }
+        "cc" => return c_compiler(),
         "laravel" => {
             return match laravel_cli() {
                 Ok((_, said)) => (word(said.clone(), 2).or(Some(said)), None),
@@ -260,10 +445,56 @@ fn found(key: &str) -> (Option<String>, Option<String>) {
         // The first word that reads as a version: `grok 2.0.15`, or `v2.0.15`.
         "grok" => output(&Harness::Grok.program(), &["--version"], &[])
             .and_then(|t| t.split_whitespace().map(|w| w.trim_start_matches('v')).find(|w| w.starts_with(|c: char| c.is_ascii_digit())).map(str::to_string)),
-        "cloud" => return crate::deploy::found(),
+        "cloud" => {
+            let (version, problem) = crate::deploy::found();
+            // Laravel Cloud's CLI runs on Node.js 22 or later: with an older one it is said before it is installed, or why it does not answer.
+            if version.is_none() && problem.is_none() {
+                if let Some(node) = output("node", &["--version"], &[]).and_then(|t| last_version(&t)).filter(|v| !at_least(v, "22")) {
+                    return (None, Some(format!("Laravel Cloud's CLI needs Node.js 22 or later, and Node.js {node} is installed here. Install a newer Node.js first.")));
+                }
+            }
+            return (version, problem);
+        }
         _ => None,
     };
     (version, None)
+}
+
+/// A C compiler and linker, which Rust links each app with: its version,
+/// or why there is none.
+fn c_compiler() -> (Option<String>, Option<String>) {
+    if cfg!(windows) {
+        // The Visual Studio Build Tools' C++ linker, as rustup looks for it.
+        let programs = std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+        let vswhere = programs.join(r"Microsoft Visual Studio\Installer\vswhere.exe");
+        let at = output(&vswhere.to_string_lossy(), &["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "catalog_productDisplayVersion"], &[]);
+        return match at.filter(|v| !v.is_empty()) {
+            Some(version) => (Some(version), None),
+            None => (None, Some("Rust links apps with the Visual Studio Build Tools' C++ linker, which is not installed. Install them, with “Desktop development with C++”.".into())),
+        };
+    }
+    if cfg!(target_os = "macos") {
+        // `cc` is there on every Mac, and asks for the Command Line Tools when they are not.
+        if output("xcode-select", &["-p"], &[]).is_none() {
+            return (None, Some("Rust links apps with Apple’s Command Line Tools, which are not installed. Installing them opens a window of macOS’s own; it takes a few minutes.".into()));
+        }
+    }
+    match output("cc", &["--version"], &[]) {
+        Some(said) => (said.lines().next().and_then(|l| last_version(l)).or(Some("installed".into())), None),
+        None if cfg!(target_os = "macos") => (None, None),
+        None => (None, Some("Rust links apps with the system's C compiler, `cc`, which is not installed. Install your system's build tools as an administrator: `sudo apt install build-essential` on Debian and Ubuntu, `sudo dnf install gcc` on Fedora.".into())),
+    }
+}
+
+/// Whether a tool will do here: None when it will, or what is wrong, in words.
+pub fn tool_problem(key: &str) -> Option<String> {
+    let tool = TOOLS.iter().find(|t| t.key == key)?;
+    let (version, problem) = found(key);
+    problem.or_else(|| match &version {
+        Some(have) if !at_least(have, tool.need) => Some(format!("{} {have} is installed; {} {} or later is needed.", tool.name, tool.name, tool.need)),
+        Some(_) => None,
+        None => Some(format!("{} is not found on this computer.", tool.name)),
+    })
 }
 
 /// How a tool is installed on this computer: the command, as it is shown
@@ -292,8 +523,15 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
                 "The latest Go, from go.dev, into ~/.local/go.",
             )
         }
-        ("rust", "windows") => ("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements".to_string(), "rustup, which installs Rust, with winget."),
+        ("rust", "windows") => ("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements".to_string(), "rustup, which installs Rust, with winget. Windows may ask to allow it."),
         ("rust", _) => ("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y".to_string(), "rustup, Rust's own installer, and the stable Rust with it, in your home folder."),
+        ("cc", "windows") => (
+            "winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --override \"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"".to_string(),
+            "The Visual Studio Build Tools, with their C++ linker, with winget. Windows asks to allow it, and it takes a while.",
+        ),
+        ("cc", "mac") => ("xcode-select --install".to_string(), "Apple’s Command Line Tools. macOS opens a window of its own to install them: answer it, then check again here."),
+        // Installed with the system's package manager, as an administrator: by hand.
+        ("cc", _) => return None,
         ("laravel", "windows") => (LARAVEL_INSTALL_WINDOWS.to_string(), "The Laravel CLI's own installer, into %USERPROFILE%\\.laravel\\bin."),
         ("laravel", _) => (LARAVEL_INSTALL.to_string(), "The Laravel CLI's own installer, into ~/.laravel/bin."),
         ("claude", "windows") => ("irm https://claude.ai/install.ps1 | iex".to_string(), "Claude Code's own installer, in your home folder."),
@@ -311,6 +549,7 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
 
 /// Every tool as it stands here, and which kinds of app can be made.
 pub fn tools() -> Value {
+    forget();
     let checks: Vec<_> = TOOLS.iter().map(|t| (t.key, std::thread::spawn(move || found(t.key)))).collect();
     let mut found_at = std::collections::HashMap::new();
     for (key, check) in checks {
@@ -344,17 +583,36 @@ pub struct Setup {
     job: Arc<Make>,
     /// The tool being installed, or last installed.
     key: Mutex<Option<String>>,
+    /// Once an install has ended well: its run, and what is still wrong with the tool, if anything.
+    checked: Mutex<Option<(u64, Option<String>)>>,
 }
 
 impl Setup {
     pub fn new() -> Arc<Setup> {
-        Arc::new(Setup { job: Make::new(&home().unwrap_or_else(std::env::temp_dir)), key: Mutex::new(None) })
+        Arc::new(Setup { job: Make::new(&home().unwrap_or_else(std::env::temp_dir)), key: Mutex::new(None), checked: Mutex::new(None) })
     }
 
-    /// The install's lines since `after`, and how it stands.
+    /// The install's lines since `after`, and how it stands. An installer
+    /// that ends well has installed nothing when its download failed, or put
+    /// its tool behind an older one: the tool is looked for once it ends, and
+    /// the install fails where it will not do, with why.
     pub fn log(&self, after: usize) -> Value {
         let mut out = self.job.status(after);
-        out["key"] = json!(*self.key.lock().unwrap_or_else(|e| e.into_inner()));
+        let key = self.key.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        out["key"] = json!(key);
+        if out["running"] == json!(false) && out["ok"] == json!(true) {
+            if let (Some(key), Some(run)) = (key, out["run"].as_u64()) {
+                let mut checked = self.checked.lock().unwrap_or_else(|e| e.into_inner());
+                if checked.as_ref().map(|c| c.0) != Some(run) {
+                    forget();
+                    *checked = Some((run, tool_problem(&key)));
+                }
+                if let Some((_, Some(problem))) = checked.as_ref() {
+                    out["ok"] = json!(false);
+                    out["still"] = json!(format!("The installer ended without an error, and this is still so: {problem} Its output above may say why: a download that failed, or a step it asks you to take."));
+                }
+            }
+        }
         out
     }
 
@@ -366,9 +624,16 @@ impl Setup {
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);
             c
         } else {
-            let shell = if Path::new("/bin/bash").exists() { "/bin/bash" } else { "/bin/sh" };
-            let mut c = Command::new(shell);
-            c.args(["-c", &script]);
+            // pipefail: `curl … | sh` fails when the download does, not only when `sh` does.
+            let c = if Path::new("/bin/bash").exists() {
+                let mut c = Command::new("/bin/bash");
+                c.args(["-o", "pipefail", "-c", &script]);
+                c
+            } else {
+                let mut c = Command::new("/bin/sh");
+                c.args(["-c", &script]);
+                c
+            };
             c
         };
         command.current_dir(home().unwrap_or_else(std::env::temp_dir));
@@ -400,7 +665,9 @@ mod tests {
     #[test]
     fn every_tool_says_how_it_is_installed_or_where() {
         for tool in TOOLS {
-            assert!(recipe(tool.key).is_some() || cfg!(windows), "{}", tool.key);
+            // A C compiler on Linux comes from the system's packages, which need root: its problem says how.
+            let by_hand = cfg!(windows) || (tool.key == "cc" && cfg!(target_os = "linux"));
+            assert!(recipe(tool.key).is_some() || by_hand, "{}", tool.key);
             assert!(tool.link.starts_with("https://"), "{}", tool.key);
         }
         for (_, _, _, needs) in STACKS {

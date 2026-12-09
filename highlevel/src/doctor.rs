@@ -548,7 +548,7 @@ fn migrated(project: &Project, app: &AppManifest, lang: &str, env: Option<&str>,
             return Item::unknown(key, what, "Not checked until the steps above are done.");
         }
     }
-    let mut asked = Command::new(program);
+    let mut asked = crate::setup::command(program);
     asked.args(args).current_dir(root).env("NO_COLOR", "1");
     match within(asked, std::time::Duration::from_secs(waited)) {
         Ran::Ended(out) if out.status.success() => {
@@ -637,12 +637,13 @@ fn count(n: usize, one: &str, many: &str) -> String {
 
 /// The first line a command prints, if it can be started and succeeds.
 fn output(program: &str, args: &[&str], dir: &Path, env: &[(&str, &str)]) -> Option<String> {
-    let mut command = Command::new(program);
-    command.args(args).current_dir(dir).stdin(Stdio::null());
+    // As Setup finds it: a tool it installed is found here too, with no new terminal.
+    let mut command = crate::setup::command(program);
+    command.args(args).current_dir(dir);
     for (key, value) in env {
         command.env(key, value);
     }
-    let out = command.output().ok().filter(|o| o.status.success())?;
+    let out = crate::setup::finished(command, crate::setup::ASKED).filter(|o| o.status.success())?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
@@ -686,15 +687,10 @@ fn toolchain(project: &Project, lang: &str) -> Vec<Item> {
             let composer = output("composer", &["--version", "--no-ansi"], root, &[])
                 .and_then(|t| t.lines().find_map(|l| l.strip_prefix("Composer version ").and_then(|v| v.split_whitespace().next()).map(String::from)));
             out.push(tool("php.composer", "Composer".into(), composer, "2", "Install Composer: https://getcomposer.org/download/".into()));
-            // With no app yet, `new` makes it from Laravel's React starter kit, whose pnpm files
-            // have the UI SDK's `shadcn add` install its packages with pnpm.
-            if !has_app(root, "php") {
-                let pnpm = output("pnpm", &["--version"], root, &[]);
-                out.push(tool("php.pnpm", "pnpm, which `highlevel new` needs for the kit's `shadcn add`".into(), pnpm, "1", "Run `npm install -g pnpm`.".into()));
-            }
         }
         "go" => {
-            let need = project.read("go.mod").and_then(|t| t.lines().find_map(|l| l.strip_prefix("go ").map(|v| v.trim().to_string()))).unwrap_or_else(|| "1.27".into());
+            // With no app yet, any Go from 1.21 on will do: it fetches the Go the app's go.mod asks for.
+            let need = project.read("go.mod").and_then(|t| t.lines().find_map(|l| l.strip_prefix("go ").map(|v| v.trim().to_string()))).unwrap_or_else(|| "1.21".into());
             // Without fetching a newer Go, which `go` does by itself when it may.
             // Asked outside the app, so that its go.mod does not make go switch.
             let away = std::env::temp_dir();
@@ -721,7 +717,31 @@ fn toolchain(project: &Project, lang: &str) -> Vec<Item> {
         let node = output("node", &["--version"], root, &[]);
         out.push(tool("node.toolchain", "Node.js".into(), node, "18", "Install Node.js (the LTS release): https://nodejs.org/en/download".into()));
     }
+    // Rust links each app with the system's C compiler.
+    if lang == "rust" {
+        out.push(needed_by_new("rust.cc", "A C compiler, which links the app", "cc", lang));
+    }
+    // With no app yet: what `highlevel new` needs to make it, checked as `new` checks it.
+    if !has_app(root, lang) {
+        match lang {
+            // Laravel's React starter kit has pnpm's files, so the UI SDK's `shadcn add` installs its packages with pnpm.
+            "php" => out.push(needed_by_new("php.pnpm", "pnpm, which `highlevel new` needs for the kit's `shadcn add`", "pnpm", lang)),
+            _ => out.push(needed_by_new(&format!("{lang}.laravel"), "The Laravel CLI, which `highlevel new` makes the app with", "laravel", lang)),
+        }
+        if !root.join("package.json").is_file() {
+            out.push(needed_by_new("node.toolchain", "Node.js, which builds the pages", "node", lang));
+        }
+    }
     out
+}
+
+/// A tool as `highlevel new` checks it before making the app: done, or why
+/// not with the command that installs it.
+fn needed_by_new(key: &str, what: &str, tool: &str, lang: &str) -> Item {
+    match crate::create::lacking(tool, lang) {
+        None => Item::new(key, what, true, "").after_changes(),
+        Some(why) => Item::new(key, what, false, why).after_changes(),
+    }
 }
 
 /// The least PHP version a composer.json asks for: `"php": "^8.3"` is 8.3.

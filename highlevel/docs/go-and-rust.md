@@ -14,12 +14,13 @@ Highlevel writes the app from the same entries in three languages: PHP on Larave
 
 | | Go | Rust |
 | --- | --- | --- |
-| The language | Go 1.27 or later. The kit's `go.mod` asks for 1.27, so an older `go` with `GOTOOLCHAIN=auto` (the default) fetches it by itself. | Rust 1.99. `apply` writes `rust-toolchain.toml`, which pins it, so `rustup` installs it on the first build. |
+| The language | Go 1.21 or later. The kit's `go.mod` asks for 1.27, which a `go` of 1.21 or later fetches by itself (with `GOTOOLCHAIN=auto`, the default). | Rust through `rustup`. `apply` writes `rust-toolchain.toml`, which pins 1.99, so `rustup` installs it on the first build; a Rust installed without `rustup` must be 1.99 or later. |
+| To build it | nothing more | a C compiler, which links the app: Xcode's Command Line Tools on macOS, `build-essential` (Debian, Ubuntu) or `gcc` (Fedora) on Linux, the Visual Studio Build Tools on Windows |
 | The framework | `go.laravel.com` 0.2.0, which `go mod tidy` fetches | `laravel-rust` 0.2.0, which `cargo` fetches |
 | To make the app with `new` | the Laravel CLI: `curl -fsSL https://laravel.com/install.sh \| sh`, or on Windows `irm https://laravel.com/install.ps1 \| iex` in PowerShell | the same |
 | The pages | Node.js, as for PHP | the same |
 
-`highlevel doctor` checks each of these, and says what is missing with the command that fixes it.
+The console's Setup checks each of these and installs what is missing; `highlevel doctor` checks them too, and says what is missing with the command that fixes it.
 
 The Laravel CLI is not the `laravel` that Laravel Herd, php.new and Composer's `laravel/installer` bring: theirs says `Laravel Installer 5.x` and makes PHP apps only. Both can be installed. The Laravel CLI goes in `~/.laravel/bin` (`%USERPROFILE%\.laravel\bin` on Windows), and `new` and Setup ask each `laravel` they find what it is, so they use the Laravel CLI even when the other one comes first on your PATH. In a terminal, `laravel` is whichever comes first: `which -a laravel` lists them.
 
@@ -71,8 +72,9 @@ Application key set.
 Made the app in /home/you/shop from the go-react kit, with its entries in /home/you/shop/highlevel and the pages on, in 26s.
 
 To see the app:
-  npm run dev         # the app, a queue worker and Vite (or `laravel dev`)
-Then open http://127.0.0.1:8000. `highlevel console` in a second terminal serves the console at http://127.0.0.1:7878.
+  cd shop
+  highlevel dev       # the kit's `npm run dev` (the app, a queue worker and Vite), applying each change to the entries
+Then open http://127.0.0.1:8000. The console is beside it, at the address `dev` prints.
 `go run . serve` runs the app alone, with no queue worker or Vite.
 ```
 
@@ -123,20 +125,15 @@ shop (go)
 
 | | PHP | Go | Rust |
 | --- | --- | --- | --- |
-| The app, a queue worker and Vite | `highlevel dev` (which also applies each change and serves the console) | `npm run dev` | `npm run dev` |
+| The app, a queue worker and Vite, applying each change, with the console beside them | `highlevel dev` | `highlevel dev` | `highlevel dev` |
+| The same without Highlevel | `composer run dev` | `npm run dev` | `npm run dev` |
 | The app alone | `php artisan serve` | `go run . serve` | `cargo run -- serve` |
-| The console | served by `highlevel dev` | `highlevel console` | `highlevel console` |
 | The app key | `php artisan key:generate` | `go run . key:generate` | `cargo run -- key:generate` |
 | The migrations | `php artisan migrate` | `go run . migrate` | `cargo run -- migrate` |
 | A command | `php artisan job:prune-drafts` | `go run . job:prune-drafts` | `cargo run -- job:prune-drafts` |
 | A user, or a user's role ([users and roles](users-and-roles.md)) | `php artisan highlevel:user you@example.com --role=admin` | `go run . highlevel:user you@example.com --role=admin` | `cargo run -- highlevel:user you@example.com --role=admin` |
 
-`highlevel dev` runs PHP apps only. In Go and Rust, run `highlevel apply` after a change (or apply from the console's Review), then migrate when `apply` says the schema changed:
-
-```console
-$ highlevel dev
-error: `highlevel dev` runs a PHP app, and this is a go app (the go-react kit). Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` beside it; `highlevel apply` writes each change.
-```
+In Go and Rust, `highlevel dev` runs the kit's `npm run dev`, which builds the app again as its code changes, and applies each change to the entries, then migrates, as it does in PHP. The app listens where `APP_URL` in `.env` says (http://localhost:8000 in the kits), so `--host` and `--port` are for PHP apps only. Without `dev`, run `highlevel apply` after a change (or apply from the console's Review), then migrate when `apply` says the schema changed.
 
 ## A second language
 

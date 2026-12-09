@@ -258,7 +258,7 @@ button.menu-item { width: 100%; border: 0; background: none; font: inherit; text
 
 /* ---------------------------------------------------------------- making the app */
 
-.making-inner { max-width: 980px; margin: 0 auto; padding: 32px 32px 48px; display: flex; flex-direction: column; gap: 18px; min-height: 100%; }
+.making-inner { max-width: 980px; margin: 0 auto; padding: 32px 32px 40px; display: flex; flex-direction: column; gap: 18px; height: 100%; min-height: 560px; box-sizing: border-box; }
 .making-head { display: flex; align-items: center; gap: 16px; }
 .making-head h1 { font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
 .making-head p { margin-top: 3px; }
@@ -280,7 +280,15 @@ button.menu-item { width: 100%; border: 0; background: none; font: inherit; text
 .make-steps li.bad i { background: var(--bad-soft); color: var(--bad); }
 
 .terminal-frame { border-radius: 11px; overflow: hidden; border: 1px solid #26262b; background: #0d0d10; box-shadow: var(--shadow-2); display: flex; flex-direction: column; min-height: 0; }
-.making .terminal-frame { flex: 1; min-height: 320px; }
+.making .terminal-frame { flex: 1 1 0; min-height: 240px; }
+.making .terminal-frame .make-log { min-height: 0; }
+.make-trouble { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--warn, #b7791f) 30%, var(--line)); background: color-mix(in srgb, var(--warn, #b7791f) 6%, var(--surface)); border-radius: 10px; }
+.make-trouble > .lu { width: 18px; height: 18px; margin-top: 1px; color: var(--warn, #b7791f); flex: none; }
+.make-trouble strong { display: block; font-size: 14px; color: var(--ink); }
+.make-trouble p { margin: 4px 0 0; color: var(--ink-2); font-size: 13px; line-height: 1.55; max-width: 72ch; }
+.make-trouble pre.code { margin: 10px 0 0; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; }
+.make-trouble a { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; font-size: 13px; }
+.make-trouble a .lu { width: 13px; height: 13px; }
 .terminal-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; background: #17171b; border-bottom: 1px solid #26262b; color: #8a8a93; font-size: 12px; }
 .terminal-bar i { width: 10px; height: 10px; border-radius: 50%; background: #3a3a42; }
 .terminal-bar span { margin-left: 8px; font-family: var(--mono); }
@@ -795,6 +803,8 @@ canvas.field.on { opacity: 1; }
 .pstate.ok { color: var(--ok); }
 .pstate.ok .dot { box-shadow: none; }
 .pstate.now { color: var(--accent); }
+.pstate.warn { color: var(--warn); }
+.pstate.warn .dot { background: var(--warn); box-shadow: none; }
 .project-card.add { align-items: center; justify-content: center; border-style: dashed; background: transparent; box-shadow: none; cursor: pointer; color: var(--ink-3); font: inherit; gap: 8px; }
 .project-card.add:hover { color: var(--ink); background: var(--surface); }
 .project-card.add .lu { width: 22px; height: 22px; }
@@ -1290,3 +1300,30 @@ a.mod-model:hover { background: var(--hover); }
 .mod-around-row .muted { min-width: 0; }
 .mod-around .mod-adds-foot { margin-top: auto; }
 .mod-around { display: flex; flex-direction: column; }
+.setup-frame .setup-still { margin: 0; border-radius: 0 0 10px 10px; border-width: 1px 0 0; }
+/* Building without an agent: the home's first card says what does the same by hand. */
+.ask-hero.quiet { background: var(--surface); border-color: var(--line); box-shadow: none; }
+.ask-hero.quiet .ask-hero-title > .lu { width: 22px; height: 22px; color: var(--ink-2); flex: none; margin-top: 3px; }
+.ask-hero.quiet .actions { display: flex; gap: 8px; margin-top: 14px; }
+/* The console cannot be reached: said across the top until it can. */
+.gone-bar { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 1000; display: flex; align-items: center; gap: 10px; max-width: min(760px, calc(100vw - 32px)); padding: 10px 12px 10px 14px; border-radius: 10px; background: var(--surface); color: var(--ink); border: 1px solid color-mix(in srgb, var(--bad, #c0392b) 40%, var(--line)); box-shadow: 0 8px 28px rgba(0, 0, 0, .14); font-size: 13.5px; line-height: 1.45; }
+.gone-bar > .lu { width: 17px; height: 17px; color: var(--bad, #c0392b); flex: none; }
+.gone-bar code { font-size: 12.5px; }
+/* Once the app is made: how to sign in, what is still to do, how to run it. */
+.made-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.made-card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; line-height: 1.5; }
+.made-card header { display: flex; align-items: center; gap: 8px; }
+.made-card header .lu { width: 16px; height: 16px; color: var(--ink-2); }
+.made-card h3 { font-size: 14px; font-weight: 600; }
+.made-card p { color: var(--ink-2); margin: 0; }
+.made-card ul { margin: 0; padding-left: 18px; color: var(--ink-2); }
+.made-card pre.code { margin: 0; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; }
+.made-card.sign-in { border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
+.made-card dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; align-items: center; }
+.made-card dt { color: var(--ink-3); font-size: 12.5px; }
+.made-card dd { margin: 0; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.made-card dd code { overflow-wrap: anywhere; }
+.made-card dd code.secret { font-weight: 600; color: var(--ink); }
+.run-commands { margin: 0; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.run-said { display: block; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+.make-app .run-commands { margin: 6px 0; }

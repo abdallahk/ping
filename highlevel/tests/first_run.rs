@@ -410,7 +410,7 @@ fn rust_models_are_exported_from_the_first_model_on() {
 fn new_finds_the_laravel_cli_behind_an_older_laravel() {
     use std::os::unix::fs::PermissionsExt;
     let dir = folder("new-older-laravel");
-    let bin = fake_bin(&dir, &[TOOLS[1], TOOLS[2], ("cargo", ""), ("laravel", "echo 'Laravel Installer 5.31.1'")]);
+    let bin = fake_bin(&dir, &[TOOLS[1], TOOLS[2], ("node", "echo v22.1.0"), ("cargo", ""), ("laravel", "echo 'Laravel Installer 5.31.1'")]);
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
     let path = format!("{}:/usr/bin:/bin", bin.display());
@@ -423,7 +423,10 @@ fn new_finds_the_laravel_cli_behind_an_older_laravel() {
     let err = String::from_utf8_lossy(&refused.stderr).to_string();
     assert_eq!(refused.status.code(), Some(1), "{err}");
     assert!(err.contains(&format!("the only `laravel` here, at {}/laravel, is Laravel's older installer (it says “Laravel Installer 5.31.1”), which makes PHP apps only", bin.display())), "{err}");
-    assert!(err.contains("Install the Laravel CLI with `curl -fsSL https://laravel.com/install.sh | sh`: it goes in ~/.laravel/bin, and Highlevel finds it there even when another `laravel` comes first on your PATH."), "{err}");
+    assert!(err.contains("It goes in ~/.laravel/bin, where Highlevel finds it even when the other `laravel` comes first on your PATH. Install the Laravel CLI beside it with:\n      curl -fsSL https://laravel.com/install.sh | sh\n"), "{err}");
+    // It is the only thing missing, and a copy of the kit is the other way.
+    assert!(err.starts_with("error: this computer is not ready to make a rust app:\n  - The Laravel CLI") && err.matches("\n  - ").count() == 1, "{err}");
+    assert!(err.contains("a copy of the rust-react kit will do: `highlevel new shop --lang rust --from <path>`"), "{err}");
     assert!(!dir.join("shop").exists());
 
     // With the Laravel CLI in ~/.laravel/bin, behind the older one on the PATH, that is the one that makes the app.
@@ -494,6 +497,7 @@ esac"#,
     ("php", r#"case "$1 $2" in "-r "*) echo 8.3.6;; "artisan install:api") sed -i 's#"require": {#"require": {"laravel/sanctum": "^4.0", #' composer.json;; esac"#),
     // What `shadcn add` installs the PHP kit's packages with.
     ("pnpm", "echo 10.0.0"),
+    ("node", "echo v22.1.0"),
 ];
 
 #[cfg(unix)]
@@ -585,7 +589,8 @@ fn new_needs_pnpm_for_a_php_app_from_the_starter_kit() {
     let refused = run_in(&dir, &["new", "shop"], Some(&bin.display().to_string()));
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
-        refused.err.contains("these programs are needed to make a php app, and are not installed:\n  pnpm: install pnpm, which the starter kit's `shadcn add` installs packages with: `npm install -g pnpm`\nNothing was made."),
+        refused.err.contains("this computer is not ready to make a php app:\n  - pnpm (installs the starter kit's components) is not installed. Install it with:\n      ")
+            && refused.err.ends_with("Nothing was made.\n"),
         "{}",
         refused.err
     );
@@ -781,7 +786,7 @@ fn new_makes_the_app_in_the_folder_it_is_run_in() {
     let refused = inside(&other, &["new"], Some(&path));
     assert_eq!(refused.code, 1);
     assert!(
-        refused.err.contains("this folder is not empty. `highlevel new` makes the app in a folder that is empty, or that holds only Highlevel's entries: make an empty folder for it, and run `highlevel new` in it."),
+        refused.err.contains("this folder is not empty: it holds README.md. `highlevel new` makes the app in a folder that is empty, or that holds only Highlevel's entries: make an empty folder for it, and run `highlevel new` in it."),
         "{}",
         refused.err
     );

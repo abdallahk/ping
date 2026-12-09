@@ -2,7 +2,7 @@
 
 These commands run the app while you work, and play its parts as dry runs: in memory, from the entries, with nothing written, sent or queued. A dry run needs neither the generated app nor PHP, so it works before the first `apply`.
 
-- [`highlevel dev`](#dev): the PHP app, a queue worker, the scheduler and the console, applying each change.
+- [`highlevel dev`](#dev): the app, a queue worker, the scheduler, Vite and the console, applying each change.
 - [`highlevel try`](#try): a dry run of one way into the app, such as an endpoint, a job or the scheduler.
 - [`highlevel fn test`](#fn-test): the tests written with the app's actions.
 - [`highlevel fn call`](#fn-call): one function, called with arguments.
@@ -14,7 +14,7 @@ To hold the running app to the dry runs over HTTP, see [conformance](conformance
 ## `dev`
 
 ```
-highlevel dev [--host <address>] [--port <n>] [--no-queue] [--no-schedule] [--no-migrate]
+highlevel dev [--host <address>] [--port <n>] [--no-queue] [--no-schedule] [--no-vite] [--no-migrate]
               [--allow-destructive] [--no-console] [--console-port <n>] [--open] [--verbose]
 ```
 
@@ -27,15 +27,16 @@ dev   | Changes under highlevel/ are applied as they are made. Press Ctrl-C to s
 dev   | Each apply is summed up; `highlevel dev --verbose` lists every file it writes.
 ```
 
-Runs a PHP app for development and keeps it in step with the entries. It serves the [console](console.md), and starts three of Laravel's own processes, printing their output under a label each:
+Runs the app for development and keeps it in step with the entries. It serves the [console](console.md), and in a PHP app starts Laravel's own processes, as the kit's `composer run dev` does, printing their output under a label each:
 
 | Label | Process | Purpose |
 | --- | --- | --- |
-| `web` | `php artisan serve` | the app, on `http://127.0.0.1:8000` |
+| `web` | `php artisan serve` | the app, on `http://127.0.0.1:8000`, or the next free port when 8000 is taken |
 | `queue` | `php artisan queue:listen --tries=1` | runs queued jobs, each with the code as it is at that moment |
 | `cron` | `php artisan schedule:work` | starts scheduled jobs when they are due |
+| `vite` | `npm run dev` | rebuilds the pages as an apply changes them, once `npm install` has run |
 
-Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking`, then `php artisan migrate --force`. Nothing is restarted: the three processes read the code afresh for every request, job and minute.
+Before they start, and again whenever a file in `highlevel/` changes (`state/` aside), it runs `highlevel apply --allow-stubs --allow-breaking`, then `php artisan migrate --force`. Nothing is restarted: the processes read the code afresh for every request, job and minute, and Vite sends the changed pages to the browser.
 
 When the entries are invalid, a change would lose data, or a generated file was edited by hand, the problem is printed under `apply`. The app keeps running as it was last applied until the next change. The console says so too: its header reads "Not applied", with the reason, and its Review offers each way on (see [the console](console.md#review-and-apply)). A stub, a function not written yet, is allowed here: it fails with "not written yet" when called.
 
@@ -68,6 +69,7 @@ apply | Applied from the console's Review: 2 files created, 8 updated.
 | `--port <n>` | Port the app listens on. Default `8000`. |
 | `--no-queue` | Do not run a queue worker. |
 | `--no-schedule` | Do not run the scheduler. |
+| `--no-vite` | Do not run Vite (`npm run dev`), which rebuilds the pages as they change. |
 | `--no-migrate` | Apply, but leave the database alone. |
 | `--allow-destructive` | Let a change drop tables and columns, and the data in them. |
 | `--no-console` | Do not serve the console. |
@@ -75,14 +77,11 @@ apply | Applied from the console's Review: 2 files created, 8 updated.
 | `--open` | Open the console in the browser. |
 | `--verbose`, `-v` | List every file each apply writes, not only the summary. |
 
-Ctrl-C stops it, with everything it started. If one of the three processes stops by itself, `dev` stops the others and exits with 1. However `dev` ends, it stops what it started, and what those started in turn: on Ctrl-C, a `kill`, a closed terminal, an error, or when nothing reads its output any more (a `| tee` that was stopped). On Linux the app, the queue worker and the scheduler stop even when `dev` itself is killed with `kill -9`.
+Ctrl-C stops it, with everything it started. If one of the processes stops by itself, `dev` stops the others and exits with 1. However `dev` ends, it stops what it started, and what those started in turn: on Ctrl-C, a `kill`, a closed terminal, an error, or when nothing reads its output any more (a `| tee` that was stopped). On Linux the app, the queue worker and the scheduler stop even when `dev` itself is killed with `kill -9`.
 
-`dev` runs PHP apps only. In a Go or Rust app, run the kit's `npm run dev` for the app, a queue worker and Vite, with `highlevel console` beside it, and `highlevel apply` after each change:
+In a Go or Rust app, `dev` runs the kit's `npm run dev` in place of the three: it builds the app and its queue worker again as their code changes, and runs Vite. Each change to the entries is applied and migrated as in PHP (`go run . migrate`, `cargo run -- migrate`). The app listens where `APP_URL` in `.env` says, so `--host`, `--port`, `--no-queue` and `--no-schedule` are for PHP apps.
 
-```console
-$ highlevel dev
-error: `highlevel dev` runs a PHP app, and this is a go app (the go-react kit). Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` beside it; `highlevel apply` writes each change.
-```
+In a project whose app is not made yet, `dev` serves the console alone and says so; the console's **Make the app** makes it, as `highlevel new` does. With `--no-console`, it stops there instead. Outside a project, `dev` serves a [work directory](console.md#a-work-directory).
 
 ## `try`
 

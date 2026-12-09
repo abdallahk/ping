@@ -159,7 +159,8 @@ function StatusArea() {
       : unmigrated
         ? h('button', { class: 'btn bad', onclick: review }, 'Migration failed')
         // Under `dev`, applying lasts until the database has followed.
-        : h('button', { class: 'btn ' + (pending && !applying ? 'primary' : ''), onclick: review },
+        // With no app yet, making it is the way on: the code can still be reviewed and written.
+        : h('button', { class: 'btn ' + (pending && !applying && !noApp ? 'primary' : ''), onclick: review },
           !pending ? (applying ? 'Applying' : 'Applied') : applying ? 'Applying ' : live ? 'Apply ' : 'Review and apply ', pending ? h('b', { class: 'count' }, pending) : '');
   return [pill, running, apply];
 }
@@ -467,6 +468,15 @@ function Home() {
 
 /// The agent, as the first thing on the home page.
 function AskHero() {
+  // Building without an agent, as chosen: the home says what does the same by hand.
+  if (localStorage.getItem('highlevel-agent') === 'no') {
+    return h('section', { class: 'ask-hero quiet' },
+      h('div', { class: 'ask-hero-title' }, Icon('Layers'), h('div', {}, h('h2', {}, models().length ? 'What changes next?' : 'Start with the data'),
+        h('p', {}, 'You chose to build without an agent. Each section on the left does its part by hand: Models first, then who may do what, then the pages.'))),
+      h('div', { class: 'actions' },
+        button([Icon('Database'), models().length ? 'Open Models' : 'Add the first model'], () => navigate('models'), 'primary'),
+        button([Icon('Sparkles'), 'Add an agent'], () => { localStorage.removeItem('highlevel-agent'); openDock(true); render(); }, 'ghost')));
+  }
   const ready = agentReady();
   const send = () => {
     const text = S.home.input.trim();
@@ -489,7 +499,7 @@ function AskHero() {
 
 function MakeCard() {
   return h('section', { class: 'card make-card' },
-    h('header', { class: 'card-head' }, Icon('Rocket'), h('h3', {}, 'Make the app'), tag('Not made yet')),
+    h('header', { class: 'card-head' }, Icon('Rocket'), h('h3', {}, S.state.unfinished ? 'Finish making the app' : 'Make the app'), S.state.unfinished ? tag('Not finished', 'delete') : tag('Not made yet')),
     MakeApp(appLang(), !!S.state.ui));
 }
 
@@ -500,8 +510,13 @@ const MAKE_STEPS = [
   [/shadcn add/, 'Highlevel’s components for the kit'],
   [/composer install/, 'PHP packages'],
   [/npm install|pnpm install/, 'JavaScript packages'],
+  [/^copy /, 'The Laravel starter kit'],
+  [/composer run-script/, 'The kit’s own setup'],
+  [/cp \.env\.example/, 'The app’s settings'],
   [/highlevel init/, 'The entries'],
-  [/install:api/, 'Sign-in for the API'],
+  [/highlevel add api|highlevel add ui/, 'The API and the pages'],
+  [/install:api|HasApiTokens/, 'Sign-in for the API'],
+  [/^set .* in \.env/, 'The database’s settings'],
   [/highlevel apply/, 'The code, from the entries'],
   [/go mod tidy/, 'Go modules'],
   [/key:generate/, 'The app’s key'],
@@ -514,18 +529,92 @@ function makeSteps() {
   const out = [];
   for (const line of S.make.lines) {
     if (!/^==> /.test(line)) continue;
-    const found = MAKE_STEPS.find(([re]) => re.test(line));
-    const label = found ? found[1] : line.replace(/^==> /, '');
+    const step = line.replace(/^==> /, '');
+    const found = MAKE_STEPS.find(([re]) => re.test(step));
+    const label = found ? found[1] : step;
     if (!out.length || out[out.length - 1].label !== label) out.push({ label, line });
   }
   return out;
+}
+
+/// The steps `highlevel new` has come to: those done, the one it is on, and the one that failed.
+function MakeSteps() {
+  const m = S.make;
+  const steps = makeSteps();
+  const done = !m.running;
+  const ok = done && m.ok === true;
+  return h('ol', { class: 'make-steps' }, steps.map((s, i) => {
+    const current = i === steps.length - 1 && !done;
+    const failed = i === steps.length - 1 && done && !ok;
+    return h('li', { class: current ? 'now' : failed ? 'bad' : 'ok' }, h('i', {}, current ? Icon('LoaderCircle', 'spin') : failed ? Icon('X') : Icon('Check')), s.label);
+  }), !done && !steps.length && h('li', { class: 'now' }, h('i', {}, Icon('LoaderCircle', 'spin')), 'Starting'));
+}
+
+/// What `highlevel new` said once the app was made: how to sign in, with
+/// the password it shows once; a command still to run for the first admin;
+/// and what is still to do.
+function makeDone() {
+  const lines = S.make.lines;
+  const at = lines.findIndex((l) => /^Made /.test(l));
+  if (at < 0) return null;
+  const rest = lines.slice(at + 1);
+  const out = { still: [], sign: null, commands: [] };
+  for (let i = 0; i < rest.length; i++) {
+    const line = rest[i];
+    if (/^Still to do/.test(line)) {
+      while (i + 1 < rest.length && /^ {2}- /.test(rest[i + 1])) out.still.push(rest[++i].slice(4));
+      continue;
+    }
+    const who = /^To sign in(?: as (.+))?:$/.exec(line);
+    if (who) {
+      out.sign = { who: who[1] || '' };
+      while (i + 1 < rest.length && /^ {2}(at|email|password) +/.test(rest[i + 1])) {
+        const [, key, value] = /^ {2}(\w+) +(.*)$/.exec(rest[++i]);
+        out.sign[key] = value;
+      }
+      continue;
+    }
+    // "… run in the app's folder:" and the command on the line after it.
+    if (/:$/.test(line) && /^ {2}\S/.test(rest[i + 1] || '') && !/^To see the app/.test(line)) {
+      out.commands.push({ text: line, command: rest[++i].trim(), then: /^It shows the password/.test(rest[i + 1] || '') ? rest[++i] : '' });
+    }
+  }
+  return out;
+}
+
+/// Once the app is made: how to sign in, what is still to do, how to run it.
+function MadeNotes() {
+  const done = makeDone();
+  if (!done) return null;
+  const sign = done.sign;
+  const password = sign && sign.password ? /^(\S+)(?:\s+\((.*)\))?$/.exec(sign.password) : null;
+  const once = password && password[2] && /shown this once/.test(password[2]);
+  const copy = (text) => { navigator.clipboard && navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => {}); };
+  return h('div', { class: 'made-notes' },
+    sign && h('section', { class: 'made-card sign-in' },
+      h('header', {}, Icon('KeyRound'), h('h3', {}, /first admin/.test(sign.who) ? 'Sign in as the first admin' : 'Sign in to the app')),
+      h('dl', {},
+        sign.at && [h('dt', {}, 'At'), h('dd', {}, h('code', {}, sign.at))],
+        sign.email && [h('dt', {}, 'Email'), h('dd', {}, h('code', {}, sign.email))],
+        password && [h('dt', {}, 'Password'), h('dd', {}, h('code', { class: 'secret' }, once ? password[1] : sign.password),
+          once && h('button', { class: 'icon-btn', title: 'Copy the password', 'aria-label': 'Copy the password', onclick: () => copy(password[1]) }, Icon('Copy')))]),
+      once && h('p', { class: 'muted' }, 'Shown this once: copy it now. ', About(password[2].replace(/^shown this once: /, '').replace(/^./, (c) => c.toUpperCase())) , '.')),
+    done.commands.map((c) => h('section', { class: 'made-card' },
+      h('header', {}, Icon('KeyRound'), h('h3', {}, 'Your first login')),
+      h('p', {}, c.text.replace(/:$/, '.')), h('pre', { class: 'code' }, c.command), c.then && h('p', { class: 'muted' }, c.then))),
+    done.still.length > 0 && h('section', { class: 'made-card' },
+      h('header', {}, Icon('ListChecks'), h('h3', {}, 'Still to do')),
+      h('ul', {}, done.still.map((line) => h('li', {}, About(line)))),
+      h('p', { class: 'muted' }, About('`highlevel doctor` checks these again.'))),
+    h('section', { class: 'made-card' },
+      h('header', {}, Icon('Play'), h('h3', {}, 'Run it')),
+      RunAdvice()));
 }
 
 /// `highlevel new` running for this project: its steps, and its output as it comes.
 function MakingPage() {
   const m = S.make;
   const name = projectTitle(appEntry().name || S.state.folder);
-  const steps = makeSteps();
   const done = !m.running;
   const ok = done && m.ok === true;
   const finish = () => { sessionStorage.removeItem('highlevel-making'); render(); afterMade(); };
@@ -543,18 +632,17 @@ function MakingPage() {
           h('p', { class: 'muted' }, done
             ? (ok ? 'The ' + (LANGS[appLang()] || LANGS.php).framework + ' app is made around the entries.'
               : lacks ? 'A program it needs is missing; its last lines say which. ' + (setup ? 'Install it with Setup, then make the app again.' : 'Install it, then make the app again.')
-                : 'Its last lines say why. Making it again carries on from the step that stopped.')
+                : makeTrouble() ? makeTrouble().title + '. ' + makingAgain()
+                  : 'Its last lines say why. ' + makingAgain())
             : ['Running ', code(m.command || 'highlevel new'), ' in the project’s folder. It takes a few minutes. ', h('span', { class: 'make-took' }, makeTook())])),
         h('div', { class: 'making-actions' },
           !done && button(m.stopping ? 'Stop now' : 'Stop', stopMake, 'danger'),
           setup && button([Icon('Download'), 'Install it with Setup'], () => location.assign(setup), 'primary'),
           done && !ok && button('Make it again', startMake, setup ? '' : 'primary'),
           done && button(ok ? [Icon('ArrowRight'), 'Open the project'] : 'Open the project', finish, ok ? 'primary' : ''))),
-      h('ol', { class: 'make-steps' }, steps.map((s, i) => {
-        const current = i === steps.length - 1 && !done;
-        const failed = i === steps.length - 1 && done && !ok;
-        return h('li', { class: current ? 'now' : failed ? 'bad' : 'ok' }, h('i', {}, current ? Icon('LoaderCircle', 'spin') : failed ? Icon('X') : Icon('Check')), s.label);
-      }), !done && !steps.length && h('li', { class: 'now' }, h('i', {}, Icon('LoaderCircle', 'spin')), 'Starting')),
+      ok && MadeNotes(),
+      MakeSteps(),
+      done && !ok && !m.stopping && MakeTrouble(),
       h('div', { class: 'terminal-frame' }, h('div', { class: 'terminal-bar' }, h('i'), h('i'), h('i'), h('span', {}, 'highlevel new')), log)));
 }
 
@@ -607,7 +695,7 @@ function Health() {
   rows.push(S.state.app
     ? h('div', { class: 'health-row ok' }, Icon('Activity'), h('div', { class: 'grow' }, h('strong', {}, 'Running'), h('span', { class: 'muted' }, S.state.app)), h('a', { class: 'btn', href: S.state.app, target: '_blank', rel: 'noreferrer' }, 'Open'))
     : h('div', { class: 'health-row quiet' }, Icon('Square'), h('div', { class: 'grow' }, h('strong', {}, madeHere() ? 'Not running' : 'No app yet'),
-      h('span', { class: 'muted' }, madeHere() ? ['Run ', code('highlevel dev'), ' in the project to run it beside the console.'] : 'Make the app to run it.'))));
+      h('span', { class: 'muted' }, madeHere() ? RunAdvice(true) : 'Make the app to run it.'))));
   return h('section', { class: 'card' }, h('header', { class: 'card-head' }, h('h3', {}, 'Health')), rows);
 }
 
@@ -619,7 +707,7 @@ function Checklist() {
     [!!guarded, 'Decide who may do what', 'A policy for each model', () => navigate('models')],
     [madeHere(), 'Make the app', 'The ' + (LANGS[appLang()] || LANGS.php).framework + ' app around the entries', () => navigate('home')],
     [madeHere() && !pendingCount() && !blockers().length, 'Apply the entries', 'Write the code they ask for', () => openPanel('review')],
-    [!!S.state.app, 'Run it', 'Start `highlevel dev` in the project', null],
+    [!!S.state.app, 'Run it', 'Run `highlevel dev` in the project’s folder', null],
   ];
   const done = steps.filter((s) => s[0]).length;
   return h('section', { class: 'card' },

@@ -7,11 +7,12 @@ Highlevel is one command-line program. It keeps an app as a small set of JSON en
 You change the entries from the command line, in the browser with the **console**, or through a coding agent; all three use the same operations and the same checks. Before any code exists, a **dry run** plays a request, job or action in memory and shows what it would do.
 
 ```
-mkdir shop && cd shop
-highlevel console --open    # a wizard: PHP, Go or Rust, then the models, policies, API and pages
+highlevel dev    # opens the console in your browser: your stack's tools, then your first project
 ```
 
-From the terminal instead, `highlevel init` asks the app's name, its language (PHP, Go or Rust), its database and whether it has pages, then writes the entries, which you change with `highlevel add …`; `highlevel init --lang go` asks nothing. Either way nothing else is installed yet, and dry runs play the app's requests, jobs and actions before any code exists. When you want to run it, the console's **Make the app**, or `highlevel new` in the same folder, makes the app from its language's starter kit around the entries. To make the app at once instead, run `highlevel new --lang go` in the empty folder.
+The console asks PHP, Go or Rust, checks what that stack needs and installs what is missing with each tool's own installer, showing its output as it runs. Then **New project** makes the app from its language's starter kit and opens it, with an agent beside it if you have one. Run in your home folder, `highlevel dev` keeps the projects in `~/Highlevel`; anywhere else, in the folder it is run in.
+
+From the terminal instead, `highlevel new shop` makes an app in `./shop` (it asks PHP, Go or Rust, or pass `--lang go`). Or describe the app before making it: `highlevel init` in an empty folder writes the entries alone, which you change with `highlevel add …`, and dry runs play the app's requests, jobs and actions before any code exists. `highlevel new` in the same folder later makes the app around them.
 
 ## Install
 
@@ -45,14 +46,14 @@ Each app is generated in one language at a time, on that language's [shadcn Lara
 | Language | Framework and kit | What you need |
 | --- | --- | --- |
 | PHP (the default) | Laravel, on php-react | PHP 8.3 or later, Composer, Node.js, and pnpm for `highlevel new` (`npm install -g pnpm`) |
-| Go | Laravel for Go (`go.laravel.com`), on go-react | Go 1.27 or later, Node.js, and the Laravel installer for `highlevel new` |
-| Rust | Laravel for Rust (`laravel-rust`), on rust-react | Rust 1.99, pinned by the `rust-toolchain.toml` that `apply` writes; Node.js; and the Laravel installer for `highlevel new` |
+| Go | Laravel for Go (`go.laravel.com`), on go-react | Go 1.21 or later, which fetches the Go each app asks for; Node.js; and the [Laravel CLI](https://laravel.com/docs/installation) for `highlevel new` |
+| Rust | Laravel for Rust (`laravel-rust`), on rust-react | Rust through rustup, which installs the 1.99 that the app's `rust-toolchain.toml` pins; a C compiler; Node.js; and the Laravel CLI for `highlevel new` |
 
-These are needed only to make and run the app: the entries, the console and dry runs need Highlevel alone. `highlevel doctor` checks what is installed and what the app still needs, with the exact command or line for each. See [the same app in Go or Rust](docs/go-and-rust.md).
+These are needed only to make and run the app: the entries, the console and dry runs need Highlevel alone. The console's Setup checks them and installs what is missing; `highlevel doctor` checks them too, with the exact command or line for each. See [the same app in Go or Rust](docs/go-and-rust.md).
 
 ## Where to start
 
-Start in an empty folder with `highlevel console`, whose wizard asks the language first, or with `highlevel init`, which asks it at a terminal (or `--lang <php|go|rust>`): the entries alone, with no app around them yet. When you want to run the app, `highlevel new`, in the same folder, makes it from its language's starter kit around the entries. Or make the app at once, in an empty folder, with `highlevel new --lang <php|go|rust>`; `highlevel new <name>` makes it in a new folder instead. In an app made from a starter kit, `highlevel init` adds Highlevel to it. Then change the entries, and run `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. (`highlevel --help` says the same.)
+Start with `highlevel dev`. Outside a project it opens the console's work directory, where your stack's tools are installed and projects are made; in a project it runs the app with the console beside it. From the terminal instead, `highlevel new <name>` makes an app in a new folder, and `highlevel init` writes the entries alone, with no app around them yet, which `highlevel new` in the same folder later makes the app around. In an app made from a starter kit, `highlevel init` adds Highlevel to it. Then change the entries, and run `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. (`highlevel` alone says where to start, and `highlevel --help` lists every command.)
 
 - [Tutorial](docs/tutorial.md): a shop in ten minutes, from the first model to a tested action. A test runs it as written.
 - [The command line](docs/cli.md): every command, one line each, linked to its page.
@@ -65,7 +66,7 @@ Start in an empty folder with `highlevel console`, whose wizard asks the languag
 
 ## The console
 
-`highlevel dev` in a folder with no project serves a work directory: the first visit asks your stack and installs its tools from the page, then lists your projects, each an app in its own folder, opened on its own. In a project, `highlevel dev` serves the console beside the running app, and `highlevel console` serves it alone, also in a folder with nothing in it yet. It uses the entries' own nouns: model, job, hook, resource, policy, endpoint, schedule, command. See [the console](docs/console.md).
+`highlevel dev` in a folder with no project serves a work directory: the first visit asks your stack and installs its tools from the page, then lists your projects, each an app in its own folder, opened on its own. In a project, `highlevel dev` serves the console beside the running app, or alone until the app is made; `highlevel console` serves it alone, also in a folder with nothing in it yet. It uses the entries' own nouns: model, job, hook, resource, policy, endpoint, schedule, command. See [the console](docs/console.md).
 
 - **Work directory**: the projects, **New project**, and the tools each stack needs, installed from their official installers with their output shown as it comes.
 - **Studio**: a bar of sections (Home, Models, API, Storyboard, Entry points, Functions, Pages, Design, Settings), ⌘K for anything, and the agent docked beside them.

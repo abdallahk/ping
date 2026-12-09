@@ -23,7 +23,8 @@ const harnessState = () => (S.agent.status && S.agent.status.agents && S.agent.s
 
 S.agent = { status: null, events: [], next: 0, running: false, login: null, input: '', checking: false, partial: '', code: '' };
 S.dock = {
-  open: localStorage.getItem('highlevel-dock') !== 'closed',
+  // Open from the start, but for someone who chose to build without an agent.
+  open: localStorage.getItem('highlevel-dock') ? localStorage.getItem('highlevel-dock') !== 'closed' : localStorage.getItem('highlevel-agent') !== 'no',
   width: Math.min(640, Math.max(320, Number(localStorage.getItem('highlevel-dock-width')) || 400)),
   // The context the person took off the next message.
   without: null,

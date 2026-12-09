@@ -221,7 +221,7 @@ impl<'a> Ck<'a> {
         };
         let file = app.file.as_str();
         if !is_lower_name(&app.name) {
-            self.err("name", file, "name", "the app name is lowercase with underscores");
+            self.err("name", file, "name", "the app name begins with a letter (a to z), then lowercase letters, digits and _");
         }
         if let Some(pin) = app.highlevel.as_ref().filter(|pin| !pin.as_str().is_some_and(|p| crate::project::minor(p).is_some())) {
             let said = match pin.as_str() {

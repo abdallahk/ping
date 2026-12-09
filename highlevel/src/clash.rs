@@ -6,7 +6,6 @@
 //! and the file each was registered from.
 
 use std::path::Path;
-use std::process::Command;
 
 use serde::Serialize;
 
@@ -111,7 +110,7 @@ echo json_encode($found);
 /// Boots the app once and gives back the clashes found. An error names why
 /// the app could not be started.
 pub fn find(root: &Path) -> Result<Vec<Clash>, String> {
-    let out = Command::new("php")
+    let out = crate::setup::command("php")
         .arg("-r")
         .arg(SCRIPT)
         .current_dir(root)

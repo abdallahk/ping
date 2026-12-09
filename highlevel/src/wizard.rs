@@ -150,10 +150,10 @@ impl<'a> Ask<'a> {
     /// `init`'s questions: the name, the language, the database and the pages.
     pub fn for_init(&mut self, folder: &str) -> Result<Answers, Ended> {
         self.intro("Starting the app's entries in this folder.");
-        let name = self.text("The app's name", &app_name(folder), |answer| {
+        let name = self.text("The app's name", &folder_app_name(folder), |answer| {
             let name = app_name(answer);
             if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-                Err(format!("`{answer}` is not a name an app can have: it begins with a letter, then letters, digits and _."))
+                Err(format!("`{answer}` is not a name an app can have: it begins with a letter (a to z), then letters, digits and _."))
             } else {
                 Ok(name)
             }
@@ -178,8 +178,90 @@ impl<'a> Ask<'a> {
 /// A name as `init` writes it: snake case, each run of anything but letters
 /// and digits one `_`.
 pub fn app_name(text: &str) -> String {
-    let snake = crate::names::snake(text.trim());
-    snake.split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("_")
+    let chars: Vec<char> = text.trim().chars().flat_map(unaccented).collect();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            continue;
+        }
+        // A capital starts a word after a small letter or a digit (BookShop, Web3App),
+        // and the last of a run of capitals starts one before a small letter (HTTPServer).
+        if c.is_ascii_uppercase() && !word.is_empty() {
+            let before = chars[i - 1];
+            let small_after = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if before.is_ascii_lowercase() || before.is_ascii_digit() || (before.is_ascii_uppercase() && small_after) {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+        word.push(c.to_ascii_lowercase());
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words.join("_")
+}
+
+/// The name an app is given from its folder's: as `app_name` makes it,
+/// with `app_` before one that begins with a digit (a folder `2025 shop` is
+/// `app_2025_shop`), and `app` where no letter or digit is left.
+pub fn folder_app_name(folder: &str) -> String {
+    let name = app_name(folder);
+    if name.is_empty() {
+        "app".to_string()
+    } else if name.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("app_{name}")
+    } else {
+        name
+    }
+}
+
+/// A letter without its accent, as a name is written in a–z: é is e, ß is ss.
+/// Other letters, of other scripts, are left out.
+fn unaccented(c: char) -> Vec<char> {
+    let plain = match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => "A",
+        'æ' => "ae",
+        'Æ' => "Ae",
+        'ç' | 'ć' | 'č' => "c",
+        'Ç' | 'Ć' | 'Č' => "C",
+        'ď' | 'đ' => "d",
+        'Ď' | 'Đ' => "D",
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => "e",
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ę' | 'Ě' => "E",
+        'ğ' => "g",
+        'Ğ' => "G",
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => "i",
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ī' | 'İ' => "I",
+        'ł' => "l",
+        'Ł' => "L",
+        'ñ' | 'ń' | 'ň' => "n",
+        'Ñ' | 'Ń' | 'Ň' => "N",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ő' => "o",
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ő' => "O",
+        'œ' => "oe",
+        'Œ' => "Oe",
+        'ř' => "r",
+        'Ř' => "R",
+        'ś' | 'š' | 'ş' => "s",
+        'Ś' | 'Š' | 'Ş' => "S",
+        'ß' => "ss",
+        'ť' | 'ţ' => "t",
+        'Ť' | 'Ţ' => "T",
+        'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => "u",
+        'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ū' | 'Ů' | 'Ű' => "U",
+        'ý' | 'ÿ' => "y",
+        'Ý' | 'Ÿ' => "Y",
+        'ź' | 'ż' | 'ž' => "z",
+        'Ź' | 'Ż' | 'Ž' => "Z",
+        c if c.is_ascii() => return vec![c],
+        _ => " ",
+    };
+    plain.chars().collect()
 }
 
 #[cfg(test)]
@@ -192,6 +274,28 @@ mod tests {
         let mut out = Vec::new();
         let answers = ask(&mut Ask::new(&mut input, &mut out));
         (answers, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn names_are_made_as_a_person_would_spell_them() {
+        for (text, name) in [
+            ("Book Shop", "book_shop"),
+            ("BookShop", "book_shop"),
+            ("CRM", "crm"),
+            ("AI Notes", "ai_notes"),
+            ("HR Portal", "hr_portal"),
+            ("HTTPServer", "http_server"),
+            ("Web3App", "web3_app"),
+            ("Café Olé", "cafe_ole"),
+            ("Straße", "strasse"),
+            ("yoga-studio", "yoga_studio"),
+            ("Магазин", ""),
+        ] {
+            assert_eq!(app_name(text), name, "{text}");
+        }
+        assert_eq!(folder_app_name("2025 shop"), "app_2025_shop");
+        assert_eq!(folder_app_name("Магазин"), "app");
+        assert_eq!(folder_app_name("Shop"), "shop");
     }
 
     #[test]

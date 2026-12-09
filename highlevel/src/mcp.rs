@@ -1119,6 +1119,11 @@ fn files_under(base: &Path, dir: &Path, out: &mut Vec<String>) {
 /// deploy on its own, as the console's is.
 static NO_DEPLOY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether a tool only reads: the console lets it run while the app is being made.
+pub fn reads(name: &str) -> bool {
+    TOOLS.iter().any(|t| t.name == name && t.reads)
+}
+
 fn offered(tool: &Tool) -> bool {
     !(tool.name == "deploy" && NO_DEPLOY.load(std::sync::atomic::Ordering::Relaxed))
 }

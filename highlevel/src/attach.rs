@@ -196,6 +196,7 @@ impl Attachments {
         let mut last = String::new();
         for _ in 0..8 {
             let folder = std::env::temp_dir().join(format!("highlevel-attached-{}-{}", std::process::id(), FOLDERS.fetch_add(1, Ordering::Relaxed)));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

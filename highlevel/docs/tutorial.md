@@ -28,7 +28,7 @@ If a step fails, fix the cause and run `highlevel new` again: it carries on from
 
 To work offline, or from your own fork of the kit, give a copy of it: `highlevel new --from ~/code/laravel-starter-kits/php-react`.
 
-**In Go or Rust:** run `highlevel new --lang go`, or `--lang rust`. It makes the app with the Laravel installer, or from a copy of the go-react or rust-react kit given with `--from`. It sets the SQLite database in `.env`, in place of the kit's PostgreSQL one, before it runs the migrations. [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
+**In Go or Rust:** run `highlevel new --lang go`, or `--lang rust`. It makes the app with the [Laravel CLI](go-and-rust.md#making-the-app), or from a copy of the go-react or rust-react kit given with `--from`. It sets the SQLite database in `.env`, in place of the kit's PostgreSQL one, before it runs the migrations. [The same app in Go or Rust](go-and-rust.md#making-the-app) shows a whole run.
 
 ## 2. Describe the data
 
@@ -200,7 +200,7 @@ The user you@example.com now has the role admin.
 
 Every app has this command. Given an email nobody has, it makes the user, with a password made at random that it shows once. [Users and roles](users-and-roles.md) has the rest, in each language.
 
-**In Go or Rust:** `highlevel dev` runs PHP apps only. Run `npm run dev` for the app, a queue worker and Vite, and `highlevel console` in a second terminal for the console. Changes are not applied as you make them: run `highlevel apply` after each, and the migrations when it says so. The pages have no sign-up, so make your user, an admin, before you sign in: `go run . highlevel:user you@example.com --role=admin` (`cargo run -- highlevel:user …` in Rust). It shows the password it made.
+**In Go or Rust:** `highlevel dev` runs the kit's `npm run dev` (the app, a queue worker and Vite), with the console beside it, and applies and migrates each change as it does in PHP. The pages have no sign-up, so make your user, an admin, before you sign in: `go run . highlevel:user you@example.com --role=admin` (`cargo run -- highlevel:user …` in Rust). It shows the password it made.
 
 ## 9. A page of your own
 
