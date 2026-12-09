@@ -13,7 +13,7 @@ What arrived in each version of Highlevel. The commands themselves are described
 
 ## 0.3.0 (9 December 2026)
 
-Installing Highlevel goes on to what your first app needs, with a yes or no before each tool; the command line has a look of its own at a terminal; and a page can be open to anyone, signed in or not.
+Installing Highlevel goes on to what your first app needs, with a yes or no before each tool; the command line has a look of its own at a terminal; a page can be open to anyone, signed in or not; and the console speaks ten languages and has a new look. The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.
 
 - **A project made with 0.2 moves to 0.3 with `highlevel upgrade --apply`.** Highlevel 0.3 reads a project pinned to 0.2 and leaves writing to it until `highlevel upgrade` has shown what 0.3 writes differently from the same entries and `upgrade --apply` has written it and moved the pin to `"0.3"`. See [`docs/change.md`](docs/change.md#upgrade).
 
@@ -42,10 +42,6 @@ Installing Highlevel goes on to what your first app needs, with a yes or no befo
 - **`page data` reads it as a visitor**, the tests `apply` writes in PHP hold what a guest opens and reads, and `conform` plays the same against a Go or Rust app.
 - **The console previews it in that layout**, as nobody signed in or as any user, says "Opens for anyone, signed in or not" at its head, and leaves forms and actions out of the blocks it offers for it.
 - **The example shop has one**: `Catalog`, at `/catalog`, with the products anyone may list.
-
-## 0.2.1 (9 December 2026)
-
-The console speaks ten languages and has a new look. The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.
 
 ### The console in ten languages
 
