@@ -4168,9 +4168,17 @@ fn stubs_named(l: &Loaded, lang: &str, report: &mut Value) {
 }
 
 /// The secrets the steps read, each as a dry run stands it in (`<NAME>`), so
-/// that a case that reads one answers as its dry run did.
+/// that a case that reads one answers as its dry run did; the app's name and
+/// address as the host sets them, where the steps read them as secrets too.
 fn stood_in_secrets(app: &AppManifest) -> Vec<(String, String)> {
-    app.secrets().into_iter().map(|name| (name.clone(), format!("<{name}>"))).collect()
+    let host = conform::host_secrets(app);
+    app.secrets()
+        .into_iter()
+        .map(|name| match host.get(&name).and_then(|value| value.as_str()) {
+            Some(value) => (name, value.to_string()),
+            None => (name.clone(), format!("<{name}>")),
+        })
+        .collect()
 }
 
 /// PHP's conformance host, on a free port of this machine, its errors kept

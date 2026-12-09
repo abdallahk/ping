@@ -293,7 +293,7 @@ Under `dev`, your changes are applied as you make them. Without it, apply them y
 <!-- test: run -->
 ```console
 $ highlevel apply
-Applied for shop (php): 6 files created, 13 updated, 69 unchanged.
+Applied for shop (php): 6 files created, 14 updated, 68 unchanged.
 API: 1 change.
 …
 ```

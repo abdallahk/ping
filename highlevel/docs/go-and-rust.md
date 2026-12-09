@@ -167,7 +167,7 @@ Building the app's conformance host (cargo test --no-run --test highlevel); a fi
 76 cases played against 127.0.0.1:42349: each fits its dry run.
 ```
 
-`conform` plays the same cases against the Go or Rust app as against the PHP one, and asserts that each answer fits the dry run: every endpoint, page, table, command and scheduled task, with the records, mail, jobs and events each write sets off (its side effects). Against the example shop that is 555 cases, and PHP, Go and Rust fit every one. See [conformance](conformance.md), and [the hosts](conformance-hosts.md) for how each language's app is served for it.
+`conform` plays the same cases against the Go or Rust app as against the PHP one, and asserts that each answer fits the dry run: every endpoint, page, table, command and scheduled task, with the records, mail, jobs and events each write sets off (its side effects). Against the example shop that is 571 cases, and PHP, Go and Rust fit every one. See [conformance](conformance.md), and [the hosts](conformance-hosts.md) for how each language's app is served for it.
 
 `apply` says to run it the first time it changes the API of a Go or Rust app. A PHP app also gets PHPUnit tests of each endpoint, action and page; a Go or Rust app gets no such tests, so `conform` is how it is held to the dry runs.
 
@@ -179,7 +179,7 @@ Building the app's conformance host (cargo test --no-run --test highlevel); a fi
 - the API: its routes, the order of its checks (401, 404, 403, 422), its bodies and messages, tokens and signing in, lists and their pages, moments, money, files and their links;
 - the pages: the same React, TypeScript and Tailwind front end, the same blocks and design tokens, and the same shell (sidebar or header, navigation, light and dark). go-react and rust-react have no shell of their own, so Highlevel copies php-react's into the app once, and each of its files says at its top that it is yours from then on (see [files of yours that `apply` edits](change.md#files-of-yours-that-apply-edits));
 - an error the app answers, such as a page refused (403) or a record that is not there (404): Laravel's error page to a browser, byte for byte, and Laravel's message in JSON to the API and to a caller that asks for JSON;
-- what runs in the background: jobs on the queue, notifications by mail and kept for the bell, events, listeners and observers after the transaction commits, commands, and schedules on the clock of their time zone.
+- what runs in the background: jobs on the queue, notifications by mail and kept for the bell, events, listeners and observers after the transaction commits, commands, and schedules on the clock of their time zone, those due together run one after another as PHP runs them.
 
 Where a framework lacks something or does it differently, Highlevel writes a bridge into the app: a small library on the framework's own API that gives Laravel PHP's answers. Where no bridge can, the feature is narrowed in every language alike.
 

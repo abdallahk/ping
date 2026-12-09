@@ -31,7 +31,7 @@ highlevel conform --lang rust
 
 **The report.** The exit code is 1 when a case does not fit. A case that fails with a 500 because a native function it calls is still a stub in that language says so, by the function's name, and where to write it. A case the dry run played with a stand-in (a mock of a native function, or of a call outside the app) says so: the app ran the real one.
 
-Cases a language does not serve yet are set aside, not played, and the report says how many and why. Today Go and Rust serve every case, as PHP does.
+Cases a language does not serve yet are set aside, not played, and the report says how many and why. Today Go and Rust serve every case PHP serves. Two kinds of action test are set aside in every language: one that stands in for what the action asks of another server or of a native function (`pretend`), and one given a list. The dry run plays those (`highlevel fn test`), and so do the PHPUnit tests `apply` writes.
 
 With `--json` the report holds `ok`, `played`, `failed`, `set_aside` (each reason, with how many cases it kept from being played) and every case with its `problems`.
 
@@ -67,6 +67,10 @@ Each table's actions, exports and imports are played too:
 - records refused or skipped;
 - exports: a CSV export held byte for byte (its byte-order mark, quoting and moments), a sheet by its status, type and name, and a format it does not write;
 - imports: a CSV import, only checked and then made, with rows in error, a relation named by its label in any case, a file in Windows-1252 with semicolons, a file with no rows, a column missing and one past the last.
+
+## The cases of the actions
+
+Every action's tests are played too, each in every language, through the host's `action` endpoint (see [the hosts](conformance-hosts.md)). Each starts from the rows the test gives and at its moment, as the signed-in user it names, with what it is given. What the action gives back must fit what the dry run gave back, a record by its id; a `fail` step must answer with its status and message; and the rows it leaves and what it set off (mail, jobs, events) are held as a write's are. This is how a module's actions are held alike in PHP, Go and Rust.
 
 ## The notification bell
 

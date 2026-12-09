@@ -95,6 +95,18 @@ pub struct Sort {
     pub desc: bool,
 }
 
+/// The sorts of a step that reads records in order (`first`, `query`), a tie
+/// broken by id, as the dry run reads them: without it a database gives them
+/// in whatever order its indexes hold, and a loop over them would send its
+/// mail, or change its records, in another order in each language.
+pub fn by_id_last(sorts: &[Sort]) -> Vec<Sort> {
+    let mut all = sorts.to_vec();
+    if !all.iter().any(|sort| sort.field == "id") {
+        all.push(Sort { field: "id".into(), desc: false });
+    }
+    all
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Set {
     pub field: String,

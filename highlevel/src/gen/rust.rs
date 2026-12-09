@@ -53,6 +53,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
         .collect();
     // The host `highlevel conform --lang rust` plays the app on: the test target `highlevel`.
     out.push(GenFile::new("tests/highlevel/main.rs", HOST));
+    out.push(super::rust_steps::host_actions(app));
     out.push(GenFile::new("rust-toolchain.toml", TOOLCHAIN));
     out.extend(super::rust_api::generate(app));
     // The pages' handlers, block endpoints and routes.

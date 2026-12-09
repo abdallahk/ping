@@ -14,6 +14,11 @@
       "status": 422,
       "when": {"call": "is.empty", "args": ["$next"]}
     },
+    {
+      "fail": {"text": "{member.name} owns {team.name} already."},
+      "status": 422,
+      "when": {"call": "is.equal", "args": ["$member.id", "$team.owner.id"]}
+    },
     {"first": "Membership", "where": {"team": "$team", "user": "$team.owner"}, "as": "was"},
     {"update": "$was", "set": {"role": "admin"}, "when": {"call": "is.present", "args": ["$was"]}},
     {"update": "$next", "set": {"role": "owner"}},
@@ -61,6 +66,26 @@
         "fails": "Grace is not in Acme.",
         "status": 422,
         "records": {"Team": [{"id": 1, "owner": 1}]}
+      }
+    },
+    {
+      "name": "not to the one who owns it already",
+      "given": {"team": 1, "member": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"}
+        ]
+      },
+      "expect": {
+        "fails": "Ada owns Acme already.",
+        "status": 422,
+        "records": {"Membership": [{"id": 1, "role": "owner"}]}
       }
     }
   ]

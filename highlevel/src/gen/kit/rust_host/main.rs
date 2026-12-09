@@ -22,6 +22,10 @@
 //!                             `schedule:run` does then: the tasks of the
 //!                             app's own that started, by name, and those
 //!                             of them that failed
+//! POST /__highlevel/action    run one of the app's actions, as the given
+//!                             user, given its arguments as its test gives
+//!                             them: what it gave back (a record as its id),
+//!                             or the status and message it failed with
 //! X-Highlevel-As: <id>        act as that user on the web pages
 //!
 //! PORT=8765 cargo test --test highlevel -- --ignored --exact serve --nocapture
@@ -46,11 +50,16 @@
 //! the `sync` one) or run in place. An event is told as it is announced,
 //! before any of its listeners run: its name, and its record's id.
 
+mod actions;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use app::highlevel::{Record, answer, hash_password, issue_token, json_text, read_moment, stored_text};
+use app::highlevel::steps::runs_for;
+use app::highlevel::{
+    MissingError, Record, answer, failed, hash_password, issue_token, json_text, read_moment, stored_text,
+};
 use app::http::middleware::HandleInertiaRequests;
 use app::models::User;
 use laravel::Application;
@@ -74,6 +83,7 @@ const RECORDS: &str = "/__highlevel/records";
 const TOLD: &str = "/__highlevel/told";
 const COMMAND: &str = "/__highlevel/command";
 const DUE: &str = "/__highlevel/due";
+const ACTION: &str = "/__highlevel/action";
 /// The header a web page is asked for with, to be asked for as that user.
 const AS: &str = "x-highlevel-as";
 /// The mailer the host is, which keeps what the app sends.
@@ -178,6 +188,7 @@ fn serve() {
                 route.post(TOLD, told);
                 route.post(COMMAND, command);
                 route.post(DUE, due);
+                route.post(ACTION, action);
             });
         })
         .with_events(|events, _| {
@@ -331,6 +342,31 @@ async fn due(mut request: Request) -> Response {
         Ok(asked) => answered(DUE, scheduled(&asked).await),
         Err(wrong) => wrong,
     }
+}
+
+/// One of the app's actions run here, by its name, as the user it is asked
+/// as: what it gave back, or what it failed with, as an endpoint answers a
+/// `fail` step or a record that is not there; any other failure is the
+/// server's.
+async fn action(mut request: Request) -> Response {
+    let asked = match asked(&mut request).await {
+        Ok(asked) => asked,
+        Err(wrong) => return wrong,
+    };
+    let name = asked["action"].as_str().unwrap_or_default();
+    runs_for(asked["as"].as_u64());
+    let error = match actions::act(name, &asked["args"]).await {
+        Ok(returned) => return answer(200, &json!({ "returns": returned })),
+        Err(error) => error,
+    };
+    if let Some(failed) = failed(&error) {
+        return answer(failed.status, &json!({ "message": failed.message }));
+    }
+    if let Some(missing) = error.downcast_ref::<MissingError>() {
+        return answer(404, &json!({ "message": missing.to_string() }));
+    }
+    eprintln!("{ACTION}: {name}: {error:#}");
+    answer(500, &json!({ "message": "Server Error" }))
 }
 
 /// One of the app's commands, by its name and with what it is given, run

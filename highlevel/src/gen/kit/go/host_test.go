@@ -23,6 +23,10 @@
 //	                            `schedule:run` does then: the tasks of the
 //	                            app's own that started, by name, and those
 //	                            of them that failed
+//	POST /__highlevel/action    run one of the app's actions, as a user and
+//	                            given its arguments: what it gives back, a
+//	                            record as its id; or the status and message
+//	                            it refuses with
 //	X-Highlevel-As: <id>        act as that user on the web pages
 //
 //	PORT=8765 go test -tags conformance -run TestServe -timeout 0 ./tests/highlevel
@@ -48,6 +52,7 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
@@ -201,12 +206,14 @@ func (h *host) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // own answers what a run asks of the host itself.
 func (h *host) own(w http.ResponseWriter, req *http.Request) {
 	var asked struct {
-		Now    *string  `json:"now"`
-		Fresh  bool     `json:"fresh"`
-		Tables []place  `json:"tables"`
-		Name   string   `json:"name"`
-		Args   []string `json:"args"`
-		At     *string  `json:"at"`
+		Now    *string         `json:"now"`
+		Fresh  bool            `json:"fresh"`
+		Tables []place         `json:"tables"`
+		Name   string          `json:"name"`
+		Args   json.RawMessage `json:"args"`
+		At     *string         `json:"at"`
+		Action string          `json:"action"`
+		As     *int64          `json:"as"`
 	}
 	if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
 		answer(w, http.StatusBadRequest, map[string]any{"message": err.Error()})
@@ -222,7 +229,23 @@ func (h *host) own(w http.ResponseWriter, req *http.Request) {
 	case "/__highlevel/told":
 		out = h.told.take()
 	case "/__highlevel/command":
-		out = h.command(asked.Name, asked.Args)
+		var args []string
+		if len(asked.Args) > 0 {
+			err = json.Unmarshal(asked.Args, &args)
+		}
+		if err == nil {
+			out = h.command(asked.Name, args)
+		}
+	case "/__highlevel/action":
+		var args map[string]any
+		if len(asked.Args) > 0 {
+			err = json.Unmarshal(asked.Args, &args)
+		}
+		if err == nil {
+			status, body := h.action(asked.Action, args, asked.As)
+			answer(w, status, body)
+			return
+		}
 	case "/__highlevel/due":
 		out, err = h.due(asked.At)
 	default:
@@ -362,6 +385,63 @@ func (h *host) start(now *string, fresh bool, tables []place) (any, error) {
 func (h *host) command(name string, args []string) any {
 	ran := h.client.CommandArgs(append([]string{name}, args...))
 	return map[string]any{"exit": ran.Code, "output": ran.Stdout, "errors": ran.Stderr}
+}
+
+// action runs one of the app's actions here, by its name, as the user given
+// and given its arguments as a test gives them. It answers with what the
+// action gives back, a record as its id and a list of them as their ids;
+// or, where the action refuses, with the status and message it refuses
+// with; or, where it breaks, as the app answers then, with what broke kept
+// in the log.
+func (h *host) action(name string, args map[string]any, as *int64) (int, any) {
+	ctx := h.client.Context()
+	if as != nil {
+		user, err := model.Find[models.User](ctx, *as)
+		if err != nil {
+			return http.StatusNotFound, map[string]any{"message": err.Error()}
+		}
+		ctx = auth.WithUser(ctx, &user)
+	}
+	returned, err := act(ctx, name, args)
+	if failed, ok := errors.AsType[*highlevel.FailedError](err); ok {
+		return failed.Status, map[string]any{"message": failed.Message}
+	}
+	if missing, ok := errors.AsType[*highlevel.MissingError](err); ok {
+		return http.StatusNotFound, map[string]any{"message": missing.Error()}
+	}
+	if err != nil {
+		fmt.Fprintf(h.log, "action %s: %v\n", name, err)
+		return http.StatusInternalServerError, map[string]any{"message": "Server Error"}
+	}
+	return http.StatusOK, map[string]any{"returns": shown(reflect.ValueOf(returned))}
+}
+
+// shown is what an action gave back as a run reads it: a record as its id,
+// a list of them as their ids, nothing for none, and anything else as it
+// is written in JSON.
+func shown(v reflect.Value) any {
+	for v.IsValid() && (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) {
+		if v.IsNil() {
+			return nil
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() {
+		return nil
+	}
+	if v.Kind() == reflect.Struct {
+		if id := v.FieldByName("ID"); id.IsValid() && v.Type().PkgPath() == reflect.TypeFor[models.User]().PkgPath() {
+			return id.Interface()
+		}
+	}
+	if v.Kind() == reflect.Slice {
+		items := make([]any, v.Len())
+		for i := range items {
+			items[i] = shown(v.Index(i))
+		}
+		return items
+	}
+	return v.Interface()
 }
 
 // due runs the scheduler at a minute, the clock held there, as

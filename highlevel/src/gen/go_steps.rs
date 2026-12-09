@@ -1095,9 +1095,10 @@ impl<'a> Writer<'a> {
                     ok(G::bin("==", count, G::atom("0")), Ty::Bool)
                 }
             }
+            // The user the work runs for: nil in a job, command or scheduled task given none.
             "auth.user" => {
-                self.import("app/models");
-                ok(G::call("models.CurrentUser", vec![G::atom("ctx")]), Ty::MaybeRecord("User".into()))
+                let user = self.model_type("User");
+                ok(self.highlevel(&format!("CurrentUser[{user}]"), vec![G::atom("ctx")]), Ty::MaybeRecord("User".into()))
             }
             "date.now" => ok(self.highlevel("Now", vec![G::atom("ctx")]), Ty::Moment),
             "date.today" => ok(self.highlevel("Today", vec![G::atom("ctx")]), Ty::Moment),
@@ -1400,13 +1401,13 @@ impl<'a> Writer<'a> {
                 self.result(Some(result), rest, &bind, find, Ty::Record(model.clone()), true)
             }
             Does::First { model, conds, sorts, result } => {
-                let query = self.query(model, conds, sorts);
+                let query = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 let ctx = self.ctx_of(model);
                 let first = self.highlevel("FirstOf", vec![ctx, query]);
                 self.result(Some(result), rest, &bind, first, Ty::MaybeRecord(model.clone()), true)
             }
             Does::Query { model, conds, sorts, limit, result } => {
-                let mut query = self.query(model, conds, sorts);
+                let mut query = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 if let Some(limit) = limit {
                     query = query.method("Limit", vec![G::atom(limit.to_string())]);
                 }

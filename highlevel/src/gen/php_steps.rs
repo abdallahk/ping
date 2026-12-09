@@ -431,13 +431,13 @@ impl<'a> Writer<'a> {
             Does::First { model, conds, sorts, result } => {
                 known.push((result.clone(), model.clone()));
                 self.optional.insert(result.clone());
-                let mut chain = self.query(model, conds, sorts);
+                let mut chain = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 chain.push("->first()".to_string());
                 self.chained(result, model, chain)
             }
             Does::Query { model, conds, sorts, limit, result } => {
                 known.push((result.clone(), model.clone()));
-                let mut chain = self.query(model, conds, sorts);
+                let mut chain = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 if let Some(limit) = limit {
                     chain.push(format!("->limit({limit})"));
                 }

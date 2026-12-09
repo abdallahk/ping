@@ -1729,12 +1729,12 @@ impl<'a> Writer<'a> {
                 self.result(Some(result), rest, &bind, find, Ty::Record(model.clone()), false)
             }
             Does::First { model, conds, sorts, result } => {
-                let query = self.query(model, conds, sorts);
+                let query = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 let first = query.method("first", vec![]).awaited();
                 self.result(Some(result), rest, &bind, first, Ty::MaybeRecord(model.clone()), true)
             }
             Does::Query { model, conds, sorts, limit, result } => {
-                let mut query = self.query(model, conds, sorts);
+                let mut query = self.query(model, conds, &crate::logic::by_id_last(sorts));
                 if let Some(limit) = limit {
                     query = query.method("limit", vec![R::atom(limit.to_string())]);
                 }
@@ -2127,6 +2127,125 @@ fn action_file(app: &AppManifest, a: &crate::app::ActionInfo) -> GenFile {
     let rest = format!("\n{doc}{}{body}}}\n", signature(&format!("pub async fn {func}"), &params, &ret, 0));
     let content = file(&w, &format!("The action `{}`.", a.name), &rest);
     GenFile::new(format!("src/logic/{}.rs", snake(&a.name)), content)
+}
+
+/// The app's actions as the conformance host runs them for `/__highlevel/action`:
+/// `act`, which runs one by its name, given its arguments as an action's test
+/// gives them, and gives back what it gives back, a record as its id.
+pub(super) fn host_actions(app: &AppManifest) -> GenFile {
+    const TAKEN: [&str; 4] = ["name", "args", "returned", "record"];
+    let (mut kit, mut steps, mut logic, mut models) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    // What the file reads from serde_json: `Value`, which `act` is given and gives back, and `json!` where it is used.
+    let mut json = BTreeSet::from(["Value".to_string()]);
+    let actions: BTreeSet<String> = app.actions.iter().map(|a| action_fn(&a.name)).collect();
+    let mut arms = String::new();
+    for action in &app.actions {
+        let mut lines = String::new();
+        let mut args = Vec::new();
+        let mut listed = false;
+        let mut found = Vec::new();
+        let mut converted = Vec::new();
+        for p in &action.params {
+            let sent = format!("&args[{}]", lit(&p.name));
+            let mut call = |f: &str| {
+                converted.push(f.to_string());
+                format!("{f}({sent})")
+            };
+            let arg = match Ty::of(&p.ty()) {
+                Ty::Record(model) | Ty::MaybeRecord(model) => {
+                    let mut var = local(&p.name);
+                    if TAKEN.contains(&var.as_str()) || actions.contains(&var) || is_kit_name(&var) {
+                        var.push_str("_given");
+                    }
+                    let mut kit_used = BTreeSet::new();
+                    let query = super::rust_api::query_of(app, &model, &mut kit_used);
+                    kit.extend(kit_used);
+                    found.push(model.clone());
+                    let (find, given, arg) = if p.optional {
+                        kit.insert("key_or_nil".to_string());
+                        steps.insert("related".to_string());
+                        ("related", vec![query, format!("key_or_nil({sent})")], format!("{var}.as_mut()"))
+                    } else {
+                        steps.insert("find_or_fail".to_string());
+                        ("find_or_fail", vec![query, lit(&model), sent.clone()], format!("&mut {var}"))
+                    };
+                    lines.push_str(&super::rust_api::call(&format!("let mut {var} = "), find, &given, ".await?;", 12));
+                    arg
+                }
+                Ty::Text => call("text"),
+                Ty::MaybeText => call("text_or_nil"),
+                Ty::Int => call("integer"),
+                Ty::MaybeInt => call("integer_or_nil"),
+                Ty::Bool => call("boolean"),
+                Ty::MaybeBool => call("boolean_or_nil"),
+                Ty::Day => call("day_from"),
+                Ty::Moment => call("moment_from"),
+                Ty::Decimal | Ty::Money => {
+                    steps.insert("as_fixed".to_string());
+                    format!("as_fixed({sent})")
+                }
+                Ty::Any => format!("args[{}].clone()", lit(&p.name)),
+                _ => {
+                    listed = true;
+                    String::new()
+                }
+            };
+            args.push(arg);
+        }
+        let body = if listed {
+            // A list is not given through the host: `highlevel conform` sets such an action's tests aside.
+            "Err(laravel::Error::msg(format!(\"{name} is given a list, which the host does not give\"))),\n".to_string()
+        } else {
+            kit.extend(converted);
+            models.extend(found);
+            let func = action_fn(&action.name);
+            logic.insert(func.clone());
+            let returns = action.returns.as_ref().map(Ty::of);
+            let (lead, answer) = match &returns {
+                None => ("", "Ok(Value::Null)".to_string()),
+                Some(Ty::Record(_)) => ("let returned = ", "Ok(json!(returned.id))".to_string()),
+                Some(Ty::MaybeRecord(_)) => ("let returned = ", "Ok(json!(returned.map(|record| record.id)))".to_string()),
+                Some(Ty::Records(_)) => {
+                    ("let returned = ", "Ok(json!(returned.iter().map(|record| record.id).collect::<Vec<_>>()))".to_string())
+                }
+                Some(Ty::Any) => ("let returned = ", "Ok(returned)".to_string()),
+                Some(_) => ("let returned = ", "Ok(json!(returned))".to_string()),
+            };
+            if !matches!(returns, None | Some(Ty::Any)) {
+                json.insert("json".to_string());
+            }
+            lines.push_str(&super::rust_api::call(lead, &func, &args, ".await?;", 12));
+            format!("{{\n{lines}            {answer}\n        }}\n")
+        };
+        arms.push_str(&format!("        {} => {body}", lit(&action.name)));
+    }
+    let use_lines = super::rust_api::uses(
+        &[("serde_json", &json)],
+        &[("app::highlevel", &kit), ("app::highlevel::steps", &steps), ("app::logic", &logic), ("app::models", &models)],
+    );
+    let (args, body) = if arms.is_empty() {
+        ("_args", "    Err(laravel::Error::msg(format!(\"the app has no action {name}\")))\n".to_string())
+    } else {
+        (
+            "args",
+            format!(
+                "    match name {{\n{arms}        _ => Err(laravel::Error::msg(format!(\"the app has no action {{name}}\"))),\n    }}\n"
+            ),
+        )
+    };
+    let content = format!(
+        "{HEADER}//! The app's actions as the host runs them, for `/__highlevel/action`.\n\n{use_lines}\n/// Runs one of the app's actions by its name, given its arguments as an action's test gives them: a record by its\n/// id, a moment as its text. It gives back what the action gives back, a record as its id.\npub async fn act(name: &str, {args}: &Value) -> laravel::Result<Value> {{\n{body}}}\n"
+    );
+    GenFile::new("tests/highlevel/actions.rs", content)
+}
+
+/// Whether a name is one of the kit's own the host's actions read.
+fn is_kit_name(name: &str) -> bool {
+    [
+        "text", "text_or_nil", "integer", "integer_or_nil", "boolean", "boolean_or_nil", "day_from", "moment_from",
+        "key_or_nil", "on", "as_fixed", "find_or_fail", "related", "json",
+    ]
+    .contains(&name)
 }
 
 /// A job: its struct, which a step fills in and dispatches, and its steps
@@ -2596,6 +2715,9 @@ fn schedule_file(app: &AppManifest) -> GenFile {
         if s.servers == "one" {
             task = task.method("on_one_runner", vec![]);
         }
+        // One after another in the order they are written, as PHP's scheduler
+        // runs them, where Rust's would start them all at once.
+        task = task.method("blocking", vec![]);
         if !body.is_empty() {
             body.push('\n');
         }

@@ -63,6 +63,28 @@ fn class_names<'a>(pairs: impl Iterator<Item = (String, &'a str)>) -> String {
     if lines.is_empty() { "[]".to_string() } else { format!("[\n{}]", lines.concat()) }
 }
 
+/// The app's actions as the conformance host runs them, by name: each
+/// one's class, and its parameters in order, each with its type and, for a
+/// record, its model's class.
+fn host_actions(app: &AppManifest) -> String {
+    let lines: Vec<String> = app
+        .actions
+        .iter()
+        .map(|action| {
+            let params: Vec<String> = action
+                .params
+                .iter()
+                .map(|p| {
+                    let model = if p.kind == "User" || app.entity(&p.kind).is_some() { format!("\\{}::class", model_class(app, &p.kind)) } else { "null".to_string() };
+                    format!("['{}', '{}', {model}, {}]", p.name, p.kind, p.list)
+                })
+                .collect();
+            format!("    '{}' => [\\{}::class, [{}]],\n", action.name, action_class_name(action), params.join(", "))
+        })
+        .collect();
+    if lines.is_empty() { "[]".to_string() } else { format!("[\n{}]", lines.concat()) }
+}
+
 /// How code in `namespace` names a class: bare when it is a neighbour, in full otherwise.
 fn refer(namespace: &str, class: &str) -> String {
     match class.rsplit_once('\\') {
@@ -237,7 +259,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     if !app.routes.is_empty() || !app.pages.is_empty() {
         let events = class_names(app.events.iter().map(|e| (event_class_name(e), e.name.as_str())));
         let jobs = class_names(app.jobs.iter().map(|j| (job_class_name(j), j.name.as_str())));
-        let host = super::fill(include_str!("kit/php/ConformHost.php"), &[("user", &model_class(app, "User")), ("events", &events), ("jobs", &jobs)]);
+        let host = super::fill(include_str!("kit/php/ConformHost.php"), &[("user", &model_class(app, "User")), ("events", &events), ("jobs", &jobs), ("actions", &host_actions(app))]);
         files.push(GenFile::new("tests/Highlevel/host.php", host));
     }
     files.extend(super::screens::generate(app));
@@ -646,9 +668,9 @@ pub(super) fn rule_php(rule: &[Allow]) -> String {
         Allow::Public => "true".to_string(),
         Allow::Authenticated => "$user !== null".to_string(),
         Allow::Role { role } => format!("$user?->role === {}", q(role)),
-        Allow::Owner { field } => {
-            format!("($user !== null && (int) $record->{field}_id === (int) $user->id)")
-        }
+        // In brackets only beside another rule, as Pint wants it.
+        Allow::Owner { field } if rule.len() > 1 => format!("($user !== null && (int) $record->{field}_id === (int) $user->id)"),
+        Allow::Owner { field } => format!("$user !== null && (int) $record->{field}_id === (int) $user->id"),
     };
     rule.iter().map(one).collect::<Vec<_>>().join("\n            || ")
 }

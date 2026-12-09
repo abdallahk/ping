@@ -14,6 +14,15 @@
  *                               email whole, the jobs of its own it started
  *                               and the events of its own it announced, each
  *                               in order
+ *   POST /__highlevel/command   run one of the app's commands as artisan
+ *                               runs it: what it exits with and what it
+ *                               printed
+ *   POST /__highlevel/due       run the scheduler at the given minute, as
+ *                               `schedule:run` does then
+ *   POST /__highlevel/action    run one of the app's actions, as a user and
+ *                               given its arguments: what it gives back, a
+ *                               record as its id; or the status and message
+ *                               it refuses with
  *   X-Highlevel-As: <id>        act as that user on the web pages
  *
  *   php -S 127.0.0.1:8765 -t public tests/Highlevel/host.php
@@ -32,6 +41,7 @@ use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Mail\Markdown;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -39,6 +49,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use {{user}};
 
 $base = dirname(__DIR__, 2);
@@ -89,20 +100,26 @@ $events = {{events}};
 $jobs = {{jobs}};
 overhear($told, $events, $jobs);
 
+// The app's actions, by name: each one's class and its parameters in order,
+// each as [name, type, the class of a record's model, whether a list].
+$actions = {{actions}};
+
 $request = Request::capture();
 $app->instance('request', $request);
 
 if (str_starts_with($path, '/__highlevel/')) {
     $asked = $request->json()->all();
+    $status = 200;
     $answer = match ($path) {
         '/__highlevel/start' => start($asked, $connections, $state, $told),
         '/__highlevel/records' => records($asked),
         '/__highlevel/told' => told($told),
         '/__highlevel/command' => command($asked),
         '/__highlevel/due' => due($asked),
+        '/__highlevel/action' => action($asked, $actions, $status),
         default => null,
     };
-    http_response_code($answer === null ? 404 : 200);
+    http_response_code($answer === null ? 404 : $status);
     header('Content-Type: application/json');
     echo json_encode($answer ?? ['message' => 'Not found.']);
 
@@ -344,6 +361,72 @@ function due(array $asked): array
     Artisan::call('schedule:run');
 
     return ['due' => $due, 'failed' => $failed];
+}
+
+/**
+ * One of the app's actions, by its name, run here as the user given and
+ * given its arguments as a test gives them: a record by its id, a moment as
+ * its text. It answers with what the action gives back (a record as its id,
+ * a list of them as their ids); or, where the action refuses, with the
+ * status and message it refuses with; or, where it breaks, as Laravel
+ * answers then, with the error reported in the log.
+ *
+ * @param  array<string, mixed>  $asked
+ * @param  array<string, array{0: class-string, 1: list<array{0: string, 1: string, 2: ?class-string<Model>, 3: bool}>}>  $actions
+ * @return array<string, mixed>
+ */
+function action(array $asked, array $actions, int &$status): array
+{
+    $name = (string) ($asked['action'] ?? '');
+    if (! isset($actions[$name])) {
+        $status = 404;
+
+        return ['message' => "The app has no action {$name}."];
+    }
+    [$class, $params] = $actions[$name];
+    if (($as = $asked['as'] ?? null) !== null) {
+        Auth::setUser(User::query()->findOrFail((int) $as));
+    }
+    $given = (array) ($asked['args'] ?? []);
+    $args = [];
+    foreach ($params as [$param, $type, $model, $list]) {
+        $value = $given[$param] ?? null;
+        $args[] = match (true) {
+            $value === null => null,
+            $model !== null && $list => $model::query()->findMany($value),
+            $model !== null => $model::query()->findOrFail($value),
+            $type === 'date' || $type === 'datetime' => Carbon::parse($value),
+            $type === 'decimal' || $type === 'money' => (string) $value,
+            default => $value,
+        };
+    }
+    try {
+        $returned = app($class)->handle(...$args);
+    } catch (HttpExceptionInterface $e) {
+        $status = $e->getStatusCode();
+
+        return ['message' => $e->getMessage()];
+    } catch (Throwable $e) {
+        report($e);
+        $status = 500;
+
+        return ['message' => 'Server Error'];
+    }
+
+    return ['returns' => shown($returned)];
+}
+
+/** What an action gives back, as a run reads it: a record as its id. */
+function shown(mixed $value): mixed
+{
+    return match (true) {
+        $value instanceof Model => $value->getKey(),
+        $value instanceof Collection => $value->map(fn ($item) => shown($item))->values()->all(),
+        is_array($value) => array_map(shown(...), $value),
+        $value instanceof DateTimeInterface => CarbonImmutable::instance($value)->utc()->format('Y-m-d H:i:s'),
+        $value instanceof Stringable => (string) $value,
+        default => $value,
+    };
 }
 
 /**

@@ -5,6 +5,8 @@
 //! announces) are held to what the dry run answers, keeps and sets off. The
 //! app's commands are run through the host, and its scheduler is asked what
 //! is due at moments that show when each task runs, in its own time zone.
+//! Each action's own tests are played through the host as well, each from
+//! the records it starts from, as the user it is played as.
 
 use crate::app::AppManifest;
 use crate::dry::bell::{self, STORED};
@@ -25,6 +27,12 @@ pub const COMMAND: &str = "/__highlevel/command";
 /// tasks that started and those of them that failed, `{"due": [name, …],
 /// "failed": [name, …]}`.
 pub const DUE: &str = "/__highlevel/due";
+/// Where a host runs one of the app's actions, as a user: `{"action",
+/// "args", "as"}`, each argument as an action's test gives it (a record by
+/// its id), the user by id or none. It answers 200 with `{"returns": …}`, a
+/// record given back as its id and a list of them as their ids; or, where
+/// the action refuses, with the status it refuses with and `{"message"}`.
+pub const ACTION: &str = "/__highlevel/action";
 
 /// One request, and what the dry run answers it with.
 #[derive(Debug, Clone)]
@@ -115,7 +123,7 @@ impl Want {
 /// Laravel's words for what a policy refuses.
 const REFUSED: &str = "This action is unauthorized.";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum From {
     /// Three records of every model.
     Sample,
@@ -124,6 +132,9 @@ pub enum From {
     /// The sample as it is at another moment, the clock held there: the
     /// scheduler is asked about a minute with records made just before it.
     At(i64),
+    /// The records a test of an action starts from, at the moment it is
+    /// played: the sample, with what the test gives in place of it.
+    Given { records: Value, now: String },
 }
 
 impl Case {
@@ -141,7 +152,7 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
         let start = out.len();
         let path = route.path.replace("{id}", "1");
         let entry = vec![route.method.clone(), path.clone()];
-        let Ok(first) = play(app, &scenario(&entry, Some("guest".into()), None)) else { continue };
+        let Ok(first) = play(app, &scenario(app, &entry, Some("guest".into()), None)) else { continue };
         let mut callers: Vec<(Option<u64>, String)> = vec![(None, "a guest".into())];
         for user in first["scenario"]["users"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (user["id"].as_u64(), user["name"].as_str()) {
@@ -149,7 +160,7 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
             }
         }
         for (who, name) in callers {
-            let played = if who.is_none() { Ok(first.clone()) } else { play(app, &scenario(&entry, who.map(|id| id.to_string()), None)) };
+            let played = if who.is_none() { Ok(first.clone()) } else { play(app, &scenario(app, &entry, who.map(|id| id.to_string()), None)) };
             if let Some(case) = played.ok().and_then(|p| case_of(format!("{} {path} as {name}", route.method), &route.method, &path, &p)) {
                 out.push(case);
             }
@@ -158,14 +169,14 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
         if route.path.contains("{id}") {
             let missing = route.path.replace("{id}", "999");
             let entry = vec![route.method.clone(), missing.clone()];
-            if let Some(case) = play(app, &scenario(&entry, None, None)).ok().and_then(|p| case_of(format!("{} {missing}, which is not there", route.method), &route.method, &missing, &p)) {
+            if let Some(case) = play(app, &scenario(app, &entry, None, None)).ok().and_then(|p| case_of(format!("{} {missing}, which is not there", route.method), &route.method, &missing, &p)) {
                 out.push(case);
             }
         }
         // A list, read each way it can be, by the first user let in.
         if route.operation == "list" {
             for (how, ask) in list_asks(app, route) {
-                if let Some(case) = play(app, &scenario(&entry, None, Some(ask))).ok().and_then(|p| case_of(format!("{} {path}, {how}", route.method), &route.method, &path, &p)) {
+                if let Some(case) = play(app, &scenario(app, &entry, None, Some(ask))).ok().and_then(|p| case_of(format!("{} {path}, {how}", route.method), &route.method, &path, &p)) {
                     out.push(case);
                 }
             }
@@ -175,13 +186,13 @@ pub fn cases(app: &AppManifest) -> Vec<Case> {
             for (how, changed) in odd_values(app, route, sent) {
                 let mut data = sent.clone();
                 data.extend(changed);
-                if let Some(case) = play(app, &scenario(&entry, None, Some(Value::Object(data)))).ok().and_then(|p| case_of(format!("{} {path} {how}", route.method), &route.method, &path, &p)) {
+                if let Some(case) = play(app, &scenario(app, &entry, None, Some(Value::Object(data)))).ok().and_then(|p| case_of(format!("{} {path} {how}", route.method), &route.method, &path, &p)) {
                     out.push(case);
                 }
             }
         }
         if matches!(route.method.as_str(), "POST" | "PATCH" | "PUT") && first["scenario"]["data"].as_object().is_some_and(|d| !d.is_empty()) {
-            if let Some(case) = play(app, &scenario(&entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
+            if let Some(case) = play(app, &scenario(app, &entry, None, Some(json!({})))).ok().and_then(|p| case_of(format!("{} {path} with nothing sent", route.method), &route.method, &path, &p)) {
                 out.push(case);
             }
         }
@@ -908,7 +919,7 @@ pub fn command_cases(app: &AppManifest) -> Vec<Case> {
         for args in [vec![], vec!["--queue"]] {
             let mut entry = vec!["command".to_string(), command.signature.clone()];
             entry.extend(args.iter().map(|arg| arg.to_string()));
-            let Ok(played) = play(app, &scenario(&entry, None, None)) else { continue };
+            let Ok(played) = play(app, &scenario(app, &entry, None, None)) else { continue };
             let outcome = &played["outcome"];
             // A command that fails prints what its language prints of the failure: only its exit is held.
             let body = match outcome["output"].as_str() {
@@ -934,7 +945,7 @@ pub fn user_cases(app: &AppManifest) -> Vec<Case> {
     let played = |args: &[String]| {
         let mut entry = vec!["command".to_string(), NAME.to_string()];
         entry.extend(args.iter().cloned());
-        let played = play(app, &scenario(&entry, None, None)).ok()?;
+        let played = play(app, &scenario(app, &entry, None, None)).ok()?;
         let outcome = &played["outcome"];
         let body = json!({"exit": outcome["exit"], "output": outcome["output"]});
         let shown: Vec<String> = args.iter().map(|arg| if arg.starts_with("--password=") { "--password=…".to_string() } else { arg.clone() }).collect();
@@ -954,7 +965,7 @@ pub fn user_cases(app: &AppManifest) -> Vec<Case> {
         let login = app.routes.iter().find(|r| r.controller == crate::app::AUTH_CONTROLLER && r.operation == "login");
         if let Some(login) = login {
             let entry = vec![login.method.clone(), login.path.clone()];
-            let asked = Scenario { records: Some(played["records"].clone()), ..scenario(&entry, None, Some(json!({"email": email, "password": password}))) };
+            let asked = Scenario { records: Some(played["records"].clone()), ..scenario(app, &entry, None, Some(json!({"email": email, "password": password}))) };
             if let Some(then) = play(app, &asked).ok().and_then(|p| case_of(format!("{} {} as {email}", login.method, login.path), &login.method, &login.path, &p)) {
                 case.name.push_str(", then signing in");
                 case.then = Some(Box::new(then));
@@ -994,7 +1005,7 @@ pub fn schedule_cases(app: &AppManifest) -> Vec<Case> {
     let mut out = Vec::new();
     for at in crate::dry::schedule::moments(app, from) {
         let now = crate::dry::schedule::date_text(at);
-        let played = play(app, &Scenario { entry: vec!["schedule".into()], now: Some(now.clone()), sync_queue: true, ..Scenario::default() });
+        let played = play(app, &Scenario { entry: vec!["schedule".into()], now: Some(now.clone()), sync_queue: true, pretend: stood_in(None, host_secrets(app)), ..Scenario::default() });
         let Ok(played) = played else { continue };
         let body = json!({"due": played["outcome"]["due"], "failed": played["outcome"]["failed"]});
         let day = played["scenario"]["today"].as_str().and_then(crate::dry::schedule::parse_date).map(|day| WEEKDAYS[(day / 86_400 + 4).rem_euclid(7) as usize]).unwrap_or_default();
@@ -1004,6 +1015,80 @@ pub fn schedule_cases(app: &AppManifest) -> Vec<Case> {
 }
 
 const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// Each test written on an action, played through the host as the dry run
+/// plays it: from the records it starts from, at its moment, as its user,
+/// given what the dry run gave it, each job handed to the queue run as it is
+/// handed over. What the action gives back must fit (a record by its id),
+/// or the status and message it refuses with; and so must the records
+/// afterwards and what it set off. A test that is not played is named, with
+/// why: one that stands in for what the app asks of another server or of
+/// the app's own native functions, which the host does not, and one of an
+/// action given a list.
+pub fn action_cases(app: &AppManifest) -> Vec<Result<Case, (String, String)>> {
+    let mut out = Vec::new();
+    for action in &app.actions {
+        for test in &action.tests {
+            let name = format!("action {}: {}", action.name, test.name);
+            let reason = if action.params.iter().any(|p| p.list) {
+                Some("an action given a list is not run through the host yet")
+            } else if test.pretend.as_ref().is_some_and(|p| !p.is_empty()) {
+                Some("a test that stands in for what an action asks of another server, or of a native function, is played by the app's own tests only")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                out.push(Err((name, reason.to_string())));
+                continue;
+            }
+            let scenario = Scenario {
+                entry: vec!["action".into(), action.name.clone()],
+                who: test.who.clone(),
+                data: Some(Value::Object(test.given.clone())),
+                records: test.records.clone().map(Value::Object),
+                pretend: stood_in(None, host_secrets(app)),
+                now: Some(test.now.clone().unwrap_or_else(|| TEST_MOMENT.to_string())),
+                sync_queue: true,
+            };
+            let played = match play(app, &scenario) {
+                Ok(played) => played,
+                Err(error) => {
+                    out.push(Err((name, format!("the dry run could not play it: {error}"))));
+                    continue;
+                }
+            };
+            // What it asks of another server is answered by none: the dry run and the host answer it differently.
+            let asks = played["pretended"].as_array().into_iter().flatten().filter_map(|p| p["function"].as_str()).any(|f| f.starts_with("http.") || app.service(f).is_some());
+            if asks {
+                out.push(Err((name, "a test of an action that asks another server, or a native function, is played by the app's own tests only".to_string())));
+                continue;
+            }
+            let outcome = &played["outcome"];
+            let (status, body) = match outcome["kind"].as_str() {
+                Some("returned") => (200, Want::Body(json!({"returns": returned(app, action.returns.as_ref(), &outcome["value"])}))),
+                _ if outcome["broke"] == true => (500, Want::Any),
+                _ => (outcome["status"].as_u64().unwrap_or(422), Want::Body(json!({"message": outcome["message"]}))),
+            };
+            let data = json!({"action": action.name, "args": played["scenario"]["data"], "as": played["scenario"]["as"]["id"]});
+            let mut case = control(name, ACTION, data, Value::Null, &played, From::Given { records: played["scenario"]["records"].clone(), now: played["scenario"]["now"].as_str().unwrap_or(TEST_MOMENT).to_string() });
+            case.status = status;
+            case.body = body;
+            out.push(Ok(case));
+        }
+    }
+    out
+}
+
+/// What an action gives back, as the host answers it: a record as its id,
+/// a list of them as their ids; anything else as it is.
+fn returned(app: &AppManifest, ty: Option<&crate::app::TypeInfo>, value: &Value) -> Value {
+    let Some(ty) = ty.filter(|ty| ty.kind == USERS || app.entity(&ty.kind).is_some()) else { return value.clone() };
+    match value {
+        Value::Array(items) if ty.list => Value::Array(items.iter().map(|item| item["id"].clone()).collect()),
+        Value::Null => Value::Null,
+        record => record["id"].clone(),
+    }
+}
 
 /// A case asked of the host itself: what it is sent, what it must answer,
 /// and what the dry run kept and set off.
@@ -1029,9 +1114,30 @@ fn control(name: String, path: &str, data: Value, body: Value, played: &Value, f
 }
 
 /// A request played as a host plays it: at the test moment, each job handed
-/// to the queue run as it is handed over, as on Laravel's `sync` queue.
-fn scenario(entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
-    Scenario { entry: entry.to_vec(), who, data, now: Some(TEST_MOMENT.to_string()), sync_queue: true, ..Scenario::default() }
+/// to the queue run as it is handed over, as on Laravel's `sync` queue; and
+/// the secrets the host sets itself read as it sets them.
+fn scenario(app: &AppManifest, entry: &[String], who: Option<String>, data: Option<Value>) -> Scenario {
+    Scenario { entry: entry.to_vec(), who, data, now: Some(TEST_MOMENT.to_string()), sync_queue: true, pretend: stood_in(None, host_secrets(app)), ..Scenario::default() }
+}
+
+/// The secrets of the app's that every host sets itself, with what it sets
+/// them to: the app's name and address, which its emails print. A step that
+/// reads one reads that; the host stands in every other secret by its name,
+/// as the dry run does.
+pub fn host_secrets(app: &AppManifest) -> Map<String, Value> {
+    let (name, address) = crate::dry::MAIL_FROM;
+    let secrets = app.secrets();
+    [("APP_NAME", name), ("APP_URL", address)].into_iter().filter(|(key, _)| secrets.iter().any(|s| s == key)).map(|(key, value)| (key.to_string(), json!(value))).collect()
+}
+
+/// What a case stands in, with the secrets the host sets itself read as it sets them.
+fn stood_in(given: Option<Value>, host: Map<String, Value>) -> Option<Value> {
+    if host.is_empty() {
+        return given;
+    }
+    let mut pretend = given.and_then(|g| g.as_object().cloned()).unwrap_or_default();
+    pretend.insert("secret.get".into(), Value::Object(host));
+    Some(Value::Object(pretend))
 }
 
 // ---------------------------------------------------------------- records
@@ -1051,11 +1157,13 @@ pub fn tables(app: &AppManifest, records: &Value) -> Value {
     )
 }
 
-/// Every model's table and the connection it is on: users first; and last,
-/// where the app keeps notifications, the table Laravel keeps them in.
+/// Every model's table and the connection it is on, in the order their rows
+/// can be put in: users first; and last, where the app keeps notifications,
+/// the table Laravel keeps them in.
 fn places(app: &AppManifest) -> Vec<(String, Option<String>, String)> {
     let mut out = vec![(USERS.to_string(), None, "users".to_string())];
-    out.extend(app.entities.iter().map(|e| (e.name.clone(), e.named_connection().map(str::to_string), e.table.clone())));
+    // A record after the ones it points to, as their keys let them be put in.
+    out.extend(app.seeding_order().into_iter().map(|e| (e.name.clone(), e.named_connection().map(str::to_string), e.table.clone())));
     if app.stores_notifications() {
         out.push((STORED.to_string(), None, bell::TABLE.to_string()));
     }
@@ -1303,17 +1411,25 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     all.extend(command_cases(app));
     all.extend(user_cases(app));
     all.extend(schedule_cases(app));
-    let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     // Why cases were set aside, each reason with how many it kept from being played.
     let mut set_aside: Vec<(String, usize)> = Vec::new();
+    let mut count = |reason: String| match set_aside.iter_mut().find(|(r, _)| *r == reason) {
+        Some((_, count)) => *count += 1,
+        None => set_aside.push((reason, 1)),
+    };
+    for tested in action_cases(app) {
+        match tested {
+            Ok(case) => all.push(case),
+            Err((name, reason)) if only.is_none_or(|text| name.contains(text)) => count(reason),
+            Err(_) => {}
+        }
+    }
+    let all: Vec<Case> = all.into_iter().filter(|c| only.is_none_or(|text| c.name.contains(text))).collect();
     let all: Vec<Case> = all
         .into_iter()
         .filter(|case| match aside(case) {
             Some(reason) => {
-                match set_aside.iter_mut().find(|(r, _)| *r == reason) {
-                    Some((_, count)) => *count += 1,
-                    None => set_aside.push((reason, 1)),
-                }
+                count(reason);
                 false
             }
             None => true,
@@ -1323,13 +1439,14 @@ pub fn run(app: &AppManifest, host: &mut Host, only: Option<&str>, aside: impl F
     let mut changed = false;
     let mut results = Vec::new();
     for case in &all {
-        if started != Some(case.from) || changed {
-            match case.from {
+        if started.as_ref() != Some(&case.from) || changed {
+            match &case.from {
                 From::Sample => host.start(app, &crate::dry::sample_records(app), started.is_none())?,
                 From::Pages => host.start(app, &page_records(app), started.is_none())?,
-                From::At(at) => host.start_at(app, &crate::dry::schedule::sample_at(app, at), started.is_none(), &crate::dry::schedule::date_text(at))?,
+                From::At(at) => host.start_at(app, &crate::dry::schedule::sample_at(app, *at), started.is_none(), &crate::dry::schedule::date_text(*at))?,
+                From::Given { records, now } => host.start_at(app, records, started.is_none(), now)?,
             }
-            started = Some(case.from);
+            started = Some(case.from.clone());
             changed = false;
         }
         changed = changed || case.writes();
@@ -1644,6 +1761,7 @@ pub fn fits(want: &Value, got: &Value) -> bool {
         (Value::String(want), Value::String(got)) if want == UUID => uuid(got),
         (Value::String(want), Value::String(got)) if want.starts_with(AS_IS) => want[AS_IS.len()..] == *got,
         (Value::String(want), Value::String(got)) if want.contains(crate::dry::users::RANDOM) => made_at_random(want, got),
+        (Value::String(want), Value::String(got)) if want.contains(&crate::dry::RANDOM_TEXT[..8]) => want == got || random_fits(want, got),
         (Value::String(want), Value::String(got)) => want == got || same_moment(want, got) || same_place(want, got),
         (Value::Number(_), _) | (_, Value::Number(_)) => match (number(want), number(got)) {
             (Some(w), Some(g)) => (w - g).abs() < 1e-9,
@@ -1658,6 +1776,34 @@ pub fn fits(want: &Value, got: &Value) -> bool {
 fn made_at_random(want: &str, got: &str) -> bool {
     let Some((before, after)) = want.split_once(crate::dry::users::RANDOM) else { return want == got };
     got.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(crate::dry::users::made_at_random)
+}
+
+/// Whether a text is what the dry run says, with letters and digits the app
+/// made at random (`str.random`) wherever the dry run gives its own: as
+/// many of them, in the same place.
+fn random_fits(want: &str, got: &str) -> bool {
+    let (want, got, cycle) = (want.as_bytes(), got.as_bytes(), crate::dry::RANDOM_TEXT.as_bytes());
+    if want.len() != got.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < want.len() {
+        if want[at..].starts_with(&cycle[..8]) {
+            let mut run = 0;
+            while at + run < want.len() && want[at + run] == cycle[run % cycle.len()] {
+                run += 1;
+            }
+            if !got[at..at + run].iter().all(u8::is_ascii_alphanumeric) {
+                return false;
+            }
+            at += run;
+        } else if want[at] != got[at] {
+            return false;
+        } else {
+            at += 1;
+        }
+    }
+    true
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -2191,6 +2337,47 @@ mod tests {
         let mut out = Vec::new();
         difference(&json!({"data": {"status": "paid"}}), &json!({"data": {"status": "draft"}}), "", &mut out);
         assert_eq!(out, vec![r#"data.status: "draft" where "paid" was expected"#]);
+    }
+
+    #[test]
+    fn each_action_test_is_asked_of_the_host_as_the_dry_run_plays_it() {
+        let app = shop();
+        let cases = action_cases(&app);
+        let played: Vec<&Case> = cases.iter().filter_map(|case| case.as_ref().ok()).collect();
+        let named = |name: &str| played.iter().find(|case| case.name == name).unwrap_or_else(|| panic!("{name}"));
+        let added = named("action AddItem: a line adds to the total");
+        assert_eq!((added.path.as_str(), added.status), (ACTION, 200));
+        assert_eq!(added.data["action"], "AddItem");
+        assert_eq!((&added.data["args"]["order"], &added.data["args"]["unit_price"]), (&json!(1), &json!("19.50")));
+        // A record it gives back is answered as its id; the host starts from the rows the test gives.
+        assert!(matches!(&added.body, Want::Body(body) if body["returns"].is_u64()), "{:?}", added.body);
+        assert!(matches!(&added.from, From::Given { records, .. } if records["Order"][0]["status"] == "draft"), "{:?}", added.from);
+        // A `fail` step is answered with its status and message.
+        let refused = named("action PayOrder: an order that is already paid is refused");
+        assert_eq!((refused.status, &refused.body), (409, &Want::Body(json!({"message": "Order A-1 is not a draft."}))));
+        // Anything else it gives back is answered as it is, and what it set off is held.
+        let shipped = named("action ShipPaidOrders: paid orders are shipped and their owners told");
+        assert_eq!(shipped.body, Want::Body(json!({"returns": 2})));
+        assert!(shipped.set_off.is_some());
+        // A test whose action calls a native function, as paying starts the receipt's job, is the app's own tests' to play.
+        let aside: Vec<&String> = cases.iter().filter_map(|case| case.as_ref().err()).map(|(name, _)| name).collect();
+        assert_eq!(aside, ["action PayOrder: a draft with a line is paid"]);
+        // Rows are put in after the ones they belong to, whatever order the entries give.
+        let order: Vec<&str> = app.seeding_order().iter().map(|e| e.name.as_str()).collect();
+        let at = |name: &str| order.iter().position(|n| *n == name).unwrap();
+        assert!(at("Order") < at("OrderItem"), "{order:?}");
+    }
+
+    #[test]
+    fn a_random_text_fits_any_letters_and_digits_as_long() {
+        let random = crate::dry::RANDOM_TEXT;
+        let want = json!(format!("https://localhost/invitations/{random}{random}"));
+        let made = |with: &str| json!(format!("https://localhost/invitations/{with}"));
+        assert!(fits(&want, &made("Zq8r2LmN0pQr5tUv7xYa3bCd")));
+        assert!(fits(&want, &made(&format!("{random}{random}"))));
+        assert!(!fits(&want, &made("Zq8r2LmN0pQr5tUv7xYa3bC")), "a letter short");
+        assert!(!fits(&want, &made("Zq8r2LmN-pQr5tUv7xYa3bCd")), "not a letter or digit");
+        assert!(!fits(&want, &json!(format!("https://localhost/invites/{random}{random}"))), "the rest is held as it is");
     }
 
     #[test]

@@ -259,6 +259,10 @@ fn plain(v: &V) -> Value {
 /// (`APP_NAME`) and its address (`APP_URL`).
 pub const MAIL_FROM: (&str, &str) = ("Laravel", "http://localhost");
 
+/// What a run gives for text made at random (`str.random`), as many of
+/// these letters and digits as are asked for, the same each time.
+pub const RANDOM_TEXT: &str = "k7f2q9x4m1b8";
+
 /// The lines of a plain email's text, as it is sent.
 fn text_lines(text: &str) -> Vec<String> {
     text.split('\n').map(str::to_string).collect()
@@ -567,7 +571,7 @@ impl<'a> Run<'a> {
             }
             "str.random" => {
                 let length = num(0)?.max(0.0) as usize;
-                let made: String = "k7f2q9x4m1b8".chars().cycle().take(length).collect();
+                let made: String = RANDOM_TEXT.chars().cycle().take(length).collect();
                 self.note_stand_in(name, Some(&json!(made)), "A real one is random; a dry run gives the same letters each time.");
                 V::text(made)
             }
@@ -782,6 +786,8 @@ impl<'a> Run<'a> {
             tests.push((cond.field.as_str(), cond.op.as_str(), args));
         }
         let mut rows: Vec<&Row> = self.world.rows(model).iter().filter(|row| tests.iter().all(|(field, op, args)| self.holds(model, row, field, op, args))).collect();
+        // By id where nothing else orders them, as the database reads a table, whatever order they were kept in.
+        rows.sort_by_key(|row| id_of(row));
         for sort in sorts.iter().rev() {
             rows.sort_by(|a, b| {
                 let value = |row: &Row| V::J(row.get(&sort.field).cloned().unwrap_or(Value::Null));
@@ -902,7 +908,9 @@ impl<'a> Run<'a> {
         let connection = self.app.entity(model).map(|e| e.connection.as_str());
         for entity in self.app.entities.iter().filter(|e| connection.is_none_or(|c| e.connection == c)) {
             for field in entity.fields.iter().filter(|f| f.kind == "belongs_to" && f.target.as_deref() == Some(model)) {
-                if let Some(holder) = self.world.rows(&entity.name).iter().find(|row| row.get(&field.name).and_then(Value::as_u64) == Some(id)) {
+                // A record that points only to itself goes with what it points to, as the database lets it.
+                let itself = |row: &Row| entity.name == model && id_of(row) == id;
+                if let Some(holder) = self.world.rows(&entity.name).iter().find(|row| row.get(&field.name).and_then(Value::as_u64) == Some(id) && !itself(row)) {
                     return Err(Failure::broken(format!(
                         "{model} #{id} cannot be deleted while {} #{} points to it through `{}`: the database refuses",
                         entity.name,

@@ -116,9 +116,12 @@ pub(super) fn use_line(path: &str, names: &BTreeSet<String>) -> String {
     }
     let mut out = format!("use {path}::{{\n");
     let mut line = String::from("   ");
-    for name in names {
-        // A line of the list ends one short of the width, its comma in.
-        if line.len() > 3 && line.len() + 1 + name.len() + 1 > WIDTH - 1 {
+    let last = names.len() - 1;
+    for (at, name) in names.into_iter().enumerate() {
+        // A line of the list ends one short of the width, its comma in; the
+        // last line's trailing comma may reach the width itself.
+        let most = if at == last { WIDTH } else { WIDTH - 1 };
+        if line.len() > 3 && line.len() + 1 + name.len() + 1 > most {
             out.push_str(&line);
             out.push('\n');
             line = String::from("   ");
@@ -218,6 +221,11 @@ pub(super) fn call(head: &str, name: &str, args: &[String], tail: &str, indent: 
     let line = format!("{pad}{head}{name}({joined}){tail}");
     if joined.len() <= SMALL && line.len() <= WIDTH {
         return format!("{line}\n");
+    }
+    // A value set whose call fits on the next line goes there.
+    let next = format!("{pad}    {name}({joined}){tail}");
+    if joined.len() <= SMALL && head.ends_with("= ") && next.len() <= WIDTH {
+        return format!("{pad}{}\n{next}\n", head.trim_end());
     }
     let mut out = format!("{pad}{head}{name}(\n");
     for arg in args {
@@ -392,6 +400,11 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
         let field = field_name(column);
         if field != column {
             fields.push_str(&format!("    #[column({})]\n", lit(column)));
+        }
+        // An optional field whose type holds its own nothing (a moment, a decimal) may be left out of a
+        // create, as PHP leaves it out, and the database keeps it empty.
+        if f.optional && !ty.starts_with("Option<") {
+            fields.push_str("    #[default]\n");
         }
         fields.push_str(&format!("    pub {field}: {ty},\n"));
     }
@@ -1757,6 +1770,10 @@ mod tests {
         assert!(text.starts_with("use crate::highlevel::{\n    name_00, name_01,"), "{text}");
         assert!(text.lines().all(|l| l.len() <= WIDTH), "{text}");
         assert!(text.ends_with(",\n};\n"), "{text}");
+        // The last line's trailing comma may reach the width, as rustfmt lets it.
+        let models: BTreeSet<String> = ["Bookable", "Booking", "Comment", "Coupon", "Flag", "Membership", "Order", "Plan", "Review", "Subscription", "Team", "Ticket", "User", "Wallet"].iter().map(|s| s.to_string()).collect();
+        let text = use_line("app::models", &models);
+        assert_eq!(text, "use app::models::{\n    Bookable, Booking, Comment, Coupon, Flag, Membership, Order, Plan, Review, Subscription, Team, Ticket, User, Wallet,\n};\n");
         assert_eq!(use_line("serde_json", &set(["json", "Value"])), "use serde_json::{Value, json};\n");
         let mut paths = vec!["laravel::config::{}", "crate::models::{}", "super::has_role", "crate::policies", "laravel::config::app::Environment", "self::x"];
         paths.sort_by(|a, b| path_cmp(a, b));
@@ -1769,6 +1786,12 @@ mod tests {
         let text = call("let items_of = ", "children", &args, ".await?;", 4);
         assert_eq!(text, "    let items_of = children(\n        query,\n        \"order_id\",\n        keys,\n        |child| child.order_id_of_a_rather_long_name.unwrap_or_default(),\n    )\n    .await?;\n");
         assert_eq!(call("let x = ", "f", &["a".into()], ";", 4), "    let x = f(a);\n");
+        // A value set whose call fits on the next line goes there, as rustfmt puts it.
+        let args: Vec<String> = ["text(&args[\"variant\"])", "text(&args[\"email\"])", "text(&args[\"reference\"])"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            call("let returned_from_the_checkout = ", "lemon_checkout", &args, ".await?;", 12),
+            "            let returned_from_the_checkout =\n                lemon_checkout(text(&args[\"variant\"]), text(&args[\"email\"]), text(&args[\"reference\"])).await?;\n"
+        );
     }
 
     #[test]

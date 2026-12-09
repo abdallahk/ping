@@ -25,6 +25,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
@@ -549,6 +550,18 @@ func NumberFormat(value, places any) string {
 		return sign + grouped.String()
 	}
 	return sign + grouped.String() + "." + fraction
+}
+
+// ---------------------------------------------------------------- who the work is for
+
+// CurrentUser is the user the work runs for: the one signed in, or the one
+// a job or command was given. It is nil where the work runs for nobody, as
+// a job the scheduler starts does, where auth.User would panic.
+func CurrentUser[U any](ctx context.Context) *U {
+	if auth.ID(ctx) == "" {
+		return nil
+	}
+	return auth.User[U](ctx)
 }
 
 // ---------------------------------------------------------------- dates

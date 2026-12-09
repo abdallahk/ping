@@ -1572,6 +1572,89 @@ fn host_names(app: &AppManifest) -> GenFile {
     GenFile::new("tests/highlevel/names_test.go", content)
 }
 
+/// The app's actions as the conformance host runs them: by name, each given
+/// its arguments as an action's test gives them, a record by its id and a
+/// moment as its text, and found or read as an endpoint reads what it is
+/// sent.
+fn host_actions(app: &AppManifest) -> GenFile {
+    const TAKEN: [&str; 10] = ["ctx", "name", "args", "err", "fmt", "context", "highlevel", "logic", "models", "auth"];
+    let (mut found, mut converted) = (false, false);
+    let mut cases = String::new();
+    for action in &app.actions {
+        let mut lines = String::new();
+        let mut args = vec!["ctx".to_string()];
+        let mut listed = false;
+        for p in &action.params {
+            let sent = format!("args[{}]", quote(&p.name));
+            let on = |model: &str| match connection_of(app, model).as_str() {
+                "" => "ctx".to_string(),
+                name => format!("highlevel.On(ctx, {})", quote(name)),
+            };
+            converted = true;
+            let arg = match Ty::of(&p.ty()) {
+                Ty::Record(model) | Ty::MaybeRecord(model) => {
+                    found = true;
+                    let mut var = param_name(&p.name);
+                    if TAKEN.contains(&var.as_str()) {
+                        var.push_str("Arg");
+                    }
+                    let find = if p.optional {
+                        format!("highlevel.Related[models.{model}]({}, highlevel.IntegerOrNil({sent}))", on(&model))
+                    } else {
+                        format!("highlevel.FindOrFail[models.{model}]({}, {sent})", on(&model))
+                    };
+                    lines.push_str(&format!("\t\t{var}, err := {find}\n\t\tif err != nil {{\n\t\t\treturn nil, err\n\t\t}}\n"));
+                    var
+                }
+                Ty::Text => format!("highlevel.Text({sent})"),
+                Ty::MaybeText => format!("highlevel.TextOrNil({sent})"),
+                Ty::Int => format!("highlevel.Integer({sent})"),
+                Ty::MaybeInt => format!("highlevel.IntegerOrNil({sent})"),
+                Ty::Bool => format!("highlevel.Bool({sent})"),
+                Ty::MaybeBool => format!("highlevel.BoolOrNil({sent})"),
+                Ty::Decimal => format!("highlevel.AsDecimal({sent})"),
+                Ty::Money => format!("highlevel.AsMoney({sent})"),
+                Ty::Day => format!("highlevel.DayFrom({sent})"),
+                Ty::Moment => format!("highlevel.MomentFrom({sent})"),
+                Ty::Any => sent.clone(),
+                _ => {
+                    listed = true;
+                    String::new()
+                }
+            };
+            args.push(arg);
+        }
+        let call = format!("logic.{}({})", studly(&action.name), args.join(", "));
+        let body = if listed {
+            // A list is not given through the host: `highlevel conform` sets such an action's tests aside.
+            format!("\t\treturn nil, fmt.Errorf(\"%s is given a list, which the host does not give\", name)\n")
+        } else if action.returns.is_some() {
+            format!("{lines}\t\treturn {call}\n")
+        } else {
+            format!("{lines}\t\treturn nil, {call}\n")
+        };
+        cases.push_str(&format!("\tcase {}:\n{body}", quote(&action.name)));
+    }
+    let mut imports = vec!["\t\"context\"\n\t\"fmt\"\n".to_string()];
+    if !app.actions.is_empty() {
+        let mut ours = Vec::new();
+        if converted {
+            ours.push("\t\"app/internal/highlevel\"\n");
+        }
+        ours.push("\t\"app/logic\"\n");
+        if found {
+            ours.push("\t\"app/models\"\n");
+        }
+        imports.push(format!("\n{}", ours.concat()));
+    }
+    let switch = if cases.is_empty() { String::new() } else { format!("\tswitch name {{\n{cases}\t}}\n") };
+    let content = format!(
+        "{HEADER}//go:build conformance\n\npackage highlevel\n\nimport (\n{})\n\n// act runs one of the app's actions by its name, given its arguments as\n// an action's test gives them: a record by its id, a moment as its text.\n// It gives back what the action gives back.\nfunc act(ctx context.Context, name string, args map[string]any) (any, error) {{\n{switch}\treturn nil, fmt.Errorf(\"the app has no action %s\", name)\n}}\n",
+        imports.concat(),
+    );
+    GenFile::new("tests/highlevel/actions_test.go", content)
+}
+
 /// An event's Go type: `OrderCreatedEvent`.
 fn event_type(name: &str) -> String {
     if name.ends_with("Event") {
@@ -1690,6 +1773,9 @@ fn schedule_file(app: &AppManifest) -> GenFile {
         if s.servers == "one" {
             chain.push("OnOneRunner()".into());
         }
+        // One after another in the order they are written, as PHP's scheduler
+        // runs them, where Go's would start them all at once.
+        chain.push("Blocking()".into());
         let zone = if s.timezone == "UTC" { String::new() } else { format!(", in {}", s.timezone) };
         body.push_str(&format!("\t// {}{zone}\n\t{}\n", s.when, chain.join(".")));
     }
@@ -1824,6 +1910,7 @@ pub fn generate(app: &AppManifest) -> Vec<GenFile> {
     // The host `highlevel conform` plays the app on, built only with `-tags conformance`.
     out.push(GenFile::new("tests/highlevel/host_test.go", include_str!("kit/go/host_test.go")));
     out.push(host_names(app));
+    out.push(host_actions(app));
     for e in &app.entities {
         out.push(model(app, e).of("models", &e.name));
         out.push(model_own(e).of("models", &e.name));

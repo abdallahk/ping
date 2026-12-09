@@ -64,7 +64,7 @@ A feature stands on parts of the app it may not have yet, and `add module` sees 
 
 ## The catalogue
 
-Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, and is generated and compiled in Go and Rust.
+Each module's action tests are played in the dry run, as the PHPUnit tests of a Laravel app, and by [`highlevel conform`](conformance.md) against the app in PHP, Go and Rust. CI adds every module to one app in each language and holds all three to the same cases.
 
 ### Features
 

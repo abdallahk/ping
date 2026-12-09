@@ -11,7 +11,7 @@
 use super::php::{action_class_name, job_class_name, model_class, notification_class_name, q, HEADER};
 use super::php_steps::literal;
 use super::GenFile;
-use crate::app::{ActionInfo, AppManifest, EntityInfo, TestCase, TypeInfo};
+use crate::app::{ActionInfo, AppManifest, TestCase, TypeInfo};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -469,28 +469,10 @@ abstract class ActionTestCase extends DryRunTestCase
 
 // ------------------------------------------------------------ an action
 
-/// The models in the order their records can be put in: a record after the
-/// ones it points to. Relations across connections hold no key.
-fn seeding_order(app: &AppManifest) -> Vec<&EntityInfo> {
-    let mut placed: Vec<&EntityInfo> = Vec::new();
-    let mut left: Vec<&EntityInfo> = app.entities.iter().collect();
-    while !left.is_empty() {
-        let ready = left.iter().position(|e| {
-            e.fields.iter().filter(|f| f.kind == "belongs_to").all(|f| {
-                let target = f.target.as_deref().unwrap_or_default();
-                target == e.name || app.entity(target).is_none_or(|t| t.connection != e.connection || placed.iter().any(|p| p.name == target))
-            })
-        });
-        // A ring of relations is put in the order the entries give.
-        placed.push(left.remove(ready.unwrap_or(0)));
-    }
-    placed
-}
-
 /// Every model, the users first, in the order their records can be put in.
 pub(super) fn models_of(app: &AppManifest) -> Vec<String> {
     let mut models: Vec<String> = vec![USER.to_string()];
-    models.extend(seeding_order(app).into_iter().map(|e| e.name.clone()));
+    models.extend(app.seeding_order().into_iter().map(|e| e.name.clone()));
     models
 }
 

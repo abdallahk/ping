@@ -671,6 +671,24 @@ pub struct ServiceInfo {
 }
 
 impl AppManifest {
+    /// The models in the order their records can be put in: a record after
+    /// the ones it points to. Relations across connections hold no key.
+    pub fn seeding_order(&self) -> Vec<&EntityInfo> {
+        let mut placed: Vec<&EntityInfo> = Vec::new();
+        let mut left: Vec<&EntityInfo> = self.entities.iter().collect();
+        while !left.is_empty() {
+            let ready = left.iter().position(|e| {
+                e.fields.iter().filter(|f| f.kind == "belongs_to").all(|f| {
+                    let target = f.target.as_deref().unwrap_or_default();
+                    target == e.name || self.entity(target).is_none_or(|t| t.connection != e.connection || placed.iter().any(|p| p.name == target))
+                })
+            });
+            // A ring of relations is put in the order the entries give.
+            placed.push(left.remove(ready.unwrap_or(0)));
+        }
+        placed
+    }
+
     pub fn entity(&self, name: &str) -> Option<&EntityInfo> {
         self.entities.iter().find(|e| e.name == name)
     }

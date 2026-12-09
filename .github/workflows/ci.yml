@@ -1,7 +1,7 @@
 # Highlevel's tests, the console in a browser, a PHP app made by
 # `highlevel new` from nothing, with the example's entries held to the
-# conformance suite, and the example end to end on each database. The
-# crate is in highlevel/.
+# conformance suite, every module held to it in PHP, Go and Rust, and the
+# example end to end on each database. The crate is in highlevel/.
 name: CI
 
 on:
@@ -154,6 +154,67 @@ jobs:
       - name: Conformance
         working-directory: ${{ env.SHOP }}
         run: highlevel conform --lang php
+
+  # The example with every module added, made in each language from its
+  # starter kit, and held to the conformance suite: every endpoint, page,
+  # command and schedule, and every test of each module's actions.
+  modules:
+    name: Every module, in ${{ matrix.lang }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      # Each language says how it went, whatever another one does.
+      fail-fast: false
+      matrix:
+        lang: [php, go, rust]
+    defaults:
+      run:
+        working-directory: highlevel
+    env:
+      HIGHLEVEL_KITS: ${{ github.workspace }}/laravel-starter-kits
+      MODULES_APP: ${{ github.workspace }}/../modules-app
+    steps:
+      - uses: actions/checkout@v5
+      - name: The starter kits, at the commit the tests were written against
+        uses: actions/checkout@v5
+        with:
+          repository: shadcn/laravel-starter-kits
+          ref: ff806c1227229620d05c49fb63c3acfd1004e1c9
+          path: laravel-starter-kits
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: highlevel
+      - name: Build Highlevel
+        run: |
+          cargo build --locked
+          echo "$PWD/target/debug" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - if: matrix.lang == 'php'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: sqlite3, pdo_sqlite, intl, zip, gd
+          tools: composer
+          coverage: none
+      # The PHP kit's files name pnpm, so `shadcn add` installs with it.
+      - if: matrix.lang == 'php'
+        name: pnpm
+        run: npm install -g pnpm
+      - if: matrix.lang == 'go'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: laravel-starter-kits/go-react/go.mod
+      # The version the app's rust-toolchain.toml pins.
+      - if: matrix.lang == 'rust'
+        name: Rust for the app
+        run: rustup toolchain install 1.99 --profile minimal
+      - name: The example with every module, held to its dry runs
+        run: tests/modules/run.sh ${{ matrix.lang }}
 
   e2e:
     name: End to end on ${{ matrix.database }}
