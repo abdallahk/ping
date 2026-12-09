@@ -1,0 +1,12 @@
+{
+  "kind": "model",
+  "name": "Team",
+  "domain": "Teams",
+  "fields": [
+    {"name": "name", "type": "text", "max": 100},
+    {"name": "owner", "type": "belongs_to", "model": "User"},
+    {"name": "memberships", "type": "has_many", "model": "Membership"},
+    {"name": "invitations", "type": "has_many", "model": "Invitation"}
+  ],
+  "searchable": ["name"]
+}

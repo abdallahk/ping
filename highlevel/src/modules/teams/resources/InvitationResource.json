@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "InvitationResource",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Invitation",
+  "fields": ["id", "team.name", "email", "role", "expires_at", "accepted_at", "created_at"]
+}

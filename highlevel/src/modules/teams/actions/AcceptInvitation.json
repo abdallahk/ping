@@ -1,0 +1,158 @@
+{
+  "kind": "action",
+  "name": "AcceptInvitation",
+  "domain": "Teams",
+  "params": [
+    {"name": "token", "type": "text"}
+  ],
+  "returns": {"type": "Membership"},
+  "steps": [
+    {"first": "Invitation", "where": {"token": "$token"}, "as": "invitation"},
+    {
+      "fail": "There is no invitation with this code.",
+      "status": 404,
+      "when": {"call": "is.empty", "args": ["$invitation"]}
+    },
+    {
+      "fail": "This invitation was accepted already.",
+      "status": 410,
+      "when": {"call": "is.present", "args": ["$invitation.accepted_at"]}
+    },
+    {
+      "fail": "This invitation has expired.",
+      "status": 410,
+      "when": {"call": "date.is_past", "args": ["$invitation.expires_at"]}
+    },
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to accept the invitation.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "fail": {"text": "This invitation is for {invitation.email}."},
+      "status": 403,
+      "when": {
+        "call": "is.not",
+        "args": [
+          {
+            "call": "is.equal",
+            "args": [
+              {"call": "str.lower", "args": ["$user.email"]},
+              "$invitation.email"
+            ]
+          }
+        ]
+      }
+    },
+    {"update": "$invitation", "set": {"accepted_at": {"call": "date.now"}}},
+    {"first": "Membership", "where": {"team": "$invitation.team", "user": "$user"}, "as": "member"},
+    {"return": "$member", "when": {"call": "is.present", "args": ["$member"]}},
+    {
+      "create": "Membership",
+      "set": {"team": "$invitation.team", "user": "$user", "role": "$invitation.role"},
+      "as": "membership"
+    },
+    {"return": "$membership"}
+  ],
+  "tests": [
+    {
+      "name": "the invited person joins with the role they were given",
+      "as": "2",
+      "given": {"token": "abc"},
+      "now": "2030-05-02 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "Grace@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [],
+        "Invitation": [
+          {
+            "id": 1,
+            "team": 1,
+            "email": "grace@example.com",
+            "role": "admin",
+            "token": "abc",
+            "expires_at": "2030-05-08 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {"team": 1, "user": 2, "role": "admin"},
+        "records": {"Invitation": [{"id": 1, "accepted_at": "2030-05-02 10:00:00"}]}
+      }
+    },
+    {
+      "name": "an expired invitation is refused",
+      "as": "2",
+      "given": {"token": "abc"},
+      "now": "2030-05-09 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [],
+        "Invitation": [
+          {
+            "id": 1,
+            "team": 1,
+            "email": "grace@example.com",
+            "role": "member",
+            "token": "abc",
+            "expires_at": "2030-05-08 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "fails": "This invitation has expired.",
+        "status": 410,
+        "records": {"Membership": []}
+      }
+    },
+    {
+      "name": "only the address it was sent to can accept it",
+      "as": "1",
+      "given": {"token": "abc"},
+      "now": "2030-05-02 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [],
+        "Invitation": [
+          {
+            "id": 1,
+            "team": 1,
+            "email": "grace@example.com",
+            "role": "member",
+            "token": "abc",
+            "expires_at": "2030-05-08 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "fails": "This invitation is for grace@example.com.",
+        "status": 403,
+        "records": {"Membership": [], "Invitation": [{"id": 1, "accepted_at": null}]}
+      }
+    },
+    {
+      "name": "a code that matches nothing is not found",
+      "as": "1",
+      "given": {"token": "nope"},
+      "records": {"User": [{"id": 1, "name": "Ada", "email": "ada@example.com"}], "Invitation": []},
+      "expect": {"fails": "There is no invitation with this code.", "status": 404}
+    }
+  ]
+}

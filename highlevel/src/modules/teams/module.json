@@ -1,0 +1,17 @@
+{
+  "kind": "module",
+  "name": "teams",
+  "title": "Teams",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Accounts",
+  "summary": "Teams of users with roles, invitations by email, and handing a team over.",
+  "about": "A team has an owner and members, each an owner, an admin or a member. InviteToTeam emails a code that is good for seven days; the person signs in with that address and joins on the Join a team page, or through the API's accept endpoint. The owner, the team's admins and the app's admins can remove a member, and a member can leave. HandOverTeam makes another member the owner. Whoever makes a team is its first member, and expired invitations are cleared every night.",
+  "settings": [
+    {
+      "name": "APP_URL",
+      "about": "Where the app is, for the link in an invitation: https://example.com. Laravel's .env has it already.",
+      "secret": false
+    }
+  ]
+}

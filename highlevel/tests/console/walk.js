@@ -1333,6 +1333,30 @@ async function main() {
   await page.waitForSelector('.mod-add');
   check('and takes its files out, leaving .env as it was', !fs.existsSync(path.join(shop, 'highlevel', 'modules', 'stripe')) && fs.readFileSync(path.join(shop, '.env'), 'utf8').includes('STRIPE_SECRET=sk_test_walk_51M'));
 
+  // A feature: a part of the app with its models, listed apart from the integrations.
+  await page.click('.mod-page .crumb');
+  await page.fill('#mod-filter', '');
+  await page.click('[data-mod-category="feature"]');
+  await page.waitForFunction(() => document.querySelectorAll('.mod-tile').length > 0 && [...document.querySelectorAll('.mod-tile')].every((t) => t.querySelector('.mod-kind')));
+  check('Features lists the parts of an app, apart from the integrations', (await page.locator('.mod-tile[data-module="teams"]').count()) === 1 && (await page.locator('.mod-tile[data-module="stripe"]').count()) === 0);
+  await page.click('.mod-tile[data-module="teams"]');
+  await page.waitForSelector('.mod-models');
+  check('a feature’s page shows its models with their fields, and what works around them', (await page.locator('.mod-model').count()) === 3 && (await page.innerText('.mod-model[data-model="Team"]')).includes('owner') && /runs daily at 03:00/.test(await page.innerText('.mod-around')));
+  await page.click('.mod-add');
+  await page.waitForSelector('.mod-remove');
+  await settled();
+  check('Add to the app writes its models, actions, pages and schedule', ['models/Team.json', 'actions/InviteToTeam.json', 'pages/JoinTeam.json', 'schedules/teams.json'].every((f) => fs.existsSync(path.join(shop, 'highlevel', 'modules', 'teams', f))));
+  await page.waitForSelector('.toast:has-text("Teams is in the app")');
+  check('saying which models came in, with how many actions', /with 5 actions and the tests of each/.test(await page.innerText('.toast')));
+  check('its models are the app’s own, opened from here', (await page.locator('a.mod-model').count()) === 3 && (await page.evaluate(() => models().some((m) => m.entry.name === 'Membership'))));
+  await shot('module-teams');
+  await page.click('.mod-remove');
+  await page.waitForSelector('.ask');
+  check('Remove says the next apply drops their tables, and asks first', /drops their tables/.test(await page.innerText('.ask')));
+  await page.click('.ask button:has-text("Remove it")');
+  await page.waitForSelector('.mod-add');
+  check('and takes the feature out', !fs.existsSync(path.join(shop, 'highlevel', 'modules', 'teams')));
+
   console.log('Under highlevel dev: what it applies, and what it is refused');
   const live = path.join(work, 'live');
   fs.cpSync(path.join(repo, 'examples', 'shop'), live, { recursive: true });

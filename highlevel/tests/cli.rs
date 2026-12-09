@@ -4491,6 +4491,84 @@ fn a_module_is_added_kept_and_removed() {
     assert_eq!(highlevel(&dir, &["check"]).code, 0);
 }
 
+/// A feature brings what it stands on: the primitives it calls on and an API
+/// to serve its records through, with pages only once the app has them.
+#[test]
+fn a_feature_module_brings_what_it_needs() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("modules-feature");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("highlevel")).unwrap();
+    let app = r#"{"kind": "app", "name": "demo", "highlevel": "0.1", "targets": ["php"], "timezone": "UTC", "connections": {"default": "sqlite"}, "primitives": {"queue": "database"}}"#;
+    fs::write(dir.join("highlevel/app.json"), app).unwrap();
+    let listed = json(&highlevel(&dir, &["--json", "modules"]));
+    let kind = |name: &str| listed["modules"].as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["type"].clone();
+    assert_eq!((kind("teams"), kind("stripe")), (serde_json::json!("feature"), serde_json::json!("integration")));
+    let shown = highlevel(&dir, &["modules", "teams"]).out;
+    assert!(shown.contains("model Team: name, owner") && shown.contains("page JoinTeam") && shown.contains("schedule ClearExpiredInvitations, daily at 03:00"), "{shown}");
+    assert!(highlevel(&dir, &["modules"]).out.find("Features").unwrap() < highlevel(&dir, &["modules"]).out.find("Integrations").unwrap());
+
+    let added = highlevel(&dir, &["add", "module", "teams"]);
+    assert_eq!(added.code, 0, "{}", added.err);
+    for said in ["Added module teams 1.0.0: Invitation, Membership and Team, with", "`search` (`database`)", "`mail` (`log`)", "an API, `v1`", "the pages of Teams are left out", "`APP_URL`"] {
+        assert!(added.out.contains(said), "no `{said}` in:\n{}", added.out);
+    }
+    let app: serde_json::Value = serde_json::from_str(&fs::read_to_string(dir.join("highlevel/app.json")).unwrap()).unwrap();
+    assert_eq!((app["primitives"]["search"].clone(), app["primitives"]["scheduler"].clone(), app["apis"][0]["version"].clone()), (serde_json::json!("database"), serde_json::json!("cron"), serde_json::json!("v1")));
+    assert!(!dir.join("highlevel/modules/teams/pages/JoinTeam.json").exists());
+    let check = highlevel(&dir, &["check"]);
+    assert_eq!(check.code, 0, "{}{}", check.out, check.err);
+    let played = json(&highlevel(&dir, &["--json", "fn", "test"]));
+    assert_eq!(played["failed"], 0, "{played}");
+    assert!(played["passed"].as_u64().unwrap() >= 16, "{played}");
+
+    let removed = highlevel(&dir, &["remove", "module", "teams"]);
+    assert_eq!(removed.code, 0, "{}", removed.err);
+    assert!(removed.out.contains("drops the tables of `Invitation`, `Membership` and `Team`") && removed.out.contains("asks first"), "{}", removed.out);
+    assert!(!dir.join("highlevel/modules/teams").exists());
+
+    // An app with an API of another version has the module's records served through it.
+    fs::write(dir.join("highlevel/app.json"), app.to_string().replace("\"v1\"", "\"v2\"")).unwrap();
+    assert_eq!(highlevel(&dir, &["add", "module", "teams"]).code, 0);
+    let controller = fs::read_to_string(dir.join("highlevel/modules/teams/controllers/TeamController.json")).unwrap();
+    assert!(controller.contains("\"api\": \"v2\"") && !controller.contains("\"v1\""), "{controller}");
+    assert_eq!(highlevel(&dir, &["check"]).code, 0);
+    assert_eq!(highlevel(&dir, &["remove", "module", "teams"]).code, 0);
+
+    // A model of the app's own with a name the module uses stops it, and says how to go on.
+    fs::create_dir_all(dir.join("highlevel/models")).unwrap();
+    fs::write(dir.join("highlevel/models/Team.json"), r#"{"kind": "model", "name": "Team", "fields": [{"name": "name", "type": "text"}]}"#).unwrap();
+    let clash = highlevel(&dir, &["add", "module", "teams"]);
+    assert_eq!(clash.code, 1);
+    assert!(clash.err.contains("The app has a model `Team` of its own, in highlevel/models/Team.json") && clash.err.contains("highlevel rename model Team <new name>"), "{}", clash.err);
+}
+
+/// A feature's actions and pages are written in Go and Rust as in PHP: an
+/// action that gives back a record behind a row's button, the signed-in
+/// user's role, and a record found that must be there.
+#[test]
+fn a_feature_module_is_written_in_go_and_rust() {
+    // Each language's app in a folder of its own.
+    let written = |lang: &str| {
+        let dir = project(&format!("modules-feature-{lang}"));
+        let entries = dir.join("highlevel/app.json");
+        let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, &format!(r#""targets": ["php", "{lang}"]"#));
+        fs::write(&entries, app).unwrap();
+        assert_eq!(highlevel(&dir, &["add", "module", "teams"]).code, 0);
+        let applied = highlevel(&dir, &["apply", "--no-app", "--lang", lang, "--allow-stubs"]);
+        assert_eq!(applied.code, 0, "{lang}: {}{}", applied.out, applied.err);
+        move |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    };
+    let read = written("go");
+    // Finding the member the button names has declared `err` already.
+    let page = read("handlers/web/teams/teams_gen.go");
+    assert!(page.contains("member, err := highlevel.FindOrFail[models.User](ctx, passed[\"member\"])\n\t\t\t\t\tif err != nil {\n\t\t\t\t\t\treturn err\n\t\t\t\t\t}\n\t\t\t\t\tif _, err := logic.HandOverTeam(ctx, record, member); err != nil {"), "{page}");
+    assert!(read("logic/remove_member_gen.go").contains("highlevel.Of(actor, func(m *models.User) any { return m.Role })"));
+    let read = written("rust");
+    let accept = read("src/logic/accept_invitation.rs");
+    assert!(accept.contains("return member.clone().ok_or_else(|| fail(500, \"Server Error\"));"), "{accept}");
+    assert!(read("src/logic/remove_member.rs").contains("same(&actor.as_ref().map(|m| stored(&m.role)).unwrap_or_default(), \"admin\")"));
+}
+
 /// Every module of the catalogue goes into the example app together, and
 /// every one of its actions has tests, and they pass.
 #[test]
@@ -4504,10 +4582,11 @@ fn every_module_is_tested_and_passes() {
         let name = module["name"].as_str().unwrap();
         let run = highlevel(&dir, &["add", "module", name]);
         assert_eq!(run.code, 0, "{name}: {}{}", run.out, run.err);
-        for entry in module["entries"].as_array().unwrap() {
+        for entry in module["entries"].as_array().unwrap().iter().filter(|entry| entry["kind"] == "action") {
             actions.push(entry["name"].as_str().unwrap().to_string());
         }
     }
+    assert!(actions.len() >= 40, "{}", actions.len());
     let check = highlevel(&dir, &["check"]);
     assert_eq!(check.code, 0, "{}{}", check.out, check.err);
     let played = json(&highlevel(&dir, &["--json", "fn", "test"]));

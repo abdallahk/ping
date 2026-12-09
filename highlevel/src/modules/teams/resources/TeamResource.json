@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "TeamResource",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Team",
+  "fields": ["id", "name", "owner.name", "created_at"]
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "MembershipResource",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Membership",
+  "fields": ["id", "team.name", "user.name", "role", "created_at"]
+}

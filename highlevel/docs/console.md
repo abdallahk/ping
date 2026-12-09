@@ -92,7 +92,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | Storyboard | `g s` | Each model as a lane of frames (see [storyboards](#storyboards)). |
 | Entry points | `g e` | Every way into the app (see [entry points](#entry-points)). |
 | Functions | `g f` | What a step can call (see [functions](#functions)). |
-| Modules | `g o` | Prebuilt, tested actions for Stripe, Slack, Claude and other services: the catalogue, a module added or taken out, and the settings each reads, typed into `.env` (see [modules](#modules)). |
+| Modules | `g o` | Prebuilt, tested parts of an app, such as teams with their invitations, and actions for Stripe, Slack, Claude and other services: the catalogue, a module added or taken out, and the settings each reads, typed into `.env` (see [modules](#modules)). |
 | Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
 | Git | `g g` | The app's repository: what has changed, each file's diff, a commit of the files chosen, the history, branches, and push and pull (see [Git](#git)). |
 | Deployments | `g y` | The app on Laravel Cloud: what a deploy needs, signing in, the application and its address, each deployment and its build log as it streams (see [deployments](#deployments)). |
@@ -345,13 +345,13 @@ Each request to the agent ends with what it changed: the entries it added, chang
 
 ## Modules
 
-Modules is the [catalogue of modules](modules.md), by category, with the ones in the app first. A box finds one by its name, what it does or an action it adds. A module's page says what it adds, each action with what it takes and gives back and how many tests come with it, and the settings it reads from `.env`, each with where the service gives it.
+Modules is the [catalogue of modules](modules.md): the ones in the app first, then the features, then the integrations, each by category, as the rail picks them. A box finds one by its name, what it does or an entry it adds. A module's page says what it adds: a feature's models with their fields, and what works around them (what it sends, what runs on a schedule, its pages and what it serves through the API); each action with what it takes and gives back and how many tests come with it; and the settings it reads from `.env`, each with where it is found. Once a feature is added, its models open in [Models](#models).
 
 | | |
 | --- | --- |
-| **Add to the app** | Adds it, as [`add module`](modules.md#the-commands) does: its actions and their tests, in `highlevel/modules/<name>`. Its actions then open from its page, and are in [Functions](#functions) with the app's own. |
+| **Add to the app** | Adds it, as [`add module`](modules.md#the-commands) does: its entries and their tests, in `highlevel/modules/<name>`, with what it [calls on](modules.md#what-a-feature-brings-with-it) turned on. Its actions then open from its page, and are in [Functions](#functions) with the app's own. |
 | **Update** | Shown when Highlevel has a newer version. It writes the files you left alone, and asks before writing over one you changed. A file taken out is put back the same way. |
-| **Remove** | Asks, naming what goes, then takes it out. Its settings stay in `.env`. |
+| **Remove** | Asks, naming what goes, then takes it out. For a feature, it says the next apply drops its models' tables, and asks first. Its settings stay in `.env`. |
 | A setting | Shows whether `.env` sets it, never its value. A value typed in is written to `.env` alone, replacing the line that sets it or added at the end. With no `.env` yet, or one git tracks, the page says so and writes nothing. |
 
 The bar of sections shows how many modules the app has. **⌘K** has **Add a module**.

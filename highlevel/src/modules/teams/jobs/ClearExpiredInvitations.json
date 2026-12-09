@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "ClearExpiredInvitations",
+  "domain": "Teams",
+  "steps": [
+    {"call": "PruneInvitations", "args": []}
+  ]
+}

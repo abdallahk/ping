@@ -686,6 +686,8 @@ impl<'a> Writer<'a> {
                 "id" => read(self, "ID", Ty::Int),
                 "name" => read(self, "Name", Ty::Text),
                 "email" => read(self, "Email", Ty::Text),
+                // The kit's user has a role when a policy asks for one.
+                "role" if self.app.uses_roles() => read(self, "Role", Ty::MaybeText),
                 "created_at" | "updated_at" => {
                     let field = if part == "created_at" { "CreatedAt" } else { "UpdatedAt" };
                     let at = read(self, field, Ty::Any);

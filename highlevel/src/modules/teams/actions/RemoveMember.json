@@ -1,0 +1,133 @@
+{
+  "kind": "action",
+  "name": "RemoveMember",
+  "domain": "Teams",
+  "params": [
+    {"name": "membership", "type": "Membership"}
+  ],
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "actor"},
+    {"first": "Membership", "where": {"team": "$membership.team", "user": "$actor"}, "as": "mine"},
+    {"call": "is.equal", "args": ["$membership.user.id", "$actor.id"], "as": "leaving"},
+    {
+      "call": "is.either",
+      "args": [
+        {"call": "is.equal", "args": ["$mine.role", "owner"]},
+        {"call": "is.equal", "args": ["$mine.role", "admin"]}
+      ],
+      "as": "manages"
+    },
+    {
+      "fail": "Only the team's owner or one of its admins can remove a member.",
+      "status": 403,
+      "when": {
+        "call": "is.not",
+        "args": [
+          {
+            "call": "is.either",
+            "args": [
+              "$leaving",
+              {
+                "call": "is.either",
+                "args": [
+                  "$manages",
+                  {"call": "is.equal", "args": ["$actor.role", "admin"]}
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "fail": {"text": "The owner of {membership.team.name} stays in it: hand the team over first."},
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$membership.role", "owner"]}
+    },
+    {"delete": "$membership"}
+  ],
+  "tests": [
+    {
+      "name": "a team's admin removes a member",
+      "as": "2",
+      "given": {"membership": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "user"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "user"},
+          {"id": 3, "name": "Alan", "email": "alan@example.com", "role": "user"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"},
+          {"id": 2, "team": 1, "user": 2, "role": "admin"},
+          {"id": 3, "team": 1, "user": 3, "role": "member"}
+        ]
+      },
+      "expect": {"records": {"Membership": [{"id": 1}, {"id": 2}]}}
+    },
+    {
+      "name": "a member leaves",
+      "as": "3",
+      "given": {"membership": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "user"},
+          {"id": 3, "name": "Alan", "email": "alan@example.com", "role": "user"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"},
+          {"id": 3, "team": 1, "user": 3, "role": "member"}
+        ]
+      },
+      "expect": {"records": {"Membership": [{"id": 1}]}}
+    },
+    {
+      "name": "a member cannot remove another",
+      "as": "3",
+      "given": {"membership": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "user"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "user"},
+          {"id": 3, "name": "Alan", "email": "alan@example.com", "role": "user"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"},
+          {"id": 2, "team": 1, "user": 2, "role": "member"},
+          {"id": 3, "team": 1, "user": 3, "role": "member"}
+        ]
+      },
+      "expect": {
+        "fails": "Only the team's owner or one of its admins can remove a member.",
+        "status": 403,
+        "records": {"Membership": [{"id": 1}, {"id": 2}, {"id": 3}]}
+      }
+    },
+    {
+      "name": "the owner is not removed",
+      "as": "1",
+      "given": {"membership": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com", "role": "user"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"}
+        ]
+      },
+      "expect": {"fails": "The owner of Acme stays in it: hand the team over first.", "status": 409}
+    }
+  ]
+}

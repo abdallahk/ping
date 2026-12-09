@@ -1,0 +1,12 @@
+{
+  "kind": "policy",
+  "name": "InvitationPolicy",
+  "domain": "Teams",
+  "model": "Invitation",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:invited_by", "role:admin"],
+    "delete": ["owner:invited_by", "role:admin"],
+    "accept": ["authenticated"]
+  }
+}

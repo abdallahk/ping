@@ -597,7 +597,11 @@ impl<'a> Writer<'a> {
                 }
             },
         };
-        let ok = R::call("Ok", vec![value]);
+        // `Ok(found.ok_or_else(..)?)` is the result itself.
+        let ok = match value {
+            R::Try(result) if matches!(result.as_ref(), R::Method(_, name, _) if name == "ok_or_else") => *result,
+            value => R::call("Ok", vec![value]),
+        };
         if tail {
             statement(&ok, "", self.indent())
         } else {
@@ -693,6 +697,8 @@ impl<'a> Writer<'a> {
                 "id" => read(self, "id", Ty::Key),
                 "name" => read(self, "name", Ty::Text),
                 "email" => read(self, "email", Ty::Text),
+                // The kit's user has a role when a policy asks for one.
+                "role" if self.app.uses_roles() => read(self, "role", Ty::MaybeText),
                 _ => Expr::nothing(),
             };
         }
@@ -961,6 +967,13 @@ impl<'a> Writer<'a> {
             }
             Ty::Record(model) => match &e.ty {
                 Ty::Record(other) if other == model => e.owned(),
+                // A record that may not be there, given where one must be: when it
+                // is not, the work fails as PHP's would.
+                Ty::MaybeRecord(other) if other == model => {
+                    let fail = self.kit("fail");
+                    let failed = R::Closure("||".into(), Box::new(R::call(fail, vec![R::atom("500"), R::text("Server Error")])));
+                    e.owned().method("ok_or_else", vec![failed]).tried()
+                }
                 _ => R::atom("Default::default()"),
             },
             Ty::MaybeRecord(model) => match &e.ty {
@@ -2809,5 +2822,42 @@ mod tests {
         let read_first = "    let note = format!(\"was {}\", text_of(&order.total));\n    order.update().note(note).await?;\n";
         assert!(body.starts_with(read_first), "{body}");
         assert!(body.contains("    let more = order.total.float() + 1.0;\n    if more > 5.0 {\n        return Ok(more);\n    }\n    Ok(0.0)\n"), "{body}");
+    }
+
+    fn shop() -> AppManifest {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        crate::app::from_source(&source).unwrap()
+    }
+
+    /// A record that may not be there, given back where the action's is.
+    #[test]
+    fn a_record_found_is_given_back_where_one_must_be() {
+        let app = shop();
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"first": "Order", "where": {"number": "$number"}, "as": "found"}),
+            serde_json::json!({"return": "$found"}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut w = Writer::new(&app, "Find", Some(Ty::Record("Order".into())), &steps, 1);
+        w.bind("number", R::atom("number"), Ty::Text, Hold::Lent);
+        let body = w.body(&steps, false);
+        // A record that is not there is the server's failure, not a default one.
+        assert!(body.ends_with("    found.clone().ok_or_else(|| fail(500, \"Server Error\"))\n"), "{body}");
+    }
+
+    #[test]
+    fn the_signed_in_users_role_is_read_when_a_policy_names_one() {
+        let app = shop();
+        assert!(app.uses_roles());
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"call": "auth.user", "args": [], "as": "user"}),
+            serde_json::json!({"fail": "Admins only.", "status": 403, "when": {"call": "is.not", "args": [{"call": "is.equal", "args": ["$user.role", "admin"]}]}}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut w = Writer::new(&app, "Gate", None, &steps, 1);
+        let body = w.body(&steps, false);
+        assert!(body.contains("    if !same(&user.as_ref().map(|m| stored(&m.role)).unwrap_or_default(), \"admin\") {\n"), "{body}");
     }
 }

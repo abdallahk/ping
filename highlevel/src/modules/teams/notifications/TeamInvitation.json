@@ -1,0 +1,18 @@
+{
+  "kind": "notification",
+  "name": "TeamInvitation",
+  "domain": "Teams",
+  "to": "Invitation",
+  "params": [
+    {"name": "invitation", "type": "Invitation"},
+    {"name": "link", "type": "text"}
+  ],
+  "subject": "Join {invitation.team.name}",
+  "lines": [
+    "Hello,",
+    "You are invited to join {invitation.team.name} as {invitation.role}.",
+    "Sign in with {invitation.email}, or make an account with it, and join with this code: {invitation.token}",
+    "The invitation is good for seven days."
+  ],
+  "action": {"text": "Join {invitation.team.name}", "url": "{link}"}
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateMembershipRequest",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Membership",
+  "operation": "update",
+  "fields": ["role"]
+}

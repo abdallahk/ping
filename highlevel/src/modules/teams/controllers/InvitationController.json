@@ -1,0 +1,13 @@
+{
+  "kind": "controller",
+  "name": "InvitationController",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Invitation",
+  "operations": ["list", "show", "delete"],
+  "resource": "InvitationResource",
+  "filters": ["team"],
+  "endpoints": [
+    {"name": "accept", "on": "collection", "action": "AcceptInvitation"}
+  ]
+}

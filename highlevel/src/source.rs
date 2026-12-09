@@ -158,6 +158,10 @@ pub struct ModuleDecl {
     pub name: String,
     pub title: String,
     pub version: String,
+    /// `feature`: models, pages and the work on them, a part of the app of
+    /// its own. `integration`, the default: actions that speak to a service.
+    #[serde(default = "integration", skip_serializing_if = "is_integration")]
+    pub r#type: String,
     pub category: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +191,14 @@ pub struct ModuleSetting {
 
 fn yes() -> bool {
     true
+}
+
+fn integration() -> String {
+    "integration".to_string()
+}
+
+fn is_integration(value: &str) -> bool {
+    value == "integration"
 }
 
 fn is_yes(value: &bool) -> bool {

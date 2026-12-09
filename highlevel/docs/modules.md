@@ -1,20 +1,22 @@
 # Modules
 
-A module is a set of prebuilt, tested entries for a service apps often speak to: Stripe, Slack, Claude and others. They come with Highlevel itself, and are added to a project only when it asks for one.
+A module is a set of prebuilt, tested entries that comes with Highlevel itself and is added to a project only when it asks for one. There are two kinds:
+
+- A **feature** is a part of an app of its own, such as teams with their invitations: its models, the API and pages for them, the actions and jobs that do the work, with their tests.
+- An **integration** speaks to a service apps often use, such as Stripe, Slack or Claude: actions that send requests with `http.send` and read their keys with `secret.get`.
 
 ```console
-$ highlevel add module stripe
-Added module stripe 1.0.0: StripeCheckout, StripePaid and StripeRefund
-  highlevel/modules/stripe/module.json
-  highlevel/modules/stripe/actions/StripeCheckout.json
-  highlevel/modules/stripe/actions/StripePaid.json
-  highlevel/modules/stripe/actions/StripeRefund.json
+$ highlevel add module teams
+Added module teams 1.0.0: Invitation, Membership and Team, with AcceptInvitation, HandOverTeam, InviteToTeam, PruneInvitations and RemoveMember
+  highlevel/modules/teams/module.json
+  highlevel/modules/teams/models/Team.json
+  …
   highlevel/app.json
-Note: The app's primitives now have `http` (`laravel`), which Stripe calls on.
-Note: Stripe reads `STRIPE_SECRET` from .env. `apply` lists it in .env.example, and `highlevel modules stripe` says where it is found.
+Note: The app's primitives now have `search` (`database`) and `mail` (`log`), which Teams calls on.
+Note: Teams reads `APP_URL` from .env. `apply` lists it in .env.example, and `highlevel modules teams` says where it is found.
 ```
 
-What a module adds are entries like any others: actions written in [steps](spec.md#steps) that send requests with `http.send` and read their keys with `secret.get`, each with its [tests](run.md#fn-test). Once added, they are the app's own. They are generated in every language the app is, checked by `check`, played by `try` and `fn test`, and called from an endpoint, a job or another action's steps like any action:
+What a module adds are entries like any others, written in the same [spec](spec.md). Once added, they are the app's own. They are generated in every language the app is, checked by `check`, played by `try` and `fn test`, and used from the app's own entries like any of theirs: a model of yours can belong to a `Team`, and an action of an integration is called from an endpoint, a job or another action's steps:
 
 ```json
 {"call": "StripeCheckout", "args": ["$order.number", 1950, "usd", "https://shop.test/paid?session={CHECKOUT_SESSION_ID}", "https://shop.test/cart", "$order.number"], "as": "checkout"}
@@ -29,7 +31,7 @@ What a module adds are entries like any others: actions written in [steps](spec.
 | `highlevel add module <name>` | Adds it. Run again when Highlevel has a newer version of it, to update it, or to put back a file that was taken out. |
 | `highlevel remove module <name>` | Takes it out, with the entries it added. |
 
-With `--json`, `modules` gives every module with its `settings`, its `entries` (each action with its `params`, what it `returns` and how many `tests` it has) and, in a project, a `project` object: whether it is `added`, at which `version`, whether an `update` is out, the files `changed` by hand or `gone` since, whether there is a `.env` (`env`) and which settings it sets (`set`, names only). MCP has the same as `modules`, `add_module` and `remove` with `what: "module"`.
+With `--json`, `modules` gives every module with its `type` (`feature` or `integration`), its `settings`, its `entries` (each model with its `fields`, each action with its `params`, what it `returns` and how many `tests` it has, each controller with its `model` and `endpoints`) and, in a project, a `project` object: whether it is `added`, at which `version`, whether an `update` is out, the files `changed` by hand or `gone` since, whether there is a `.env` (`env`) and which settings it sets (`set`, names only). MCP has the same as `modules`, `add_module` and `remove` with `what: "module"`.
 
 The console's [Modules](console.md#modules) section does the same from a page, and writes a setting typed into it to `.env`.
 
@@ -48,11 +50,29 @@ A module's files are yours to change. `module.json` keeps the SHA-256 of each fi
 - `add module` again, to update, writes over the files you left alone and stops at those you changed, naming them. `--force` writes over them as well.
 - `remove module` stops at the files you changed. `--force` takes them out too.
 - An entry of the app's own with the name of one a module adds stops `add module`: rename yours first.
+- `remove module` takes a feature's models out of the entries; the next `apply` drops their tables, and asks first, as it does for any model taken out.
 - An entry that is still used, such as an action another action calls, stops `remove module`: `check` names what uses it.
+
+## What a feature brings with it
+
+A feature stands on parts of the app it may not have yet, and `add module` sees to them:
+
+- The [primitives](spec.md#app) it calls on are turned on, each with the provider a new app would have: `mail` for a notification sent by mail, `queue` for a job or notification that is queued, `scheduler` for a schedule, `search` for a searchable model and `storage` for a file or image field. One the app has already is kept as it is.
+- Its records are served through the app's API: the one its pages use, else its first. An app with no API is given one, `v1`, signed into with a token.
+- Its pages are added once the app has pages. In an app without them yet, `add module` again after `highlevel add ui` adds them.
+- A model of the app's own with the name of one it adds stops it, with the `rename` that clears the way.
 
 ## The catalogue
 
-Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, and its steps are generated and compiled in Go and Rust.
+Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, and is generated and compiled in Go and Rust.
+
+### Features
+
+| Module | What it does | What it adds | Reads from .env |
+| --- | --- | --- | --- |
+| `teams` · Accounts | Teams of users with roles, invitations by email, and handing a team over. | Team, Membership, Invitation; InviteToTeam, AcceptInvitation, RemoveMember, HandOverTeam; the invitation email; the Join a team page; expired invitations cleared nightly | `APP_URL` |
+
+### Integrations
 
 | Module | What it does | Actions | Reads from .env |
 | --- | --- | --- | --- |

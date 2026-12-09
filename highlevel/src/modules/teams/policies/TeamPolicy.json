@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "TeamPolicy",
+  "domain": "Teams",
+  "model": "Team",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["owner:owner", "role:admin"],
+    "create": ["authenticated"],
+    "update": ["owner:owner", "role:admin"],
+    "delete": ["owner:owner", "role:admin"],
+    "invite": ["owner:owner", "role:admin"],
+    "hand_over": ["owner:owner", "role:admin"]
+  }
+}

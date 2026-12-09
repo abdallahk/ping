@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreTeamRequest",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Team",
+  "operation": "create",
+  "fields": ["name", "owner"]
+}

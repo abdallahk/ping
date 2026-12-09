@@ -1,0 +1,7 @@
+{
+  "kind": "listener",
+  "name": "AddOwnerToNewTeam",
+  "domain": "Teams",
+  "event": "TeamCreated",
+  "job": "AddTeamOwner"
+}

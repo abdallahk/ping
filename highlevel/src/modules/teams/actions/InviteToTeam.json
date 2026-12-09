@@ -1,0 +1,161 @@
+{
+  "kind": "action",
+  "name": "InviteToTeam",
+  "domain": "Teams",
+  "params": [
+    {"name": "team", "type": "Team"},
+    {"name": "email", "type": "email"},
+    {"name": "role", "type": "text"}
+  ],
+  "returns": {"type": "Invitation"},
+  "steps": [
+    {
+      "fail": "A member's role is admin or member.",
+      "when": {
+        "call": "is.not",
+        "args": [
+          {
+            "call": "is.either",
+            "args": [
+              {"call": "is.equal", "args": ["$role", "admin"]},
+              {"call": "is.equal", "args": ["$role", "member"]}
+            ]
+          }
+        ]
+      }
+    },
+    {"call": "str.lower", "args": ["$email"], "as": "address"},
+    {"first": "User", "where": {"email": "$address"}, "as": "known"},
+    {"first": "Membership", "where": {"team": "$team", "user": "$known"}, "as": "member"},
+    {
+      "fail": {"text": "{address} is in {team.name} already."},
+      "status": 409,
+      "when": {"call": "is.present", "args": ["$member"]}
+    },
+    {
+      "first": "Invitation",
+      "where": {
+        "team": "$team",
+        "email": "$address",
+        "accepted_at": null,
+        "expires_at": {"gt": {"call": "date.now"}}
+      },
+      "as": "pending"
+    },
+    {
+      "fail": {"text": "{address} has an invitation to {team.name} already."},
+      "status": 409,
+      "when": {"call": "is.present", "args": ["$pending"]}
+    },
+    {"call": "secret.get", "args": ["APP_URL"], "as": "site"},
+    {
+      "create": "Invitation",
+      "set": {
+        "team": "$team",
+        "email": "$address",
+        "role": "$role",
+        "token": {"call": "str.random", "args": [40]},
+        "invited_by": {"call": "auth.user"},
+        "expires_at": {"call": "date.add_days", "args": [{"call": "date.now"}, 7]}
+      },
+      "as": "invitation"
+    },
+    {
+      "notify": "$invitation",
+      "with": "TeamInvitation",
+      "args": [
+        "$invitation",
+        {"text": "{site}/join-team?token={invitation.token}"}
+      ]
+    },
+    {"return": "$invitation"}
+  ],
+  "tests": [
+    {
+      "name": "an address is invited, and told by mail",
+      "as": "1",
+      "given": {"team": 1, "email": "Grace@Example.com", "role": "admin"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [],
+        "Invitation": []
+      },
+      "now": "2030-05-01 09:00:00",
+      "expect": {
+        "returns": {
+          "team": 1,
+          "email": "grace@example.com",
+          "role": "admin",
+          "invited_by": 1,
+          "expires_at": "2030-05-08 09:00:00"
+        },
+        "tells": ["TeamInvitation"]
+      }
+    },
+    {
+      "name": "someone in the team already is not invited",
+      "given": {"team": 1, "email": "grace@example.com", "role": "member"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 2, "role": "member"}
+        ],
+        "Invitation": []
+      },
+      "expect": {"fails": "grace@example.com is in Acme already.", "status": 409, "tells": []}
+    },
+    {
+      "name": "an open invitation is not sent twice",
+      "given": {"team": 1, "email": "grace@example.com", "role": "member"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [],
+        "Invitation": [
+          {
+            "id": 1,
+            "team": 1,
+            "email": "grace@example.com",
+            "role": "member",
+            "token": "abc",
+            "expires_at": "2031-01-01 00:00:00"
+          }
+        ]
+      },
+      "now": "2030-05-01 09:00:00",
+      "expect": {
+        "fails": "grace@example.com has an invitation to Acme already.",
+        "status": 409,
+        "tells": []
+      }
+    },
+    {
+      "name": "a role is admin or member",
+      "given": {"team": 1, "email": "grace@example.com", "role": "owner"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ]
+      },
+      "expect": {"fails": "A member's role is admin or member.", "tells": []}
+    }
+  ]
+}

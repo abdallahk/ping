@@ -1,0 +1,58 @@
+{
+  "kind": "action",
+  "name": "PruneInvitations",
+  "domain": "Teams",
+  "params": [],
+  "returns": {"type": "integer"},
+  "steps": [
+    {
+      "query": "Invitation",
+      "where": {"accepted_at": null, "expires_at": {"lt": {"call": "date.now"}}},
+      "as": "expired"
+    },
+    {"each": "$expired", "as": "invitation", "do": [{"delete": "$invitation"}]},
+    {"return": {"call": "list.count", "args": ["$expired"]}}
+  ],
+  "tests": [
+    {
+      "name": "expired invitations no one took go",
+      "now": "2030-05-10 03:00:00",
+      "records": {
+        "Team": [
+          {"id": 1, "name": "Acme"}
+        ],
+        "Invitation": [
+          {
+            "id": 1,
+            "team": 1,
+            "email": "a@example.com",
+            "token": "a",
+            "expires_at": "2030-05-08 09:00:00"
+          },
+          {
+            "id": 2,
+            "team": 1,
+            "email": "b@example.com",
+            "token": "b",
+            "expires_at": "2030-05-12 09:00:00"
+          },
+          {
+            "id": 3,
+            "team": 1,
+            "email": "c@example.com",
+            "token": "c",
+            "expires_at": "2030-05-08 09:00:00",
+            "accepted_at": "2030-05-02 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": 1, "records": {"Invitation": [{"id": 2}, {"id": 3}]}}
+    },
+    {
+      "name": "nothing to clear",
+      "now": "2030-05-10 03:00:00",
+      "records": {"Invitation": []},
+      "expect": {"returns": 0}
+    }
+  ]
+}

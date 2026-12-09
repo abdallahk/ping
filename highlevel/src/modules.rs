@@ -1,9 +1,11 @@
-//! Modules: prebuilt, tested entries for the services apps most often speak
-//! to, such as Stripe, Slack or Claude, kept in the binary and added to a
-//! project when it asks for one.
+//! Modules: prebuilt, tested entries kept in the binary and added to a
+//! project when it asks for one. A feature is a part of an app, such as
+//! teams with their invitations: models, their API and pages, and the work on
+//! them. An integration speaks to a service apps often use, such as Stripe,
+//! Slack or Claude.
 //!
-//! A module is entries like any others: actions written in steps, with their
-//! tests, that call `http.send` and read their keys with `secret.get`. Added,
+//! A module is entries like any others: models, actions written in steps with
+//! their tests, notifications, jobs and schedules. Added,
 //! they live in `highlevel/modules/<name>/`, beside a `module.json` that says
 //! which module and version they came from and holds the SHA-256 of each file
 //! as it was written. So a file changed by hand since is neither overwritten
@@ -34,6 +36,9 @@ macro_rules! packed {
 
 /// Every module, in the order the catalogue lists them.
 pub const CATALOGUE: &[Packed] = &[
+    // Features: parts of an app, with their models, pages and the work on them.
+    packed!("teams": "actions/AcceptInvitation.json", "actions/HandOverTeam.json", "actions/InviteToTeam.json", "actions/PruneInvitations.json", "actions/RemoveMember.json", "controllers/InvitationController.json", "controllers/MembershipController.json", "controllers/TeamController.json", "events/TeamCreated.json", "jobs/AddTeamOwner.json", "jobs/ClearExpiredInvitations.json", "listeners/AddOwnerToNewTeam.json", "models/Invitation.json", "models/Membership.json", "models/Team.json", "notifications/TeamInvitation.json", "pages/JoinTeam.json", "policies/InvitationPolicy.json", "policies/MembershipPolicy.json", "policies/TeamPolicy.json", "requests/StoreTeamRequest.json", "requests/UpdateMembershipRequest.json", "requests/UpdateTeamRequest.json", "resources/InvitationResource.json", "resources/MembershipResource.json", "resources/TeamResource.json", "schedules/teams.json"),
+    // Integrations: actions that speak to a service.
     packed!("stripe": "actions/StripeCheckout.json", "actions/StripePaid.json", "actions/StripeRefund.json"),
     packed!("paddle": "actions/PaddleCheckout.json", "actions/PaddlePaid.json"),
     packed!("lemonsqueezy": "actions/LemonCheckout.json", "actions/LemonPaid.json"),
@@ -78,16 +83,33 @@ impl Packed {
     /// what it takes, what it gives back and how many tests it carries.
     pub fn described(&self) -> Vec<Value> {
         let mut out = Vec::new();
-        for (_, text) in self.files {
-            let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-            let list = match value {
-                Value::Array(list) => list,
-                one => vec![one],
-            };
-            for entry in list {
-                let (Some(kind), Some(name)) = (entry["kind"].as_str(), entry["name"].as_str()) else { continue };
-                let mut one = json!({ "kind": kind, "name": name });
-                if kind == "action" {
+        for (entry, (kind, name)) in self.all().iter().filter(|e| e["kind"].is_string()).zip(self.entries()) {
+            let mut one = json!({ "kind": kind, "name": name });
+            match kind.as_str() {
+                "model" => {
+                    let fields: Vec<String> = entry["fields"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|f| {
+                            let ty = match f["type"].as_str().unwrap_or_default() {
+                                "belongs_to" => f["model"].as_str().unwrap_or_default().to_string(),
+                                "has_many" => format!("{} list", f["model"].as_str().unwrap_or_default()),
+                                other => other.to_string(),
+                            };
+                            format!("{}: {ty}{}", f["name"].as_str().unwrap_or_default(), if f["optional"] == true { "?" } else { "" })
+                        })
+                        .collect();
+                    one["fields"] = json!(fields);
+                }
+                "controller" => {
+                    one["model"] = entry["model"].clone();
+                    let endpoints: Vec<&str> = entry["endpoints"].as_array().into_iter().flatten().filter_map(|e| e["name"].as_str()).collect();
+                    one["endpoints"] = json!(endpoints);
+                }
+                "notification" => one["to"] = json!(entry["to"].as_str().unwrap_or("User")),
+                "schedule" => one["when"] = entry["when"].clone(),
+                "action" => {
                     let params: Vec<String> = entry["params"]
                         .as_array()
                         .into_iter()
@@ -98,39 +120,87 @@ impl Packed {
                     one["returns"] = entry["returns"]["type"].clone();
                     one["tests"] = json!(entry["tests"].as_array().map_or(0, Vec::len));
                 }
-                out.push(one);
+                _ => {}
             }
+            out.push(one);
         }
         out
     }
 
     /// The names of the entries it adds, by kind: `action` → `StripeRefund`.
+    /// A model's page is named for its model and view (`Team.list`), a
+    /// form for its model, a schedule for its job.
     pub fn entries(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for (_, text) in self.files {
-            let value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-            let list = match value {
-                Value::Array(list) => list,
-                one => vec![one],
+        for entry in self.all() {
+            let Some(kind) = entry["kind"].as_str() else { continue };
+            let name = match kind {
+                "page" if entry["name"].is_null() => format!("{}.{}", entry["resource"].as_str().unwrap_or_default(), entry["view"].as_str().unwrap_or_default()),
+                "form" => entry["model"].as_str().unwrap_or_default().to_string(),
+                "schedule" => entry["job"].as_str().unwrap_or_default().to_string(),
+                _ => entry["name"].as_str().unwrap_or_default().to_string(),
             };
-            for entry in list {
-                if let (Some(kind), Some(name)) = (entry["kind"].as_str(), entry["name"].as_str()) {
-                    out.push((kind.to_string(), name.to_string()));
-                }
+            out.push((kind.to_string(), name));
+        }
+        out
+    }
+
+    /// Every entry of its files, in their order.
+    fn all(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (_, text) in self.files {
+            match serde_json::from_str(text).unwrap_or(Value::Null) {
+                Value::Array(list) => out.extend(list),
+                one => out.push(one),
             }
         }
         out
     }
 
+    /// Whether it serves records through an API: then the app needs one.
+    fn serves(&self) -> bool {
+        self.all().iter().any(|e| matches!(e["kind"].as_str(), Some("controller" | "request" | "resource")))
+    }
+
     /// The primitives its steps call on, with the provider each is given
     /// when the app has none: a module that sends requests needs `http`.
     fn primitives(&self) -> Vec<(&'static str, &'static str)> {
-        let mut out = Vec::new();
+        let mut uses: Vec<&'static str> = Vec::new();
         for f in crate::stdlib::FUNCTIONS.iter().filter(|f| f.uses.is_some()) {
             let quoted = format!("\"{}\"", f.name);
-            let uses = f.uses.unwrap_or_default();
-            if self.files.iter().any(|(_, text)| text.contains(&quoted)) && !out.iter().any(|(p, _)| *p == uses) {
-                out.push((uses, provider(uses)));
+            if self.files.iter().any(|(_, text)| text.contains(&quoted)) {
+                uses.push(f.uses.unwrap_or_default());
+            }
+        }
+        // What its entries do: mail, a queue, a schedule, search and files.
+        for entry in self.all() {
+            match entry["kind"].as_str().unwrap_or_default() {
+                "notification" => {
+                    let via: Vec<&str> = entry["via"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                    if via.is_empty() || via.contains(&"mail") {
+                        uses.push("mail");
+                    }
+                    if entry["queued"] == true {
+                        uses.push("queue");
+                    }
+                }
+                "job" if entry["run"].as_str() != Some("sync") => uses.push("queue"),
+                "schedule" => uses.push("scheduler"),
+                "model" => {
+                    if entry["searchable"].as_array().is_some_and(|s| !s.is_empty()) {
+                        uses.push("search");
+                    }
+                    if entry["fields"].as_array().into_iter().flatten().any(|f| matches!(f["type"].as_str(), Some("file" | "image"))) {
+                        uses.push("storage");
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+        for primitive in uses {
+            if !out.iter().any(|(p, _)| *p == primitive) {
+                out.push((primitive, provider(primitive)));
             }
         }
         out
@@ -145,6 +215,7 @@ fn provider(primitive: &str) -> &'static str {
         "mail" => "log",
         "queue" => "database",
         "scheduler" => "cron",
+        "search" => "database",
         _ => "laravel",
     }
 }
@@ -196,6 +267,7 @@ pub fn list(source: Option<&Source>, files: Option<&std::collections::BTreeMap<S
             let mut out = serde_json::to_value(&decl).unwrap_or(Value::Null);
             if let Some(object) = out.as_object_mut() {
                 object.remove("files");
+                object.insert("type".into(), json!(decl.r#type));
                 object.insert("entries".into(), Value::Array(packed.described()));
                 if let (Some(source), Some(files)) = (source, files) {
                     let mut project = standing(source, files, packed);
@@ -218,8 +290,15 @@ pub fn render(list: &Value) -> String {
     let mut category = "";
     let modules = list["modules"].as_array().cloned().unwrap_or_default();
     let mut sorted: Vec<&Value> = modules.iter().collect();
-    sorted.sort_by_key(|m| m["category"].as_str().unwrap_or_default().to_string());
+    sorted.sort_by_key(|m| (m["type"] != "feature", m["category"].as_str().unwrap_or_default().to_string()));
+    let mut kind = "";
     for m in sorted {
+        let this_kind = if m["type"] == "feature" { "Features: parts of the app, with their models, pages and tests" } else { "Integrations: actions that speak to a service" };
+        if this_kind != kind {
+            out.push_str(&format!("{}{this_kind}\n\n", if kind.is_empty() { "" } else { "\n" }));
+            kind = this_kind;
+            category = "";
+        }
         let this = m["category"].as_str().unwrap_or_default();
         if this != category {
             out.push_str(&format!("{}{this}\n", if category.is_empty() { "" } else { "\n" }));
@@ -244,8 +323,18 @@ pub fn render_one(m: &Value) -> String {
         out.push_str(&format!("\n{about}\n"));
     }
     out.push_str("\nIt adds:\n");
-    for e in m["entries"].as_array().into_iter().flatten() {
-        out.push_str(&format!("  {} {}\n", e["kind"].as_str().unwrap_or_default(), e["name"].as_str().unwrap_or_default()));
+    // Models and what works on them first; what serves them over the API last.
+    const ORDER: [&str; 14] = ["model", "action", "notification", "job", "event", "listener", "schedule", "command", "page", "form", "controller", "request", "resource", "policy"];
+    let mut entries: Vec<&Value> = m["entries"].as_array().into_iter().flatten().collect();
+    entries.sort_by_key(|e| ORDER.iter().position(|k| e["kind"] == *k).unwrap_or(ORDER.len()));
+    for e in entries {
+        let fields: Vec<&str> = e["fields"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|f| f.split(':').next()).collect();
+        let more = match e["when"].as_str() {
+            Some(when) => format!(", {when}"),
+            None if fields.is_empty() => String::new(),
+            None => format!(": {}", fields.join(", ")),
+        };
+        out.push_str(&format!("  {} {}{more}\n", e["kind"].as_str().unwrap_or_default(), e["name"].as_str().unwrap_or_default()));
     }
     let settings = m["settings"].as_array().cloned().unwrap_or_default();
     if !settings.is_empty() {
@@ -292,6 +381,60 @@ fn capital(text: &str) -> String {
     chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
 }
 
+/// The file of an entry of the app's own by this kind and name, if it has one.
+fn declared(source: &Source, kind: &str, name: &str) -> Option<String> {
+    let file = |f: &str| Some(f.to_string());
+    match kind {
+        "model" => source.model(name).and_then(|e| file(&e.file)),
+        "action" => source.action(name).and_then(|e| file(&e.file)),
+        "job" => source.job(name).and_then(|e| file(&e.file)),
+        "notification" => source.notification(name).and_then(|e| file(&e.file)),
+        "event" => source.event(name).and_then(|e| file(&e.file)),
+        "service" => source.service(name).and_then(|e| file(&e.file)),
+        "policy" => source.policies.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "listener" => source.listeners.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "command" => source.commands.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "request" => source.requests.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "resource" => source.resources.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "controller" => source.controllers.iter().find(|e| e.name == name).and_then(|e| file(&e.file)),
+        "form" => source.forms.iter().find(|e| e.model == name).and_then(|e| file(&e.file)),
+        "page" => source
+            .pages
+            .iter()
+            .find(|p| p.name.as_deref() == Some(name) || p.resource.as_ref().zip(p.view.as_ref()).is_some_and(|(r, v)| format!("{r}.{v}") == name))
+            .and_then(|e| file(&e.file)),
+        _ => None,
+    }
+}
+
+/// Whether a file holds pages and forms alone, which are drawn only when the app has pages.
+fn drawn(text: &str) -> bool {
+    let entries = match serde_json::from_str(text).unwrap_or(Value::Null) {
+        Value::Array(list) => list,
+        one => vec![one],
+    };
+    !entries.is_empty() && entries.iter().all(|e| matches!(e["kind"].as_str(), Some("page" | "form")))
+}
+
+/// A file as it is written for this app: its API entries for the app's API.
+fn written_for(text: &str, api: Option<&str>) -> String {
+    let Some(api) = api.filter(|api| *api != "v1") else { return text.to_string() };
+    if !text.contains("\"api\"") {
+        return text.to_string();
+    }
+    let mut value: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let entries: Vec<&mut Value> = match &mut value {
+        Value::Array(list) => list.iter_mut().collect(),
+        one => vec![one],
+    };
+    for entry in entries {
+        if let Some(Value::String(at)) = entry.get_mut("api") {
+            *at = api.to_string();
+        }
+    }
+    pretty(&value)
+}
+
 /// Add a module, or bring one added before up to the catalogue's version.
 /// A file changed by hand since it was added is kept unless `force`.
 pub fn add(ctx: &Ctx, name: &str, force: bool) -> Result<Edit, Failure> {
@@ -301,33 +444,40 @@ pub fn add(ctx: &Ctx, name: &str, force: bool) -> Result<Edit, Failure> {
     let manifest_path = format!("{base}/module.json");
     let before = ctx.source.modules.iter().find(|m| m.name == name);
     // An entry of the app's own with a name the module uses would be declared twice.
-    for (kind, entry) in packed.entries() {
-        let theirs = match kind.as_str() {
-            "action" => ctx.source.action(&entry).map(|a| a.file.clone()),
-            "model" => ctx.source.model(&entry).map(|m| m.file.clone()),
-            "job" => ctx.source.job(&entry).map(|j| j.file.clone()),
-            "notification" => ctx.source.notification(&entry).map(|n| n.file.clone()),
-            _ => None,
+    // A model is named first: what else clashes usually comes with it.
+    let mut entries = packed.entries();
+    entries.sort_by_key(|(kind, _)| kind != "model");
+    for (kind, entry) in &entries {
+        let Some(file) = declared(ctx.source, kind, entry).filter(|file| !file.starts_with(&format!("{base}/"))) else { continue };
+        let a = if matches!(kind.as_str(), "action" | "event") { "an" } else { "a" };
+        let then = if matches!(kind.as_str(), "model" | "action" | "job" | "notification") {
+            format!("Rename yours first: `highlevel rename {kind} {entry} <new name>`.")
+        } else {
+            "Take yours out or rename it first.".to_string()
         };
-        if let Some(file) = theirs.filter(|file| !file.starts_with(&format!("{base}/"))) {
-            return Err(Failure::Usage(format!("The app has {} {kind} `{entry}` of its own, in {file}, and {} adds one of that name. Rename yours first: `highlevel rename {kind} {entry} <new name>`.", if kind == "action" { "an" } else { "a" }, decl.title)));
-        }
+        return Err(Failure::Usage(format!("The app has {a} {kind} `{entry}` of its own, in {file}, and {} adds one of that name. {then}", decl.title)));
     }
+    // What it serves goes through the app's API: the pages' own, else the first.
+    let app_api = ctx.source.ui.as_ref().and_then(|u| u.api.clone()).or_else(|| ctx.source.app.as_ref().and_then(|a| a.apis.first().map(|api| api.version.clone())));
+    let serves = packed.serves();
+    let api = serves.then(|| app_api.clone().unwrap_or_else(|| "v1".to_string()));
+    let pages = ctx.source.ui.is_some();
+    let wanted: Vec<(&str, String)> = packed.files.iter().filter(|(_, text)| pages || !drawn(text)).map(|(rel, text)| (*rel, written_for(text, api.as_deref()))).collect();
     let mut files = Vec::new();
     let mut kept = Vec::new();
-    for (rel, text) in packed.files {
+    for (rel, text) in &wanted {
         let path = format!("{base}/{rel}");
         match ctx.files.get(&path) {
             Some(now) if now == text => {}
             Some(now) => {
                 let as_added = before.and_then(|b| b.files.get(*rel)).is_some_and(|sum| *sum == hash(now));
                 if as_added || force {
-                    files.push((path, text.to_string()));
+                    files.push((path, text.clone()));
                 } else {
                     kept.push(path);
                 }
             }
-            None => files.push((path, text.to_string())),
+            None => files.push((path, text.clone())),
         }
     }
     if !kept.is_empty() {
@@ -361,7 +511,7 @@ pub fn add(ctx: &Ctx, name: &str, force: bool) -> Result<Edit, Failure> {
         return Err(Failure::Usage(format!("{} {} is added already. `highlevel modules {name}` says what it adds.", decl.title, decl.version)));
     }
     let mut written = decl.clone();
-    written.files = packed.files.iter().map(|(rel, text)| (rel.to_string(), hash(text))).collect();
+    written.files = wanted.iter().map(|(rel, text)| (rel.to_string(), hash(text))).collect();
     let mut manifest = serde_json::to_value(&written).unwrap_or(Value::Null);
     if let Value::Object(object) = &mut manifest {
         let mut ordered = Map::new();
@@ -370,34 +520,59 @@ pub fn add(ctx: &Ctx, name: &str, force: bool) -> Result<Edit, Failure> {
         *object = ordered;
     }
     files.insert(0, (manifest_path, pretty(&manifest)));
-    // Whatever its steps call on, the app is given.
+    // Whatever its entries call on, the app is given, and an API when it serves records.
     let missing: Vec<(&str, &str)> = packed.primitives().into_iter().filter(|(p, _)| !ctx.source.primitive(p)).collect();
-    if !missing.is_empty() {
+    let add_api = serves && app_api.is_none();
+    if !missing.is_empty() || add_api {
         let Some(app) = &ctx.source.app else {
             return Err(Failure::Usage("The project has no app entry.".into()));
         };
         files.push(ops::rewrite(ctx, &app.file, "app", None, |entry| {
-            let primitives = entry.entry("primitives").or_insert_with(|| json!({}));
-            if let Value::Object(primitives) = primitives {
-                for (primitive, provider) in &missing {
-                    primitives.insert(primitive.to_string(), Value::from(*provider));
+            if !missing.is_empty() {
+                let primitives = entry.entry("primitives").or_insert_with(|| json!({}));
+                if let Value::Object(primitives) = primitives {
+                    for (primitive, provider) in &missing {
+                        primitives.insert(primitive.to_string(), Value::from(*provider));
+                    }
+                    primitives.sort_keys();
                 }
-                primitives.sort_keys();
+            }
+            if add_api {
+                entry.insert("apis".into(), json!([{ "version": "v1", "auth": "token" }]));
             }
         })?);
-        let turned: Vec<String> = missing.iter().map(|(p, v)| format!("`{p}` (`{v}`)")).collect();
-        notes.push(format!("The app's primitives now have {}, which {} calls on.", ops::and_list(&turned), decl.title));
+        if !missing.is_empty() {
+            let turned: Vec<String> = missing.iter().map(|(p, v)| format!("`{p}` (`{v}`)")).collect();
+            notes.push(format!("The app's primitives now have {}, which {} calls on.", ops::and_list(&turned), decl.title));
+        }
+        if add_api {
+            notes.push(format!("The app now has an API, `v1`, signed into with a token, which {} serves its records through.", decl.title));
+        }
+    }
+    if !pages && packed.files.iter().any(|(_, text)| drawn(text)) {
+        notes.push(format!("The app has no pages yet, so the pages of {} are left out: `highlevel add module {name}` again after `highlevel add ui` adds them.", decl.title));
     }
     if !decl.settings.is_empty() {
         let names: Vec<String> = decl.settings.iter().map(|s| format!("`{}`", s.name)).collect();
         let one = names.len() == 1;
         notes.push(format!("{} reads {} from .env. `apply` lists {} in .env.example, and `highlevel modules {name}` says where {} found.", decl.title, ops::and_list(&names), if one { "it" } else { "them" }, if one { "it is" } else { "each is" }));
     }
-    let entries = packed.entries();
-    let what: Vec<String> = entries.iter().map(|(_, n)| n.clone()).collect();
+    // A feature is named by its models and what works on them; an integration by its actions.
+    let named = |kind: &str| -> Vec<String> { entries.iter().filter(|(k, _)| k == kind).map(|(_, n)| n.clone()).collect() };
+    let what = if decl.r#type == "feature" {
+        let models = named("model");
+        let actions = named("action");
+        let mut said = ops::and_list(&models);
+        if !actions.is_empty() {
+            said.push_str(&format!(", with {}", ops::and_list(&actions)));
+        }
+        said
+    } else {
+        ops::and_list(&entries.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>())
+    };
     let summary = match before {
-        Some(b) if b.version != decl.version => format!("module {name}, from {} to {}: {}", b.version, decl.version, ops::and_list(&what)),
-        _ => format!("module {name} {}: {}", decl.version, ops::and_list(&what)),
+        Some(b) if b.version != decl.version => format!("module {name}, from {} to {}: {what}", b.version, decl.version),
+        _ => format!("module {name} {}: {what}", decl.version),
     };
     Ok(Edit {
         files,
@@ -443,6 +618,11 @@ pub fn remove(ctx: &Ctx, name: &str, force: bool) -> Result<Edit, Failure> {
     if !added.settings.is_empty() {
         let names: Vec<String> = added.settings.iter().map(|s| format!("`{}`", s.name)).collect();
         notes.push(format!("{} may stay in .env; nothing reads {} now.", ops::and_list(&names), if names.len() == 1 { "it" } else { "them" }));
+    }
+    let models: Vec<String> = find(name).map(|p| p.entries()).unwrap_or_default().into_iter().filter(|(kind, _)| kind == "model").map(|(_, n)| format!("`{n}`")).collect();
+    if !models.is_empty() {
+        let one = models.len() == 1;
+        notes.push(format!("The next `apply` drops the table{} of {}, with what {} hold{}, and asks first.", if one { "" } else { "s" }, ops::and_list(&models), if one { "it" } else { "they" }, if one { "s" } else { "" }));
     }
     Ok(Edit { delete, summary: format!("module {name}"), notes, ..Edit::default() })
 }

@@ -1,0 +1,14 @@
+{
+  "kind": "controller",
+  "name": "MembershipController",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Membership",
+  "operations": ["list", "show", "update"],
+  "resource": "MembershipResource",
+  "requests": {"update": "UpdateMembershipRequest"},
+  "filters": ["team", "user", "role"],
+  "endpoints": [
+    {"name": "remove", "action": "RemoveMember"}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "Membership",
+  "domain": "Teams",
+  "fields": [
+    {"name": "team", "type": "belongs_to", "model": "Team"},
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "role", "type": "enum", "values": ["owner", "admin", "member"], "default": "member"}
+  ]
+}

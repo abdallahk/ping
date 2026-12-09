@@ -1086,6 +1086,7 @@ A module added from the catalogue with `highlevel add module`, in `highlevel/mod
 ```
 
 - `name` is the catalogue's name for it, in lower case, and one module of a name is added once.
+- `type` is `feature` for a part of an app, with its models, pages and the work on them, and `integration`, the default, for actions that speak to a service. The console and `highlevel modules` list features first.
 - `settings` are what it reads from `.env` with `secret.get`, each with what it is and where the service gives it. `secret` is `false` for one that is not kept from sight, such as a model's name.
 - `files` holds the SHA-256 of each file as the module wrote it, so that a file changed since is neither written over nor taken out unasked.
 

@@ -1,0 +1,21 @@
+{
+  "kind": "page",
+  "name": "JoinTeam",
+  "title": "Join a team",
+  "path": "join-team",
+  "icon": "UserPlus",
+  "nav": false,
+  "domain": "Teams",
+  "blocks": [
+    {
+      "type": "header",
+      "description": "Paste the code from the email that invited you. It is good for seven days."
+    },
+    {
+      "type": "action",
+      "endpoint": "Invitation.accept",
+      "title": "Your invitation",
+      "submit": "Join the team"
+    }
+  ]
+}

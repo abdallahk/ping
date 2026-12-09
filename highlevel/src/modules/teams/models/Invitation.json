@@ -1,0 +1,14 @@
+{
+  "kind": "model",
+  "name": "Invitation",
+  "domain": "Teams",
+  "fields": [
+    {"name": "team", "type": "belongs_to", "model": "Team"},
+    {"name": "email", "type": "email"},
+    {"name": "role", "type": "enum", "values": ["admin", "member"], "default": "member"},
+    {"name": "token", "type": "text", "unique": true},
+    {"name": "invited_by", "type": "belongs_to", "model": "User", "optional": true},
+    {"name": "expires_at", "type": "datetime"},
+    {"name": "accepted_at", "type": "datetime", "optional": true}
+  ]
+}

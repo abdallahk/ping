@@ -1,0 +1,67 @@
+{
+  "kind": "action",
+  "name": "HandOverTeam",
+  "domain": "Teams",
+  "params": [
+    {"name": "team", "type": "Team"},
+    {"name": "member", "type": "User"}
+  ],
+  "returns": {"type": "Team"},
+  "steps": [
+    {"first": "Membership", "where": {"team": "$team", "user": "$member"}, "as": "next"},
+    {
+      "fail": {"text": "{member.name} is not in {team.name}."},
+      "status": 422,
+      "when": {"call": "is.empty", "args": ["$next"]}
+    },
+    {"first": "Membership", "where": {"team": "$team", "user": "$team.owner"}, "as": "was"},
+    {"update": "$was", "set": {"role": "admin"}, "when": {"call": "is.present", "args": ["$was"]}},
+    {"update": "$next", "set": {"role": "owner"}},
+    {"update": "$team", "set": {"owner": "$member"}},
+    {"return": "$team"}
+  ],
+  "tests": [
+    {
+      "name": "a member becomes the owner, and the owner an admin",
+      "given": {"team": 1, "member": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"},
+          {"id": 2, "team": 1, "user": 2, "role": "member"}
+        ]
+      },
+      "expect": {
+        "returns": {"id": 1, "owner": 2},
+        "records": {"Membership": [{"id": 1, "role": "admin"}, {"id": 2, "role": "owner"}]}
+      }
+    },
+    {
+      "name": "only to someone in the team",
+      "given": {"team": 1, "member": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Team": [
+          {"id": 1, "name": "Acme", "owner": 1}
+        ],
+        "Membership": [
+          {"id": 1, "team": 1, "user": 1, "role": "owner"}
+        ]
+      },
+      "expect": {
+        "fails": "Grace is not in Acme.",
+        "status": 422,
+        "records": {"Team": [{"id": 1, "owner": 1}]}
+      }
+    }
+  ]
+}

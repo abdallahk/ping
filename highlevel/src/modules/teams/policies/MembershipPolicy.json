@@ -1,0 +1,12 @@
+{
+  "kind": "policy",
+  "name": "MembershipPolicy",
+  "domain": "Teams",
+  "model": "Membership",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:user", "role:admin"],
+    "update": ["role:admin"],
+    "remove": ["authenticated"]
+  }
+}

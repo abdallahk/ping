@@ -1,0 +1,7 @@
+{
+  "kind": "event",
+  "name": "TeamCreated",
+  "domain": "Teams",
+  "model": "Team",
+  "on": "created"
+}

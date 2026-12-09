@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateTeamRequest",
+  "domain": "Teams",
+  "api": "v1",
+  "model": "Team",
+  "operation": "update",
+  "fields": ["name"]
+}

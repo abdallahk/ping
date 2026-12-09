@@ -1,0 +1,18 @@
+{
+  "kind": "job",
+  "name": "AddTeamOwner",
+  "domain": "Teams",
+  "params": [
+    {"name": "team", "type": "Team"}
+  ],
+  "run": "sync",
+  "timeout": 30,
+  "steps": [
+    {"first": "Membership", "where": {"team": "$team", "user": "$team.owner"}, "as": "there"},
+    {
+      "create": "Membership",
+      "set": {"team": "$team", "user": "$team.owner", "role": "owner"},
+      "when": {"call": "is.empty", "args": ["$there"]}
+    }
+  ]
+}

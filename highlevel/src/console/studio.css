@@ -1201,6 +1201,7 @@ button.git-diff-head:hover { background: var(--hover); }
 .mod-mark .lu { width: 16px; height: 16px; }
 .mod-mark.small { width: 18px; height: 18px; border-radius: 5px; }
 .mod-mark.small .lu { width: 11px; height: 11px; }
+.mod-mark[data-category="Accounts"] { --mk: #2f6fb0; }
 .mod-mark[data-category="Payments"] { --mk: #5b5bd6; }
 .mod-mark[data-category="Messaging"] { --mk: #2b8a8a; }
 .mod-mark[data-category="Marketing"] { --mk: #c2571a; }
@@ -1258,3 +1259,21 @@ button.git-diff-head:hover { background: var(--hover); }
 .mod-adds-foot code { font-size: 11.5px; background: none; padding: 0; color: var(--ink-2); }
 .mod-use .card-sub { margin: 0; max-width: 80ch; }
 .mod-use-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+.mod-rail-kind { padding-right: 8px; }
+.mod-rail-kind a { color: inherit; text-decoration: none; border-radius: 4px; }
+.mod-rail-kind a:hover, .mod-rail-kind a.on { color: var(--ink); }
+.mod-group-sub { font-weight: 400; color: var(--ink-3); font-size: 12px; margin-left: 4px; }
+.mod-kind { margin-left: 6px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 10.5px; line-height: 16px; color: var(--ink-2); letter-spacing: .01em; }
+.mod-parts { align-items: stretch; }
+.mod-model { display: flex; flex-direction: column; gap: 5px; padding: 10px 16px; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; min-width: 0; }
+.mod-model:first-of-type { border-top: 0; }
+a.mod-model:hover { background: var(--hover); }
+.mod-fields { display: flex; flex-wrap: wrap; gap: 4px 12px; font-family: var(--mono); font-size: 11.5px; color: var(--ink-2); }
+.mod-field { white-space: nowrap; }
+.mod-around-row { display: grid; grid-template-columns: 14px auto minmax(0, 1fr); align-items: center; gap: 9px; padding: 8px 16px; border-top: 1px solid var(--line); font-size: 12.5px; min-width: 0; }
+.mod-around-row:first-of-type { border-top: 0; }
+.mod-around-row .lu { width: 14px; height: 14px; color: var(--ink-3); }
+.mod-around-row code { font-family: var(--mono); font-size: 12px; font-weight: 600; background: none; border: 0; padding: 0; }
+.mod-around-row .muted { min-width: 0; }
+.mod-around .mod-adds-foot { margin-top: auto; }
+.mod-around { display: flex; flex-direction: column; }

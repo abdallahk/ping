@@ -804,7 +804,8 @@ impl<'a> Gen<'a> {
                     }
                     let lines = lines.replace("return highlevel.Failure(r, err)", "return err").replace("(r, ", "(ctx, ");
                     let call = format!("logic.{}({})", studly(&action.name), passed.join(", "));
-                    let run = if action.returns.is_some() { format!("_, err := {call}\n\treturn err") } else { format!("return {call}") };
+                    // Scoped: finding a record the action is given has declared `err` already.
+                    let run = if action.returns.is_some() { format!("if _, err := {call}; err != nil {{\n\t\treturn err\n\t}}\n\treturn nil") } else { format!("return {call}") };
                     let input = if inputs.is_empty() { "_" } else { "passed" };
                     // The action's lines, as the API's handler has them a level in, here four levels deeper.
                     let body: String = format!("{lines}\t{run}\n").lines().map(|l| format!("\t\t\t\t{l}\n")).collect();

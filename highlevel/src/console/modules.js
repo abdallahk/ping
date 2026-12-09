@@ -1,14 +1,18 @@
-// Modules: prebuilt, tested actions for the services apps speak to, from the
-// console.
+// Modules: prebuilt, tested parts of an app, from the console. A feature is
+// a part of an app of its own, such as teams: its models, their API and
+// pages, and the work on them. An integration speaks to a service, such as
+// Stripe or Slack.
 //
-// The catalogue, by category, with what the project has added; a page for
-// each module with what it adds, the settings it reads from .env and where
-// the service gives each, and Add, Update and Remove. A setting is typed in
+// The catalogue, features first and then integrations, each by category,
+// with what the project has added; a page for each module with what it adds,
+// the settings it reads from .env and where each is found, and Add, Update
+// and Remove. A setting is typed in
 // here and written to .env alone: the page never reads a value back, only
 // whether one is there. Each change is the same operation `highlevel add
 // module` and `remove module` make, so a terminal and an agent see the same.
 
 const MODULE_ICONS = {
+  Accounts: 'Users',
   Payments: 'CreditCard',
   Messaging: 'MessageSquare',
   Marketing: 'Megaphone',
@@ -47,8 +51,23 @@ async function modLoad() {
 }
 
 const modAdded = (mod) => !!(mod.project && mod.project.added);
+const modFeature = (mod) => mod.type === 'feature';
+const modOfKind = (mod, kind) => (kind === 'feature') === modFeature(mod);
+const modEntries = (mod, kind) => (mod.entries || []).filter((e) => e.kind === kind);
+const modAnd = (names) => (names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join(''));
+const modCount = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+/// A module's category as the rail keeps it: a feature's and an integration's
+/// may share a name.
+const modKey = (mod) => (modFeature(mod) ? 'feature:' : 'integration:') + mod.category;
+/// Whether a module is among those the rail picked.
+function modPicked(mod, picked) {
+  if (picked === 'all') return true;
+  if (picked === 'added') return modAdded(mod);
+  if (picked === 'feature' || picked === 'integration') return modOfKind(mod, picked);
+  return modKey(mod) === picked;
+}
 const modFind = (name) => (modState().list || []).find((mod) => mod.name === name);
-const modCategories = (list) => [...new Set(list.map((mod) => mod.category))].sort();
+const modCategories = (list, kind) => [...new Set(list.filter((mod) => modOfKind(mod, kind)).map((mod) => mod.category))].sort();
 const modCoded = (text) => String(text || '').split(/(`[^`]+`)/).map((part) => (/^`[^`]+`$/.test(part) ? code(part.slice(1, -1)) : part));
 
 /// What the project has of a module, in a few words.
@@ -88,18 +107,28 @@ async function modAdd(mod, force) {
   await modLoad();
   const now = modFind(mod.name) || mod;
   const unset = modUnset(now);
-  const names = (now.entries || []).map((e) => '`' + e.name + '`');
-  toast((p.added ? mod.title + ' is updated to ' + now.version + '.' : mod.title + ' is in the app: ' + (names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names.join('')) + ', with their tests.')
-    + (unset.length ? ' Set ' + unset.map((s) => '`' + s.name + '`').join(' and ') + ' to use ' + (names.length > 1 ? 'them.' : 'it.') : ''), 'note');
+  const quoted = (list) => list.map((e) => '`' + e.name + '`');
+  const models = quoted(modEntries(now, 'model'));
+  const actions = modEntries(now, 'action');
+  const names = models.length ? models : quoted(actions);
+  const what = models.length
+    ? modAnd(models) + ', with ' + modCount(actions.length, 'action', 'actions') + ' and the tests of each.'
+    : modAnd(names) + ', with ' + (names.length > 1 ? 'their' : 'its') + ' tests.';
+  toast((p.added ? mod.title + ' is updated to ' + now.version + '.' : mod.title + ' is in the app: ' + what)
+    + (unset.length ? ' Set ' + unset.map((s) => '`' + s.name + '`').join(' and ') + ' to use ' + (names.length > 1 || models.length ? 'them.' : 'it.') : ''), 'note');
 }
 
 async function modRemove(mod) {
   const p = mod.project || {};
   const changed = p.changed || [];
   const entries = (mod.entries || []).map((e) => e.name);
+  const models = modEntries(mod, 'model').map((e) => e.name);
+  const taken = models.length
+    ? modAnd(models) + ', with everything ' + mod.title + ' added for them, are taken out of the app. The next apply drops ' + (models.length === 1 ? 'its table' : 'their tables') + ', with what ' + (models.length === 1 ? 'it holds' : 'they hold') + ', and asks first.'
+    : (entries.length === 1 ? entries[0] + ' and its tests are' : modAnd(entries) + ', with their tests, are') + ' taken out of the app.';
   const yes = await ask('Remove ' + mod.title + '?', {
     yes: 'Remove it',
-    detail: (entries.length === 1 ? entries[0] + ' and its tests are' : entries.slice(0, -1).join(', ') + ' and ' + entries[entries.length - 1] + ', with their tests, are') + ' taken out of the app.'
+    detail: taken
       + (changed.length ? ' That includes ' + (changed.length === 1 ? 'a file you changed: ' : 'files you changed: ') + changed.join(', ') + '.' : '')
       + ((mod.settings || []).length ? ' Its settings stay in .env, where nothing reads them.' : ''),
   });
@@ -136,15 +165,20 @@ function ModRail() {
   const list = m.list || [];
   const added = list.filter(modAdded).length;
   const pick = (category) => { m.category = category; if (S.route.item) navigate('modules'); else modDraw(); };
-  const link = (key, label, n) => h('a', { class: 'rail-link' + (m.category === key && !S.route.item ? ' on' : ''), href: hashFor('modules'), 'data-mod-category': key, onclick: (e) => { e.preventDefault(); pick(key); } },
-    h('span', { class: 'mod-rail-label' }, key !== 'all' && key !== 'added' && Icon(MODULE_ICONS[key] || 'Box'), label), h('span', { class: 'sub' }, n));
+  const link = (key, label, n, category) => h('a', { class: 'rail-link' + (m.category === key && !S.route.item ? ' on' : ''), href: hashFor('modules'), 'data-mod-category': key, onclick: (e) => { e.preventDefault(); pick(key); } },
+    h('span', { class: 'mod-rail-label' }, category && Icon(MODULE_ICONS[category] || 'Box'), label), h('span', { class: 'sub' }, n));
   return h('nav', { class: 'rail mod-rail' },
     h('input', { type: 'search', class: 'rail-filter', id: 'mod-filter', placeholder: 'Find a module…', value: m.filter, spellcheck: 'false', 'aria-label': 'Find a module',
       oninput: (e) => { m.filter = e.target.value; if (S.route.item) navigate('modules'); else modDraw(); setTimeout(() => { const el = document.getElementById('mod-filter'); if (el && document.activeElement !== el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }); } }),
     link('all', 'All modules', list.length),
     link('added', 'In this app', added),
-    h('div', { class: 'rail-head' }, 'Categories'),
-    modCategories(list).map((c) => link(c, c, list.filter((mod) => mod.category === c).length)));
+    ['feature', 'integration'].map((kind) => {
+      const mods = list.filter((mod) => modOfKind(mod, kind));
+      return mods.length > 0 && [
+        h('div', { class: 'rail-head mod-rail-kind' }, h('a', { href: hashFor('modules'), 'data-mod-category': kind, class: m.category === kind && !S.route.item ? 'on' : '', onclick: (e) => { e.preventDefault(); pick(kind); } }, kind === 'feature' ? 'Features' : 'Integrations'), h('span', { class: 'sub' }, mods.length)),
+        modCategories(list, kind).map((c) => link((kind === 'feature' ? 'feature:' : 'integration:') + c, c, mods.filter((mod) => mod.category === c).length, c)),
+      ];
+    }));
 }
 
 // ---------------------------------------------------------------- the catalogue
@@ -152,11 +186,16 @@ function ModRail() {
 function ModCatalogue() {
   const m = modState();
   const want = m.filter.trim().toLowerCase();
-  const shown = (m.list || []).filter((mod) => (m.category === 'all' || (m.category === 'added' ? modAdded(mod) : mod.category === m.category))
-    && (!want || [mod.name, mod.title, mod.summary, mod.category, ...(mod.entries || []).map((e) => e.name)].join(' ').toLowerCase().includes(want)));
+  const shown = (m.list || []).filter((mod) => modPicked(mod, m.category)
+    && (!want || [mod.name, mod.title, mod.summary, mod.category, mod.type, ...(mod.entries || []).map((e) => e.name)].join(' ').toLowerCase().includes(want)));
   const added = shown.filter(modAdded);
-  const rest = shown.filter((mod) => !modAdded(mod));
   const grid = (mods) => h('div', { class: 'mod-grid' }, mods.map(ModTile));
+  // What is left to add, features first: each kind under its own head.
+  const kinds = [
+    ['feature', 'Features', 'Parts of an app, with their models, pages, the work on them and its tests.'],
+    ['integration', 'Integrations', 'Actions that speak to a service, tested with what they send stood in for.'],
+  ].map(([kind, title, sub]) => ({ kind, title, sub, mods: shown.filter((mod) => !modAdded(mod) && modOfKind(mod, kind)) })).filter((k) => k.mods.length > 0);
+  const headed = m.category !== 'added' && (added.length > 0 || kinds.length > 1);
   return [
     shown.length === 0 && h('section', { class: 'card empty-card mod-none' },
       Icon('Search'), h('h3', {}, m.category === 'added' && !want ? 'No module in this app yet' : 'No module matches'),
@@ -164,7 +203,10 @@ function ModCatalogue() {
       button('See every module', () => { m.filter = ''; m.category = 'all'; modDraw(); }, 'small')),
     added.length > 0 && m.category !== 'added' && [h('h2', { class: 'mod-group-head' }, 'In this app', h('span', { class: 'n' }, added.length)), grid(added)],
     added.length > 0 && m.category === 'added' && grid(added),
-    rest.length > 0 && [m.category !== 'added' && added.length > 0 && h('h2', { class: 'mod-group-head' }, 'More to add', h('span', { class: 'n' }, rest.length)), grid(rest)],
+    m.category !== 'added' && kinds.map((k) => [
+      headed && h('h2', { class: 'mod-group-head', 'data-mod-kind': k.kind }, k.title, h('span', { class: 'n' }, k.mods.length), h('span', { class: 'mod-group-sub' }, k.sub)),
+      grid(k.mods),
+    ]),
   ];
 }
 
@@ -174,11 +216,13 @@ function ModTile(mod) {
   return h('a', { class: 'mod-tile' + (modAdded(mod) ? ' added' : ''), href: hashFor('modules', mod.name), 'data-module': mod.name },
     h('div', { class: 'mod-tile-top' },
       h('span', { class: 'mod-mark', 'data-category': mod.category }, Icon(MODULE_ICONS[mod.category] || 'Box')),
-      h('span', { class: 'mod-tile-name' }, h('strong', {}, mod.title), h('span', { class: 'muted' }, mod.category)),
+      h('span', { class: 'mod-tile-name' }, h('strong', {}, mod.title), h('span', { class: 'muted' }, mod.category, modFeature(mod) && h('span', { class: 'mod-kind' }, 'Feature'))),
       standing && h('span', { class: 'mod-state ' + standing.tone }, standing.tone === 'ok' && Icon('Check'), standing.words)),
     h('p', { class: 'mod-tile-sum' }, mod.summary),
     h('div', { class: 'mod-tile-foot' },
-      h('span', { class: 'mono muted' }, (mod.entries || []).map((e) => e.name).join(' · ')),
+      modFeature(mod)
+        ? h('span', { class: 'mono muted', title: modCount(modEntries(mod, 'model').length, 'model', 'models') + ' and ' + modCount(modEntries(mod, 'action').length, 'action', 'actions') }, modEntries(mod, 'model').map((e) => e.name).join(' · '))
+        : h('span', { class: 'mono muted' }, (mod.entries || []).map((e) => e.name).join(' · ')),
       unset.length > 0 && h('span', { class: 'mod-unset', title: unset.map((s) => s.name).join(', ') + ' not set in .env' }, Icon('KeyRound'), unset.length + ' to set')));
 }
 
@@ -199,19 +243,55 @@ function ModPage(mod) {
         gone.length > 0 && ['Taken out: ', gone.map((f, i) => [i ? ', ' : '', code(f)]), '. ', 'Adding it again puts ', gone.length === 1 ? 'it' : 'them', ' back.']),
       gone.length > 0 && button('Put back', () => modAdd(mod), 'small')),
     mod.about && h('section', { class: 'card mod-about' }, h('p', {}, modCoded(mod.about))),
+    modFeature(mod) && ModFeatureParts(mod),
     h('div', { class: 'mod-cols' },
       h('section', { class: 'card flush mod-adds' },
-        h('div', { class: 'card-head' }, Icon('SquareFunction'), h('h3', {}, 'What it adds')),
-        h('div', { class: 'mod-entries' }, (mod.entries || []).map((e) => ModEntry(mod, e))),
+        h('div', { class: 'card-head' }, Icon('SquareFunction'), h('h3', {}, modFeature(mod) ? 'Its actions' : 'What it adds')),
+        h('div', { class: 'mod-entries' }, modEntries(mod, 'action').map((e) => ModEntry(mod, e))),
         h('p', { class: 'mod-adds-foot muted' }, Icon('Folder'), h('span', {}, added ? 'In ' : 'Adding writes them to ', code('highlevel/modules/' + mod.name), ', with their tests.'))),
       ModSettings(mod)),
-    h('section', { class: 'card mod-use' },
+    modFeature(mod) ? h('section', { class: 'card mod-use' },
+      h('div', { class: 'card-head' }, Icon('Blocks'), h('h3', {}, 'Building on it')),
+      h('p', { class: 'card-sub' }, 'Once added, its models are the app’s own: a model of yours can belong to one of them, a field can be added to them, and their pages changed like any. Its actions are tried and tested from Functions, beside yours, and generated in every language the app is.'),
+      h('div', { class: 'mod-use-acts' },
+        added && button([Icon('Database'), 'Open in Models'], () => navigate('models', (modEntries(mod, 'model')[0] || {}).name), 'small'),
+        added && button([Icon('SquareFunction'), 'Open in Functions'], () => navigate('functions'), 'small'))) : h('section', { class: 'card mod-use' },
       h('div', { class: 'card-head' }, Icon('Code'), h('h3', {}, 'Calling it')),
       h('p', { class: 'card-sub' }, 'Its actions are the app’s own once added: called from a step like any action, tried from Functions, and tested there with what each sends stood in for, so nothing reaches ', mod.title, ' while you build.'),
       h('div', { class: 'mod-use-acts' },
         mod.docs && h('a', { class: 'btn small', href: mod.docs, target: '_blank', rel: 'noreferrer' }, Icon('BookOpen'), mod.title, '’s documentation'),
         added && button([Icon('SquareFunction'), 'Open in Functions'], () => navigate('functions'), 'small'))),
   ];
+}
+
+/// What a feature adds besides its actions: its models with their fields,
+/// what it sends and runs, its pages and what it serves.
+function ModFeatureParts(mod) {
+  const added = modAdded(mod);
+  const of = (kind) => modEntries(mod, kind);
+  const models = of('model');
+  const around = [
+    ...of('notification').map((e) => ({ icon: 'Mail', name: e.name, about: 'sent to ' + e.to })),
+    ...of('schedule').map((e) => ({ icon: 'Clock', name: e.name, about: 'runs ' + e.when })),
+    ...of('job').filter((e) => !of('schedule').some((s) => s.name === e.name)).map((e) => ({ icon: 'Layers', name: e.name, about: 'a job' })),
+    ...of('event').map((e) => ({ icon: 'Zap', name: e.name, about: 'an event, answered by ' + modAnd(of('listener').map((l) => l.name)) })),
+    ...of('page').map((e) => ({ icon: 'PanelsTopLeft', name: e.name, about: 'a page' })),
+    ...of('controller').map((e) => ({ icon: 'Webhook', name: e.model, about: 'in the API' + (e.endpoints.length ? ', with ' + e.endpoints.map((n) => n.replace(/_/g, ' ')).join(', ') : '') })),
+  ];
+  const policies = of('policy').length;
+  return h('div', { class: 'mod-cols mod-parts' },
+    h('section', { class: 'card flush mod-models' },
+      h('div', { class: 'card-head' }, Icon('Database'), h('h3', {}, 'Its models'), h('span', { class: 'muted' }, modCount(models.length, 'table', 'tables'))),
+      models.map((e) => h(added ? 'a' : 'div', { class: 'mod-model', 'data-model': e.name, href: added ? hashFor('models', e.name) : null },
+        h('code', { class: 'mod-entry-name' }, e.name),
+        h('div', { class: 'mod-fields' }, (e.fields || []).map((f) => {
+          const [name, ty] = f.split(': ');
+          return h('span', { class: 'mod-field' }, name, h('span', { class: 'muted' }, ' ' + ty));
+        }))))),
+    h('section', { class: 'card flush mod-around' },
+      h('div', { class: 'card-head' }, Icon('Workflow'), h('h3', {}, 'Around them')),
+      around.map((a) => h('div', { class: 'mod-around-row' }, Icon(a.icon), h('code', {}, a.name), h('span', { class: 'muted' }, a.about))),
+      policies > 0 && h('p', { class: 'mod-adds-foot muted' }, Icon('Shield'), h('span', {}, 'Who may do what to each, in ', modCount(policies, 'policy', 'policies'), '.'))));
 }
 
 function ModEntry(mod, e) {
@@ -273,15 +353,14 @@ function ModMain() {
   } else if (mod) {
     const added = modAdded(mod);
     const p = mod.project || {};
-    head = ModHead(mod.title, [h('span', { class: 'mod-kicker' }, h('span', { class: 'mod-mark small', 'data-category': mod.category }, Icon(MODULE_ICONS[mod.category] || 'Box')), mod.category, ' · ', added ? 'version ' + p.version + ' in this app' : 'version ' + mod.version), mod.summary], [
+    head = ModHead(mod.title, [h('span', { class: 'mod-kicker' }, h('span', { class: 'mod-mark small', 'data-category': mod.category }, Icon(MODULE_ICONS[mod.category] || 'Box')), modFeature(mod) ? 'Feature · ' : '', mod.category, ' · ', added ? 'version ' + p.version + ' in this app' : 'version ' + mod.version), mod.summary], [
       added && button([Icon('Trash2'), 'Remove'], () => modRemove(mod), 'small ghost mod-remove', { disabled: !!S.busy }),
       !added && button([Icon('Plus'), 'Add to the app'], () => modAdd(mod), 'small primary mod-add', { disabled: !!S.busy }),
       added && p.update && button([Icon('RefreshCw'), 'Update'], () => modAdd(mod), 'small primary mod-update', { disabled: !!S.busy }),
     ], true);
     body = ModPage(mod);
   } else {
-    const added = list.filter(modAdded).length;
-    head = ModHead('Modules', 'Prebuilt, tested actions for the services apps speak to most. Added, they are the app’s own entries, with their tests, in every language it is written in.' + (added ? '' : ''), [
+    head = ModHead('Modules', 'Prebuilt, tested parts of an app: features, with their models, pages and the work on them, and integrations with the services apps speak to most. Added, they are the app’s own entries, with their tests, in every language it is written in.', [
       button(Icon(m.asking ? 'LoaderCircle' : 'RefreshCw', m.asking ? 'spin' : ''), () => modLoad(), 'small icon-only', { title: 'Read the catalogue again', 'aria-label': 'Read the catalogue again', disabled: m.asking }),
     ]);
     body = ModCatalogue();
