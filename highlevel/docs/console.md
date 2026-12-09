@@ -45,7 +45,7 @@ The console's nouns are the entries' own: model, job, action, hook (a job starte
 ```console
 $ mkdir ~/Projects && cd ~/Projects
 $ highlevel dev
-Highlevel 0.1.1
+Highlevel 0.2.0
 
 Your projects are kept in /home/ada/Projects.
 Highlevel console: http://127.0.0.1:7878/

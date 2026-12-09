@@ -4668,7 +4668,8 @@ fn a_feature_module_brings_what_it_needs() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("modules-feature");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("highlevel")).unwrap();
-    let app = r#"{"kind": "app", "name": "demo", "highlevel": "0.1", "targets": ["php"], "timezone": "UTC", "connections": {"default": "sqlite"}, "primitives": {"queue": "database"}}"#;
+    let minor = env!("CARGO_PKG_VERSION").rsplit_once('.').unwrap().0;
+    let app = format!(r#"{{"kind": "app", "name": "demo", "highlevel": "{minor}", "targets": ["php"], "timezone": "UTC", "connections": {{"default": "sqlite"}}, "primitives": {{"queue": "database"}}}}"#);
     fs::write(dir.join("highlevel/app.json"), app).unwrap();
     let listed = json(&highlevel(&dir, &["--json", "modules"]));
     let kind = |name: &str| listed["modules"].as_array().unwrap().iter().find(|m| m["name"] == name).unwrap()["type"].clone();
