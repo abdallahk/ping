@@ -968,9 +968,23 @@ fn new_makes_go_and_rust_apps_from_a_kit_or_the_laravel_cli() {
     assert!(!dir.join("other").exists());
 }
 
+/// What a terminal shows, without its colours: the words alone.
+#[cfg(target_os = "linux")]
+fn words(shown: &str) -> String {
+    let mut out = String::new();
+    let mut rest = shown;
+    while let Some(at) = rest.find("\x1b[") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 2..];
+        rest = &rest[rest.find(|c: char| c.is_ascii_alphabetic()).map(|end| end + 1).unwrap_or(rest.len())..];
+    }
+    out + rest
+}
+
 /// `highlevel <args>` run from inside `dir` at a terminal, as `script` gives
-/// it one, with `typed` as what is typed and then Ctrl-D: what the terminal
-/// shows, and the exit code. None where `script` is not there to run.
+/// it one, with `typed` as what is typed and then Ctrl-D: the words the
+/// terminal shows, without the colours they are painted in there, and the
+/// exit code. None where `script` is not there to run.
 #[cfg(target_os = "linux")]
 fn at_terminal(dir: &Path, args: &str, typed: &str, path: Option<&str>) -> Option<(String, i32)> {
     use std::io::Write;
@@ -987,7 +1001,7 @@ fn at_terminal(dir: &Path, args: &str, typed: &str, path: Option<&str>) -> Optio
     let mut child = command.spawn().ok()?;
     child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
-    Some((String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"), output.status.code().unwrap_or(-1)))
+    Some((words(&String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")), output.status.code().unwrap_or(-1)))
 }
 
 #[cfg(target_os = "linux")]
