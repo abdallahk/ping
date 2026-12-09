@@ -11,7 +11,9 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
-## Unreleased
+## 0.2.1 (9 December 2026)
+
+The console speaks ten languages and has a new look. The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.
 
 ### The console in ten languages
 
@@ -30,18 +32,6 @@ What arrived in each version of Highlevel. The commands themselves are described
 - **Everything answers the pointer**: buttons, cards, tiles, rows and the side rail respond to hover, to a press and to the keyboard's focus, and a section settles in as it opens. None of it moves when the system asks for less motion.
 - **Cards say less, and say it once.** Setup's stacks and agents, the projects and the modules each show a name, one line and where it stands; the stack chosen is outlined in its own colour. The labels set in code type, the numbered points, the tinted icons and the stack logos behind the cards are gone.
 - **One page header, one empty state, one select.** Functions, Design and Settings are headed as the other sections are, an empty section opens with a small drawing in the same lines, and every drop-down is drawn alike.
-
-### Fixes
-
-- The email box for the first admin, on a project's home and in New project, is drawn like the other boxes.
-- The note under Settings' agents sits inside its card.
-- Setup names its tools in the page's language wherever it lists them, "C compiler" included.
-- The API table wraps who may call an endpoint, where a long list was cut off at the table's edge.
-- A page's preview in a narrow column stacks its blocks, where a row of figures was squeezed into slivers.
-
-## 0.2.1 (9 December 2026)
-
-The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.
 
 ### Starting
 
@@ -94,6 +84,14 @@ The first run, from installing Highlevel to an app made and signed in to, is rev
 - **The Laravel CLI is found behind an older `laravel`.** Laravel Herd, php.new and Composer's `laravel/installer` each bring a `laravel` that says `Laravel Installer 5.x` and makes PHP apps only, and it is often first on the PATH. `new --lang go|rust` and Setup now ask each `laravel` they find what it is, so they use the Laravel CLI in `~/.laravel/bin` wherever it stands on the PATH. With only the older one, `new` says where it is and what it says, and Setup installs the Laravel CLI beside it, on Windows too.
 - **A missing program leads to Setup.** When making the app stops for want of a program, the console says so and offers Install it with Setup before Make it again, which would stop the same way.
 - **Setup shows what is wrong with a tool in full**, under its name, where it was cut short beside it.
+
+### Fixes
+
+- The email box for the first admin, on a project's home and in New project, is drawn like the other boxes.
+- The note under Settings' agents sits inside its card.
+- Setup names its tools in the page's language wherever it lists them, "C compiler" included.
+- The API table wraps who may call an endpoint, where a long list was cut off at the table's edge.
+- A page's preview in a narrow column stacks its blocks, where a row of figures was squeezed into slivers.
 
 ## 0.2.0 (9 December 2026)
 
