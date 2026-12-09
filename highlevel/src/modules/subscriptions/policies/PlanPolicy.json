@@ -1,0 +1,14 @@
+{
+  "kind": "policy",
+  "name": "PlanPolicy",
+  "domain": "Billing",
+  "model": "Plan",
+  "rules": {
+    "list": ["public"],
+    "show": ["public"],
+    "create": ["role:admin"],
+    "update": ["role:admin"],
+    "delete": ["role:admin"],
+    "subscribe": ["authenticated"]
+  }
+}

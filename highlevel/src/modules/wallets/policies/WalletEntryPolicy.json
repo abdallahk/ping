@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "WalletEntryPolicy",
+  "domain": "Wallets",
+  "model": "WalletEntry",
+  "rules": {"list": ["role:admin"], "show": ["role:admin"]}
+}

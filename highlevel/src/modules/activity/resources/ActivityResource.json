@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "ActivityResource",
+  "domain": "Activity",
+  "api": "v1",
+  "model": "Activity",
+  "fields": ["id", "actor.name", "action", "description", "subject", "subject_id", "created_at"]
+}

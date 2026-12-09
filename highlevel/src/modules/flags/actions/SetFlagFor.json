@@ -1,0 +1,63 @@
+{
+  "kind": "action",
+  "name": "SetFlagFor",
+  "domain": "Flags",
+  "params": [
+    {"name": "flag", "type": "Flag"},
+    {"name": "user", "type": "User"},
+    {"name": "enabled", "type": "boolean"}
+  ],
+  "returns": {"type": "FlagOverride"},
+  "steps": [
+    {"first": "FlagOverride", "where": {"flag": "$flag", "user": "$user"}, "as": "override"},
+    {
+      "update": "$override",
+      "set": {"enabled": "$enabled"},
+      "when": {"call": "is.present", "args": ["$override"]}
+    },
+    {"return": "$override", "when": {"call": "is.present", "args": ["$override"]}},
+    {
+      "create": "FlagOverride",
+      "set": {"flag": "$flag", "user": "$user", "enabled": "$enabled"},
+      "as": "made"
+    },
+    {"return": "$made"}
+  ],
+  "tests": [
+    {
+      "name": "a person is given their own answer",
+      "given": {"flag": 1, "user": 42, "enabled": true},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "beta", "enabled": false}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": {"flag": 1, "user": 42, "enabled": true}}
+    },
+    {
+      "name": "and it is changed, not made twice",
+      "given": {"flag": 1, "user": 42, "enabled": false},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "beta", "enabled": true}
+        ],
+        "FlagOverride": [
+          {"id": 3, "flag": 1, "user": 42, "enabled": true}
+        ]
+      },
+      "expect": {
+        "returns": {"id": 3, "enabled": false},
+        "records": {"FlagOverride": [{"id": 3, "enabled": false}]}
+      }
+    }
+  ]
+}

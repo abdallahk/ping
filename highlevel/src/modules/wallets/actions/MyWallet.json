@@ -1,0 +1,38 @@
+{
+  "kind": "action",
+  "name": "MyWallet",
+  "domain": "Wallets",
+  "params": [],
+  "returns": {"type": "Wallet"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to see your wallet.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"return": {"call": "WalletOf", "args": ["$user"]}}
+  ],
+  "tests": [
+    {
+      "name": "the signed-in person's",
+      "as": "1",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ]
+      },
+      "expect": {"returns": {"id": 1, "user": 1}}
+    },
+    {
+      "name": "no one signed in has none",
+      "records": {"Wallet": []},
+      "expect": {"fails": "Sign in to see your wallet.", "status": 401}
+    }
+  ]
+}

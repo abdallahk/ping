@@ -1,0 +1,44 @@
+{
+  "kind": "action",
+  "name": "WalletOf",
+  "domain": "Wallets",
+  "params": [
+    {"name": "user", "type": "User"}
+  ],
+  "returns": {"type": "Wallet"},
+  "steps": [
+    {"first": "Wallet", "where": {"user": "$user"}, "as": "wallet"},
+    {"return": "$wallet", "when": {"call": "is.present", "args": ["$wallet"]}},
+    {"create": "Wallet", "set": {"user": "$user", "balance": 0}, "as": "made"},
+    {"return": "$made"}
+  ],
+  "tests": [
+    {
+      "name": "a person's wallet is found",
+      "given": {"user": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ]
+      },
+      "expect": {"returns": {"id": 1, "balance": "20.00"}}
+    },
+    {
+      "name": "or made, empty, the first time",
+      "given": {"user": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": []
+      },
+      "expect": {"returns": {"user": 2, "balance": "0.00"}}
+    }
+  ]
+}

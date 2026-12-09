@@ -1,0 +1,14 @@
+{
+  "kind": "policy",
+  "name": "WalletPolicy",
+  "domain": "Wallets",
+  "model": "Wallet",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:user", "role:admin"],
+    "mine": ["authenticated"],
+    "credit": ["role:admin"],
+    "debit": ["role:admin"],
+    "send": ["owner:user"]
+  }
+}

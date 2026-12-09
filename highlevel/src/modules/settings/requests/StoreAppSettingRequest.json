@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreAppSettingRequest",
+  "domain": "Settings",
+  "api": "v1",
+  "model": "AppSetting",
+  "operation": "create",
+  "fields": ["key", "value", "group", "description", "public"]
+}

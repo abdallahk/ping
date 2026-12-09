@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "FlagOverrideResource",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "FlagOverride",
+  "fields": ["id", "flag.key", "user.name", "enabled", "updated_at"]
+}

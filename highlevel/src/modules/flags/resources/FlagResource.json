@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "FlagResource",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "Flag",
+  "fields": ["id", "key", "description", "enabled", "rollout", "updated_at"]
+}

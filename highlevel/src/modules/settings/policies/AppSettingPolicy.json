@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "AppSettingPolicy",
+  "domain": "Settings",
+  "model": "AppSetting",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["role:admin"],
+    "create": ["role:admin"],
+    "update": ["role:admin"],
+    "delete": ["role:admin"],
+    "value": ["public"],
+    "change": ["role:admin"]
+  }
+}

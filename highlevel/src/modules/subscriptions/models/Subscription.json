@@ -1,0 +1,19 @@
+{
+  "kind": "model",
+  "name": "Subscription",
+  "domain": "Billing",
+  "fields": [
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "plan", "type": "belongs_to", "model": "Plan"},
+    {
+      "name": "status",
+      "type": "enum",
+      "values": ["trialing", "active", "canceled", "ended"],
+      "default": "active"
+    },
+    {"name": "trial_ends_at", "type": "datetime", "optional": true},
+    {"name": "current_period_end", "type": "datetime"},
+    {"name": "canceled_at", "type": "datetime", "optional": true},
+    {"name": "ends_at", "type": "datetime", "optional": true}
+  ]
+}

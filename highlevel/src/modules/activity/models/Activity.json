@@ -1,0 +1,13 @@
+{
+  "kind": "model",
+  "name": "Activity",
+  "domain": "Activity",
+  "fields": [
+    {"name": "actor", "type": "belongs_to", "model": "User", "optional": true},
+    {"name": "action", "type": "text", "max": 100},
+    {"name": "description", "type": "text"},
+    {"name": "subject", "type": "text", "max": 100, "optional": true},
+    {"name": "subject_id", "type": "integer", "optional": true}
+  ],
+  "searchable": ["description"]
+}

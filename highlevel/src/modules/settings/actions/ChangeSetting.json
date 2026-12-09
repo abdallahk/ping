@@ -1,0 +1,62 @@
+{
+  "kind": "action",
+  "name": "ChangeSetting",
+  "domain": "Settings",
+  "params": [
+    {"name": "key", "type": "text"},
+    {"name": "value", "type": "text"}
+  ],
+  "returns": {"type": "AppSetting"},
+  "steps": [
+    {"call": "str.trim", "args": ["$key"], "as": "name"},
+    {
+      "fail": "A setting has a key, such as support.email.",
+      "when": {"call": "is.empty", "args": ["$name"]}
+    },
+    {"first": "AppSetting", "where": {"key": "$name"}, "as": "setting"},
+    {
+      "update": "$setting",
+      "set": {"value": "$value"},
+      "when": {"call": "is.present", "args": ["$setting"]}
+    },
+    {"return": "$setting", "when": {"call": "is.present", "args": ["$setting"]}},
+    {"create": "AppSetting", "set": {"key": "$name", "value": "$value"}, "as": "made"},
+    {"return": "$made"}
+  ],
+  "tests": [
+    {
+      "name": "a setting is changed",
+      "given": {"key": "support.email", "value": "care@shop.test"},
+      "records": {
+        "AppSetting": [
+          {"id": 1, "key": "support.email", "value": "help@shop.test", "group": "support"}
+        ]
+      },
+      "expect": {
+        "returns": {"id": 1, "key": "support.email", "value": "care@shop.test", "group": "support"}
+      }
+    },
+    {
+      "name": "or made the first time",
+      "given": {"key": "support.email", "value": "care@shop.test"},
+      "records": {"AppSetting": []},
+      "expect": {
+        "returns": {
+          "key": "support.email",
+          "value": "care@shop.test",
+          "group": "general",
+          "public": false
+        }
+      }
+    },
+    {
+      "name": "a setting has a key",
+      "given": {"key": " ", "value": "x"},
+      "records": {"AppSetting": []},
+      "expect": {
+        "fails": "A setting has a key, such as support.email.",
+        "records": {"AppSetting": []}
+      }
+    }
+  ]
+}

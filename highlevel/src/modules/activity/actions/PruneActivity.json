@@ -1,0 +1,49 @@
+{
+  "kind": "action",
+  "name": "PruneActivity",
+  "domain": "Activity",
+  "params": [
+    {"name": "days", "type": "integer"}
+  ],
+  "returns": {"type": "integer"},
+  "steps": [
+    {"fail": "Keep at least a day of activity.", "when": {"call": "is.less", "args": ["$days", 1]}},
+    {
+      "query": "Activity",
+      "where": {
+        "created_at": {
+          "lt": {
+            "call": "date.add_days",
+            "args": [
+              {"call": "date.now"},
+              {"call": "num.subtract", "args": [0, "$days"]}
+            ]
+          }
+        }
+      },
+      "as": "old"
+    },
+    {"each": "$old", "as": "entry", "do": [{"delete": "$entry"}]},
+    {"return": {"call": "list.count", "args": ["$old"]}}
+  ],
+  "tests": [
+    {
+      "name": "entries older than the days asked go",
+      "given": {"days": 90},
+      "now": "2030-06-01 03:30:00",
+      "records": {
+        "Activity": [
+          {"id": 1, "action": "a", "description": "old", "created_at": "2030-02-01 09:00:00"},
+          {"id": 2, "action": "b", "description": "recent", "created_at": "2030-05-20 09:00:00"}
+        ]
+      },
+      "expect": {"returns": 1, "records": {"Activity": [{"id": 2}]}}
+    },
+    {
+      "name": "at least a day is kept",
+      "given": {"days": 0},
+      "records": {"Activity": [{"id": 1, "action": "a", "description": "today"}]},
+      "expect": {"fails": "Keep at least a day of activity.", "records": {"Activity": [{"id": 1}]}}
+    }
+  ]
+}

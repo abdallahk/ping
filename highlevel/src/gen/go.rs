@@ -90,6 +90,21 @@ pub fn go_name(name: &str) -> String {
         .collect()
 }
 
+/// The methods every Go model has, which a field cannot share a name with.
+const MODEL_METHODS: [&str; 8] = ["TableName", "Key", "Fill", "Changes", "Record", "MailAddress", "Notified", "Files"];
+
+/// The Go name of a model's field: `customer_id` -> `CustomerID`. A field
+/// named as one of the methods every model has, such as `key`, is `KeyField`
+/// in Go, and `key` still in its column and in JSON.
+pub fn go_field(column: &str) -> String {
+    let name = go_name(column);
+    if MODEL_METHODS.contains(&name.as_str()) {
+        format!("{name}Field")
+    } else {
+        name
+    }
+}
+
 /// A Go text literal. JSON's escapes are Go's.
 pub(super) fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
@@ -303,7 +318,7 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     let mut rows: Vec<(String, String, String)> = vec![("ID".into(), "int64".into(), "id".into())];
     for f in &columns {
         let column = f.column.clone().unwrap_or_default();
-        rows.push((go_name(&column), field_type(f).unwrap_or_default(), column));
+        rows.push((go_field(&column), field_type(f).unwrap_or_default(), column));
     }
     rows.push(("CreatedAt".into(), "*time.Time".into(), "created_at".into()));
     rows.push(("UpdatedAt".into(), "*time.Time".into(), "updated_at".into()));
@@ -318,7 +333,7 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
     let mut changes = String::new();
     for f in &columns {
         let column = f.column.clone().unwrap_or_default();
-        fill.push_str(&format!("\t\tcase {}:\n\t\t\tm.{} = {}\n", quote(&column), go_name(&column), converted(f, "value")));
+        fill.push_str(&format!("\t\tcase {}:\n\t\t\tm.{} = {}\n", quote(&column), go_field(&column), converted(f, "value")));
         changes.push_str(&format!("\t\tcase {}:\n\t\t\tvalues[column] = {}\n", quote(&column), converted(f, "value")));
     }
     if columns.is_empty() {
@@ -332,7 +347,7 @@ fn model(app: &AppManifest, e: &EntityInfo) -> GenFile {
         .filter(|f| f.is_file())
         .map(|f| {
             let column = f.column.clone().unwrap_or_default();
-            format!("{}: m.{}", quote(&column), go_name(&column))
+            format!("{}: m.{}", quote(&column), go_field(&column))
         })
         .collect();
     if !held.is_empty() {
@@ -368,7 +383,7 @@ fn record_rows(_app: &AppManifest, e: &EntityInfo) -> String {
     let mut out = String::from("\t\t{Key: \"id\", Value: m.ID},\n");
     for f in e.fields.iter().filter(|f| f.column.is_some()) {
         let column = f.column.clone().unwrap_or_default();
-        out.push_str(&format!("\t\t{{Key: {}, Value: m.{}}},\n", quote(&column), go_name(&column)));
+        out.push_str(&format!("\t\t{{Key: {}, Value: m.{}}},\n", quote(&column), go_field(&column)));
     }
     out.push_str("\t\t{Key: \"created_at\", Value: highlevel.Stamp(m.CreatedAt)},\n\t\t{Key: \"updated_at\", Value: highlevel.Stamp(m.UpdatedAt)},\n");
     out
@@ -433,9 +448,9 @@ pub(super) fn rule_go(app: &AppManifest, entity: &str, rule: &[Allow], has_recor
                 let f = app.entity(entity).and_then(|e| e.field(field));
                 let column = f.and_then(|f| f.column.clone()).unwrap_or_else(|| format!("{field}_id"));
                 if f.is_some_and(|f| f.optional) {
-                    format!("user != nil && record.{} != nil && *record.{} == user.ID", go_name(&column), go_name(&column))
+                    format!("user != nil && record.{} != nil && *record.{} == user.ID", go_field(&column), go_field(&column))
                 } else {
-                    format!("user != nil && record.{} == user.ID", go_name(&column))
+                    format!("user != nil && record.{} == user.ID", go_field(&column))
                 }
             }
             // Nobody owns what is not one record.
@@ -517,8 +532,8 @@ fn answer(app: &AppManifest, entity: &str, field: &str, recv: &str) -> String {
     let Some(f) = app.entity(entity).and_then(|e| e.field(field)) else { return "nil".to_string() };
     let column = f.column.clone().unwrap_or_else(|| field.to_string());
     match f.kind.as_str() {
-        "file" | "image" => format!("highlevel.FileLink(r, {recv}.{})", go_name(&column)),
-        _ => format!("{recv}.{}", go_name(&column)),
+        "file" | "image" => format!("highlevel.FileLink(r, {recv}.{})", go_field(&column)),
+        _ => format!("{recv}.{}", go_field(&column)),
     }
 }
 
@@ -1000,7 +1015,7 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
             .fields
             .iter()
             .filter(|f| f.column.is_some())
-            .filter_map(|f| starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
+            .filter_map(|f| starting_value(f).map(|v| format!("{}: {v}", go_field(f.column.as_deref().unwrap_or_default()))))
             .collect();
         let mut rest = kept_files(entity);
         rest.push_str(&format!("\trecord := models.{name}{{{}}}\n\trecord.Fill(passed)\n\tif err := model.Create({ctx_var}, &record); err != nil {{\n\t\treturn highlevel.Broken(r, err)\n\t}}\n", defaults.join(", ")));

@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StorePlanRequest",
+  "domain": "Billing",
+  "api": "v1",
+  "model": "Plan",
+  "operation": "create",
+  "fields": ["name", "slug", "description", "price", "interval", "trial_days", "active"]
+}

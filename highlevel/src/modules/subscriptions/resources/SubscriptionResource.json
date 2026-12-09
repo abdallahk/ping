@@ -1,0 +1,17 @@
+{
+  "kind": "resource",
+  "name": "SubscriptionResource",
+  "domain": "Billing",
+  "api": "v1",
+  "model": "Subscription",
+  "fields": [
+    "id",
+    "user.name",
+    "plan.name",
+    "status",
+    "trial_ends_at",
+    "current_period_end",
+    "ends_at",
+    "created_at"
+  ]
+}

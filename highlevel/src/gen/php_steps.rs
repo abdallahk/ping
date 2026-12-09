@@ -549,12 +549,24 @@ impl<'a> Writer<'a> {
 
     fn block(&mut self, steps: &[Step], known: &mut Vec<(String, String)>) -> Vec<String> {
         let mut lines = Vec::new();
-        for step in steps {
+        for (i, step) in steps.iter().enumerate() {
             // The glossary can explain a step, by where it is.
             if let Some(text) = super::php::term(self.app, &format!("{}.{}", self.own, step.at)) {
                 lines.push(format!("// {text}"));
             }
             let when = step.when.as_ref().map(|when| self.arg(when).0);
+            // A result named under a `when` holds what Go and Rust start it at
+            // when the step does not run, so the steps after it can read it.
+            if when.is_some() {
+                let rest = &steps[i + 1..];
+                if let Some(name) = super::go_steps::result_of(step).filter(|name| rest.iter().any(|s| super::go_steps::mentions(s, name))) {
+                    let zero = self.unrun(step);
+                    lines.push(format!("${name} = {zero};"));
+                    if zero == "null" {
+                        self.optional.insert(name.to_string());
+                    }
+                }
+            }
             let statement = self.statement(step, known);
             match when {
                 Some(condition) => {
@@ -566,6 +578,40 @@ impl<'a> Writer<'a> {
             }
         }
         lines
+    }
+
+    /// What a step's result holds when its `when` keeps it from running:
+    /// nothing for a record, and the zero of a value, as in Go and Rust.
+    fn unrun(&self, step: &Step) -> &'static str {
+        let zero = |kind: &str, list: bool, optional: bool| match kind {
+            _ if list => "[]",
+            _ if optional => "null",
+            "text" | "string" | "email" | "url" | "slug" => "''",
+            "integer" | "int" => "0",
+            "float" | "number" => "0.0",
+            "boolean" | "bool" => "false",
+            _ => "null",
+        };
+        match &step.does {
+            Does::Count { .. } => "0",
+            Does::Query { .. } => "collect()",
+            Does::Call { call, .. } => match call.kind.as_str() {
+                "standard" => stdlib::find(&call.function).and_then(|f| f.returns).map_or("null", |r| {
+                    let (r, optional) = r.strip_suffix('?').map_or((r, false), |r| (r, true));
+                    let (r, list) = r.strip_suffix("[]").map_or((r, r == "list"), |r| (r, true));
+                    zero(r, list, optional)
+                }),
+                kind => {
+                    let returns = if kind == "action" { self.app.action(&call.function).and_then(|a| a.returns.as_ref()) } else { self.app.service(&call.function).and_then(|s| s.returns.as_ref()) };
+                    match returns {
+                        Some(t) if t.list && self.app.entity(&t.kind).is_some() => "collect()",
+                        Some(t) => zero(&t.kind, t.list, t.optional),
+                        None => "null",
+                    }
+                }
+            },
+            _ => "null",
+        }
     }
 
     /// The steps as the lines of a method body, indented `depth` levels.
@@ -599,5 +645,30 @@ mod tests {
         assert_eq!(w.uses(), "use Illuminate\\Support\\Str;\n");
         // A class that shares the name of the one being written keeps its full name.
         assert_eq!(Writer::new(&app, "Str").laravel("\\Illuminate\\Support\\Str::uuid()"), "\\Illuminate\\Support\\Str::uuid()");
+    }
+
+    /// A result named under a `when` is there when the step does not run,
+    /// holding what Go and Rust start it at.
+    #[test]
+    fn a_result_named_under_a_when_is_there_when_the_step_is_not_run() {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let app = crate::app::from_source(&source).unwrap();
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"first": "Order", "where": {"number": "$number"}, "as": "found", "when": {"call": "is.present", "args": ["$number"]}}),
+            serde_json::json!({"count": "Order", "where": {"number": "$number"}, "as": "orders", "when": {"call": "is.present", "args": ["$number"]}}),
+            serde_json::json!({"call": "str.upper", "args": ["$number"], "as": "loud", "when": {"call": "is.present", "args": ["$number"]}}),
+            serde_json::json!({"count": "Order", "as": "unread", "when": {"call": "is.present", "args": ["$number"]}}),
+            serde_json::json!({"return": {"text": "{found.number} {orders} {loud}"}}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let body = Writer::new(&app, "Find").body(&steps, &[], 0);
+        assert!(body.starts_with("$found = null;\nif (filled($number)) {\n    $found = Order::query()"), "{body}");
+        assert!(body.contains("$orders = 0;\nif (filled($number)) {\n"), "{body}");
+        assert!(body.contains("$loud = '';\nif (filled($number)) {\n"), "{body}");
+        // What nothing after it reads is not given a start.
+        assert!(!body.contains("$unread = 0;"), "{body}");
+        assert!(body.contains("$found?->number"), "{body}");
     }
 }

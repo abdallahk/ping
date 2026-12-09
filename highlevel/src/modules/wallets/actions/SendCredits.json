@@ -1,0 +1,152 @@
+{
+  "kind": "action",
+  "name": "SendCredits",
+  "domain": "Wallets",
+  "params": [
+    {"name": "wallet", "type": "Wallet"},
+    {"name": "to", "type": "User"},
+    {"name": "amount", "type": "money"}
+  ],
+  "returns": {"type": "WalletEntry"},
+  "steps": [
+    {
+      "fail": "Send credits to someone else.",
+      "status": 422,
+      "when": {"call": "is.equal", "args": ["$wallet.user.id", "$to.id"]}
+    },
+    {"fail": "Send more than nothing.", "when": {"call": "is.at_most", "args": ["$amount", 0]}},
+    {
+      "fail": {"text": "The wallet holds {wallet.balance}, less than {amount}."},
+      "status": 409,
+      "when": {"call": "is.less", "args": ["$wallet.balance", "$amount"]}
+    },
+    {"call": "WalletOf", "args": ["$to"], "as": "other"},
+    {"call": "num.subtract", "args": ["$wallet.balance", "$amount"], "as": "left"},
+    {"call": "num.add", "args": ["$other.balance", "$amount"], "as": "more"},
+    {"update": "$wallet", "set": {"balance": "$left"}},
+    {"update": "$other", "set": {"balance": "$more"}},
+    {
+      "create": "WalletEntry",
+      "set": {
+        "wallet": "$other",
+        "kind": "received",
+        "amount": "$amount",
+        "description": {"text": "From {wallet.user.name}"},
+        "balance_after": "$more"
+      }
+    },
+    {
+      "create": "WalletEntry",
+      "set": {
+        "wallet": "$wallet",
+        "kind": "sent",
+        "amount": "$amount",
+        "description": {"text": "To {to.name}"},
+        "balance_after": "$left"
+      },
+      "as": "entry"
+    },
+    {"return": "$entry"}
+  ],
+  "tests": [
+    {
+      "name": "credits go from one wallet to another",
+      "given": {"wallet": 1, "to": 2, "amount": "5.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "returns": {
+          "wallet": 1,
+          "kind": "sent",
+          "amount": "5.00",
+          "description": "To Grace",
+          "balance_after": "15.00"
+        },
+        "records": {
+          "Wallet": [
+            {"id": 1, "balance": "15.00"},
+            {"id": 2, "balance": "5.00"}
+          ],
+          "WalletEntry": [
+            {
+              "id": 1,
+              "wallet": 2,
+              "kind": "received",
+              "description": "From Ada",
+              "balance_after": "5.00"
+            },
+            {"id": 2, "wallet": 1, "kind": "sent"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "the other's wallet is made when they have none",
+      "given": {"wallet": 1, "to": 2, "amount": "1.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "returns": {"balance_after": "19.00"},
+        "records": {
+          "Wallet": [
+            {"id": 1, "balance": "19.00"},
+            {"id": 2, "user": 2, "balance": "1.00"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "not to oneself",
+      "given": {"wallet": 1, "to": 1, "amount": "1.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {"fails": "Send credits to someone else.", "status": 422}
+    },
+    {
+      "name": "not more than the wallet holds",
+      "given": {"wallet": 1, "to": 2, "amount": "50.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "fails": "The wallet holds 20.00, less than 50.00.",
+        "status": 409,
+        "records": {"Wallet": [{"id": 1, "balance": "20.00"}, {"id": 2, "balance": "0.00"}]}
+      }
+    }
+  ]
+}

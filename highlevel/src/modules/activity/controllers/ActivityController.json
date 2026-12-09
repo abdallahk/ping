@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "ActivityController",
+  "domain": "Activity",
+  "api": "v1",
+  "model": "Activity",
+  "operations": ["list", "show"],
+  "resource": "ActivityResource",
+  "filters": ["actor", "action", "subject"],
+  "sorts": ["created_at", "action"]
+}

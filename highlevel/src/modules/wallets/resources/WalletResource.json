@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "WalletResource",
+  "domain": "Wallets",
+  "api": "v1",
+  "model": "Wallet",
+  "fields": ["id", "user.name", "balance", "updated_at"]
+}

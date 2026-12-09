@@ -1,0 +1,15 @@
+{
+  "kind": "controller",
+  "name": "PlanController",
+  "domain": "Billing",
+  "api": "v1",
+  "model": "Plan",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "PlanResource",
+  "requests": {"create": "StorePlanRequest", "update": "UpdatePlanRequest"},
+  "filters": ["interval", "active"],
+  "sorts": ["price", "name"],
+  "endpoints": [
+    {"name": "subscribe", "action": "Subscribe"}
+  ]
+}

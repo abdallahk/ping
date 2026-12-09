@@ -4553,7 +4553,10 @@ fn a_feature_module_is_written_in_go_and_rust() {
         let entries = dir.join("highlevel/app.json");
         let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, &format!(r#""targets": ["php", "{lang}"]"#));
         fs::write(&entries, app).unwrap();
-        assert_eq!(highlevel(&dir, &["add", "module", "teams"]).code, 0);
+        for module in ["teams", "flags", "activity", "wallets", "subscriptions"] {
+            let added = highlevel(&dir, &["add", "module", module]);
+            assert_eq!(added.code, 0, "{module}: {}{}", added.out, added.err);
+        }
         let applied = highlevel(&dir, &["apply", "--no-app", "--lang", lang, "--allow-stubs"]);
         assert_eq!(applied.code, 0, "{lang}: {}{}", applied.out, applied.err);
         move |path: &str| fs::read_to_string(dir.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -4563,7 +4566,23 @@ fn a_feature_module_is_written_in_go_and_rust() {
     let page = read("handlers/web/teams/teams_gen.go");
     assert!(page.contains("member, err := highlevel.FindOrFail[models.User](ctx, passed[\"member\"])\n\t\t\t\t\tif err != nil {\n\t\t\t\t\t\treturn err\n\t\t\t\t\t}\n\t\t\t\t\tif _, err := logic.HandOverTeam(ctx, record, member); err != nil {"), "{page}");
     assert!(read("logic/remove_member_gen.go").contains("highlevel.Of(actor, func(m *models.User) any { return m.Role })"));
+    // A field named as a method every Go model has is `KeyField` in Go, `key` still in its column.
+    let flag = read("models/flag_gen.go");
+    assert!(flag.contains("\tKeyField    string     `json:\"key\" db:\"key\"`"), "{flag}");
+    assert!(flag.contains("func (m Flag) Key() int64 { return m.ID }"), "{flag}");
+    // A record's page that offers nothing to do does not ask who is signed in.
+    assert!(read("handlers/web/activities/activities_gen.go").contains("\t_, record, refused := showOpens(r)\n"));
     let read = written("rust");
+    // `override` is Rust's own word; `check` is the kit's.
+    let flag_on_for = read("src/logic/flag_on_for.rs");
+    assert!(flag_on_for.contains("let mut override_value: Option<FlagOverride> = None;"), "{flag_on_for}");
+    assert!(read("src/http/handlers/api/v1/flags.rs").contains("pub async fn check_endpoint("));
+    assert!(read("src/routes/highlevel.rs").contains("v1::flags::check_endpoint"));
+    // The signed-in user, who may be nobody, lent where a user must be.
+    let my_wallet = read("src/logic/my_wallet.rs");
+    assert!(my_wallet.contains("super::wallet_of(&mut user.clone().ok_or_else(|| fail(500, \"Server Error\"))?)"), "{my_wallet}");
+    // What the code does not name is not brought in.
+    assert!(!read("src/logic/resume_subscription.rs").contains("use serde_json::Value;"));
     let accept = read("src/logic/accept_invitation.rs");
     assert!(accept.contains("return member.clone().ok_or_else(|| fail(500, \"Server Error\"));"), "{accept}");
     assert!(read("src/logic/remove_member.rs").contains("same(&actor.as_ref().map(|m| stored(&m.role)).unwrap_or_default(), \"admin\")"));

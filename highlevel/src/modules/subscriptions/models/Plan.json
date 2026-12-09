@@ -1,0 +1,15 @@
+{
+  "kind": "model",
+  "name": "Plan",
+  "domain": "Billing",
+  "fields": [
+    {"name": "name", "type": "text", "max": 100},
+    {"name": "slug", "type": "text", "max": 100, "unique": true},
+    {"name": "description", "type": "text", "optional": true},
+    {"name": "price", "type": "money"},
+    {"name": "interval", "type": "enum", "values": ["month", "year"], "default": "month"},
+    {"name": "trial_days", "type": "integer", "min": 0, "max": 365, "default": 0},
+    {"name": "active", "type": "boolean", "default": true},
+    {"name": "subscriptions", "type": "has_many", "model": "Subscription"}
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "kind": "action",
+  "name": "PublicSetting",
+  "domain": "Settings",
+  "params": [
+    {"name": "key", "type": "text"}
+  ],
+  "returns": {"type": "text", "optional": true},
+  "steps": [
+    {"first": "AppSetting", "where": {"key": "$key", "public": true}, "as": "setting"},
+    {
+      "fail": {"text": "There is no public setting {key}."},
+      "status": 404,
+      "when": {"call": "is.empty", "args": ["$setting"]}
+    },
+    {"return": "$setting.value"}
+  ],
+  "tests": [
+    {
+      "name": "a public setting is read by anyone",
+      "given": {"key": "shop.name"},
+      "records": {"AppSetting": [{"id": 1, "key": "shop.name", "value": "Acme", "public": true}]},
+      "expect": {"returns": "Acme"}
+    },
+    {
+      "name": "one that is not public is not found",
+      "given": {"key": "stripe.account"},
+      "records": {
+        "AppSetting": [
+          {"id": 1, "key": "stripe.account", "value": "acct_1", "public": false}
+        ]
+      },
+      "expect": {"fails": "There is no public setting stripe.account.", "status": 404}
+    }
+  ]
+}

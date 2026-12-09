@@ -10,7 +10,7 @@
 //! kit (`internal/highlevel`), given typed specs and row functions written
 //! here, so that every language reads the same records the same way.
 
-use super::go::{self, go_name, quote, HEADER, USER};
+use super::go::{self, go_field, go_name, quote, HEADER, USER};
 use super::go_steps::{Ty, Writer};
 use super::pages::{self, file_name, keys, measure, record_columns, s, table_paths, Place};
 use super::screens::{has_bell, label_column};
@@ -21,6 +21,12 @@ use crate::names::{snake, studly, table_name, url_segment, words};
 use crate::pages::{column_of, component, controller_of, PageInfo};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+
+/// Whether Go code names `word`, as a whole name and not inside another.
+fn reads_word(code: &str, word: &str) -> bool {
+    let named = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    code.match_indices(word).any(|(at, _)| !named(code[..at].chars().next_back()) && !named(code[at + word.len()..].chars().next()) && !code[..at].ends_with('.') && !code[..at].ends_with('"'))
+}
 
 /// Names a block's function cannot take: Go's own words, and the names a
 /// file of page handlers holds already.
@@ -960,7 +966,7 @@ impl<'a> Gen<'a> {
             .fields
             .iter()
             .filter(|f| f.column.is_some())
-            .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
+            .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_field(f.column.as_deref().unwrap_or_default()))))
             .collect();
         Some(format!(
             "&highlevel.Import{{\n\t\t\tAllowed: {},\n\t\t\tFields: []highlevel.ImportField{{\n{fields}\t\t\t}},\n\t\t\tRules: []highlevel.Rule{{\n{rules}\t\t\t}},\n{given}\t\t\tMake: func(ctx context.Context, passed map[string]any) error {{\n\t\t\t\trecord := {ty}{{{}}}\n\t\t\t\trecord.Fill(passed)\n\t\t\t\treturn model.Create(ctx, &record)\n\t\t\t}},\n\t\t}}",
@@ -1158,13 +1164,15 @@ impl<'a> Gen<'a> {
         };
         let render = studly(&place.render);
         self.push(&opens, opened);
+        let props = props.concat();
+        // A page whose links and blocks do not ask who is signed in leaves them out: Go refuses a name nothing reads.
+        let take_render = if reads_word(&props, "user") { take.clone() } else { take.replacen("\tuser, ", "\t_, ", 1) };
         self.push(
             &render,
             format!(
-                "\n{}func {render}(r *web.Request) *web.Response {{\n{take}{shown_record}\treturn inertia.Render({}, inertia.Props{{\n{}\t}})\n}}\n",
+                "\n{}func {render}(r *web.Request) *web.Response {{\n{take_render}{shown_record}\treturn inertia.Render({}, inertia.Props{{\n{props}\t}})\n}}\n",
                 go::comment(&format!("{render} {doc}"), ""),
                 quote(&place.page),
-                props.concat()
             ),
         );
 
@@ -1290,7 +1298,7 @@ impl<'a> Gen<'a> {
                 .fields
                 .iter()
                 .filter(|f| f.column.is_some())
-                .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_name(f.column.as_deref().unwrap_or_default()))))
+                .filter_map(|f| go::starting_value(f).map(|v| format!("{}: {v}", go_field(f.column.as_deref().unwrap_or_default()))))
                 .collect();
             let then = if record_page { after_write.clone() } else { after_write.replace("record.ID", "record.ID") };
             self.push(
@@ -1456,9 +1464,9 @@ fn shown(app: &AppManifest, entity: &str, field: &str, recv: &str, ctx: &str) ->
     let Some(f) = app.entity(entity).and_then(|e| field_by(e, field)) else { return "nil".to_string() };
     let Some(column) = f.column.clone() else { return "nil".to_string() };
     match f.kind.as_str() {
-        "file" | "image" => format!("highlevel.FileLink({ctx}, {recv}.{})", go_name(&column)),
-        "date" | "datetime" => format!("highlevel.ShownValue({recv}.{})", go_name(&column)),
-        _ => format!("{recv}.{}", go_name(&column)),
+        "file" | "image" => format!("highlevel.FileLink({ctx}, {recv}.{})", go_field(&column)),
+        "date" | "datetime" => format!("highlevel.ShownValue({recv}.{})", go_field(&column)),
+        _ => format!("{recv}.{}", go_field(&column)),
     }
 }
 
@@ -1476,7 +1484,7 @@ fn kept(app: &AppManifest, entity: &str, field: &str, recv: &str) -> String {
         _ => {}
     }
     match app.entity(entity).and_then(|e| field_by(e, field)).and_then(|f| f.column.clone()) {
-        Some(column) => format!("{recv}.{}", go_name(&column)),
+        Some(column) => format!("{recv}.{}", go_field(&column)),
         None => "nil".to_string(),
     }
 }

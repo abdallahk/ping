@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "ClearOldActivity",
+  "domain": "Activity",
+  "steps": [
+    {"call": "PruneActivity", "args": [90]}
+  ]
+}

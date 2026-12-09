@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "WalletEntryController",
+  "domain": "Wallets",
+  "api": "v1",
+  "model": "WalletEntry",
+  "operations": ["list", "show"],
+  "resource": "WalletEntryResource",
+  "filters": ["wallet", "kind"],
+  "sorts": ["created_at"]
+}

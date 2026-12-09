@@ -1,0 +1,115 @@
+{
+  "kind": "action",
+  "name": "FlagOnFor",
+  "domain": "Flags",
+  "params": [
+    {"name": "key", "type": "text"},
+    {"name": "user", "type": "User", "optional": true}
+  ],
+  "returns": {"type": "boolean"},
+  "steps": [
+    {"first": "Flag", "where": {"key": "$key"}, "as": "flag"},
+    {"return": false, "when": {"call": "is.empty", "args": ["$flag"]}},
+    {
+      "first": "FlagOverride",
+      "where": {"flag": "$flag", "user": "$user"},
+      "as": "override",
+      "when": {"call": "is.present", "args": ["$user"]}
+    },
+    {"return": "$override.enabled", "when": {"call": "is.present", "args": ["$override"]}},
+    {"return": false, "when": {"call": "is.not", "args": ["$flag.enabled"]}},
+    {"return": true, "when": {"call": "is.at_least", "args": ["$flag.rollout", 100]}},
+    {"return": false, "when": {"call": "is.empty", "args": ["$user"]}},
+    {
+      "call": "num.subtract",
+      "args": [
+        "$user.id",
+        {
+          "call": "num.multiply",
+          "args": [
+            {"call": "num.floor", "args": [{"call": "num.divide", "args": ["$user.id", 100]}]},
+            100
+          ]
+        }
+      ],
+      "as": "bucket"
+    },
+    {"return": {"call": "is.less", "args": ["$bucket", "$flag.rollout"]}}
+  ],
+  "tests": [
+    {
+      "name": "a flag on for everyone is on",
+      "given": {"key": "new-checkout", "user": 42},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "new-checkout", "enabled": true, "rollout": 100}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "a share of people is the same share each time",
+      "given": {"key": "new-checkout", "user": 7},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "new-checkout", "enabled": true, "rollout": 30}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "and leaves the others out",
+      "given": {"key": "new-checkout", "user": 42},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "new-checkout", "enabled": true, "rollout": 30}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": false}
+    },
+    {
+      "name": "an override wins over the flag",
+      "given": {"key": "new-checkout", "user": 42},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "new-checkout", "enabled": false, "rollout": 0}
+        ],
+        "FlagOverride": [
+          {"id": 1, "flag": 1, "user": 42, "enabled": true}
+        ]
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "an unknown key is off",
+      "given": {"key": "nothing-here", "user": 7},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": []
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

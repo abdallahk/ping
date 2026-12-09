@@ -1,0 +1,67 @@
+{
+  "kind": "action",
+  "name": "RecordActivity",
+  "domain": "Activity",
+  "params": [
+    {"name": "action", "type": "text"},
+    {"name": "description", "type": "text"},
+    {"name": "subject", "type": "text", "optional": true},
+    {"name": "subject_id", "type": "integer", "optional": true}
+  ],
+  "returns": {"type": "Activity"},
+  "steps": [
+    {"call": "str.trim", "args": ["$action"], "as": "what"},
+    {
+      "fail": "Name what happened, such as order.paid.",
+      "when": {"call": "is.empty", "args": ["$what"]}
+    },
+    {
+      "create": "Activity",
+      "set": {
+        "actor": {"call": "auth.user"},
+        "action": "$what",
+        "description": "$description",
+        "subject": "$subject",
+        "subject_id": "$subject_id"
+      },
+      "as": "entry"
+    },
+    {"return": "$entry"}
+  ],
+  "tests": [
+    {
+      "name": "what the signed-in person did to a record is kept",
+      "as": "1",
+      "given": {
+        "action": "order.paid",
+        "description": "Paid order 1042",
+        "subject": "Order",
+        "subject_id": 7
+      },
+      "records": {"User": [{"id": 1, "name": "Ada", "email": "ada@example.com"}], "Activity": []},
+      "expect": {
+        "returns": {
+          "actor": 1,
+          "action": "order.paid",
+          "description": "Paid order 1042",
+          "subject": "Order",
+          "subject_id": 7
+        }
+      }
+    },
+    {
+      "name": "a job's has no one who did it",
+      "given": {"action": "orders.shipped", "description": "Shipped 12 orders"},
+      "records": {"Activity": []},
+      "expect": {
+        "returns": {"actor": null, "action": "orders.shipped", "subject": null, "subject_id": null}
+      }
+    },
+    {
+      "name": "what happened has a name",
+      "given": {"action": "  ", "description": "Something"},
+      "records": {"Activity": []},
+      "expect": {"fails": "Name what happened, such as order.paid.", "records": {"Activity": []}}
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "kind": "policy",
+  "name": "SubscriptionPolicy",
+  "domain": "Billing",
+  "model": "Subscription",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:user", "role:admin"],
+    "cancel": ["owner:user", "role:admin"],
+    "resume": ["owner:user", "role:admin"],
+    "swap": ["owner:user", "role:admin"],
+    "renew": ["role:admin"]
+  }
+}

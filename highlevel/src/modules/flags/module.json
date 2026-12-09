@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "flags",
+  "title": "Feature flags",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Operations",
+  "summary": "Turn a feature on for everyone, for a share of people, or for one person, without a deploy.",
+  "about": "A flag has a key, such as `new-checkout`, is on or off, and reaches a share of people when it is on: at 100 everyone, at 25 a quarter of them, the same quarter each time, picked by their id. An override turns it on or off for one person whatever the flag says, for those trying a feature first or kept out of it. FlagOnFor answers for any user from an action or a job, and FlagOn for the signed-in person, which the API's `check` endpoint serves to the front end. An unknown key is off. The admins make and change flags and overrides."
+}

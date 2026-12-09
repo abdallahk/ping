@@ -1,0 +1,41 @@
+{
+  "kind": "action",
+  "name": "FlagOn",
+  "domain": "Flags",
+  "params": [
+    {"name": "key", "type": "text"}
+  ],
+  "returns": {"type": "boolean"},
+  "steps": [
+    {"return": {"call": "FlagOnFor", "args": ["$key", {"call": "auth.user"}]}}
+  ],
+  "tests": [
+    {
+      "name": "for the signed-in person",
+      "as": "7",
+      "given": {"key": "beta"},
+      "records": {
+        "User": [
+          {"id": 7, "name": "Ada", "email": "ada@example.com"},
+          {"id": 42, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Flag": [
+          {"id": 1, "key": "beta", "enabled": true, "rollout": 10}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": true}
+    },
+    {
+      "name": "a share of people leaves out someone signed out",
+      "given": {"key": "beta"},
+      "records": {
+        "Flag": [
+          {"id": 1, "key": "beta", "enabled": true, "rollout": 10}
+        ],
+        "FlagOverride": []
+      },
+      "expect": {"returns": false}
+    }
+  ]
+}

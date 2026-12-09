@@ -1,0 +1,7 @@
+[
+  {
+    "kind": "schedule",
+    "when": "daily at 03:30",
+    "job": "ClearOldActivity"
+  }
+]

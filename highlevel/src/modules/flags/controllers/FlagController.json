@@ -1,0 +1,16 @@
+{
+  "kind": "controller",
+  "name": "FlagController",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "Flag",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "FlagResource",
+  "requests": {"create": "StoreFlagRequest", "update": "UpdateFlagRequest"},
+  "filters": ["enabled"],
+  "sorts": ["key", "updated_at"],
+  "endpoints": [
+    {"name": "check", "on": "collection", "method": "get", "action": "FlagOn"},
+    {"name": "set_for", "action": "SetFlagFor"}
+  ]
+}

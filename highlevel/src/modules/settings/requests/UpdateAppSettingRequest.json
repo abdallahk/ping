@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateAppSettingRequest",
+  "domain": "Settings",
+  "api": "v1",
+  "model": "AppSetting",
+  "operation": "update",
+  "fields": ["value", "group", "description", "public"]
+}

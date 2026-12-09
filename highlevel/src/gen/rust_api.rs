@@ -1285,7 +1285,7 @@ fn controller(app: &AppManifest, c: &ControllerInfo) -> Option<GenFile> {
         };
         uses_logic = true;
         let on_record = e.on == "record";
-        let func = snake(&e.name);
+        let func = endpoint_fn(&e.name);
         let inputs: Vec<&ParamInfo> = action.params.iter().skip(usize::from(on_record)).collect();
         let mut body = caller(route, &mut used, &mut models);
         // The steps that ask who the user is are told.
@@ -1478,6 +1478,28 @@ fn api_module(app: &AppManifest) -> GenFile {
     GenFile::new("src/http/handlers/api/mod.rs", format!("{HEADER}//! The handlers of the app's APIs, by version.\n\n{mods}"))
 }
 
+/// The kit's functions a handler module can bring in by name.
+const KIT_FNS: &[&str] = &[
+    "act_on_rows", "answer", "asked", "board", "boolean", "by_field", "by_id", "check", "children", "choices", "confirm_password", "data",
+    "day_from", "doing", "done", "end_token", "export_rows", "failure", "file_link", "first_paint", "forbidden", "form", "given", "go_to",
+    "import_rows", "integer", "issue_token", "keep_files", "key_or_nil", "link", "list_url", "loading", "may", "message", "missing",
+    "move_card", "no_block", "no_views", "on", "one", "one_for", "over_time", "page_answer", "page_asked", "paginate", "password_matches",
+    "path_key", "path_param", "pick", "progress", "range", "read_table", "record_link", "refuse", "refused", "route_link", "rows_of",
+    "runs_for", "searched", "send_back", "sent", "shown_moment", "sorted", "stamp", "stat", "target", "text", "token_user",
+    "unauthenticated",
+];
+
+/// The handler of an endpoint an action serves: its name, or, when that is
+/// a function the kit brings into the module, its name with `_endpoint`.
+fn endpoint_fn(name: &str) -> String {
+    let func = snake(name);
+    if KIT_FNS.contains(&func.as_str()) || super::rust_steps::is_reserved(&func) {
+        format!("{func}_endpoint")
+    } else {
+        func
+    }
+}
+
 // ---------------------------------------------------------------- routes
 
 /// The handler of a route, and the name Laravel PHP gives it; nothing for
@@ -1500,7 +1522,7 @@ fn served(app: &AppManifest, api: &ApiInfo, route: &Route) -> Option<(String, St
         let e = c.endpoints.iter().find(|e| e.name == route.operation)?;
         app.action(&e.action)?;
         return Some((
-            format!("{v}::{}::{}", handler_module(&route.entity), snake(&route.operation)),
+            format!("{v}::{}::{}", handler_module(&route.entity), endpoint_fn(&route.operation)),
             format!("highlevel.api.{v}.{}.{}", table_name(&route.entity), route.operation),
         ));
     }

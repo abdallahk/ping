@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "subscriptions",
+  "title": "Plans and subscriptions",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Billing",
+  "summary": "Plans with a price, a period and a trial; subscriptions that start, renew, change plan, cancel and end.",
+  "about": "A plan has a price for a month or a year and, if you like, days of trial. Subscribe starts the signed-in person's subscription to a plan, in its trial when it has one. A subscription runs to the end of its period: RenewSubscription moves that on by a period, and is what to call when a payment comes in, from the Stripe module's checkout or any other. Cancelling keeps it until the period ends, and it can be resumed until then. SwapPlan moves it to another plan. Every hour, a subscription whose period has passed without a renewal ends, and its person is told by mail. Each person sees their own subscription; the admins see all of them and set the plans."
+}

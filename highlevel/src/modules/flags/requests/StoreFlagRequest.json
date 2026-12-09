@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreFlagRequest",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "Flag",
+  "operation": "create",
+  "fields": ["key", "description", "enabled", "rollout"]
+}

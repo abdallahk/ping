@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateFlagOverrideRequest",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "FlagOverride",
+  "operation": "update",
+  "fields": ["enabled"]
+}

@@ -1,0 +1,371 @@
+{
+  "kind": "action",
+  "name": "Subscribe",
+  "domain": "Billing",
+  "params": [
+    {"name": "plan", "type": "Plan"}
+  ],
+  "returns": {"type": "Subscription"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to subscribe.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "fail": {"text": "{plan.name} is not offered any more."},
+      "status": 422,
+      "when": {"call": "is.not", "args": ["$plan.active"]}
+    },
+    {
+      "first": "Subscription",
+      "where": {"user": "$user", "status": {"in": ["trialing", "active", "canceled"]}},
+      "as": "current"
+    },
+    {
+      "fail": "You have a subscription already: change its plan instead.",
+      "status": 409,
+      "when": {"call": "is.present", "args": ["$current"]}
+    },
+    {
+      "if": {"call": "is.greater", "args": ["$plan.trial_days", 0]},
+      "then": [
+        {
+          "call": "date.add_days",
+          "args": [
+            {"call": "date.now"},
+            "$plan.trial_days"
+          ],
+          "as": "trial_end"
+        },
+        {
+          "create": "Subscription",
+          "set": {
+            "user": "$user",
+            "plan": "$plan",
+            "status": "trialing",
+            "trial_ends_at": "$trial_end",
+            "current_period_end": "$trial_end"
+          },
+          "as": "trial"
+        },
+        {"return": "$trial"}
+      ]
+    },
+    {
+      "if": {"call": "is.equal", "args": ["$plan.interval", "year"]},
+      "then": [
+        {
+          "create": "Subscription",
+          "set": {
+            "user": "$user",
+            "plan": "$plan",
+            "status": "active",
+            "current_period_end": {"call": "date.add_months", "args": [{"call": "date.now"}, 12]}
+          },
+          "as": "yearly"
+        },
+        {"return": "$yearly"}
+      ]
+    },
+    {
+      "create": "Subscription",
+      "set": {
+        "user": "$user",
+        "plan": "$plan",
+        "status": "active",
+        "current_period_end": {"call": "date.add_months", "args": [{"call": "date.now"}, 1]}
+      },
+      "as": "monthly"
+    },
+    {"return": "$monthly"}
+  ],
+  "tests": [
+    {
+      "name": "a monthly plan runs a month",
+      "as": "1",
+      "given": {"plan": 1},
+      "now": "2030-05-01 09:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": []
+      },
+      "expect": {
+        "returns": {
+          "user": 1,
+          "plan": 1,
+          "status": "active",
+          "current_period_end": "2030-06-01 09:00:00",
+          "trial_ends_at": null
+        }
+      }
+    },
+    {
+      "name": "a plan with a trial starts in it",
+      "as": "1",
+      "given": {"plan": 2},
+      "now": "2030-05-01 09:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": []
+      },
+      "expect": {
+        "returns": {
+          "plan": 2,
+          "status": "trialing",
+          "trial_ends_at": "2030-05-15 09:00:00",
+          "current_period_end": "2030-05-15 09:00:00"
+        }
+      }
+    },
+    {
+      "name": "a yearly plan runs a year",
+      "as": "1",
+      "given": {"plan": 3},
+      "now": "2030-05-01 09:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": []
+      },
+      "expect": {
+        "returns": {"plan": 3, "status": "active", "current_period_end": "2031-05-01 09:00:00"}
+      }
+    },
+    {
+      "name": "one subscription at a time",
+      "as": "1",
+      "given": {"plan": 3},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": [
+          {
+            "id": 1,
+            "user": 1,
+            "plan": 1,
+            "status": "active",
+            "current_period_end": "2030-06-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "fails": "You have a subscription already: change its plan instead.",
+        "status": 409
+      }
+    },
+    {
+      "name": "a plan no longer offered is refused",
+      "as": "1",
+      "given": {"plan": 4},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": []
+      },
+      "expect": {
+        "fails": "Legacy is not offered any more.",
+        "status": 422,
+        "records": {"Subscription": []}
+      }
+    }
+  ]
+}

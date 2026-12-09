@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "settings",
+  "title": "Settings",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Operations",
+  "summary": "Settings the admins change while the app runs, read anywhere with a fallback.",
+  "about": "A setting is a key, such as `support.email`, with a value, a group it is listed under and a few words of what it is for. SettingValue reads one from any action or job, and gives the fallback while it is not set, so the app works before anyone sets it. ChangeSetting sets one, making it the first time. The admins list, change and remove them; one marked public can be read by anyone, signed in or not, through the API's `value` endpoint, for the settings a front end needs."
+}

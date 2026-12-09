@@ -71,6 +71,11 @@ Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, 
 | Module | What it does | What it adds | Reads from .env |
 | --- | --- | --- | --- |
 | `teams` · Accounts | Teams of users with roles, invitations by email, and handing a team over. | Team, Membership, Invitation; InviteToTeam, AcceptInvitation, RemoveMember, HandOverTeam; the invitation email; the Join a team page; expired invitations cleared nightly | `APP_URL` |
+| `activity` · Operations | A record of who did what in the app, kept ninety days, for the admins and for each person's own. | Activity; RecordActivity, PruneActivity; the admins' log, filtered by who, what and which model, and each person's own entries; entries over ninety days old cleared nightly | — |
+| `settings` · Operations | Settings the admins change while the app runs, read anywhere with a fallback. | AppSetting; SettingValue, ChangeSetting; the admins' settings pages; the API's `value` endpoint for the ones marked public | — |
+| `flags` · Operations | Turn a feature on for everyone, for a share of people, or for one person, without a deploy. | Flag, FlagOverride; FlagOnFor, FlagOn, SetFlagFor; the admins' flag pages; the API's `check` endpoint for the front end | — |
+| `subscriptions` · Billing | Plans with a price, a period and a trial; subscriptions that start, renew, change plan, cancel and end. | Plan, Subscription; Subscribe, RenewSubscription, CancelSubscription, ResumeSubscription, SwapPlan, EndSubscriptions; the email when one ends; lapsed subscriptions ended every hour | — |
+| `wallets` · Billing | A balance of credits for each person, with every credit, debit and transfer kept as an entry. | Wallet, WalletEntry; WalletOf, CreditWallet, DebitWallet, SendCredits, MyWallet; the API's `mine` endpoint | — |
 
 ### Integrations
 

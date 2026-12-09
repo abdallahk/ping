@@ -1,0 +1,16 @@
+{
+  "kind": "controller",
+  "name": "AppSettingController",
+  "domain": "Settings",
+  "api": "v1",
+  "model": "AppSetting",
+  "operations": ["list", "show", "create", "update", "delete"],
+  "resource": "AppSettingResource",
+  "requests": {"create": "StoreAppSettingRequest", "update": "UpdateAppSettingRequest"},
+  "filters": ["group", "public"],
+  "sorts": ["key", "group", "updated_at"],
+  "endpoints": [
+    {"name": "value", "on": "collection", "method": "get", "action": "PublicSetting"},
+    {"name": "change", "on": "collection", "action": "ChangeSetting"}
+  ]
+}

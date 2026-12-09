@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "ActivityPolicy",
+  "domain": "Activity",
+  "model": "Activity",
+  "rules": {"list": ["role:admin"], "show": ["owner:actor", "role:admin"]}
+}

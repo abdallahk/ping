@@ -299,7 +299,7 @@ enum Mode {
 /// Names the code Highlevel writes uses for itself, or that Rust has
 /// already: a step's name that is one of them is given another.
 const RESERVED: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in",
+    "as", "abstract", "become", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in",
     "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type",
     "unsafe", "use", "where", "while", "gen", "try", "yield", "box", "db", "col", "fail", "log", "native", "laravel", "logic", "result",
     "error", "value", "num", "truthy", "blank", "text_of", "same", "compare", "count", "items", "text_or_nothing", "as_fixed", "stored",
@@ -1035,6 +1035,12 @@ impl<'a> Writer<'a> {
                 _ => R::atom("None"),
             },
             Ty::Records(_) if e.ty == *target => e.by_ref(),
+            // A record that may not be there, lent where one must be: the one
+            // found, or the server's failure when there is none.
+            Ty::Record(model) if e.ty == Ty::MaybeRecord(model.clone()) => {
+                let found = self.convert(e, target, Mode::Pass);
+                R::prefix("&mut ", found)
+            }
             _ => self.convert(e, target, Mode::Pass),
         }
     }
@@ -2019,6 +2025,16 @@ fn file(w: &Writer, about: &str, rest: &str) -> String {
             w_uses[at].1.remove("db");
         }
     }
+    // A function, or `Value`, that the code came not to name after all is not
+    // brought in: Rust warns of it. A type may be a trait in use unnamed, so stays.
+    let named = |name: &str| {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        rest.match_indices(name).any(|(at, _)| !word(rest[..at].chars().next_back()) && !word(rest[at + name.len()..].chars().next()))
+    };
+    for (_, names) in &mut w_uses {
+        names.retain(|name| name == "self" || !(name == "Value" || name.starts_with(|c: char| c.is_lowercase())) || named(name));
+    }
+    w_uses.retain(|(_, names)| !names.is_empty());
     let w = Writer { uses: w_uses, ..Writer::new(w.app, w.own, None, &[], 0) };
     let crates: Vec<(&str, &BTreeSet<String>)> =
         w.uses.iter().filter(|(p, _)| !p.starts_with("crate") && !p.starts_with("super")).map(|(p, n)| (p.as_str(), n)).collect();

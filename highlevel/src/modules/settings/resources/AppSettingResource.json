@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "AppSettingResource",
+  "domain": "Settings",
+  "api": "v1",
+  "model": "AppSetting",
+  "fields": ["id", "key", "value", "group", "description", "public", "updated_at"]
+}

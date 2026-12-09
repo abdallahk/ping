@@ -1,0 +1,287 @@
+{
+  "kind": "action",
+  "name": "ResumeSubscription",
+  "domain": "Billing",
+  "params": [
+    {"name": "subscription", "type": "Subscription"}
+  ],
+  "returns": {"type": "Subscription"},
+  "steps": [
+    {
+      "fail": "Only a cancelled subscription is resumed.",
+      "status": 409,
+      "when": {
+        "call": "is.not",
+        "args": [
+          {"call": "is.equal", "args": ["$subscription.status", "canceled"]}
+        ]
+      }
+    },
+    {
+      "fail": "This subscription has ended: subscribe again.",
+      "status": 410,
+      "when": {"call": "date.is_past", "args": ["$subscription.ends_at"]}
+    },
+    {
+      "if": {"call": "is.present", "args": ["$subscription.trial_ends_at"]},
+      "then": [
+        {
+          "update": "$subscription",
+          "set": {"status": "trialing", "canceled_at": null, "ends_at": null},
+          "when": {
+            "call": "is.not",
+            "args": [
+              {"call": "date.is_past", "args": ["$subscription.trial_ends_at"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "update": "$subscription",
+      "set": {"status": "active", "canceled_at": null, "ends_at": null},
+      "when": {"call": "is.equal", "args": ["$subscription.status", "canceled"]}
+    },
+    {"return": "$subscription"}
+  ],
+  "tests": [
+    {
+      "name": "a cancelled one runs on",
+      "given": {"subscription": 1},
+      "now": "2030-05-25 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": [
+          {
+            "id": 1,
+            "user": 1,
+            "plan": 1,
+            "status": "canceled",
+            "current_period_end": "2030-06-01 09:00:00",
+            "canceled_at": "2030-05-20 10:00:00",
+            "ends_at": "2030-06-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"status": "active", "canceled_at": null, "ends_at": null}}
+    },
+    {
+      "name": "back in its trial while the trial lasts",
+      "given": {"subscription": 1},
+      "now": "2030-05-05 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": [
+          {
+            "id": 1,
+            "user": 1,
+            "plan": 2,
+            "status": "canceled",
+            "current_period_end": "2030-05-15 09:00:00",
+            "trial_ends_at": "2030-05-15 09:00:00",
+            "canceled_at": "2030-05-03 10:00:00",
+            "ends_at": "2030-05-15 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"status": "trialing", "ends_at": null}}
+    },
+    {
+      "name": "not once it has ended",
+      "given": {"subscription": 1},
+      "now": "2030-06-02 10:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": [
+          {
+            "id": 1,
+            "user": 1,
+            "plan": 1,
+            "status": "canceled",
+            "current_period_end": "2030-06-01 09:00:00",
+            "canceled_at": "2030-05-20 10:00:00",
+            "ends_at": "2030-06-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "This subscription has ended: subscribe again.", "status": 410}
+    },
+    {
+      "name": "only a cancelled one",
+      "given": {"subscription": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"}
+        ],
+        "Plan": [
+          {
+            "id": 1,
+            "name": "Starter",
+            "slug": "starter",
+            "price": "9.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 2,
+            "name": "Pro",
+            "slug": "pro",
+            "price": "29.00",
+            "interval": "month",
+            "trial_days": 14,
+            "active": true
+          },
+          {
+            "id": 3,
+            "name": "Pro yearly",
+            "slug": "pro-yearly",
+            "price": "290.00",
+            "interval": "year",
+            "trial_days": 0,
+            "active": true
+          },
+          {
+            "id": 4,
+            "name": "Legacy",
+            "slug": "legacy",
+            "price": "5.00",
+            "interval": "month",
+            "trial_days": 0,
+            "active": false
+          }
+        ],
+        "Subscription": [
+          {
+            "id": 1,
+            "user": 1,
+            "plan": 1,
+            "status": "active",
+            "current_period_end": "2030-06-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "Only a cancelled subscription is resumed.", "status": 409}
+    }
+  ]
+}

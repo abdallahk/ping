@@ -1,0 +1,13 @@
+{
+  "kind": "model",
+  "name": "Flag",
+  "domain": "Flags",
+  "fields": [
+    {"name": "key", "type": "text", "max": 100, "unique": true},
+    {"name": "description", "type": "text", "optional": true},
+    {"name": "enabled", "type": "boolean", "default": false},
+    {"name": "rollout", "type": "integer", "min": 0, "max": 100, "default": 100},
+    {"name": "overrides", "type": "has_many", "model": "FlagOverride"}
+  ],
+  "searchable": ["key", "description"]
+}

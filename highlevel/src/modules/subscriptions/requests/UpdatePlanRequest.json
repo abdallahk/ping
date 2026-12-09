@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdatePlanRequest",
+  "domain": "Billing",
+  "api": "v1",
+  "model": "Plan",
+  "operation": "update",
+  "fields": ["name", "description", "price", "trial_days", "active"]
+}

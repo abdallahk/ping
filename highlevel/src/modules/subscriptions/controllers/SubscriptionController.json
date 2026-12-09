@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "SubscriptionController",
+  "domain": "Billing",
+  "api": "v1",
+  "model": "Subscription",
+  "operations": ["list", "show"],
+  "resource": "SubscriptionResource",
+  "filters": ["user", "plan", "status"],
+  "sorts": ["current_period_end", "created_at"],
+  "endpoints": [
+    {"name": "cancel", "action": "CancelSubscription"},
+    {"name": "resume", "action": "ResumeSubscription"},
+    {"name": "swap", "action": "SwapPlan"},
+    {"name": "renew", "action": "RenewSubscription"}
+  ]
+}

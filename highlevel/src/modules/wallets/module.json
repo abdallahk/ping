@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "wallets",
+  "title": "Wallets and credits",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Billing",
+  "summary": "A balance of credits for each person, with every credit, debit and transfer kept as an entry.",
+  "about": "Each person has one wallet, made the first time it is asked for with WalletOf. CreditWallet adds to it, for a purchase of credits or a gift, and DebitWallet takes from it, for what the credits pay for, refusing to go below nothing. A person can send credits to someone else from their own wallet. Every change is an entry with its amount, what it was for and the balance after it, so a wallet's history adds up. People read their own wallet through the API's `mine` endpoint; the admins credit and debit any."
+}

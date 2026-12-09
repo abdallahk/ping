@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "WalletController",
+  "domain": "Wallets",
+  "api": "v1",
+  "model": "Wallet",
+  "operations": ["list", "show"],
+  "resource": "WalletResource",
+  "filters": ["user"],
+  "sorts": ["balance", "updated_at"],
+  "endpoints": [
+    {"name": "mine", "on": "collection", "method": "get", "action": "MyWallet"},
+    {"name": "credit", "action": "CreditWallet"},
+    {"name": "debit", "action": "DebitWallet"},
+    {"name": "send", "action": "SendCredits"}
+  ]
+}

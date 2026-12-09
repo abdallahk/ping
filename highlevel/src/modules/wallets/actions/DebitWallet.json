@@ -1,0 +1,74 @@
+{
+  "kind": "action",
+  "name": "DebitWallet",
+  "domain": "Wallets",
+  "params": [
+    {"name": "wallet", "type": "Wallet"},
+    {"name": "amount", "type": "money"},
+    {"name": "description", "type": "text"}
+  ],
+  "returns": {"type": "WalletEntry"},
+  "steps": [
+    {"fail": "Debit more than nothing.", "when": {"call": "is.at_most", "args": ["$amount", 0]}},
+    {
+      "fail": {"text": "The wallet holds {wallet.balance}, less than {amount}."},
+      "status": 409,
+      "when": {"call": "is.less", "args": ["$wallet.balance", "$amount"]}
+    },
+    {"call": "num.subtract", "args": ["$wallet.balance", "$amount"], "as": "after"},
+    {"update": "$wallet", "set": {"balance": "$after"}},
+    {
+      "create": "WalletEntry",
+      "set": {
+        "wallet": "$wallet",
+        "kind": "debit",
+        "amount": "$amount",
+        "description": "$description",
+        "balance_after": "$after"
+      },
+      "as": "entry"
+    },
+    {"return": "$entry"}
+  ],
+  "tests": [
+    {
+      "name": "credits are taken, with an entry",
+      "given": {"wallet": 1, "amount": "7.25", "description": "An export"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "returns": {"kind": "debit", "amount": "7.25", "balance_after": "12.75"},
+        "records": {"Wallet": [{"id": 1, "balance": "12.75"}, {"id": 2}]}
+      }
+    },
+    {
+      "name": "never below nothing",
+      "given": {"wallet": 1, "amount": "25.00", "description": "Too much"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "fails": "The wallet holds 20.00, less than 25.00.",
+        "status": 409,
+        "records": {"Wallet": [{"id": 1, "balance": "20.00"}, {"id": 2}], "WalletEntry": []}
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "FlagPolicy",
+  "domain": "Flags",
+  "model": "Flag",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["role:admin"],
+    "create": ["role:admin"],
+    "update": ["role:admin"],
+    "delete": ["role:admin"],
+    "check": ["authenticated"],
+    "set_for": ["role:admin"]
+  }
+}

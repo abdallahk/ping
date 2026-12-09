@@ -1,0 +1,15 @@
+{
+  "kind": "notification",
+  "name": "SubscriptionEnded",
+  "domain": "Billing",
+  "to": "User",
+  "params": [
+    {"name": "subscription", "type": "Subscription"}
+  ],
+  "subject": "Your {subscription.plan.name} subscription has ended",
+  "lines": [
+    "Hello {subscription.user.name},",
+    "Your {subscription.plan.name} subscription ended on {subscription.ends_at}.",
+    "Subscribe again whenever you like: everything you made is still here."
+  ]
+}

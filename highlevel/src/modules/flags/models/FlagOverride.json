@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "FlagOverride",
+  "domain": "Flags",
+  "fields": [
+    {"name": "flag", "type": "belongs_to", "model": "Flag"},
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "enabled", "type": "boolean"}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "EndLapsedSubscriptions",
+  "domain": "Billing",
+  "steps": [
+    {"call": "EndSubscriptions", "args": []}
+  ]
+}

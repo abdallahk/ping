@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "FlagOverrideController",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "FlagOverride",
+  "operations": ["list", "show", "update", "delete"],
+  "resource": "FlagOverrideResource",
+  "requests": {"update": "UpdateFlagOverrideRequest"},
+  "filters": ["flag", "user", "enabled"]
+}

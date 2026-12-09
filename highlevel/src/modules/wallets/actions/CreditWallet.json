@@ -1,0 +1,65 @@
+{
+  "kind": "action",
+  "name": "CreditWallet",
+  "domain": "Wallets",
+  "params": [
+    {"name": "wallet", "type": "Wallet"},
+    {"name": "amount", "type": "money"},
+    {"name": "description", "type": "text"}
+  ],
+  "returns": {"type": "WalletEntry"},
+  "steps": [
+    {"fail": "Credit more than nothing.", "when": {"call": "is.at_most", "args": ["$amount", 0]}},
+    {"call": "num.add", "args": ["$wallet.balance", "$amount"], "as": "after"},
+    {"update": "$wallet", "set": {"balance": "$after"}},
+    {
+      "create": "WalletEntry",
+      "set": {
+        "wallet": "$wallet",
+        "kind": "credit",
+        "amount": "$amount",
+        "description": "$description",
+        "balance_after": "$after"
+      },
+      "as": "entry"
+    },
+    {"return": "$entry"}
+  ],
+  "tests": [
+    {
+      "name": "credits are added, with an entry",
+      "given": {"wallet": 1, "amount": "15.50", "description": "Bought 15.50 credits"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {
+        "returns": {"kind": "credit", "amount": "15.50", "balance_after": "35.50"},
+        "records": {"Wallet": [{"id": 1, "balance": "35.50"}, {"id": 2}]}
+      }
+    },
+    {
+      "name": "only more than nothing",
+      "given": {"wallet": 1, "amount": "0", "description": "Nothing"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Wallet": [
+          {"id": 1, "user": 1, "balance": "20.00"},
+          {"id": 2, "user": 2, "balance": "0.00"}
+        ],
+        "WalletEntry": []
+      },
+      "expect": {"fails": "Credit more than nothing.", "records": {"WalletEntry": []}}
+    }
+  ]
+}

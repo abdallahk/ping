@@ -1,0 +1,10 @@
+{
+  "kind": "model",
+  "name": "Wallet",
+  "domain": "Wallets",
+  "fields": [
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "balance", "type": "money", "default": 0},
+    {"name": "entries", "type": "has_many", "model": "WalletEntry"}
+  ]
+}

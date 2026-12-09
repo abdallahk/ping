@@ -1,0 +1,12 @@
+{
+  "kind": "model",
+  "name": "WalletEntry",
+  "domain": "Wallets",
+  "fields": [
+    {"name": "wallet", "type": "belongs_to", "model": "Wallet"},
+    {"name": "kind", "type": "enum", "values": ["credit", "debit", "sent", "received"]},
+    {"name": "amount", "type": "money"},
+    {"name": "description", "type": "text", "max": 200},
+    {"name": "balance_after", "type": "money"}
+  ]
+}

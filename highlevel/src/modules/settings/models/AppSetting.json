@@ -1,0 +1,13 @@
+{
+  "kind": "model",
+  "name": "AppSetting",
+  "domain": "Settings",
+  "fields": [
+    {"name": "key", "type": "text", "max": 100, "unique": true},
+    {"name": "value", "type": "longtext", "optional": true},
+    {"name": "group", "type": "text", "max": 50, "default": "general"},
+    {"name": "description", "type": "text", "optional": true},
+    {"name": "public", "type": "boolean", "default": false}
+  ],
+  "searchable": ["key", "description"]
+}

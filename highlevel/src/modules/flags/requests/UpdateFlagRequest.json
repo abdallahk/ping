@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateFlagRequest",
+  "domain": "Flags",
+  "api": "v1",
+  "model": "Flag",
+  "operation": "update",
+  "fields": ["description", "enabled", "rollout"]
+}

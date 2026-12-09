@@ -10,7 +10,7 @@
 //! `internal/highlevel` reads it as PHP does, so the app answers alike in
 //! every language. Expressions are printed as gofmt prints them.
 
-use super::go::{go_name, param_name, quote, starting_value};
+use super::go::{go_field, go_name, param_name, quote, starting_value};
 use super::php::term;
 use crate::app::{AppManifest, FieldInfo, TypeInfo};
 use crate::logic::{Arg, Call, Cond, Does, Part, Set, Sort, Step};
@@ -742,7 +742,7 @@ impl<'a> Writer<'a> {
             }
             _ => {
                 let ty = Ty::field(field);
-                read(self, &go_name(field.column.as_deref().unwrap_or(part)), ty)
+                read(self, &go_field(field.column.as_deref().unwrap_or(part)), ty)
             }
         }
     }
@@ -1613,7 +1613,7 @@ impl<'a> Writer<'a> {
                         None => continue,
                     },
                 };
-                fields.push((Some(go_name(&column)), value));
+                fields.push((Some(go_field(&column)), value));
             }
         }
         let record = G::Composite(format!("&{model_type}"), fields);

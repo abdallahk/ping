@@ -1,0 +1,7 @@
+[
+  {
+    "kind": "schedule",
+    "when": "hourly",
+    "job": "EndLapsedSubscriptions"
+  }
+]

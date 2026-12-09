@@ -13,6 +13,8 @@
 
 const MODULE_ICONS = {
   Accounts: 'Users',
+  Operations: 'SlidersHorizontal',
+  Billing: 'Receipt',
   Payments: 'CreditCard',
   Messaging: 'MessageSquare',
   Marketing: 'Megaphone',

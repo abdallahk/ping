@@ -1,0 +1,35 @@
+{
+  "kind": "action",
+  "name": "SettingValue",
+  "domain": "Settings",
+  "params": [
+    {"name": "key", "type": "text"},
+    {"name": "fallback", "type": "text"}
+  ],
+  "returns": {"type": "text"},
+  "steps": [
+    {"first": "AppSetting", "where": {"key": "$key"}, "as": "setting"},
+    {"return": "$fallback", "when": {"call": "is.empty", "args": ["$setting.value"]}},
+    {"return": "$setting.value"}
+  ],
+  "tests": [
+    {
+      "name": "a setting that is set is read",
+      "given": {"key": "support.email", "fallback": "help@example.com"},
+      "records": {"AppSetting": [{"id": 1, "key": "support.email", "value": "care@shop.test"}]},
+      "expect": {"returns": "care@shop.test"}
+    },
+    {
+      "name": "one not set yet gives the fallback",
+      "given": {"key": "support.email", "fallback": "help@example.com"},
+      "records": {"AppSetting": []},
+      "expect": {"returns": "help@example.com"}
+    },
+    {
+      "name": "and so does one left empty",
+      "given": {"key": "support.email", "fallback": "help@example.com"},
+      "records": {"AppSetting": [{"id": 1, "key": "support.email", "value": null}]},
+      "expect": {"returns": "help@example.com"}
+    }
+  ]
+}
