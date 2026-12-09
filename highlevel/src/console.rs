@@ -41,12 +41,27 @@ const SCRIPTS: [(&str, &str); 22] = [
     ("/git.js", include_str!("console/git.js")),
     ("/modules.js", include_str!("console/modules.js")),
 ];
+/// The languages the console speaks: English, then the others, each with
+/// what it says in place of the English, written by sentence.
+pub const LANGUAGES: [&str; 10] = ["en", "zh", "hi", "es", "ar", "fr", "bn", "pt", "ru", "id"];
+const CATALOGUES: [(&str, &str); 9] = [
+    ("zh", include_str!("console/i18n/zh.json")),
+    ("hi", include_str!("console/i18n/hi.json")),
+    ("es", include_str!("console/i18n/es.json")),
+    ("ar", include_str!("console/i18n/ar.json")),
+    ("fr", include_str!("console/i18n/fr.json")),
+    ("bn", include_str!("console/i18n/bn.json")),
+    ("pt", include_str!("console/i18n/pt.json")),
+    ("ru", include_str!("console/i18n/ru.json")),
+    ("id", include_str!("console/i18n/id.json")),
+];
+const I18N: &str = include_str!("console/i18n.js");
 const STYLE: &str = include_str!("console/console.css");
 const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 106] = [
+const UI_ICONS: [&str; 107] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -55,7 +70,7 @@ const UI_ICONS: [&str; 106] = [
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "ArrowLeft", "ListChecks", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
     "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
-    "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt", "MessagesSquare", "LifeBuoy", "CalendarClock", "Heart",
+    "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt", "MessagesSquare", "LifeBuoy", "CalendarClock", "Heart", "Languages",
 ];
 
 fn icons_script() -> String {
@@ -68,6 +83,13 @@ fn asset(path: &str) -> Option<Response> {
     if path == "/icons.js" {
         return Some(Response::text(200, "text/javascript; charset=utf-8", &icons_script()));
     }
+    if path == "/i18n.js" {
+        return Some(Response::text(200, "text/javascript; charset=utf-8", I18N));
+    }
+    if let Some(lang) = path.strip_prefix("/i18n/").and_then(|p| p.strip_suffix(".js")) {
+        let lang = LANGUAGES.iter().find(|l| **l == lang)?;
+        return Some(Response::text(200, "text/javascript; charset=utf-8", &format!("I18N.use({});\n", catalogue(lang))));
+    }
     if let Some((_, script)) = SCRIPTS.iter().find(|(name, _)| *name == path) {
         return Some(Response::text(200, "text/javascript; charset=utf-8", script));
     }
@@ -78,12 +100,54 @@ fn asset(path: &str) -> Option<Response> {
     }
 }
 
-/// The page, with its token, and whether it may ask the internet for
-/// anything: `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1` says it may not.
-fn page(token: &str) -> String {
+/// What a language says in place of the English: `{}` for English itself.
+fn catalogue(lang: &str) -> Value {
+    let text = CATALOGUES.iter().find(|(l, _)| *l == lang).map_or("{}", |(_, text)| text);
+    serde_json::from_str(text).unwrap_or_else(|_| json!({}))
+}
+
+/// The language the page is served in: the one picked in the console, kept
+/// in the `highlevel-lang` cookie, or else the first of the browser's own
+/// languages the console speaks, or else English. Chinese written in its
+/// traditional characters is not taken for the simplified the console
+/// speaks: that reader is served their next language, and may pick it.
+fn language(cookie: &str, accept: &str) -> &'static str {
+    let known = |tag: &str| {
+        let tag = tag.trim().to_ascii_lowercase().replace('_', "-");
+        let traditional = ["zh-tw", "zh-hk", "zh-mo", "zh-hant"].iter().any(|t| tag == *t || tag.starts_with(&format!("{t}-")));
+        let primary = tag.split('-').next().unwrap_or_default().to_string();
+        LANGUAGES.iter().copied().find(|l| *l == primary && !traditional)
+    };
+    let picked = cookie.split(';').filter_map(|c| c.trim().strip_prefix("highlevel-lang=")).find_map(|v| LANGUAGES.iter().copied().find(|l| *l == v.trim()));
+    if let Some(lang) = picked {
+        return lang;
+    }
+    let mut wanted: Vec<(f32, usize, &str)> = accept
+        .split(',')
+        .enumerate()
+        .filter_map(|(i, part)| {
+            let mut bits = part.split(';');
+            let tag = bits.next()?.trim();
+            let q = bits.find_map(|b| b.trim().strip_prefix("q=")).map_or(Some(1.0), |q| q.trim().parse::<f32>().ok())?;
+            (q > 0.0 && !tag.is_empty() && tag != "*").then_some((q, i, tag))
+        })
+        .collect();
+    wanted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    wanted.iter().find_map(|(_, _, tag)| known(tag)).unwrap_or("en")
+}
+
+/// The page, in its language, with its token, and whether it may ask the
+/// internet for anything: `HIGHLEVEL_OFFLINE=1` or `DO_NOT_TRACK=1` says it may not.
+fn page(token: &str, lang: &str) -> String {
     let set = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
     let offline = set("HIGHLEVEL_OFFLINE") || set("DO_NOT_TRACK");
-    INDEX.replace("__TOKEN__", token).replace("__OFFLINE__", if offline { "1" } else { "" })
+    let reading = catalogue(lang)["Reading the app…"].as_str().unwrap_or("Reading the app…").replace('<', "&lt;");
+    INDEX
+        .replace("__TOKEN__", token)
+        .replace("__OFFLINE__", if offline { "1" } else { "" })
+        .replace("__LANG__", lang)
+        .replace("__DIR__", if lang == "ar" { "rtl" } else { "ltr" })
+        .replace("Reading the app…", &reading)
 }
 
 /// The largest request body taken: far more than any set of entries.
@@ -245,6 +309,9 @@ struct Request {
     query: String,
     host: String,
     token: String,
+    /// The language the page is served in, from the request's cookie and
+    /// the browser's languages.
+    lang: &'static str,
     body: Vec<u8>,
 }
 
@@ -289,6 +356,7 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, Response>> {
     let (method, target) = (parts.next()?.to_string(), parts.next()?.to_string());
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let (mut host, mut token, mut length) = (String::new(), String::new(), 0usize);
+    let (mut cookie, mut accept) = (String::new(), String::new());
     let mut seen = 0;
     loop {
         let mut header = String::new();
@@ -306,6 +374,8 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, Response>> {
             "host" => host = value.trim().to_ascii_lowercase(),
             "x-highlevel-token" => token = value.trim().to_string(),
             "content-length" => length = value.trim().parse().ok()?,
+            "cookie" => cookie = value.trim().to_string(),
+            "accept-language" => accept = value.trim().to_string(),
             _ => {}
         }
     }
@@ -316,7 +386,8 @@ fn read_request(stream: &TcpStream) -> Option<Result<Request, Response>> {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    Some(Ok(Request { method, path: path.to_string(), query: query.to_string(), host, token, body }))
+    let lang = language(&cookie, &accept);
+    Some(Ok(Request { method, path: path.to_string(), query: query.to_string(), host, token, lang, body }))
 }
 
 fn send(mut stream: &TcpStream, response: &Response) {
@@ -977,7 +1048,7 @@ impl Server {
             return Response::refused(409, "The app is being made: the console changes nothing until `highlevel new` is done.");
         }
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token)),
+            ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token, request.lang)),
             ("GET", path) if asset(path).is_some() => asset(path).unwrap_or_else(|| Response::refused(404, "Not found.")),
             ("GET", "/api/state") => Response::json(200, &self.state()),
             ("GET", "/api/rev") => {
@@ -1291,11 +1362,11 @@ impl Hub {
                 if let Some(rest) = request.path.strip_prefix("/p/") {
                     let (folder, path) = rest.split_once('/').unwrap_or((rest, ""));
                     let Some(server) = self.project(folder) else { return Response::refused(404, "There is no such project in this work directory.") };
-                    let passed = Request { method: request.method.clone(), path: format!("/{path}"), query: request.query.clone(), host: request.host.clone(), token: request.token.clone(), body: request.body.clone() };
+                    let passed = Request { method: request.method.clone(), path: format!("/{path}"), query: request.query.clone(), host: request.host.clone(), token: request.token.clone(), lang: request.lang, body: request.body.clone() };
                     return server.answer(&passed);
                 }
                 match (request.method.as_str(), request.path.as_str()) {
-                    ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token)),
+                    ("GET", "/") => Response::text(200, "text/html; charset=utf-8", &page(&self.token, request.lang)),
                     ("GET", path) if asset(path).is_some() => asset(path).unwrap_or_else(|| Response::refused(404, "Not found.")),
                     (_, path) if path.starts_with("/api/") => Response::refused(404, "Open a project first: this console serves a work directory."),
                     _ => Response::refused(404, "Not found."),
@@ -1453,6 +1524,24 @@ fn env_quoted(value: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Every icon a console script draws by name is one the page is sent,
+    /// and lucide has it: one left out shows as an empty gap.
+    #[test]
+    fn the_console_ships_every_icon_it_draws() {
+        for (file, script) in SCRIPTS {
+            for part in script.split("Icon('").skip(1) {
+                let Some((name, _)) = part.split_once('\'') else { continue };
+                if !name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) || script.contains(&format!("ShellIcon('{name}'")) {
+                    continue;
+                }
+                assert!(UI_ICONS.contains(&name), "{file} draws the icon {name}, which UI_ICONS leaves out");
+            }
+        }
+        for name in UI_ICONS {
+            assert!(crate::icons::lucide_shapes(name).is_some(), "lucide has no icon {name}");
+        }
+    }
+
     fn server() -> Server {
         Server {
             root: std::env::temp_dir().join("highlevel-console-none"),
@@ -1562,8 +1651,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[test]
+    fn the_page_is_served_in_the_language_picked_or_else_the_browsers() {
+        // The picker's cookie first, whatever the browser asks for.
+        assert_eq!(language("theme=dark; highlevel-lang=ar", "fr-FR,fr;q=0.9"), "ar");
+        // A cookie naming no language the console speaks is passed over.
+        assert_eq!(language("highlevel-lang=xx", "es-MX,es;q=0.8"), "es");
+        // The browser's languages by weight, then order; regions are dropped.
+        assert_eq!(language("", "de-DE,de;q=0.9,pt-BR;q=0.8,en;q=0.7"), "pt");
+        assert_eq!(language("", "en;q=0.5, ru;q=0.9"), "ru");
+        assert_eq!(language("", "id_ID"), "id");
+        assert_eq!(language("", "zh-CN,zh;q=0.9"), "zh");
+        // Traditional Chinese is not served as simplified: the next language is.
+        assert_eq!(language("", "zh-TW,zh-Hant;q=0.9,ja;q=0.8,en;q=0.5"), "en");
+        assert_eq!(language("", "zh-Hant-HK,hi;q=0.6"), "hi");
+        // Nothing usable, a refused language, or none at all: English.
+        assert_eq!(language("", "ja,ko;q=0.9"), "en");
+        assert_eq!(language("", "fr;q=0,*"), "en");
+        assert_eq!(language("", ""), "en");
+    }
+
+    #[test]
+    fn the_page_names_its_language_and_loads_its_words_first() {
+        let arabic = page("secret", "ar");
+        assert!(arabic.contains(r#"<html lang="ar" dir="rtl">"#));
+        let words = arabic.find(r#"<script src="/i18n/ar.js">"#).unwrap();
+        assert!(arabic.find(r#"<script src="/i18n.js">"#).unwrap() < words);
+        assert!(words < arabic.find(r#"<script src="/console.js">"#).unwrap());
+        assert!(page("secret", "fr").contains(r#"<html lang="fr" dir="ltr">"#));
+        assert!(page("secret", "en").contains("Reading the app…"));
+        for lang in LANGUAGES {
+            let script = asset(&format!("/i18n/{lang}.js")).unwrap();
+            assert!(String::from_utf8_lossy(&script.body).starts_with("I18N.use({"));
+        }
+        assert!(asset("/i18n/xx.js").is_none());
+        assert!(asset("/i18n/../console.js").is_none());
+    }
+
     fn request(method: &str, path: &str, host: &str, token: &str) -> Request {
-        Request { method: method.into(), path: path.into(), query: String::new(), host: host.into(), token: token.into(), body: Vec::new() }
+        Request { method: method.into(), path: path.into(), query: String::new(), host: host.into(), token: token.into(), lang: "en", body: Vec::new() }
     }
 
     #[test]

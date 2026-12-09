@@ -200,8 +200,8 @@ function iconAct(o, promise, done) {
   return act(promise, (r) => {
     if (done) done(r);
     const d = r.data || {};
-    const said = d.set ? 'Set ' + d.set : d.added ? 'Added ' + d.added : null;
-    if (said) toast(said + '.');
+    const said = d.set ? t('Set {icon}.', { icon: d.set }) : d.added ? t('Added {icon}.', { icon: d.added }) : null;
+    if (said) toast(said);
   }, (r) => {
     const list = problems(r);
     const words = list.map((p) => p.text + ' ' + (p.help || '')).join(' ');
@@ -244,7 +244,7 @@ function addOwnIcon(o) {
   const P = ip();
   const a = P.adding;
   if (!a || !a.data) return;
-  if (!a.name) return showOwnRefusal(o, 'Give the icon a name, in PascalCase, such as Ledger.');
+  if (!a.name) return showOwnRefusal(o, t('Give the icon a name, in PascalCase, such as Ledger.'));
   iconAct(o, tool('ui_icon', { add: a.name, data: a.data }), () => { P.adding = null; P.query[o.key] = a.name; });
 }
 
@@ -270,11 +270,11 @@ function IconPicker(o) {
   const P = ip();
   const l = lucide();
   const redraw = o.redraw || render;
-  if (l.names === undefined) return h('div', { class: 'ip' }, h('p', { class: 'muted' }, 'Reading the icons…'));
+  if (l.names === undefined) return h('div', { class: 'ip' }, h('p', { class: 'muted' }, t('Reading the icons…')));
   const count = (l.names || []).length + ownIcons().length;
   const search = h('input', {
     type: 'search', class: 'dz-icon-search ip-search', value: P.query[o.key] || '', spellcheck: 'false', autocomplete: 'off',
-    placeholder: l.names ? `Search ${count.toLocaleString()} icons, or type a name` : 'Type a name, as lucide.dev gives it', 'aria-label': 'Search the icons',
+    placeholder: l.names ? t('Search {count} icons, or type a name', { count: count.toLocaleString(I18N.locale) }) : t('Type a name, as lucide.dev gives it'), 'aria-label': t('Search the icons'),
     oninput: (e) => {
       P.query[o.key] = e.target.value;
       const res = e.target.closest('.ip').querySelector('.ip-results');
@@ -293,20 +293,20 @@ function IconPicker(o) {
     IconResults(o),
     adding && h('div', { class: 'ip-adding' },
       h('span', { class: 'ip-well' }, h('img', { src: adding.data, alt: '' })),
-      h('label', { class: 'ip-adding-name' }, h('span', { class: 'hint' }, 'Its name, from ' + adding.file),
-        h('input', { type: 'text', class: 'mono ip-name', value: adding.name, spellcheck: 'false', autocomplete: 'off', 'aria-label': 'The icon’s name',
+      h('label', { class: 'ip-adding-name' }, h('span', { class: 'hint' }, t('Its name, from {file}', { file: adding.file })),
+        h('input', { type: 'text', class: 'mono ip-name', value: adding.name, spellcheck: 'false', autocomplete: 'off', 'aria-label': t('The icon’s name'),
           oninput: (e) => { adding.name = e.target.value.trim(); },
           onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addOwnIcon(o); } } })),
-      button('Add', () => addOwnIcon(o), 'primary small'),
-      button('Cancel', () => { P.adding = null; P.refused = null; redraw(); }, 'small')),
+      button(t('Add'), () => addOwnIcon(o), 'primary small'),
+      button(t('Cancel'), () => { P.adding = null; P.refused = null; redraw(); }, 'small')),
     refused && h('div', { class: 'refused ip-refused' },
-      h('p', {}, 'Not done, and nothing was changed:'), Problems(refused.list),
-      refused.near && !adding && h('button', { type: 'button', class: 'btn small ip-near', onclick: () => o.onpick(refused.near) }, LucideIcon(refused.near), 'Use ' + refused.near),
-      refused.other && adding && h('button', { type: 'button', class: 'btn small ip-near', onclick: () => { adding.name = refused.other; P.refused = null; redraw(); } }, 'Name it ' + refused.other)),
+      h('p', {}, t('Not done, and nothing was changed:')), Problems(refused.list),
+      refused.near && !adding && h('button', { type: 'button', class: 'btn small ip-near', onclick: () => o.onpick(refused.near) }, LucideIcon(refused.near), t('Use {icon}', { icon: refused.near })),
+      refused.other && adding && h('button', { type: 'button', class: 'btn small ip-near', onclick: () => { adding.name = refused.other; P.refused = null; redraw(); } }, t('Name it {name}', { name: refused.other }))),
     (o.ondefault || o.close) && h('div', { class: 'ip-foot' },
-      o.ondefault && button(o.noDefault ? 'No icon' : 'Use the default', o.ondefault, 'small', { disabled: !!o.isDefault, title: o.isDefault ? (o.noDefault ? 'It has none now.' : 'It has its default now.') : null }),
+      o.ondefault && button(o.noDefault ? t('No icon') : t('Use the default'), o.ondefault, 'small', { disabled: !!o.isDefault, title: o.isDefault ? (o.noDefault ? t('It has none now.') : t('It has its default now.')) : null }),
       h('span', { class: 'ip-grow' }),
-      o.close && button('Close', () => closePicker(redraw), 'small')));
+      o.close && button(t('Close'), () => closePicker(redraw), 'small')));
 }
 
 function IconResults(o) {
@@ -327,18 +327,18 @@ function IconResults(o) {
     type: 'button', class: 'dz-icon-pick' + (n === o.current ? ' on' : ''), title: n, 'aria-label': n, role: 'option', 'data-icon-name': n,
     'aria-selected': n === o.current ? 'true' : 'false', onclick: () => o.onpick(n),
   }, LucideIcon(n))));
-  const add = o.add !== false && h('label', { class: 'btn small ip-add', title: 'An SVG file: kept in highlevel/icons/, drawn in the colour of the text around it' },
-    'Add an icon…', h('input', { type: 'file', class: 'ip-file', accept: '.svg,image/svg+xml', onchange: (e) => chooseOwnFile(o, e.target) }));
+  const add = o.add !== false && h('label', { class: 'btn small ip-add', title: t('An SVG file: kept in highlevel/icons/, drawn in the colour of the text around it') },
+    t('Add an icon…'), h('input', { type: 'file', class: 'ip-file', accept: '.svg,image/svg+xml', onchange: (e) => chooseOwnFile(o, e.target) }));
   return h('div', { class: 'ip-results' },
     (mine.length > 0 || add) && h('div', { class: 'ip-sec' },
-      h('div', { class: 'ip-head' }, h('span', {}, 'Your own'), add),
-      own.length ? grid(own, 'Your own icons') : h('p', { class: 'hint' }, mine.length ? 'None of yours is called that.' : 'None yet: an SVG of yours can be one.')),
+      h('div', { class: 'ip-head' }, h('span', {}, t('Your own')), add),
+      own.length ? grid(own, t('Your own icons')) : h('p', { class: 'hint' }, mine.length ? t('None of yours is called that.') : t('None yet: an SVG of yours can be one.'))),
     h('div', { class: 'ip-sec' },
-      h('div', { class: 'ip-head' }, h('span', {}, q ? 'lucide' : 'lucide, a few to start from')),
-      shown.length > 0 && grid(shown, 'lucide’s icons'),
+      h('div', { class: 'ip-head' }, h('span', {}, q ? 'lucide' : t('lucide, a few to start from'))),
+      shown.length > 0 && grid(shown, t('lucide’s icons')),
       h('p', { class: 'hint' }, !found.length
-        ? (own.length ? 'lucide has none called that.' : 'No icon has that name. Press Enter to use it as typed: if it is not an icon, the refusal names the nearest.')
-        : found.length > shown.length ? `${shown.length} of ${found.length.toLocaleString()}: narrow the search for the rest.` : o.current ? 'Chosen: ' + o.current + '.' : '')));
+        ? (own.length ? t('lucide has none called that.') : t('No icon has that name. Press Enter to use it as typed: if it is not an icon, the refusal names the nearest.'))
+        : found.length > shown.length ? t('{shown} of {total}: narrow the search for the rest.', { shown: shown.length, total: found.length.toLocaleString(I18N.locale) }) : o.current ? t('Chosen: {icon}.', { icon: o.current }) : '')));
 }
 
 /// An icon to choose, as a field: the one chosen and its name, and the
@@ -351,9 +351,9 @@ function IconField(o) {
   return h('div', { class: 'ip-field' + (open ? ' open' : ''), 'data-field': o.key },
     h('button', { type: 'button', class: 'ip-current', id: o.id || null, 'aria-expanded': open ? 'true' : 'false', onclick: () => openPicker(o.key, redraw) },
       h('span', { class: 'ip-well' + (o.current ? '' : ' quiet') }, shown ? LucideIcon(shown) : null),
-      h('span', { class: 'mono' + (o.current ? '' : ' muted') }, o.current || (o.placeholder ? o.placeholder + ', the default' : 'None')),
+      h('span', { class: 'mono' + (o.current ? '' : ' muted') }, o.current || (o.placeholder ? t('{icon}, the default', { icon: o.placeholder }) : t('None'))),
       h('span', { class: 'ip-grow' }),
-      h('span', { class: 'ip-open' }, open ? 'Close' : 'Choose…')),
+      h('span', { class: 'ip-open' }, open ? t('Close') : t('Choose…'))),
     open && IconPicker({
       ...o, close: true,
       onpick: (n) => { closePicker(); o.onpick(n); },
@@ -522,8 +522,8 @@ function AppShell(opts) {
   S.shellShut = S.shellShut || {};
   const shut = nav.layout === 'sidebar' && nav.collapsible !== 'none' && !!S.shellShut[scope];
   const trigger = nav.layout === 'sidebar' && nav.collapsible !== 'none' && h('button', {
-    type: 'button', class: 'sh-trigger', 'aria-label': shut ? 'Open the sidebar' : 'Close the sidebar',
-    title: shut ? 'Open the sidebar' : nav.collapsible === 'icon' ? 'Close the sidebar to its icons' : 'Close the sidebar',
+    type: 'button', class: 'sh-trigger', 'aria-label': shut ? t('Open the sidebar') : t('Close the sidebar'),
+    title: shut ? t('Open the sidebar') : nav.collapsible === 'icon' ? t('Close the sidebar to its icons') : t('Close the sidebar'),
     onclick: (e) => { e.stopPropagation(); S.shellShut[scope] = !shut; render(); },
   }, ShellIcon('PanelLeft'));
 

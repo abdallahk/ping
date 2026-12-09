@@ -8,9 +8,9 @@ const root = document.getElementById('app');
 const OPS = ['list', 'show', 'create', 'update', 'delete'];
 const TYPES = ['text', 'longtext', 'richtext', 'integer', 'decimal', 'money', 'boolean', 'date', 'datetime', 'email', 'enum', 'tags', 'keyvalue', 'file', 'image', 'belongs_to', 'has_many'];
 const TYPE_WORDS = {
-  text: 'Text', longtext: 'Long text', richtext: 'Formatted text', integer: 'Whole number', decimal: 'Decimal', money: 'Money', boolean: 'Yes / no',
-  date: 'Date', datetime: 'Date and time', email: 'Email', enum: 'One of a list', tags: 'Tags', keyvalue: 'Names and values', file: 'File', image: 'Image',
-  belongs_to: 'Belongs to', has_many: 'Has many',
+  text: t('Text'), longtext: t('Long text'), richtext: t('Formatted text'), integer: t('Whole number'), decimal: t('Decimal'), money: t('Money'), boolean: t('Yes / no'),
+  date: t('Date'), datetime: t('Date and time'), email: t('Email'), enum: t('One of a list'), tags: t('Tags'), keyvalue: t('Names and values'), file: t('File'), image: t('Image'),
+  belongs_to: t('Belongs to'), has_many: t('Has many'),
 };
 
 // S is everything the page knows. `state` is the server's answer; the rest is
@@ -83,7 +83,7 @@ async function hubApi(method, path, body) {
   // The page's token is the console's it came from: a console started again has another.
   if (response.status === 403) {
     consoleGone('restarted');
-    throw new Error('The console was started again.');
+    throw new Error(t('The console was started again.'));
   }
   consoleBack();
   return response.json();
@@ -100,10 +100,10 @@ function consoleCommand() {
 function consoleGone(why) {
   const { command, folder } = consoleCommand();
   const text = why === 'restarted'
-    ? ['The console was started again since this page was opened. Reload the page to carry on.']
-    : ['The console is not answering: it was stopped. Start it again with ', h('code', {}, command), folder ? [' in ', h('code', {}, folder)] : '', ', then reload this page.'];
+    ? [t('The console was started again since this page was opened. Reload the page to carry on.')]
+    : folder ? t('The console is not answering: it was stopped. Start it again with {command} in {folder}, then reload this page.', { command: h('code', {}, command), folder: h('code', {}, folder) }) : t('The console is not answering: it was stopped. Start it again with {command}, then reload this page.', { command: h('code', {}, command) });
   const bar = h('div', { class: 'gone-bar', role: 'alert' }, Icon('CircleAlert'), h('span', { class: 'grow' }, text),
-    h('button', { class: 'btn small', onclick: () => location.reload() }, 'Reload'));
+    h('button', { class: 'btn small', onclick: () => location.reload() }, t('Reload')));
   const was = document.querySelector('.gone-bar');
   if (was) was.replaceWith(bar); else document.body.append(bar);
 }
@@ -125,22 +125,22 @@ function problems(result) {
   const data = (result && result.data) || {};
   // An apply that waits for consent says what it is waiting for.
   if (data.error === 'native functions not written') {
-    return [{ text: 'Still a stub: ' + (data.missing || []).join(', ') + '.', help: 'Write the body in highlevel/native/, or tick the consent to generate with the stub in place.' }];
+    return [{ text: t('Still a stub: {names}.', { names: t.join(data.missing || []) }), help: t('Write the body in highlevel/native/, or tick the consent to generate with the stub in place.') }];
   }
   if (data.error === 'destructive changes') {
-    return [{ text: 'This would lose data: ' + (data.schema || []).filter((x) => x.destructive).map((x) => x.text).join(', ') + '.', help: 'Tick the consent to go ahead.' }];
+    return [{ text: t('This would lose data: {changes}.', { changes: t.join((data.schema || []).filter((x) => x.destructive).map((x) => x.text)) }), help: t('Tick the consent to go ahead.') }];
   }
   if (data.error === 'breaking API changes') {
-    return [{ text: 'This would break clients of the API: ' + (data.api || []).filter((x) => x.breaking).map((x) => x.text).join('; ') + '.', help: 'Tick the consent to go ahead.' }];
+    return [{ text: t('This would break clients of the API: {changes}.', { changes: (data.api || []).filter((x) => x.breaking).map((x) => x.text).join('; ') }), help: t('Tick the consent to go ahead.') }];
   }
   if (/holds no \w+ app for the generated code/.test(data.error || '')) {
     const l = LANGS[appLang()] || LANGS.php;
-    return [{ text: 'This folder is not ' + l.an + ' app yet, so apply wrote nothing: the code would have nothing to run in.', help: 'Make the app around the entries first, with Make the app in Review, or tick “Write the code here all the same” there.' }];
+    return [{ text: t('This folder is not a {framework} app yet, so apply wrote nothing: the code would have nothing to run in.', { framework: l.framework }), help: t('Make the app around the entries first, with Make the app in Review, or tick “Write the code here all the same” there.') }];
   }
   if (data.error === 'escaped files') {
-    return [{ text: 'Generated files were edited by hand: ' + (data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path).join(', ') + '.', help: 'See the difference (`highlevel diff <file>`), then move the change where Highlevel does not write, eject the file, or overwrite it (`highlevel apply --force`): Review offers each.' }];
+    return [{ text: t('Generated files were edited by hand: {files}.', { files: t.join((data.files || []).filter((x) => x.action === 'conflict').map((x) => x.path)) }), help: t('See the difference (`highlevel diff <file>`), then move the change where Highlevel does not write, eject the file, or overwrite it (`highlevel apply --force`): Review offers each.') }];
   }
-  const text = data.error || (result && (result.text || result.error)) || 'It did not work, and nothing was changed.';
+  const text = data.error || (result && (result.text || result.error)) || t('It did not work, and nothing was changed.');
   return [{ text: String(text).replace(/^error: /, '') }];
 }
 
@@ -164,7 +164,7 @@ function toast(text, kind) {
 /// starts on `yes`; Escape, Cancel or a press outside it answer no. Tab stays
 /// inside it, and focus goes back where it was.
 function ask(question, more) {
-  const { yes = 'Go ahead', no = 'Cancel', detail, danger = true } = more || {};
+  const { yes = t('Go ahead'), no = t('Cancel'), detail, danger = true } = more || {};
   return new Promise((resolve) => {
     const was = document.activeElement;
     let answered = false;
@@ -217,7 +217,7 @@ async function act(promise, done, refused) {
   try {
     result = await promise;
   } catch (e) {
-    result = { ok: false, text: 'The console is not answering. Is `highlevel console` still running?' };
+    result = { ok: false, text: t('The console is not answering. Is `highlevel console` still running?') };
   }
   const settle = () => { S.busy = false; document.body.classList.remove('busy'); };
   if (!result.ok) {
@@ -251,10 +251,10 @@ function showError(list) {
   // Where the field's own form is open, its ticks say what the command line would.
   const form = near && near.querySelector('.field-form');
   const shown = (list || []).map((p) => (form && p.code === 'schema' && /(make|keep) it optional/.test(p.help || '')
-    ? { ...p, help: 'Tick “May be empty”' + (/default/.test(p.help) ? ', or give it a value under “Starts as”' : '') + ', then save the field again.' }
+    ? { ...p, help: /default/.test(p.help) ? t('Tick “May be empty”, or give it a value under “Starts as”, then save the field again.') : t('Tick “May be empty”, then save the field again.') }
     : p));
   if (slot) {
-    slot.replaceChildren(list ? h('div', { class: 'refused' }, h('p', {}, 'Not done, and nothing was changed:'), Problems(shown)) : '');
+    slot.replaceChildren(list ? h('div', { class: 'refused' }, h('p', {}, t('Not done, and nothing was changed:')), Problems(shown)) : '');
     if (list) slot.scrollIntoView({ block: 'nearest' });
   } else if (list) {
     toast(list.map((p) => p.text).join(' '), 'bad');
@@ -340,9 +340,27 @@ function saveEntries(changes, done) {
 const words = (name) => String(name).replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
 const title = (name) => { const w = words(name); return w.charAt(0).toUpperCase() + w.slice(1); };
 const lower = (name) => words(name).toLowerCase();
-/// The name of an entity in a sentence: `a customer`, `an order`.
-const an = (model) => (/^[aeio]/i.test(model) ? 'an ' : 'a ') + lower(model);
-const An = (model) => 'A' + an(model).slice(1);
+/// The name of an entity in a sentence: `a customer`, `an order`, and
+/// `orders` for many. English says a name with its article and makes it
+/// plural; the other languages name the model as it is written.
+const inEnglish = () => I18N.lang === 'en';
+/// A record's moment (created, updated or deleted, as an event entry names
+/// it) in a whole sentence of the console's language, so no English word is
+/// left inside another language's sentence.
+function moment(on, form, vars) {
+  const forms = {
+    when: { created: () => t('when created'), updated: () => t('when updated'), deleted: () => t('when deleted') },
+    modelIs: { created: () => t('when {model} is created', vars), updated: () => t('when {model} is updated', vars), deleted: () => t('when {model} is deleted', vars) },
+    recordIs: { created: () => t('{record} is created', vars), updated: () => t('{record} is updated', vars), deleted: () => t('{record} is deleted', vars) },
+    aModelIs: { created: () => t('{a_model} is created', vars), updated: () => t('{a_model} is updated', vars), deleted: () => t('{a_model} is deleted', vars) },
+  };
+  const said = forms[form] && forms[form][on];
+  return said ? said() : on;
+}
+const an = (model) => (/^[aeio]/i.test(model) ? t('an {name}', { name: inEnglish() ? lower(model) : words(model) }) : t('a {name}', { name: inEnglish() ? lower(model) : words(model) }));
+const An = (model) => (/^[aeio]/i.test(model) ? t('An {name}', { name: inEnglish() ? lower(model) : words(model) }) : t('A {name}', { name: inEnglish() ? lower(model) : words(model) }));
+const many = (model) => (inEnglish() ? plural(lower(model)) : words(model));
+const Many = (model) => (inEnglish() ? plural(title(model)) : title(model));
 function plural(word) {
   if (/(s|x|z|ch|sh)$/i.test(word)) return word + 'es';
   if (/[^aeiou]y$/i.test(word)) return word.slice(0, -1) + 'ies';
@@ -362,7 +380,7 @@ function sample(model, path, row) {
   if (f.type === 'money') return ['120.00', '48.50', '1,299.00'][row % 3];
   if (f.type === 'decimal') return ['4.5', '12.25', '0.8'][row % 3];
   if (f.type === 'integer') return ['3', '12', '1'][row % 3];
-  if (f.type === 'boolean') return ['Yes', 'No', 'Yes'][row % 3];
+  if (f.type === 'boolean') return [t('Yes'), t('No'), t('Yes')][row % 3];
   if (f.type === 'date') return ['14 Mar 2026', '2 Apr 2026', '19 May 2026'][row % 3];
   if (f.type === 'datetime') return ['14 Mar, 09:12', '2 Apr, 16:40', '19 May, 11:05'][row % 3];
   if (f.type === 'email') return ['ada@example.com', 'grace@example.com', 'alan@example.com'][row % 3];
@@ -373,10 +391,10 @@ function sample(model, path, row) {
   if (f.type === 'keyvalue') return ['color Oak · size Large', 'color Walnut', '—'][row % 3];
   if (f.type === 'file') return [f.name + '-1001.pdf', f.name + '-1002.pdf', '—'][row % 3];
   if (f.type === 'image') return [f.name + '-1001.jpg', '—', f.name + '-1003.jpg'][row % 3];
-  if (f.type === 'richtext') return ['Leave at the side door.', 'Gift wrapped, please.', 'Call on arrival.'][row % 3];
+  if (f.type === 'richtext') return [t('Leave at the side door.'), t('Gift wrapped, please.'), t('Call on arrival.')][row % 3];
   if (/name$/.test(f.name)) return ['Ada Lovelace', 'Grace Hopper', 'Alan Turing'][row % 3];
   if (/(number|code|sku|ref|slug)$/.test(f.name)) return ['A-1001', 'A-1002', 'A-1003'][row % 3];
-  if (f.type === 'longtext') return ['Leave at the side door.', 'Gift wrapped, please.', 'Call on arrival.'][row % 3];
+  if (f.type === 'longtext') return [t('Leave at the side door.'), t('Gift wrapped, please.'), t('Call on arrival.')][row % 3];
   return title(f.name) + ' ' + (row + 1);
 }
 
@@ -413,9 +431,9 @@ function unplanned() {
   if (diagnostics().length) return [];
   const check = S.state.check || {};
   const status = S.state.status || {};
-  if (check.ok === false) return [{ message: check.error || 'The entries could not be checked.' }];
+  if (check.ok === false) return [{ message: check.error || t('The entries could not be checked.') }];
   if ((status.plan_errors || []).length) return status.plan_errors;
-  if (status.ok === false || !status.pending) return [{ message: status.error || 'The plan cannot be made.' }];
+  if (status.ok === false || !status.pending) return [{ message: status.error || t('The plan cannot be made.') }];
   return [];
 }
 
@@ -439,32 +457,31 @@ function refusals() {
   const allowed = devAllows();
   const lang = appLang();
   const out = [];
-  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   // No app here yet is no refusal: nothing is wrong. The header says it, and
   // Review offers the consent that writes the code here all the same.
   const stubs = stubbed();
   if (stubs.length && !allowed.includes('allow_stubs')) {
-    out.push({ kind: 'stubs', short: stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', text: 'These native functions are not written in ' + lang + ' yet: ' + stubs.join(', ') + '.' });
+    out.push({ kind: 'stubs', short: t.n(stubs.length, '{names} is still a stub', '{names} are still a stub', { names: t.join(stubs) }), text: t('These native functions are not written in {lang} yet: {names}.', { lang, names: t.join(stubs) }) });
   }
   const edited = files.filter((f) => f.action === 'conflict' && /^escaped/.test(f.note || ''));
   if (edited.length) {
     out.push({ kind: 'edited', files: edited,
-      short: edited.length === 1 ? 'a generated file was edited by hand' : plural(edited.length, 'generated file was', 'generated files were') + ' edited by hand',
-      text: plural(edited.length, 'file changed by hand stands', 'files changed by hand stand') + ' in the way: ' + edited.map((f) => f.path).join(', ') + '.' });
+      short: t.n(edited.length, 'a generated file was edited by hand', '{n} generated files were edited by hand'),
+      text: t.n(edited.length, '{n} file changed by hand stands in the way: {files}.', '{n} files changed by hand stand in the way: {files}.', { files: t.join(edited.map((f) => f.path)) }) });
   }
   const other = files.filter((f) => f.action === 'conflict' && !/^escaped/.test(f.note || ''));
   if (other.length) {
     out.push({ kind: 'other', files: other,
-      short: other.length === 1 ? 'a file of yours is in the way' : plural(other.length, 'file of yours is', 'files of yours are') + ' in the way',
-      text: other.map((f) => f.path + ': ' + (f.note || 'in the way')).join('; ') + '.' });
+      short: t.n(other.length, 'a file of yours is in the way', '{n} files of yours are in the way'),
+      text: other.map((f) => f.path + ': ' + (f.note || t('in the way'))).join('; ') + '.' });
   }
   const losing = (plan.schema || []).filter((s) => s.destructive);
   if (losing.length && !allowed.includes('allow_destructive')) {
-    out.push({ kind: 'destructive', short: 'it would lose data, and waits for your consent', text: 'This would lose data: ' + losing.map((s) => s.text).join(', ') + '.' });
+    out.push({ kind: 'destructive', short: t('it would lose data, and waits for your consent'), text: t('This would lose data: {changes}.', { changes: t.join(losing.map((s) => s.text)) }) });
   }
   const broken = (plan.api || []).filter((s) => s.breaking);
   if (broken.length && !allowed.includes('allow_breaking')) {
-    out.push({ kind: 'breaking', short: 'it would break clients of the API, and waits for your consent', text: 'This would break clients of the API as it was last applied: ' + broken.map((s) => s.text).join('; ') + '.' });
+    out.push({ kind: 'breaking', short: t('it would break clients of the API, and waits for your consent'), text: t('This would break clients of the API as it was last applied: {changes}.', { changes: broken.map((s) => s.text).join('; ') }) });
   }
   return out;
 }
@@ -479,7 +496,7 @@ function blockedNow() {
   if (dev && dev.applying) return null;
   const last = dev && dev.last;
   if (last && !last.ok && last.rev === S.state.rev) {
-    const said = String(last.text || '').split('\n').find((line) => line.trim()) || 'the apply was refused';
+    const said = String(last.text || '').split('\n').find((line) => line.trim()) || t('the apply was refused');
     // Its first line, short of what says only that it was refused.
     return { why, last, reason: why.length ? why[0].short : said.replace(/^error: /, '').replace(/^.*nothing was changed: /, '') };
   }
@@ -495,7 +512,7 @@ function migrationFailed() {
   const m = dev && dev.migration;
   if (!m || m.ok || dev.applying) return null;
   const lines = String(m.text || '').split('\n').filter((line) => line.trim() && line !== '…');
-  return { ...m, reason: lines.length ? lines[lines.length - 1] : 'php artisan migrate failed' };
+  return { ...m, reason: lines.length ? lines[lines.length - 1] : t('{command} failed', { command: 'php artisan migrate' }) };
 }
 
 // ---------------------------------------------------------------- the frame
@@ -523,25 +540,25 @@ function Rail() {
   const link = (label, target, sub) => h('a', { class: 'rail-link', href: '#' + target, onclick: (e) => { e.preventDefault(); focusId(target); } }, label, sub && h('span', { class: 'sub' }, sub));
   const natives = functions().filter((f) => f.kind === 'native').length;
   return h('nav', { class: 'rail' },
-    h('div', { class: 'rail-head' }, 'Models', h('button', { class: 'add', title: 'Add a model', onclick: () => openPanel('new-entity') }, '+')),
+    h('div', { class: 'rail-head' }, t('Models'), h('button', { class: 'add', title: t('Add a model'), onclick: () => openPanel('new-entity') }, '+')),
     Object.keys(byDomain).sort().map((domain) => [
       domain && h('div', { class: 'rail-domain' }, domain),
       byDomain[domain].map((name) => link(name, 'lane-' + name, fieldsOf(name).length || '')),
     ]),
-    !models().length && h('p', { class: 'rail-empty' }, 'None yet.'),
-    h('div', { class: 'rail-head' }, 'Jobs', h('button', { class: 'add', title: 'Add a job', onclick: () => openPanel('new-job') }, '+')),
+    !models().length && h('p', { class: 'rail-empty' }, t('None yet.')),
+    h('div', { class: 'rail-head' }, t('Jobs'), h('button', { class: 'add', title: t('Add a job'), onclick: () => openPanel('new-job') }, '+')),
     jobs().map((j) => link(j.entry.name, 'job-' + j.entry.name, (j.entry.steps || []).length || '')),
-    !jobs().length && h('p', { class: 'rail-empty' }, 'None yet.'),
-    h('div', { class: 'rail-head' }, 'Actions', h('button', { class: 'add', title: 'Add an action', onclick: () => openPanel('new-action') }, '+')),
+    !jobs().length && h('p', { class: 'rail-empty' }, t('None yet.')),
+    h('div', { class: 'rail-head' }, t('Actions'), h('button', { class: 'add', title: t('Add an action'), onclick: () => openPanel('new-action') }, '+')),
     actions().map((a) => link(a.entry.name, 'action-' + a.entry.name, (a.entry.steps || []).length || '')),
-    !actions().length && h('p', { class: 'rail-empty' }, 'None yet.'),
-    h('div', { class: 'rail-head' }, 'Notifications', h('button', { class: 'add', title: 'Add a notification', onclick: () => openPanel('new-notification') }, '+')),
+    !actions().length && h('p', { class: 'rail-empty' }, t('None yet.')),
+    h('div', { class: 'rail-head' }, t('Notifications'), h('button', { class: 'add', title: t('Add a notification'), onclick: () => openPanel('new-notification') }, '+')),
     notifications().map((n) => link(n.entry.name, 'note-' + n.entry.name)),
-    !notifications().length && h('p', { class: 'rail-empty' }, 'None yet.'),
+    !notifications().length && h('p', { class: 'rail-empty' }, t('None yet.')),
     h('div', { class: 'rail-foot' },
-      h('button', { class: 'rail-link', onclick: () => switchView('library') }, 'Function library', h('span', { class: 'sub' }, natives ? natives + ' native' : '')),
-      h('button', { class: 'rail-link', onclick: () => openPanel('app') }, 'App settings'),
-      h('button', { class: 'rail-link', onclick: () => startWizard() }, 'Setup wizard')));
+      h('button', { class: 'rail-link', onclick: () => switchView('library') }, t('Function library'), h('span', { class: 'sub' }, natives ? t.n(natives, '{n} native', '{n} native') : '')),
+      h('button', { class: 'rail-link', onclick: () => openPanel('app') }, t('App settings')),
+      h('button', { class: 'rail-link', onclick: () => startWizard() }, t('Setup wizard'))));
 }
 
 function Frame(number, label, target, body, note, kind) {
@@ -580,17 +597,17 @@ function EntityScreen(name) {
   return [
     h('table', { class: 'fields' },
       h('tbody', {},
-        h('tr', { class: 'given' }, h('td', {}, 'id'), h('td', {}, 'given')),
+        h('tr', { class: 'given' }, h('td', {}, 'id'), h('td', {}, t('given'))),
         fs.map((f) => h('tr', {},
-          h('td', {}, f.name, f.optional ? h('i', { class: 'opt', title: 'May be empty' }, '?') : '', f.unique ? h('i', { class: 'uniq', title: 'No two records share a value' }, 'unique') : ''),
+          h('td', {}, f.name, f.optional ? h('i', { class: 'opt', title: t('May be empty') }, '?') : '', f.unique ? h('i', { class: 'uniq', title: t('No two records share a value') }, t('unique')) : ''),
           h('td', { class: 'ty ty-' + f.type }, typeText(f), f.default !== undefined ? h('i', { class: 'def' }, ' = ' + f.default) : ''))),
-        h('tr', { class: 'given' }, h('td', {}, 'created_at, updated_at'), h('td', {}, 'given')))),
-    (m.searchable || []).length ? h('p', { class: 'foot' }, 'Search looks in ', m.searchable.join(', ')) : '',
+        h('tr', { class: 'given' }, h('td', {}, 'created_at, updated_at'), h('td', {}, t('given'))))),
+    (m.searchable || []).length ? h('p', { class: 'foot' }, t('Search looks in {fields}', { fields: t.join(m.searchable) })) : '',
   ];
 }
 
 function TableScreen(name, ctrl) {
-  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'Not in the API yet: it has no resource.'), h('span', { class: 'link' }, 'Add its resource'));
+  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, t('Not in the API yet: it has no resource.')), h('span', { class: 'link' }, t('Add its resource')));
   const c = ctrl.entry;
   const res = named('resource', c.resource);
   const columns = (res ? res.entry.fields : ['id']) || [];
@@ -599,12 +616,12 @@ function TableScreen(name, ctrl) {
   const searchable = ((named('model', name).entry.searchable) || []).length > 0;
   const shown = columns.slice(0, 5);
   return [
-    h('div', { class: 'screen-bar' }, h('strong', {}, plural(title(name))), searchable && h('span', { class: 'search' }, 'Search…')),
+    h('div', { class: 'screen-bar' }, h('strong', {}, plural(title(name))), searchable && h('span', { class: 'search' }, t('Search…'))),
     (c.filters || []).length ? h('div', { class: 'chips' }, c.filters.map((f) => h('span', { class: 'chip' }, title(f), ' ▾'))) : '',
     h('table', { class: 'rows' },
       h('thead', {}, h('tr', {}, shown.map((col) => h('th', {}, title(col.split('.').join(' ')), (c.sorts || []).includes(col) ? h('i', { class: 'sort' }, '⇅') : '')), columns.length > shown.length && h('th', {}, '+' + (columns.length - shown.length)))),
       h('tbody', {}, [0, 1, 2].map((row) => h('tr', {}, shown.map((col) => h('td', {}, sample(name, col, row))), columns.length > shown.length && h('td', {}, '…'))))),
-    h('p', { class: 'foot' }, lists ? '' : 'No list: records are fetched one at a time. ', route ? code(route.method + ' ' + route.path.replace(/\/\{[^}]+\}$/, lists ? '' : '/{id}')) : ''),
+    h('p', { class: 'foot' }, lists ? '' : t('No list: records are fetched one at a time.') + ' ', route ? code(route.method + ' ' + route.path.replace(/\/\{[^}]+\}$/, lists ? '' : '/{id}')) : ''),
   ];
 }
 
@@ -613,33 +630,33 @@ function Control(model, f) {
   let box;
   if (f.type === 'boolean') box = h('span', { class: 'toggle' + (f.default ? ' yes' : '') });
   else if (f.type === 'enum') box = h('span', { class: 'box pick' }, String(f.default !== undefined ? f.default : (f.values || [''])[0]));
-  else if (f.type === 'belongs_to') box = h('span', { class: 'box pick' }, 'Choose ' + lower(f.model) + '…');
+  else if (f.type === 'belongs_to') box = h('span', { class: 'box pick' }, t('Choose {model}…', { model: lower(f.model) }));
   else if (f.type === 'longtext') box = h('span', { class: 'box tall' });
   else if (f.type === 'richtext') box = h('span', { class: 'box tall rich' }, h('span', { class: 'rich-tools' }, 'B  I  H  •  1.  “  ⌁'));
-  else if (f.type === 'tags') box = h('span', { class: 'box chips-box' }, (f.values && f.values.length ? f.values.slice(0, 4) : ['Add a tag…']).map((v) => h('span', { class: f.values && f.values.length ? 'mini-chip' + ([].concat(f.default || []).includes(v) ? ' on' : '') : '' }, v)));
-  else if (f.type === 'keyvalue') box = h('span', { class: 'pair-box' }, h('span', { class: 'box' }, 'Name'), h('span', { class: 'box' }, 'Value'));
-  else if (f.type === 'file' || f.type === 'image') box = h('span', { class: 'box drop' }, f.type === 'image' ? 'Choose an image' : 'Choose a file');
-  else if (f.type === 'date' || f.type === 'datetime') box = h('span', { class: 'box when' }, f.type === 'date' ? 'dd / mm / yyyy' : 'dd / mm / yyyy, --:--');
+  else if (f.type === 'tags') box = h('span', { class: 'box chips-box' }, (f.values && f.values.length ? f.values.slice(0, 4) : [t('Add a tag…')]).map((v) => h('span', { class: f.values && f.values.length ? 'mini-chip' + ([].concat(f.default || []).includes(v) ? ' on' : '') : '' }, v)));
+  else if (f.type === 'keyvalue') box = h('span', { class: 'pair-box' }, h('span', { class: 'box' }, t('Name')), h('span', { class: 'box' }, t('Value')));
+  else if (f.type === 'file' || f.type === 'image') box = h('span', { class: 'box drop' }, f.type === 'image' ? t('Choose an image') : t('Choose a file'));
+  else if (f.type === 'date' || f.type === 'datetime') box = h('span', { class: 'box when' }, f.type === 'date' ? t('dd / mm / yyyy') : t('dd / mm / yyyy, --:--'));
   else box = h('span', { class: 'box' + (['money', 'integer', 'decimal'].includes(f.type) ? ' num' : '') }, f.default !== undefined ? String(f.default) : '');
   return h('div', { class: 'ctl' }, label, box);
 }
 
 function FormScreen(name, ctrl, op) {
-  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, 'No form: not in the API yet.'));
+  if (!ctrl) return h('div', { class: 'blank' }, h('p', {}, t('No form: not in the API yet.')));
   const c = ctrl.entry;
   if (!(c.operations || []).includes(op)) {
-    return h('div', { class: 'blank' }, h('p', {}, op === 'create' ? 'Records are not created through the API.' : 'Records are not changed through the API.'), h('span', { class: 'link' }, 'Allow it'));
+    return h('div', { class: 'blank' }, h('p', {}, op === 'create' ? t('Records are not created through the API.') : t('Records are not changed through the API.')), h('span', { class: 'link' }, t('Allow it')));
   }
   const req = named('request', (c.requests || {})[op]);
   const wanted = (req ? req.entry.fields : []) || [];
   const fs = wanted.map((n) => fieldsOf(name).find((f) => f.name === n) || { name: n, type: 'text' });
   const route = routeOf(name, c.api, op);
   return [
-    h('div', { class: 'screen-bar' }, h('strong', {}, (op === 'create' ? 'New ' : 'Edit ') + lower(name))),
-    h('div', { class: 'form' }, fs.map((f) => Control(name, f)), !fs.length && h('p', { class: 'muted' }, 'No inputs.')),
+    h('div', { class: 'screen-bar' }, h('strong', {}, op === 'create' ? t('New {model}', { model: lower(name) }) : t('Edit {model}', { model: lower(name) }))),
+    h('div', { class: 'form' }, fs.map((f) => Control(name, f)), !fs.length && h('p', { class: 'muted' }, t('No inputs.'))),
     h('div', { class: 'form-end' },
-      h('span', { class: 'fake-btn' }, op === 'create' ? 'Create' : 'Save'),
-      op === 'update' && (c.operations || []).includes('delete') && h('span', { class: 'fake-btn danger' }, 'Delete')),
+      h('span', { class: 'fake-btn' }, op === 'create' ? t('Create') : t('Save')),
+      op === 'update' && (c.operations || []).includes('delete') && h('span', { class: 'fake-btn danger' }, t('Delete'))),
     route && h('p', { class: 'foot' }, code(route.method + ' ' + route.path)),
   ];
 }
@@ -647,28 +664,28 @@ function FormScreen(name, ctrl, op) {
 /// Who a policy's rule lets in, in words. A role is named as it is written,
 /// never made plural by rule: `role:staff` is the staff role, not "staffs".
 function whoText(who) {
-  if (who === 'public') return 'anyone';
-  if (who === 'authenticated') return 'signed-in users';
-  if (who.startsWith('role:')) return who.slice(5) + ' role';
-  if (who.startsWith('owner:')) return 'its ' + who.slice(6);
+  if (who === 'public') return t('anyone');
+  if (who === 'authenticated') return t('signed-in users');
+  if (who.startsWith('role:')) return t('{role} role', { role: who.slice(5) });
+  if (who.startsWith('owner:')) return t('its {field}', { field: who.slice(6) });
   return who;
 }
 
 function AccessScreen(name) {
   const policy = policyOf(name);
-  if (!policy) return h('div', { class: 'blank' }, h('p', {}, 'No policy: nobody may use it through the API.'), h('span', { class: 'link' }, 'Add its policy'));
+  if (!policy) return h('div', { class: 'blank' }, h('p', {}, t('No policy: nobody may use it through the API.')), h('span', { class: 'link' }, t('Add its policy')));
   const rules = policy.entry.rules || {};
   const own = controllersOf(name).flatMap((c) => (c.entry.endpoints || []).map((e) => e.name));
   return h('table', { class: 'access' }, h('tbody', {}, [...OPS, ...new Set(own)].map((op) => h('tr', {},
     h('th', {}, op),
-    h('td', {}, (rules[op] || []).length ? rules[op].map((w) => h('span', { class: 'who who-' + w.split(':')[0] }, whoText(w))) : h('span', { class: 'who none' }, 'no one'))))));
+    h('td', {}, (rules[op] || []).length ? rules[op].map((w) => h('span', { class: 'who who-' + w.split(':')[0] }, whoText(w))) : h('span', { class: 'who none' }, t('no one')))))));
 }
 
 function HooksScreen(name) {
   const hooks = hooksOf(name);
-  if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, 'No hooks: no job starts when a record changes.'), h('span', { class: 'link' }, 'Add a hook'));
+  if (!hooks.length) return h('div', { class: 'blank' }, h('p', {}, t('No hooks: no job starts when a record changes.')), h('span', { class: 'link' }, t('Add a hook')));
   return h('ul', { class: 'triggers' }, hooks.map((hook) => h('li', {},
-    h('span', { class: 'on' }, 'when ' + hook.on), h('span', { class: 'then' }, '→'), laneLink('job-' + hook.job, hook.job))));
+    h('span', { class: 'on' }, moment(hook.on, 'when')), h('span', { class: 'then' }, '→'), laneLink('job-' + hook.job, hook.job))));
 }
 
 function EntityLane(m) {
@@ -682,26 +699,26 @@ function EntityLane(m) {
   const group = (kind, ...kids) => h('div', { class: 'frow fr-' + kind }, kids);
   return h('section', { class: 'lane entity-lane', id: 'lane-' + name, 'data-map': 'entity' },
     h('header', { class: 'lane-head' },
-      h('h2', {}, name), m.entry.domain && tag(m.entry.domain, 'domain'), api && tag('api ' + ctrls.map((c) => c.entry.api).join(', '), 'api'),
+      h('h2', {}, name), m.entry.domain && tag(m.entry.domain, 'domain'), api && tag(t('api {versions}', { versions: t.join(ctrls.map((c) => c.entry.api)) }), 'api'),
       meaning && h('p', { class: 'meaning' }, meaning)),
     h('div', { class: 'frames model-frames' },
       group('ab',
         group('a',
-          Frame(1, 'Model', { type: 'entity', model: name }, EntityScreen(name), fieldsOf(name).length + ' fields'),
-          Arrow('listed as'),
-          Frame(2, 'Table', { type: 'table', model: name }, TableScreen(name, ctrl), null, 'f-table')),
+          Frame(1, t('Model'), { type: 'entity', model: name }, EntityScreen(name), t.n(fieldsOf(name).length, '{n} fields', '{n} fields')),
+          Arrow(t('listed as')),
+          Frame(2, t('Table'), { type: 'table', model: name }, TableScreen(name, ctrl), null, 'f-table')),
         group('b',
-          Arrow('filled in with'),
-          Frame(3, 'New form', { type: 'form', model: name, op: 'create' }, FormScreen(name, ctrl, 'create')),
+          Arrow(t('filled in with')),
+          Frame(3, t('New form'), { type: 'form', model: name, op: 'create' }, FormScreen(name, ctrl, 'create')),
           Arrow(),
-          Frame(4, 'Edit form', { type: 'form', model: name, op: 'update' }, FormScreen(name, ctrl, 'update')))),
+          Frame(4, t('Edit form'), { type: 'form', model: name, op: 'update' }, FormScreen(name, ctrl, 'update')))),
       group('c',
-        Arrow('guarded by'),
-        Frame(5, 'Policy', { type: 'access', model: name }, AccessScreen(name)),
-        Arrow('on a change'),
-        Frame(6, 'Hooks', { type: 'triggers', model: name }, HooksScreen(name)),
-        Arrow('and serves'),
-        Frame(7, 'Endpoints', { type: 'endpoints', model: name }, ActionsScreen(name), null, 'f-endpoints'))));
+        Arrow(t('guarded by')),
+        Frame(5, t('Policy'), { type: 'access', model: name }, AccessScreen(name)),
+        Arrow(t('on a change')),
+        Frame(6, t('Hooks'), { type: 'triggers', model: name }, HooksScreen(name)),
+        Arrow(t('and serves')),
+        Frame(7, t('Endpoints'), { type: 'endpoints', model: name }, ActionsScreen(name), null, 'f-endpoints'))));
 }
 
 function StartScreen(job) {
@@ -710,11 +727,11 @@ function StartScreen(job) {
   const none = !starts.hooks.length && !starts.schedules.length && !starts.commands.length;
   return [
     h('ul', { class: 'starts' },
-      starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), 'when ', laneLink('lane-' + s.model, s.model), ' is ' + s.on)),
+      starts.hooks.map((s) => h('li', {}, h('i', { class: 'ic rec' }), moment(s.on, 'modelIs', { model: laneLink('lane-' + s.model, s.model) }))),
       starts.schedules.map((s) => h('li', {}, h('i', { class: 'ic clock' }), s.when, s.timezone ? ' (' + s.timezone + ')' : '')),
       starts.commands.map((c) => h('li', {}, h('i', { class: 'ic term' }), code(commandLine(c.signature)))),
-      none && h('li', { class: 'muted' }, 'Nothing starts it yet.')),
-    (j.params || []).length ? h('p', { class: 'foot' }, 'Given ', j.params.map((p, i) => [i ? ', ' : '', h('span', { class: 'ref' }, p.name), ' (' + p.type + ')'])) : '',
+      none && h('li', { class: 'muted' }, t('Nothing starts it yet.'))),
+    (j.params || []).length ? h('p', { class: 'foot' }, t('Given {params}', { params: j.params.map((p, i) => [i ? ', ' : '', h('span', { class: 'ref' }, p.name), ' (' + p.type + ')']) })) : '',
   ];
 }
 
@@ -722,9 +739,9 @@ function StartScreen(job) {
 
 /// The languages an app is generated in, each on its framework and its starter kit.
 const LANGS = {
-  php: { name: 'PHP', framework: 'Laravel', an: 'a Laravel', kit: 'php-react' },
-  go: { name: 'Go', framework: 'Laravel for Go', an: 'a Laravel for Go', kit: 'go-react' },
-  rust: { name: 'Rust', framework: 'Laravel for Rust', an: 'a Laravel for Rust', kit: 'rust-react' },
+  php: { name: 'PHP', framework: 'Laravel', an: t('a {name}', { name: 'Laravel' }), kit: 'php-react' },
+  go: { name: 'Go', framework: 'Laravel for Go', an: t('a {name}', { name: 'Laravel for Go' }), kit: 'go-react' },
+  rust: { name: 'Rust', framework: 'Laravel for Rust', an: t('a {name}', { name: 'Laravel for Rust' }), kit: 'rust-react' },
 };
 
 /// The language the app is generated in: the first of its targets.
@@ -743,9 +760,9 @@ const nativeFile = (name, lang) => 'highlevel/native/' + name + ({ go: '.go', ru
 
 /// What each language needs to make its app, as `highlevel doctor` checks it.
 const NEEDS = {
-  php: 'PHP 8.3 or later, Composer, Node.js and pnpm',
-  go: 'Go, Node.js and the Laravel CLI',
-  rust: 'Rust, Node.js and the Laravel CLI',
+  php: t('PHP 8.3 or later, Composer, Node.js and pnpm'),
+  go: t('Go, Node.js and the Laravel CLI'),
+  rust: t('Rust, Node.js and the Laravel CLI'),
 };
 
 // ---------------------------------------------------------------- making the app
@@ -787,9 +804,9 @@ async function makePoll(force) {
     Sound.play(m.ok ? 'done' : m.stopping ? 'click' : 'error');
     await reload();
     render();
-    if (m.ok) toast('The app is made, in this folder.');
-    else if (m.stopping) toast('Stopped: `highlevel new` did not finish.');
-    else toast('`highlevel new` did not finish: its last lines say why.', 'bad');
+    if (m.ok) toast(t('The app is made, in this folder.'));
+    else if (m.stopping) toast(t('Stopped: `highlevel new` did not finish.'));
+    else toast(t('`highlevel new` did not finish: its last lines say why.'), 'bad');
     return;
   }
   if (was !== m.running) { render(); return; }
@@ -810,7 +827,7 @@ async function makePoll(force) {
 /// How long the run has taken, while it runs.
 function makeTook() {
   const secs = S.make.started ? Math.round((Date.now() - S.make.started) / 1000) : 0;
-  return secs < 60 ? secs + 's' : Math.floor(secs / 60) + 'm ' + String(secs % 60).padStart(2, '0') + 's';
+  return secs < 60 ? t('{seconds}s', { seconds: secs }) : t('{minutes}m {seconds}s', { minutes: Math.floor(secs / 60), seconds: String(secs % 60).padStart(2, '0') });
 }
 
 /// The log's lines, each step's command picked out.
@@ -827,7 +844,7 @@ function makeLacks() {
 /// carries on where some steps were done, and starts afresh where the run
 /// made nothing, as when the starter kit's own download failed.
 function makingAgain() {
-  return S.state && S.state.unfinished ? 'Making it again carries on from the step that stopped.' : 'Nothing was made, so making it again starts afresh.';
+  return S.state && S.state.unfinished ? t('Making it again carries on from the step that stopped.') : t('Nothing was made, so making it again starts afresh.');
 }
 
 /// Causes people often meet, read from the output of the step that failed:
@@ -835,45 +852,45 @@ function makingAgain() {
 const MAKE_TROUBLES = [
   {
     when: /Could not authenticate against github\.com|API rate limit exceeded|api\.github\.com.*\b(403|429)\b/i,
-    title: 'GitHub turned Composer away',
-    text: 'Composer downloads the starter kit’s packages from GitHub, and GitHub refused it: it limits the downloads it serves to a network, and a slow or filtered connection makes Composer ask more. Wait a few minutes and make it again, or give Composer a GitHub token, which lifts the limit. A token with no scopes will do:',
+    title: t('GitHub turned Composer away'),
+    text: t('Composer downloads the starter kit’s packages from GitHub, and GitHub refused it: it limits the downloads it serves to a network, and a slow or filtered connection makes Composer ask more. Wait a few minutes and make it again, or give Composer a GitHub token, which lifts the limit. A token with no scopes will do:'),
     command: 'composer config --global --auth github-oauth.github.com <token>',
-    link: ['Make a token on GitHub', 'https://github.com/settings/tokens/new?description=Composer'],
+    link: [t('Make a token on GitHub'), 'https://github.com/settings/tokens/new?description=Composer'],
   },
   {
     when: /curl error (6|7|28|35|52|56)\b|Could not resolve host|Connection (timed out|refused)|Proxy CONNECT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|getaddrinfo|network is unreachable|i\/o timeout|dial tcp|TLS handshake timeout|failed to fetch|unable to get local issuer certificate/i,
-    title: 'A download did not get through',
-    text: 'The network did not let a download through: it timed out, a host could not be found, or a proxy cut it off. Check the connection, and any proxy, VPN or firewall, then make it again.',
+    title: t('A download did not get through'),
+    text: t('The network did not let a download through: it timed out, a host could not be found, or a proxy cut it off. Check the connection, and any proxy, VPN or firewall, then make it again.'),
   },
   {
     when: /No space left on device|ENOSPC|Disk quota exceeded/i,
-    title: 'The disk is full',
-    text: 'A step could not write: the disk has no space left. Free some space, then make it again.',
+    title: t('The disk is full'),
+    text: t('A step could not write: the disk has no space left. Free some space, then make it again.'),
   },
   {
     when: /requires ext-([a-z0-9_]+)|PHP extension ([a-z0-9_]+) is missing|ext-([a-z0-9_]+) \* -> it is missing/i,
-    title: 'PHP lacks an extension',
-    text: (found) => 'PHP has no `' + (found[1] || found[2] || found[3]) + '` extension, and the starter kit needs it. Install PHP with Setup (php.new’s PHP has the extensions Laravel uses), or turn the extension on in your php.ini, then make it again.',
+    title: t('PHP lacks an extension'),
+    text: (found) => t('PHP has no `{extension}` extension, and the starter kit needs it. Install PHP with Setup (php.new’s PHP has the extensions Laravel uses), or turn the extension on in your php.ini, then make it again.', { extension: found[1] || found[2] || found[3] }),
   },
   {
     when: /requires php [^\n]*but your php version \(([\d.]+)\)|Root composer\.json requires php ([^\s,]+)/i,
-    title: 'This PHP is the wrong version',
-    text: 'Composer says the starter kit needs another version of PHP than the one found here. Install PHP with Setup, then make it again; its last lines name the version it needs.',
+    title: t('This PHP is the wrong version'),
+    text: t('Composer says the starter kit needs another version of PHP than the one found here. Install PHP with Setup, then make it again; its last lines name the version it needs.'),
   },
   {
     when: /requires rustc ([\d.]+)/i,
-    title: 'Rust is too old',
-    text: (found) => 'This app needs Rust ' + found[1] + ' or later. Run `rustup update`, then make it again.',
+    title: t('Rust is too old'),
+    text: (found) => t('This app needs Rust {version} or later. Run `rustup update`, then make it again.', { version: found[1] }),
   },
   {
     when: /go\.mod requires go >= ([\d.]+)/i,
-    title: 'Go is too old',
-    text: (found) => 'This app needs Go ' + found[1] + ' or later, and this Go may not fetch it (GOTOOLCHAIN is local). Install a newer Go with Setup, then make it again.',
+    title: t('Go is too old'),
+    text: (found) => t('This app needs Go {version} or later, and this Go may not fetch it (GOTOOLCHAIN is local). Install a newer Go with Setup, then make it again.', { version: found[1] }),
   },
   {
     when: /EACCES|Permission denied|EPERM|Operation not permitted/i,
-    title: 'A file could not be written',
-    text: 'A step was not allowed to write a file. Check that the project’s folder is yours, and that the `.npm` and `.composer` folders in your home folder are too: a past `sudo npm` or `sudo composer` leaves them owned by root. Then make it again.',
+    title: t('A file could not be written'),
+    text: t('A step was not allowed to write a file. Check that the project’s folder is yours, and that the `.npm` and `.composer` folders in your home folder are too: a past `sudo npm` or `sudo composer` leaves them owned by root. Then make it again.'),
   },
 ];
 
@@ -909,7 +926,7 @@ function MakeLines() {
 async function startMake() {
   const m = S.make;
   const email = m.admin.trim();
-  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast('`' + email + '` is not an email address.', 'bad'); return; }
+  if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { toast(t('`{email}` is not an email address.', { email }), 'bad'); return; }
   const r = await api('POST', '/api/make', { admin: email });
   if (!r.ok) { toast(r.text, 'bad'); return; }
   sessionStorage.setItem('highlevel-making', S.folder || '');
@@ -932,13 +949,13 @@ async function stopMake() {
 /// beside it (in a work directory) or in place of this one. `brief` gives
 /// one line, for the health card.
 function RunAdvice(brief) {
-  const runs = appLang() === 'php' ? 'the app, its queue worker and its scheduler' : ['the kit’s ', code('npm run dev'), ': the app, its queue worker and Vite'];
+  const php = appLang() === 'php';
   const workspace = S.hub && S.hub.mode === 'workspace';
   const folder = S.state.root || S.folder || '';
-  if (brief) return ['Run ', code('highlevel dev'), workspace ? [' in ', h('span', { title: folder }, 'its folder')] : ' here', ' to run it.'];
+  if (brief) return workspace ? t('Run {command} in {its_folder} to run it.', { command: code('highlevel dev'), its_folder: h('span', { title: folder }, t('its folder')) }) : t('Run {command} here to run it.', { command: code('highlevel dev') });
   const said = workspace
-    ? ['In a terminal. It runs ', runs, ', with a console of its own beside it that applies each change as you make it.']
-    : ['Stop this console first (Ctrl+C where it runs): ', code('highlevel dev'), ' runs ', runs, ', with this console beside it, applying each change as you make it.'];
+    ? (php ? t('In a terminal. It runs the app, its queue worker and its scheduler, with a console of its own beside it that applies each change as you make it.') : t('In a terminal. It runs the kit’s {kit_command}: the app, its queue worker and Vite, with a console of its own beside it that applies each change as you make it.', { kit_command: code('npm run dev') }))
+    : (php ? t('Stop this console first (Ctrl+C where it runs): {command} runs the app, its queue worker and its scheduler, with this console beside it, applying each change as you make it.', { command: code('highlevel dev') }) : t('Stop this console first (Ctrl+C where it runs): {command} runs the kit’s {kit_command}: the app, its queue worker and Vite, with this console beside it, applying each change as you make it.', { command: code('highlevel dev'), kit_command: code('npm run dev') }));
   return [h('pre', { class: 'code run-commands' }, workspace ? 'cd ' + folder + '\nhighlevel dev' : 'highlevel dev'), h('span', { class: 'run-said' }, said)];
 }
 
@@ -953,42 +970,44 @@ function MakeApp(lang, pages) {
   const scrolled = (el) => { if (el) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; }); return el; };
   if (m.running) {
     return h('div', { class: 'make-app' },
-      h('div', { class: 'make-head' }, h('span', { class: 'make-dot' }), h('strong', {}, 'Making the app'), code(m.command), h('span', { class: 'make-took muted' }, makeTook())),
+      h('div', { class: 'make-head' }, h('span', { class: 'make-dot' }), h('strong', {}, t('Making the app')), code(m.command), h('span', { class: 'make-took muted' }, makeTook())),
       scrolled(log),
       h('div', { class: 'actions' },
-        h('span', { class: 'hint' }, m.stopping ? 'Stopping: the step that runs ends. Making the app again carries on from there.' : 'Each step prints its command, then what that command says. The console changes nothing else meanwhile.'),
-        button(m.stopping ? 'Stop now' : 'Stop', stopMake, 'danger')));
+        h('span', { class: 'hint' }, m.stopping ? t('Stopping: the step that runs ends. Making the app again carries on from there.') : t('Each step prints its command, then what that command says. The console changes nothing else meanwhile.')),
+        button(m.stopping ? t('Stop now') : t('Stop'), stopMake, 'danger')));
   }
   if (m.ok === true && madeHere(lang)) {
     return h('div', { class: 'make-app' },
-      h('div', { class: 'make-head' }, tag('Made', 'ok'), code(m.command)),
+      h('div', { class: 'make-head' }, tag(t('Made'), 'ok'), code(m.command)),
       scrolled(log),
-      h('p', { class: 'para' }, 'The ' + l.framework + ' app is in this folder, around these entries. To run it:'), RunAdvice());
+      h('p', { class: 'para' }, t('The {framework} app is in this folder, around these entries. To run it:', { framework: l.framework })), RunAdvice());
   }
   const failed = m.ok === false;
   const stopped = failed && m.stopping;
   return h('div', { class: 'make-app' },
-    failed && h('div', { class: 'make-head' }, stopped ? tag('Stopped') : tag('Did not finish', 'delete'), code(m.command)),
+    failed && h('div', { class: 'make-head' }, stopped ? tag(t('Stopped')) : tag(t('Did not finish'), 'delete'), code(m.command)),
     failed && !stopped && MakeTrouble(),
     failed && scrolled(log),
     h('p', { class: 'para' }, stopped
-      ? 'Stopped before it finished. ' + makingAgain()
+      ? t('Stopped before it finished.') + ' ' + makingAgain()
       : failed && makeTrouble()
-      ? makeTrouble().title + '. Once that is put right, make it again. ' + makingAgain()
+      ? t('{title}. Once that is put right, make it again.', { title: makeTrouble().title }) + ' ' + makingAgain()
       : failed && makeLacks() !== null
-      ? 'A program it needs is missing; its last lines say which. ' + (makeLacks() ? 'Install it with Setup, then make the app again.' : 'Install it, then make the app again.')
+      ? t('A program it needs is missing; its last lines say which.') + ' ' + (makeLacks() ? t('Install it with Setup, then make the app again.') : t('Install it, then make the app again.'))
       : failed
-      ? 'Its last lines say why. Once that is fixed, make it again. ' + makingAgain()
+      ? t('Its last lines say why. Once that is fixed, make it again.') + ' ' + makingAgain()
       : S.state.unfinished
-      ? ['Making the app stopped part-way: ' + S.state.unfinished.done + ' of ' + S.state.unfinished.total + ' steps are done, and ', code(S.state.unfinished.next), ' is next. Make it again to carry on from there; nothing done is done twice.']
-      : ['Makes the ' + l.framework + ' app in this folder from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '') + '. It takes a few minutes, and needs ' + (NEEDS[lang] || NEEDS.php) + ': ', code('highlevel doctor'), ' says what is missing.']),
-    field('Your email, to sign in with', input(m.admin, (v) => { m.admin = v; }, { type: 'email', placeholder: 'you@example.com', 'aria-label': 'The first admin’s email' }), 'Optional. Made last, as the app’s first admin, with a password shown once at the end.'),
+      ? t.n(S.state.unfinished.total, 'Making the app stopped part-way: {done} of {n} steps are done, and {next} is next. Make it again to carry on from there; nothing done is done twice.', 'Making the app stopped part-way: {done} of {n} steps are done, and {next} is next. Make it again to carry on from there; nothing done is done twice.', { done: S.state.unfinished.done, next: code(S.state.unfinished.next) })
+      : pages
+      ? t('Makes the {framework} app in this folder from the {kit} kit, around these entries: its packages, the code, the database and the pages. It takes a few minutes, and needs {needs}: {command} says what is missing.', { framework: l.framework, kit: l.kit, needs: NEEDS[lang] || NEEDS.php, command: code('highlevel doctor') })
+      : t('Makes the {framework} app in this folder from the {kit} kit, around these entries: its packages, the code, the database. It takes a few minutes, and needs {needs}: {command} says what is missing.', { framework: l.framework, kit: l.kit, needs: NEEDS[lang] || NEEDS.php, command: code('highlevel doctor') })),
+    field(t('Your email, to sign in with'), input(m.admin, (v) => { m.admin = v; }, { type: 'email', placeholder: 'you@example.com', 'aria-label': t('The first admin’s email') }), t('Optional. Made last, as the app’s first admin, with a password shown once at the end.')),
     h('div', { class: 'actions' },
-      makeLacks() && button([Icon('Download'), 'Install it with Setup'], () => location.assign(makeLacks()), 'primary'),
-      button(S.state.unfinished ? 'Finish making the app' : failed ? 'Make the app again' : 'Make the app', startMake, makeLacks() ? '' : 'primary')),
-    h('details', { class: 'more' }, h('summary', {}, 'Or in a terminal'),
+      makeLacks() && button([Icon('Download'), t('Install it with Setup')], () => location.assign(makeLacks()), 'primary'),
+      button(S.state.unfinished ? t('Finish making the app') : failed ? t('Make the app again') : t('Make the app'), startMake, makeLacks() ? '' : 'primary')),
+    h('details', { class: 'more' }, h('summary', {}, t('Or in a terminal')),
       h('pre', { class: 'commands' }, 'highlevel new' + (pages ? '' : ' --no-pages')),
-      h('p', { class: 'para' }, 'In this folder: the same steps, with the same output. Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + l.kit + '.')));
+      h('p', { class: 'para' }, t('In this folder: the same steps, with the same output. Offline, or from a fork of the kit, add {option} with a copy of {path}.', { option: code('--from <path>'), path: 'laravel-starter-kits/' + l.kit }))));
 }
 
 setInterval(makePoll, 700);
@@ -998,18 +1017,18 @@ function BoardCanvas() {
   const ms = models();
   const js = jobs();
   return [
-    h('h1', { class: 'section' }, 'Models', h('span', {}, 'Each one with what is made from it: the table and the forms its resource and requests draw, its policy, the jobs its hooks start and its endpoints.')),
+    h('h1', { class: 'section' }, t('Models'), h('span', {}, t('Each one with what is made from it: the table and the forms its resource and requests draw, its policy, the jobs its hooks start and its endpoints.'))),
     ms.map(EntityLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, '+ Model'),
-    h('h1', { class: 'section' }, 'Jobs', h('span', {}, 'What starts each one, then its steps in order.')),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-entity') }, t('+ Model')),
+    h('h1', { class: 'section' }, t('Jobs'), h('span', {}, t('What starts each one, then its steps in order.'))),
     js.map(FlowLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, '+ Job'),
-    h('h1', { class: 'section' }, 'Actions', h('span', {}, 'Work with a name: steps that are called, by an endpoint or by another step, and that can give something back.')),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-job') }, t('+ Job')),
+    h('h1', { class: 'section' }, t('Actions'), h('span', {}, t('Work with a name: steps that are called, by an endpoint or by another step, and that can give something back.'))),
     actions().map(ActionLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-action') }, '+ Action'),
-    h('h1', { class: 'section' }, 'Notifications', h('span', {}, 'What the app tells people: who it is for, how it reaches them and what it says.')),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-action') }, t('+ Action')),
+    h('h1', { class: 'section' }, t('Notifications'), h('span', {}, t('What the app tells people: who it is for, how it reaches them and what it says.'))),
     notifications().map(NotificationLane),
-    h('button', { class: 'new-lane', onclick: () => openPanel('new-notification') }, '+ Notification'),
+    h('button', { class: 'new-lane', onclick: () => openPanel('new-notification') }, t('+ Notification')),
   ];
 }
 
@@ -1050,7 +1069,7 @@ function redrawDrawer() {
   el.className = 'drawer drawer-' + S.drawer.type;
   el.replaceChildren(...[
     h('header', { class: 'drawer-head' }, h('div', {}, made.over && h('span', { class: 'over' }, made.over), h('h3', {}, made.title)),
-      h('button', { class: 'close', title: 'Close', onclick: closeDrawer }, '×')),
+      h('button', { class: 'close', title: t('Close'), onclick: closeDrawer }, '×')),
     h('div', { class: 'drawer-body' }, made.body, h('div', { class: 'error-slot' })),
     made.foot && h('footer', { class: 'drawer-foot' }, made.foot),
   ].filter(Boolean));
@@ -1087,7 +1106,7 @@ async function start() {
   try {
     await reload();
   } catch (e) {
-    root.replaceChildren(h('p', { class: 'loading' }, 'The console is not answering. Start it again (', h('code', {}, 'highlevel dev'), ' in your work directory or project), then reload this page.'));
+    root.replaceChildren(h('p', { class: 'loading' }, t('The console is not answering. Start it again ({command} in your work directory or project), then reload this page.', { command: h('code', {}, 'highlevel dev') })));
     return;
   }
   // A folder with no entries yet is started by the wizard; a project, however new, opens on its home.

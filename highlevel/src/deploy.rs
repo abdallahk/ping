@@ -57,7 +57,7 @@ pub fn found() -> (Option<String>, Option<String>) {
     match crate::setup::output(&program(), &["--version"], &[]) {
         Some(said) => match said.split_whitespace().next().and_then(|w| w.strip_prefix("@laravel/cloud-cli/")) {
             Some(version) => (Some(version.to_string()), None),
-            None => (None, Some(format!("The `cloud` found here is not Laravel Cloud's CLI: it says “{}”.", said.lines().next().unwrap_or("")))),
+            None => (None, Some(said!("The `cloud` found here is not Laravel Cloud's CLI: it says “{says}”.", says = said.lines().next().unwrap_or("")))),
         },
         None => (None, None),
     }
@@ -151,27 +151,27 @@ pub fn git_state(root: &Path) -> Git {
 /// What stands in the way of deploying, from what is on this computer: the
 /// step that is missing and what to do. None when nothing does.
 pub fn blocked(app: bool, cli: &(Option<String>, Option<String>), git: &Git) -> Option<(&'static str, String)> {
-    let push = "`gh repo create --private --source . --push` makes a GitHub repository of it and pushes it; or add one you made with `git remote add origin <address>`, then `git push -u origin <branch>`";
+    let push = said!("`gh repo create --private --source . --push` makes a GitHub repository of it and pushes it; or add one you made with `git remote add origin <address>`, then `git push -u origin <branch>`");
     if !app {
-        return Some(("app", "There is no app here to deploy yet. Make it first: Make the app, or `highlevel new`.".to_string()));
+        return Some(("app", said!("There is no app here to deploy yet. Make it first: Make the app, or `highlevel new`.").to_string()));
     }
     if cli.0.is_none() {
-        let why = cli.1.clone().unwrap_or_else(|| "Deploying uses Laravel Cloud's own CLI, which is not installed here.".to_string());
-        return Some(("cli", format!("{why} Install it from Settings, or with `npm install -g @laravel/cloud-cli`; it needs Node.js 22 or later.")));
+        let why = cli.1.clone().unwrap_or_else(|| said!("Deploying uses Laravel Cloud's own CLI, which is not installed here.").to_string());
+        return Some(("cli", said!("{why} Install it from Settings, or with `npm install -g @laravel/cloud-cli`; it needs Node.js 22 or later.", why = why)));
     }
     if !git.repo {
-        return Some(("repo", format!("Laravel Cloud deploys from a git repository, and the app is not in one yet. Make it one with `git init`, `git add -A` and `git commit -m \"First commit\"`; then {push}.")));
+        return Some(("repo", said!("Laravel Cloud deploys from a git repository, and the app is not in one yet. Make it one with `git init`, `git add -A` and `git commit -m \"First commit\"`; then {push}.", push = push)));
     }
     if git.head.is_none() {
-        return Some(("repo", format!("The repository has no commit yet. Commit the app with `git add -A` and `git commit -m \"First commit\"`; then {push}.")));
+        return Some(("repo", said!("The repository has no commit yet. Commit the app with `git add -A` and `git commit -m \"First commit\"`; then {push}.", push = push)));
     }
     let Some(remote) = &git.remote else {
-        return Some(("remote", format!("The repository has no `origin` for Laravel Cloud to deploy from. {}.", capitalized(push))));
+        return Some(("remote", said!("The repository has no `origin` for Laravel Cloud to deploy from. {push}.", push = capitalized(push))));
     };
     if git.repository.is_none() {
         return Some((
             "remote",
-            format!("`origin` is {remote}, which is not on GitHub, GitLab or Bitbucket, where Laravel Cloud deploys from. For GitHub Enterprise or a GitLab of your own, use `cloud ship` and `cloud deploy` in a terminal."),
+            said!("`origin` is {remote}, which is not on GitHub, GitLab or Bitbucket, where Laravel Cloud deploys from. For GitHub Enterprise or a GitLab of your own, use `cloud ship` and `cloud deploy` in a terminal.", remote = remote),
         ));
     }
     None

@@ -27,7 +27,7 @@ The unit tests cover the source reader, the checker, every kind of step, the sta
 
 `tests/first_run.rs` covers `new`, `init` and `doctor` against stand-ins for the kits and their installers, the console's Make the app, run to the end and stopped, and the questions `init` and `new` ask at a terminal, which `script` gives them on Linux. `tests/tutorial.rs` runs the [tutorial](docs/tutorial.md) as it is written.
 
-`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, every editor on the example app, refusals, the art board, the entry points and composing, the play button, the function library and its tests, the Design and Pages views, Review with and without an app, Make the app and its log when a step fails, an apply, and an agent that changes the app through the MCP server while the storyboard follows.
+`tests/console/walk.js` drives the console in a real browser (Node with Playwright and Chromium): the wizard from an empty folder to a storyboard, every editor on the example app, refusals, the art board, the entry points and composing, the play button, the function library and its tests, the Design and Pages views, Review with and without an app, Make the app and its log when a step fails, an apply, an agent that changes the app through the MCP server while the storyboard follows, and the console in Arabic, right to left, and in Chinese.
 
 ```
 cargo build && node tests/console/walk.js
@@ -62,6 +62,16 @@ php artisan migrate
 ```
 
 Then run `php artisan test --filter=HighlevelTest`. While `phpunit.xml` keeps the default database in memory, as a new app's does, the `analytics` connection is in memory too.
+
+## The console's languages
+
+The console's words are in `src/console/i18n/`, one catalogue for each language, keyed by the English sentence. In the scripts, a sentence is written with `t('…')`, with `{name}` for what is put in it, and a counted one with `t.n(n, 'one …', '{n} …')`; a sentence the server sends to the page is marked in Rust with `said!("…")`, and the page shows it with `t.sent()`. `tests/console_words.rs` finds every sentence written these ways and fails until each catalogue says it, with the same placeholders and the same code in backticks, and every counted one in each of the language's plural forms. It also fails on a catalogue entry no sentence uses any more.
+
+```
+cargo test --test console_words
+```
+
+So a change to the console's English means a change to its ten catalogues: write the English, then each language's sentence. English needs no catalogue of its own.
 
 ## Conformance
 

@@ -96,7 +96,7 @@ A project opens in the studio: a bar of sections down the side, the section in t
 | Pages, Design | `g p`, `g d` | The app's pages and their look (see [design](#design) and [pages](#pages)). |
 | Git | `g g` | The app's repository: what has changed, each file's diff, a commit of the files chosen, the history, branches, and push and pull (see [Git](#git)). |
 | Deployments | `g y` | The app on Laravel Cloud: what a deploy needs, signing in, the application and its address, each deployment and its build log as it streams (see [deployments](#deployments)). |
-| Settings | `g ,` | The project, the agent, the console's own look and sounds, the tools on this computer. |
+| Settings | `g ,` | The project, the agent, the console's own language, look and sounds, the tools on this computer. |
 
 Where the page is lives in its address (`#/models/Order/access`), so the browser's back and forward work, and a link opens the console where it points.
 
@@ -239,7 +239,7 @@ On the left, in order:
 
 - the app's shell: the navigation, down the side or across the top; the sidebar's look and what its button does (pressed in the preview, it closes the sidebar as it would); whether pages are grouped by domain, each domain's heading with its icon beside it; and, for each link and each domain, Top or Bottom. A link at the bottom is drawn at the foot of the sidebar, smaller, or last in the header; a domain moves with its links, and a link of a domain at the bottom waits for its domain. Above the page, the top bar has the breadcrumbs as the app has them, and the bell, the light/dark button and the account menu;
 - light and dark: whether there is a dark mode, which mode the app opens in, and whether the top bar has the light/dark button. Pressed in a preview, the button edits the other mode. Without a dark mode the dark preview is set aside, and a button with nothing to switch cannot be turned on;
-- every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the type.
+- every token by what it colours: the brand, the surfaces, the quiet colours, lines and danger, the sidebar, the charts; then the corners and the fonts.
 
 Each token has its value and the kit's beside it, a colour picker that writes `oklch()` as the kit does, and a button to give it back to the kit. Presets set the brand colour in both modes at once, with the text on it chosen by contrast. A token of your own can be added, for a class of your own.
 
@@ -410,6 +410,14 @@ Deployments puts the app on Laravel Cloud and deploys it, with a button, through
 **Cancel** is beside a deployment while it waits or builds. Laravel Cloud cancels a deployment on its dashboard alone, as neither its API nor its CLI can, so **Cancel** says so and opens the environment's page there, where Cancel is beside the deployment. Once Cloud has cancelled it, the page says so: it stopped before it went live, so what was live stays live, and its log runs to where it stopped.
 
 Each deployment's record is kept in the project, in `.highlevel/deployments`, as it goes (see [the record of each deployment](deploy.md#the-record-of-each-deployment)), so a deploy started here, in a terminal or by an agent is read the same way afterwards, and git leaves it alone. Leaving the page, or closing it, does not stop a deploy: the console keeps following it, and the bar of sections shows it is under way. **⌘K** has **Deploy to Laravel Cloud**.
+
+## Languages
+
+The console speaks ten languages: English, 简体中文 (Simplified Chinese), हिन्दी (Hindi), Español, العربية (Arabic), Français, বাংলা (Bengali), Português (Brazilian), Русский (Russian) and Bahasa Indonesia. It opens in your browser's own language when it is one of them, and in English otherwise. The picker in the work directory's header, and **Settings → Console → Language** in a project, names each language in itself; a language chosen there is kept for that browser, whatever the browser's own language is.
+
+In Arabic the console is laid out from right to left: the bar of sections is on the right, the agent on the left, and arrows point the way the page reads. Code stays left to right wherever it appears: entries, commands, paths, diffs, logs and terminals. Dates and times are written the language's way, with the digits 0–9.
+
+What is translated is the console itself, and what the server says to it: Setup's notes and problems, the agent's sign-in, deploy's reasons, the standard functions and the page blocks. What stays as it is: your own names (models, fields, actions, pages), the module catalogue's descriptions, the generated app and its previews, and what programs print (logs, Laravel Cloud's CLI, the agent's own words, which follow what you write to it). The CLI and the MCP server speak English.
 
 ## Sounds, and what the page fetches
 

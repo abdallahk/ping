@@ -8,11 +8,11 @@ const sec = (heading, ...kids) => h('section', { class: 'sec' }, heading && h('h
 const para = (...kids) => h('p', { class: 'para' }, kids);
 
 const ACCESS = {
-  members: { label: 'Signed-in users may do everything', rules: ['list,show,create,update,delete=authenticated'] },
-  readers: { label: 'Anyone may read; signed-in users change', rules: ['list,show=public', 'create,update,delete=authenticated'] },
-  admins: { label: 'Signed-in users read; admins change', rules: ['list,show=authenticated', 'create,update,delete=role:admin'] },
-  open: { label: 'Anyone may do everything', rules: ['list,show,create,update,delete=public'] },
-  none: { label: 'Not in the API', rules: null },
+  members: { label: t('Signed-in users may do everything'), rules: ['list,show,create,update,delete=authenticated'] },
+  readers: { label: t('Anyone may read; signed-in users change'), rules: ['list,show=public', 'create,update,delete=authenticated'] },
+  admins: { label: t('Signed-in users read; admins change'), rules: ['list,show=authenticated', 'create,update,delete=role:admin'] },
+  open: { label: t('Anyone may do everything'), rules: ['list,show,create,update,delete=public'] },
+  none: { label: t('Not in the API'), rules: null },
 };
 
 const VALUE_TYPES = ['text', 'integer', 'decimal', 'boolean', 'datetime', 'any'];
@@ -100,39 +100,39 @@ function FieldForm(f, redraw) {
   const note = (text) => h('p', { class: 'hint' }, text);
   return h('div', { class: 'field-form' },
     h('div', { class: 'row2' },
-      field('Name', input(f.name, (v) => { f.name = v; }, { placeholder: 'total' })),
-      field('Type', select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }))),
-    f.type === 'enum' && field('Values', input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped' }), 'Separate them with commas.'),
-    relation && field('Of which model', select(f.model || '', [['', 'Choose…'], ...others], (v) => { f.model = v; }),
-      f.type === 'has_many' ? 'That model needs a “belongs to” field pointing back at this one.' : null),
+      field(t('Name'), input(f.name, (v) => { f.name = v; }, { placeholder: 'total' })),
+      field(t('Type'), select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }))),
+    f.type === 'enum' && field(t('Values'), input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped' }), t('Separate them with commas.')),
+    relation && field(t('Of which model'), select(f.model || '', [['', t('Choose…')], ...others], (v) => { f.model = v; }),
+      f.type === 'has_many' ? t('That model needs a “belongs to” field pointing back at this one.') : null),
     bounded && h('div', { class: 'row2' },
-      field(isNumber(f) ? 'Smallest' : 'Shortest', input(f.min, (v) => { f.min = v; }, { inputmode: 'decimal' })),
-      field(isNumber(f) ? 'Largest' : 'Longest', input(f.max, (v) => { f.max = v; }, { inputmode: 'decimal' }))),
-    f.type === 'tags' && field('Allowed tags', input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'new, sale, gift' }),
-      'Separate them with commas. Leave it empty to take any words.'),
+      field(isNumber(f) ? t('Smallest') : t('Shortest'), input(f.min, (v) => { f.min = v; }, { inputmode: 'decimal' })),
+      field(isNumber(f) ? t('Largest') : t('Longest'), input(f.max, (v) => { f.max = v; }, { inputmode: 'decimal' }))),
+    f.type === 'tags' && field(t('Allowed tags'), input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'new, sale, gift' }),
+      t('Separate them with commas. Leave it empty to take any words.')),
     f.type === 'tags' && h('div', { class: 'row2' },
-      field('Fewest tags', input(f.min, (v) => { f.min = v; }, { inputmode: 'numeric' })),
-      field('Most tags', input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric' }))),
+      field(t('Fewest tags'), input(f.min, (v) => { f.min = v; }, { inputmode: 'numeric' })),
+      field(t('Most tags'), input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric' }))),
     isFile(f) && h('div', { class: 'row2' },
-      field('Kinds of file', input(commaList(f.accept).join(', '), (v) => { f.accept = commaList(v); }, { placeholder: f.type === 'image' ? 'jpg, png, webp' : 'pdf, docx' }),
-        f.type === 'image' ? 'Leave it empty for jpg, png, gif, webp and avif.' : 'Extensions, separated by commas. Leave it empty to take any file.'),
-      field('Largest, in KB', input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric', placeholder: '10240' }), 'Up to 10 MB unless you say.')),
-    isFile(f) && !storageOn() && note('The app has no storage yet. Saving this field keeps files on the local disk; change it under App.'),
-    !relation && !isFile(f) && f.type !== 'keyvalue' && field('Starts as', f.type === 'boolean'
-      ? select(f.default === undefined ? '' : String(f.default), [['', 'Nothing'], ['true', 'Yes'], ['false', 'No']], (v) => { f.default = v === '' ? undefined : v; })
+      field(t('Kinds of file'), input(commaList(f.accept).join(', '), (v) => { f.accept = commaList(v); }, { placeholder: f.type === 'image' ? 'jpg, png, webp' : 'pdf, docx' }),
+        f.type === 'image' ? t('Leave it empty for jpg, png, gif, webp and avif.') : t('Extensions, separated by commas. Leave it empty to take any file.')),
+      field(t('Largest, in KB'), input(f.max, (v) => { f.max = v; }, { inputmode: 'numeric', placeholder: '10240' }), t('Up to 10 MB unless you say.'))),
+    isFile(f) && !storageOn() && note(t('The app has no storage yet. Saving this field keeps files on the local disk; change it under App.')),
+    !relation && !isFile(f) && f.type !== 'keyvalue' && field(t('Starts as'), f.type === 'boolean'
+      ? select(f.default === undefined ? '' : String(f.default), [['', t('Nothing')], ['true', t('Yes')], ['false', t('No')]], (v) => { f.default = v === '' ? undefined : v; })
       : f.type === 'enum'
-        ? select(f.default === undefined ? '' : f.default, [['', 'Nothing'], ...(f.values || [])], (v) => { f.default = v === '' ? undefined : v; })
+        ? select(f.default === undefined ? '' : f.default, [['', t('Nothing')], ...(f.values || [])], (v) => { f.default = v === '' ? undefined : v; })
         : f.type === 'tags'
           ? input(commaList(f.default).join(', '), (v) => { f.default = commaList(v); }, { placeholder: f.values && f.values.length ? commaList(f.values)[0] : '' })
-          : input(f.default === undefined ? '' : String(f.default), (v) => { f.default = v; }), f.type === 'tags' ? 'The tags a new record starts with, if any.' : 'The value a new record starts with, if any.'),
+          : input(f.default === undefined ? '' : String(f.default), (v) => { f.default = v; }), f.type === 'tags' ? t('The tags a new record starts with, if any.') : t('The value a new record starts with, if any.')),
     f.type !== 'has_many' && h('div', { class: 'checks' },
-      check('May be empty', f.optional, (v) => { f.optional = v; }),
-      !relation && !isRich(f) && f.type !== 'boolean' && check('No two records alike', f.unique, (v) => { f.unique = v; })));
+      check(t('May be empty'), f.optional, (v) => { f.optional = v; }),
+      !relation && !isRich(f) && f.type !== 'boolean' && check(t('No two records alike'), f.unique, (v) => { f.unique = v; })));
 }
 
 // ---------------------------------------------------------------- entity
 
-DRAWERS.missing = () => ({ title: 'Nothing here', body: para('That part of the app is gone.') });
+DRAWERS.missing = () => ({ title: t('Nothing here'), body: para(t('That part of the app is gone.')) });
 
 DRAWERS.entity = (d) => {
   const ref = named('model', d.model);
@@ -144,7 +144,7 @@ DRAWERS.entity = (d) => {
 
   const saveField = () => {
     const next = tidy(d.draft);
-    if (!next.name) return showError([{ text: 'Give the field a name.' }]);
+    if (!next.name) return showError([{ text: t('Give the field a name.') }]);
     if (d.edit === '+') {
       // The CLI's own `add field`: the field, in the responses and the
       // requests as the two ticks say, and the app's storage for a file.
@@ -176,11 +176,11 @@ DRAWERS.entity = (d) => {
     // What the select shows, read again when the button is pressed: choosing does not redraw.
     const chosen = () => (saved.values.includes(d.valueFrom) ? d.valueFrom : saved.values[0]);
     return h('div', { class: 'field', 'data-rename-value': '' },
-      h('span', { class: 'field-label' }, 'Rename a value'),
+      h('span', { class: 'field-label' }, t('Rename a value')),
       h('div', { class: 'inline' },
         select(chosen(), saved.values, (v) => { d.valueFrom = v; }),
-        input(d.valueTo || '', (v) => { d.valueTo = v.trim(); }, { placeholder: 'settled', 'aria-label': 'Its new name' }),
-        button('Rename value', () => {
+        input(d.valueTo || '', (v) => { d.valueTo = v.trim(); }, { placeholder: 'settled', 'aria-label': t('Its new name') }),
+        button(t('Rename value'), () => {
           const from = chosen();
           const to = d.valueTo;
           if (!to || to === from) return;
@@ -191,20 +191,20 @@ DRAWERS.entity = (d) => {
             d.valueTo = undefined;
           });
         })),
-      h('span', { class: 'hint' }, 'The steps, pages and forms that name it follow, and its records hold the new name after the next apply.'));
+      h('span', { class: 'hint' }, t('The steps, pages and forms that name it follow, and its records hold the new name after the next apply.')));
   };
 
   const editor = () => h('div', { class: 'inline-edit' },
     FieldForm(d.draft, redraw),
     valueRename(),
     d.edit === '+' && exposed && d.draft.type !== 'has_many' && h('div', { class: 'checks' },
-      check('Show it in the table', d.show, (v) => { d.show = v; }),
-      check('Ask for it in the forms', d.ask, (v) => { d.ask = v; })),
+      check(t('Show it in the table'), d.show, (v) => { d.show = v; }),
+      check(t('Ask for it in the forms'), d.ask, (v) => { d.ask = v; })),
     h('div', { class: 'actions' },
-      button(d.edit === '+' ? 'Add field' : 'Save field', saveField, 'primary'),
-      button('Cancel', () => { d.edit = null; d.draft = null; redraw(); }),
-      d.edit !== '+' && button('Remove', () => {
-        ask('Remove ' + d.model + '.' + d.edit + '?', { yes: 'Remove it', detail: 'It is taken out of the forms and the table too. Its column and the values in it are dropped at the next apply.' })
+      button(d.edit === '+' ? t('Add field') : t('Save field'), saveField, 'primary'),
+      button(t('Cancel'), () => { d.edit = null; d.draft = null; redraw(); }),
+      d.edit !== '+' && button(t('Remove'), () => {
+        ask(t('Remove {name}?', { name: d.model + '.' + d.edit }), { yes: t('Remove it'), detail: t('It is taken out of the forms and the table too. Its column and the values in it are dropped at the next apply.') })
           .then((yes) => yes && act(tool('remove', { what: 'field', names: [d.model, d.edit] }), () => { d.edit = null; d.draft = null; }));
       }, 'danger')));
 
@@ -223,44 +223,44 @@ DRAWERS.entity = (d) => {
   };
 
   return {
-    over: 'Model',
+    over: t('Model'),
     title: d.model,
     body: [
-      sec('What it is',
+      sec(t('What it is'),
         h('div', { class: 'inline' },
-          input(d.meaning !== undefined ? d.meaning : (glossary()[d.model] || ''), (v) => { d.meaning = v; }, { placeholder: 'One or two plain sentences: what ' + an(d.model) + ' is.' }),
-          button('Save', () => {
+          input(d.meaning !== undefined ? d.meaning : (glossary()[d.model] || ''), (v) => { d.meaning = v; }, { placeholder: t('One or two plain sentences: what {a_model} is.', { a_model: an(d.model) }) }),
+          button(t('Save'), () => {
             const text = (d.meaning || '').trim();
             act(text ? tool('add_term', { term: d.model, text }) : tool('remove', { what: 'term', names: [d.model] }), () => { d.meaning = undefined; });
           })),
-        para('It becomes a comment in the code and a description in the API document.')),
-      sec('Fields',
+        para(t('It becomes a comment in the code and a description in the API document.'))),
+      sec(t('Fields'),
         h('ul', { class: 'list' }, fs.map((f) => (d.edit === f.name
           ? h('li', { class: 'editing' }, editor())
           : h('li', { class: 'pick-row', onclick: () => { d.edit = f.name; d.draft = copy(f); redraw(); } },
             h('strong', {}, f.name), h('span', { class: 'muted' }, typeText(f)),
-            f.optional && tag('may be empty'), f.unique && tag('unique'), f.default !== undefined && tag('= ' + f.default),
-            h('span', { class: 'edit-hint' }, 'Edit'))))),
-        d.edit === '+' ? editor() : button('+ Field', () => { d.edit = '+'; d.draft = { name: '', type: 'text' }; d.show = true; d.ask = true; redraw(); }),
-        para('Every model also has ', code('id'), ', ', code('created_at'), ' and ', code('updated_at'), '.')),
-      textFields.length ? sec('Search',
-        para('The table’s search box looks in the fields ticked here.'),
+            f.optional && tag(t('may be empty')), f.unique && tag(t('unique')), f.default !== undefined && tag('= ' + f.default),
+            h('span', { class: 'edit-hint' }, t('Edit')))))),
+        d.edit === '+' ? editor() : button(t('+ Field'), () => { d.edit = '+'; d.draft = { name: '', type: 'text' }; d.show = true; d.ask = true; redraw(); }),
+        para(t('Every model also has {id}, {created_at} and {updated_at}.', { id: code('id'), created_at: code('created_at'), updated_at: code('updated_at') }))),
+      textFields.length ? sec(t('Search'),
+        para(t('The table’s search box looks in the fields ticked here.')),
         h('div', { class: 'checks' }, textFields.map((f) => check(f.name, searchable.includes(f.name), (v) => setSearch(f.name, v))))) : '',
-      sec('Rename or remove',
+      sec(t('Rename or remove'),
         h('div', { class: 'inline' },
           input(d.rename !== undefined ? d.rename : d.model, (v) => { d.rename = v.trim(); }),
-          button('Rename', () => {
+          button(t('Rename'), () => {
             const to = d.rename;
             if (!to || to === d.model) return;
             act(tool('rename', { what: 'model', names: [d.model, to] }), () => { d.model = to; d.rename = undefined; });
           })),
-        para('A renamed model keeps its records: its table is renamed at the next apply.'),
+        para(t('A renamed model keeps its records: its table is renamed at the next apply.')),
         h('div', { class: 'actions' },
-          button('Remove ' + d.model, () => {
-            ask('Remove ' + d.model + ', with its policy, its resource and requests, and its hooks?', { yes: 'Remove ' + d.model, detail: 'Its records are dropped at the next apply.' })
+          button(t('Remove {model}', { model: d.model }), () => {
+            ask(t('Remove {model}, with its policy, its resource and requests, and its hooks?', { model: d.model }), { yes: t('Remove {model}', { model: d.model }), detail: t('Its records are dropped at the next apply.') })
               .then((yes) => yes && act(tool('remove', { what: 'model', names: [d.model] }), () => { S.drawer = null; }));
           }, 'danger'),
-          button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
+          button(t('Edit as JSON'), () => openPanel('raw', { file: ref.file })))),
     ],
   };
 };
@@ -270,18 +270,18 @@ function FieldRows(fields, redraw, entityNames) {
   const others = [...new Set([...entityNames, 'User'])];
   return h('div', { class: 'field-rows' },
     fields.map((f, i) => h('div', { class: 'field-row' },
-      input(f.name, (v) => { f.name = v; }, { placeholder: 'field name', 'aria-label': 'Field name' }),
-      select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }, { 'aria-label': 'Type' }),
+      input(f.name, (v) => { f.name = v; }, { placeholder: t('field name'), 'aria-label': t('Field name') }),
+      select(f.type, TYPES.map((t) => [t, TYPE_WORDS[t]]), (v) => { f.type = v; redraw(); }, { 'aria-label': t('Type') }),
       f.type === 'enum'
-        ? input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped', 'aria-label': 'Values' })
+        ? input((f.values || []).join(', '), (v) => { f.values = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'draft, paid, shipped', 'aria-label': t('Values') })
         : f.type === 'tags'
-          ? input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: 'any words, or: new, sale', 'aria-label': 'Allowed tags' })
+          ? input(commaList(f.values).join(', '), (v) => { f.values = commaList(v); }, { placeholder: t('any words, or: new, sale'), 'aria-label': t('Allowed tags') })
           : isRelation(f)
-          ? select(f.model || '', [['', 'which model…'], ...others], (v) => { f.model = v; }, { 'aria-label': 'Model' })
+          ? select(f.model || '', [['', t('which model…')], ...others], (v) => { f.model = v; }, { 'aria-label': t('Model') })
           : h('span', { class: 'spacer' }),
-      f.type !== 'has_many' ? check('may be empty', f.optional, (v) => { f.optional = v; }) : h('span', { class: 'spacer' }),
-      h('button', { class: 'x', title: 'Remove this field', onclick: () => { fields.splice(i, 1); redraw(); } }, '×'))),
-    button('+ Field', () => { fields.push({ name: '', type: 'text' }); redraw(); }, 'small'));
+      f.type !== 'has_many' ? check(t('may be empty'), f.optional, (v) => { f.optional = v; }) : h('span', { class: 'spacer' }),
+      h('button', { class: 'x', title: t('Remove this field'), onclick: () => { fields.splice(i, 1); redraw(); } }, '×'))),
+    button(t('+ Field'), () => { fields.push({ name: '', type: 'text' }); redraw(); }, 'small'));
 }
 
 /// Create models with their policies and their resources in the API.
@@ -313,18 +313,18 @@ DRAWERS['new-entity'] = (d) => {
   const domains = [...new Set(S.entries.map((e) => e.entry.domain).filter(Boolean))];
   const apis = (appEntry().apis || []).map((a) => a.version);
   return {
-    over: 'New',
-    title: 'Model',
+    over: t('New'),
+    title: t('Model'),
     body: [
       h('div', { class: 'row2' },
-        field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'Order', autofocus: true }), 'One thing, capitalised: Order, Customer.'),
-        field('Domain', [input(spec.domain, (v) => { spec.domain = v.trim(); }, { placeholder: 'none', list: 'domains' }), h('datalist', { id: 'domains' }, domains.map((x) => h('option', { value: x })))], 'Optional. Groups the code: Sales.')),
-      sec('Fields', FieldRows(spec.fields, redrawDrawer, modelNames())),
-      sec('Who may use it', select(spec.access, accessChoices(signsIn()), (v) => { spec.access = v; }),
-        para('This writes its policy, and its resource in the API: the table and the forms are drawn from it. Each part can be changed afterwards.')),
+        field(t('Name'), input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'Order', autofocus: true }), t('One thing, capitalised: Order, Customer.')),
+        field(t('Domain'), [input(spec.domain, (v) => { spec.domain = v.trim(); }, { placeholder: t('none'), list: 'domains' }), h('datalist', { id: 'domains' }, domains.map((x) => h('option', { value: x })))], t('Optional. Groups the code: Sales.'))),
+      sec(t('Fields'), FieldRows(spec.fields, redrawDrawer, modelNames())),
+      sec(t('Who may use it'), select(spec.access, accessChoices(signsIn()), (v) => { spec.access = v; }),
+        para(t('This writes its policy, and its resource in the API: the table and the forms are drawn from it. Each part can be changed afterwards.'))),
     ],
-    foot: button('Create model', () => {
-      if (!/^[A-Z][A-Za-z0-9]*$/.test(spec.name)) return showError([{ text: 'Name the model with a capitalised word, such as Order.' }]);
+    foot: button(t('Create model'), () => {
+      if (!/^[A-Z][A-Za-z0-9]*$/.test(spec.name)) return showError([{ text: t('Name the model with a capitalised word, such as Order.') }]);
       act(createEntities([spec], apis[0]), () => { S.drawer = { type: 'entity', model: spec.name }; });
     }, 'primary'),
   };
@@ -364,17 +364,17 @@ function Expose(d) {
   const policy = policyOf(d.model);
   if (d.access === undefined) d.access = signsIn() ? 'members' : 'open';
   return [
-    para(d.model + ' is not in the API: it has no resource, so no table and no forms yet.'),
-    !policy && field('Who may use it', select(d.access, accessChoices(signsIn()).filter(([k]) => k !== 'none'), (v) => { d.access = v; })),
-    h('div', { class: 'actions' }, button('Add its resource', () => {
+    para(t('{model} is not in the API: it has no resource, so no table and no forms yet.', { model: d.model })),
+    !policy && field(t('Who may use it'), select(d.access, accessChoices(signsIn()).filter(([k]) => k !== 'none'), (v) => { d.access = v; })),
+    h('div', { class: 'actions' }, button(t('Add its resource'), () => {
       const steps = [];
       if (!policy) steps.push(() => tool('add_policy', { model: d.model, rules: ACCESS[d.access].rules }));
       const allowed = policy ? OPS.filter((op) => ((policy.entry.rules || {})[op] || []).length) : OPS;
       steps.push(() => tool('add_resource', { model: d.model, api: apis[0] || 'v1', only: allowed }));
       act(sequence(steps));
     }, 'primary')),
-    para(policy ? 'Only the operations its policy allows are put in the API. Change them under Policy.' : 'Its policy is written first.'),
-    para('The same as ', code('highlevel add resource ' + d.model), ': a controller, a request for each form and a resource for the table.'),
+    para(policy ? t('Only the operations its policy allows are put in the API. Change them under Policy.') : t('Its policy is written first.')),
+    para(t('The same as {command}: a controller, a request for each form and a resource for the table.', { command: code('highlevel add resource ' + d.model) })),
   ];
 }
 
@@ -386,15 +386,15 @@ function Ordered(items, choices, onchange, label) {
     h('ul', { class: 'list ordered' }, items.map((item, i) => h('li', {},
       h('strong', {}, item),
       h('span', { class: 'row-actions' },
-        h('button', { class: 'x', title: 'Move up', disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
-        h('button', { class: 'x', title: 'Move down', disabled: i === items.length - 1, onclick: () => move(i, 1) }, '↓'),
-        h('button', { class: 'x', title: 'Remove', onclick: () => onchange(items.filter((_, j) => j !== i)) }, '×'))))),
+        h('button', { class: 'x', title: t('Move up'), disabled: i === 0, onclick: () => move(i, -1) }, '↑'),
+        h('button', { class: 'x', title: t('Move down'), disabled: i === items.length - 1, onclick: () => move(i, 1) }, '↓'),
+        h('button', { class: 'x', title: t('Remove'), onclick: () => onchange(items.filter((_, j) => j !== i)) }, '×'))))),
     left.length ? select('', [['', label], ...left], (v) => { if (v) onchange([...items, v]); }) : '');
 }
 
 DRAWERS.table = (d) => {
   const ctrl = controllersOf(d.model)[0];
-  if (!ctrl) return { over: d.model, title: 'Table', body: Expose(d) };
+  if (!ctrl) return { over: d.model, title: t('Table'), body: Expose(d) };
   const c = ctrl.entry;
   const res = named('resource', c.resource);
   const stored = storedFields(d.model);
@@ -408,40 +408,40 @@ DRAWERS.table = (d) => {
   };
   return {
     over: d.model,
-    title: 'Table',
+    title: t('Table'),
     body: [
-      sec('Columns', para('What a record shows, in this order. ', code('customer.name'), ' reaches into a related record.'),
-        res ? Ordered(res.entry.fields || [], columns, (next) => saveEntries([[res, { ...res.entry, fields: next }]]), 'Add a column…') : para('Its resource entry is missing.'),
-        res && para('The fields of ', code(c.resource), '.')),
-      sec('Filters', para('Fields a list can be narrowed by.'),
+      sec(t('Columns'), para(t('What a record shows, in this order. {example} reaches into a related record.', { example: code('customer.name') })),
+        res ? Ordered(res.entry.fields || [], columns, (next) => saveEntries([[res, { ...res.entry, fields: next }]]), t('Add a column…')) : para(t('Its resource entry is missing.')),
+        res && para(t('The fields of {name}.', { name: code(c.resource) }))),
+      sec(t('Filters'), para(t('Fields a list can be narrowed by.')),
         h('div', { class: 'checks' }, stored.map((f) => check(f.name, (c.filters || []).includes(f.name), (v) => toggle('filters', f.name, v))))),
-      sec('Sorting', para('Fields a list can be ordered by.'),
+      sec(t('Sorting'), para(t('Fields a list can be ordered by.')),
         h('div', { class: 'checks' }, ['id', ...stored.filter((f) => f.type !== 'belongs_to').map((f) => f.name), 'created_at', 'updated_at'].map((name) => check(name, (c.sorts || []).includes(name), (v) => toggle('sorts', name, v))))),
-      sec('Operations',
+      sec(t('Operations'),
         h('div', { class: 'checks' }, OPS.map((op) => check(op, (c.operations || []).includes(op), (v) => setOperation(ctrl, op, v)))),
-        para('Each one needs a rule in the policy.')),
-      sec('API', para('Version ', code(c.api), '. ', routes().filter((r) => r.model === d.model && r.api === c.api).length + ' endpoints.'),
+        para(t('Each one needs a rule in the policy.'))),
+      sec(t('API'), para(t('Version {version}.', { version: code(c.api) }), ' ', t.n(routes().filter((r) => r.model === d.model && r.api === c.api).length, '{n} endpoints.', '{n} endpoints.')),
         h('div', { class: 'actions' },
-          button('Take out of the API', () => {
-            ask('Take ' + d.model + ' out of API ' + c.api + '?', { yes: 'Take it out', detail: 'Its controller, resource and requests go, and with them its table and forms; the model and its records stay.' })
+          button(t('Take out of the API'), () => {
+            ask(t('Take {model} out of API {api}?', { model: d.model, api: c.api }), { yes: t('Take it out'), detail: t('Its controller, resource and requests go, and with them its table and forms; the model and its records stay.') })
               .then((yes) => yes && act(tool('remove', { what: 'resource', names: [d.model], api: c.api })));
           }, 'danger'),
-          button('Edit as JSON', () => openPanel('raw', { file: ctrl.file })))),
+          button(t('Edit as JSON'), () => openPanel('raw', { file: ctrl.file })))),
     ],
   };
 };
 
 DRAWERS.form = (d) => {
   const ctrl = controllersOf(d.model)[0];
-  const heading = d.op === 'create' ? 'New form' : 'Edit form';
+  const heading = d.op === 'create' ? t('New form') : t('Edit form');
   if (!ctrl) return { over: d.model, title: heading, body: Expose(d) };
   const c = ctrl.entry;
   if (!(c.operations || []).includes(d.op)) {
     return {
       over: d.model, title: heading,
-      body: [para(d.op === 'create' ? 'Records are not created through the API, so there is no form.' : 'Records are not changed through the API, so there is no form.'),
-        h('div', { class: 'actions' }, button(d.op === 'create' ? 'Allow creating' : 'Allow changing', () => setOperation(ctrl, d.op, true), 'primary')),
-        para('It needs a rule for “' + d.op + '” in the policy.')],
+      body: [para(d.op === 'create' ? t('Records are not created through the API, so there is no form.') : t('Records are not changed through the API, so there is no form.')),
+        h('div', { class: 'actions' }, button(d.op === 'create' ? t('Allow creating') : t('Allow changing'), () => setOperation(ctrl, d.op, true), 'primary')),
+        para(t('It needs a rule for “{operation}” in the policy.', { operation: d.op }))],
     };
   }
   const req = named('request', (c.requests || {})[d.op]);
@@ -451,13 +451,13 @@ DRAWERS.form = (d) => {
     over: d.model,
     title: heading,
     body: [
-      sec('Inputs', para(d.op === 'create' ? 'What is asked for when a record is created.' : 'What may be changed afterwards.'),
-        req ? Ordered(wanted, stored.map((f) => f.name), (next) => saveEntries([[req, { ...req.entry, fields: next }]]), 'Add an input…') : para('Its request entry is missing.'),
-        req && para('The fields of ', code(req.entry.name), '.'),
-        para('Each input is checked by its field’s type and rules: a required field must be given, an email must be one, a number stays in its bounds.')),
+      sec(t('Inputs'), para(d.op === 'create' ? t('What is asked for when a record is created.') : t('What may be changed afterwards.')),
+        req ? Ordered(wanted, stored.map((f) => f.name), (next) => saveEntries([[req, { ...req.entry, fields: next }]]), t('Add an input…')) : para(t('Its request entry is missing.')),
+        req && para(t('The fields of {name}.', { name: code(req.entry.name) })),
+        para(t('Each input is checked by its field’s type and rules: a required field must be given, an email must be one, a number stays in its bounds.'))),
       sec('', h('div', { class: 'actions' },
-        button('Remove this form', () => setOperation(ctrl, d.op, false), 'danger'),
-        req && button('Edit as JSON', () => openPanel('raw', { file: req.file })))),
+        button(t('Remove this form'), () => setOperation(ctrl, d.op, false), 'danger'),
+        req && button(t('Edit as JSON'), () => openPanel('raw', { file: req.file })))),
     ],
   };
 };
@@ -469,8 +469,8 @@ DRAWERS.access = (d) => {
   const owners = fieldsOf(d.model).filter((f) => f.type === 'belongs_to' && f.model === 'User').map((f) => f.name);
   if (!policy) {
     return {
-      over: d.model, title: 'Policy',
-      body: [para(d.model + ' has no policy, so nobody may use it through the API. Start from one of these:'),
+      over: d.model, title: t('Policy'),
+      body: [para(t('{model} has no policy, so nobody may use it through the API. Start from one of these:', { model: d.model })),
         h('div', { class: 'stack' }, accessChoices(signsIn()).filter(([k]) => k !== 'none').map(([key, label]) => button(label, () => act(tool('add_policy', { model: d.model, rules: ACCESS[key].rules })))))],
     };
   }
@@ -485,30 +485,30 @@ DRAWERS.access = (d) => {
   const adder = (op) => {
     const a = d.add[op] || (d.add[op] = { kind: '', value: '' });
     const have = rules[op] || [];
-    const kinds = [['', 'Allow…'], ['public', 'anyone'], ['authenticated', 'signed-in users'], ['role', 'a role…']];
-    if (owners.length && op !== 'list' && op !== 'create') kinds.push(['owner', 'its owner…']);
+    const kinds = [['', t('Allow…')], ['public', t('anyone')], ['authenticated', t('signed-in users')], ['role', t('a role…')]];
+    if (owners.length && op !== 'list' && op !== 'create') kinds.push(['owner', t('its owner…')]);
     return h('span', { class: 'adder' },
       select(a.kind, kinds, (v) => {
         a.kind = v;
         if (v === 'public' || v === 'authenticated') { d.add[op] = null; if (!have.includes(v)) save(op, [...have, v]); else redrawDrawer(); } else redrawDrawer();
       }),
-      a.kind === 'role' && [input(a.value, (v) => { a.value = v.trim(); }, { placeholder: 'admin' }), button('Add', () => { if (a.value) { d.add[op] = null; save(op, [...have, 'role:' + a.value]); } }, 'small')],
-      a.kind === 'owner' && [select(a.value || owners[0], owners, (v) => { a.value = v; }), button('Add', () => { const who = 'owner:' + (a.value || owners[0]); d.add[op] = null; save(op, [...have, who]); }, 'small')]);
+      a.kind === 'role' && [input(a.value, (v) => { a.value = v.trim(); }, { placeholder: 'admin' }), button(t('Add'), () => { if (a.value) { d.add[op] = null; save(op, [...have, 'role:' + a.value]); } }, 'small')],
+      a.kind === 'owner' && [select(a.value || owners[0], owners, (v) => { a.value = v; }), button(t('Add'), () => { const who = 'owner:' + (a.value || owners[0]); d.add[op] = null; save(op, [...have, who]); }, 'small')]);
   };
   return {
     over: d.model,
-    title: 'Policy',
+    title: t('Policy'),
     body: [
-      para('Who may do what. Any one of those listed is enough; an operation with nobody listed is closed to everyone.'),
+      para(t('Who may do what. Any one of those listed is enough; an operation with nobody listed is closed to everyone.')),
       h('table', { class: 'access-edit' }, h('tbody', {}, OPS.map((op) => h('tr', {},
         h('th', {}, op),
         h('td', {},
           (rules[op] || []).map((who) => h('span', { class: 'who who-' + who.split(':')[0] }, whoText(who),
-            h('button', { class: 'x', title: 'Remove', onclick: () => save(op, rules[op].filter((w) => w !== who)) }, '×'))),
-          !(rules[op] || []).length && h('span', { class: 'who none' }, 'no one'),
+            h('button', { class: 'x', title: t('Remove'), onclick: () => save(op, rules[op].filter((w) => w !== who)) }, '×'))),
+          !(rules[op] || []).length && h('span', { class: 'who none' }, t('no one')),
           adder(op)))))),
-      !owners.length && para('To allow “its owner”, give ' + d.model + ' a “belongs to” field of User.'),
-      sec('', h('div', { class: 'actions' }, button('Edit as JSON', () => openPanel('raw', { file: policy.file })))),
+      !owners.length && para(t('To allow “its owner”, give {model} a “belongs to” field of User.', { model: d.model })),
+      sec('', h('div', { class: 'actions' }, button(t('Edit as JSON'), () => openPanel('raw', { file: policy.file })))),
     ],
   };
 };
@@ -522,23 +522,23 @@ DRAWERS.triggers = (d) => {
   if (!d.pick || !fitting.includes(d.pick)) d.pick = fitting[0] || '';
   return {
     over: d.model,
-    title: 'Hooks',
+    title: t('Hooks'),
     body: [
-      para('Jobs that start when ' + an(d.model) + ' is created, updated or deleted: each hook is an event and a listener.'),
+      para(t('Jobs that start when {a_model} is created, updated or deleted: each hook is an event and a listener.', { a_model: an(d.model) })),
       h('ul', { class: 'list' }, hooks.map((hook) => h('li', {},
-        h('span', {}, 'when ' + hook.on + ' → '), h('strong', {}, hook.job),
+        h('span', {}, [moment(hook.on, 'when'), ' → ']), h('strong', {}, hook.job),
         h('span', { class: 'row-actions' },
-          h('button', { class: 'x', title: 'Open the job', onclick: () => openPanel('job', { job: hook.job }) }, '↗'),
-          h('button', { class: 'x', title: 'Remove', onclick: () => act(tool('remove', { what: 'hook', names: [d.model, hook.on, hook.job] })) }, '×')))),
-        !hooks.length && h('li', { class: 'muted' }, 'None.')),
-      sec('Add a hook',
+          h('button', { class: 'x', title: t('Open the job'), onclick: () => openPanel('job', { job: hook.job }) }, '↗'),
+          h('button', { class: 'x', title: t('Remove'), onclick: () => act(tool('remove', { what: 'hook', names: [d.model, hook.on, hook.job] })) }, '×')))),
+        !hooks.length && h('li', { class: 'muted' }, t('None.'))),
+      sec(t('Add a hook'),
         fitting.length
           ? h('div', { class: 'inline' },
-            select(d.on, ['created', 'updated', 'deleted'].map((x) => [x, 'when ' + x]), (v) => { d.on = v; }),
+            select(d.on, ['created', 'updated', 'deleted'].map((x) => [x, moment(x, 'when')]), (v) => { d.on = v; }),
             select(d.pick, fitting, (v) => { d.pick = v; }),
-            button('Add', () => act(tool('add_hook', { model: d.model, on: d.on, job: d.pick })), 'primary'))
-          : para('No job takes ' + an(d.model) + ' yet. A job started this way is given the record as its one parameter.'),
-        h('div', { class: 'actions' }, button('+ New job for ' + an(d.model), () => openPanel('new-job', { takes: d.model })))),
+            button(t('Add'), () => act(tool('add_hook', { model: d.model, on: d.on, job: d.pick })), 'primary'))
+          : para(t('No job takes {a_model} yet. A job started this way is given the record as its one parameter.', { a_model: an(d.model) })),
+        h('div', { class: 'actions' }, button(t('+ New job for {a_model}', { a_model: an(d.model) }), () => openPanel('new-job', { takes: d.model })))),
     ],
   };
 };
@@ -556,35 +556,35 @@ DRAWERS.functions = (d) => {
   const types = [...VALUE_TYPES, ...modelNames()];
   const signature = (f) => [h('strong', {}, f.name), '(', f.params.map((p, i) => [i ? ', ' : '', p.name, h('span', { class: 'muted' }, ': ' + p.type)]), ')', f.returns && h('span', { class: 'muted' }, ' → ' + f.returns)];
   return {
-    over: 'Logic',
-    title: 'Functions',
+    over: t('Logic'),
+    title: t('Functions'),
     body: [
-      para('A step can call a function. The standard ones are built in; a native one is written by hand, once per language, in ', code('highlevel/native/'), '. An action is called the same way.'),
-      sec('This app’s own',
+      para(t('A step can call a function. The standard ones are built in; a native one is written by hand, once per language, in {folder}. An action is called the same way.', { folder: code('highlevel/native/') })),
+      sec(t('This app’s own'),
         h('ul', { class: 'list' }, native.map((f) => h('li', {},
           h('span', { class: 'sig' }, signature(f)),
-          tag(written[f.name] === 'written' ? 'written' : 'stub', written[f.name] === 'written' ? 'ok' : 'warn'),
-          h('span', { class: 'row-actions' }, h('button', { class: 'x', title: 'Remove', onclick: () => ask('Remove ' + f.name + '?', { yes: 'Remove it', detail: 'A body written by hand is kept.' }).then((yes) => yes && act(tool('remove', { what: 'native', names: [f.name] }))) }, '×')),
-          h('span', { class: 'about' }, code(nativeFile(f.name)), (f.uses || []).length ? ' · uses ' + f.uses.join(', ') : ''))),
-          !native.length && h('li', { class: 'muted' }, 'None yet.')),
-        h('details', { class: 'more', open: d.adding, ontoggle: (e) => { d.adding = e.target.open; } }, h('summary', {}, '+ Native function'),
-          field('Name', input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'send_receipt' }), 'Lowercase, with underscores.'),
+          tag(written[f.name] === 'written' ? t('written') : t('stub'), written[f.name] === 'written' ? 'ok' : 'warn'),
+          h('span', { class: 'row-actions' }, h('button', { class: 'x', title: t('Remove'), onclick: () => ask(t('Remove {name}?', { name: f.name }), { yes: t('Remove it'), detail: t('A body written by hand is kept.') }).then((yes) => yes && act(tool('remove', { what: 'native', names: [f.name] }))) }, '×')),
+          h('span', { class: 'about' }, code(nativeFile(f.name)), (f.uses || []).length ? ' · ' + t('uses {services}', { services: t.join(f.uses) }) : ''))),
+          !native.length && h('li', { class: 'muted' }, t('None yet.'))),
+        h('details', { class: 'more', open: d.adding, ontoggle: (e) => { d.adding = e.target.open; } }, h('summary', {}, t('+ Native function')),
+          field(t('Name'), input(spec.name, (v) => { spec.name = v.trim(); }, { placeholder: 'send_receipt' }), t('Lowercase, with underscores.')),
           h('div', { class: 'field-rows' }, spec.params.map((p, i) => h('div', { class: 'field-row narrow' },
-            input(p.name, (v) => { p.name = v.trim(); }, { placeholder: 'parameter' }),
+            input(p.name, (v) => { p.name = v.trim(); }, { placeholder: t('parameter') }),
             select(p.type, types, (v) => { p.type = v; }),
             h('button', { class: 'x', onclick: () => { spec.params.splice(i, 1); redrawDrawer(); } }, '×'))),
-            button('+ Parameter', () => { spec.params.push({ name: '', type: 'text' }); redrawDrawer(); }, 'small')),
-          field('Returns', select(spec.returns, [['', 'Nothing'], ...types], (v) => { spec.returns = v; })),
-          field('Uses', h('div', { class: 'checks' }, ['http', 'mail', 'storage', 'cache'].map((u) => check(u, spec.uses.includes(u), (v) => { spec.uses = v ? [...spec.uses, u] : spec.uses.filter((x) => x !== u); })))),
-          h('div', { class: 'actions' }, button('Declare it', () => {
+            button(t('+ Parameter'), () => { spec.params.push({ name: '', type: 'text' }); redrawDrawer(); }, 'small')),
+          field(t('Returns'), select(spec.returns, [['', t('Nothing')], ...types], (v) => { spec.returns = v; })),
+          field(t('Uses'), h('div', { class: 'checks' }, ['http', 'mail', 'storage', 'cache'].map((u) => check(u, spec.uses.includes(u), (v) => { spec.uses = v ? [...spec.uses, u] : spec.uses.filter((x) => x !== u); })))),
+          h('div', { class: 'actions' }, button(t('Declare it'), () => {
             const args = { name: spec.name, params: spec.params.filter((p) => p.name).map((p) => p.name + ':' + p.type) };
             if (spec.returns) args.returns = spec.returns;
             if (spec.uses.length) args.uses = spec.uses;
             act(tool('add_native', args), () => { d.spec = null; d.adding = false; });
           }, 'primary')),
-          para('Its body starts as a stub. Write it by hand, or ask the agent to.'))),
-      sec('Standard', Object.keys(groups).map((g) => h('details', { class: 'more' }, h('summary', {}, g, h('span', { class: 'muted' }, ' · ' + groups[g].length)),
-        h('ul', { class: 'list' }, groups[g].map((f) => h('li', {}, h('span', { class: 'sig' }, signature(f)), h('span', { class: 'about' }, f.about, (f.uses || []).length ? ' Needs ' + f.uses + '.' : ''))))))),
+          para(t('Its body starts as a stub. Write it by hand, or ask the agent to.')))),
+      sec(t('Standard'), Object.keys(groups).map((g) => h('details', { class: 'more' }, h('summary', {}, g, h('span', { class: 'muted' }, ' · ' + groups[g].length)),
+        h('ul', { class: 'list' }, groups[g].map((f) => h('li', {}, h('span', { class: 'sig' }, signature(f)), h('span', { class: 'about' }, f.about, (f.uses || []).length ? ' ' + t('Needs {services}.', { services: String(f.uses) }) : ''))))))),
     ],
   };
 };
@@ -593,23 +593,23 @@ DRAWERS.functions = (d) => {
 
 const DRIVERS = [['sqlite', 'SQLite'], ['pgsql', 'PostgreSQL'], ['mysql', 'MySQL'], ['mariadb', 'MariaDB'], ['sqlsrv', 'SQL Server']];
 const PRIMITIVES = [
-  ['queue', 'Queue', 'Runs jobs in the background.', [['', 'None'], ['database', 'Database'], ['redis', 'Redis'], ['sqs', 'SQS']]],
-  ['scheduler', 'Scheduler', 'Runs jobs at set times.', [['', 'None'], ['cron', 'Cron']]],
-  ['mail', 'Mail', 'Sends email.', [['', 'None'], ['log', 'Log (for now)'], ['smtp', 'SMTP'], ['ses', 'SES'], ['postmark', 'Postmark'], ['resend', 'Resend']]],
-  ['search', 'Search', 'Search boxes over tables.', [['', 'None'], ['database', 'Database'], ['collection', 'Collection'], ['meilisearch', 'Meilisearch']]],
-  ['cache', 'Cache', 'Remembers values for a time.', [['', 'None'], ['database', 'Database'], ['redis', 'Redis'], ['file', 'Files']]],
-  ['storage', 'Storage', 'Keeps files.', [['', 'None'], ['local', 'Local disk'], ['s3', 'S3']]],
-  ['http', 'HTTP', 'Calls other services.', [['', 'None'], ['client', 'Client']]],
+  ['queue', t('Queue'), t('Runs jobs in the background.'), [['', t('None')], ['database', t('Database')], ['redis', 'Redis'], ['sqs', 'SQS']]],
+  ['scheduler', t('Scheduler'), t('Runs jobs at set times.'), [['', t('None')], ['cron', 'Cron']]],
+  ['mail', t('Mail'), t('Sends email.'), [['', t('None')], ['log', t('Log (for now)')], ['smtp', 'SMTP'], ['ses', 'SES'], ['postmark', 'Postmark'], ['resend', 'Resend']]],
+  ['search', t('Search'), t('Search boxes over tables.'), [['', t('None')], ['database', t('Database')], ['collection', t('Collection')], ['meilisearch', 'Meilisearch']]],
+  ['cache', t('Cache'), t('Remembers values for a time.'), [['', t('None')], ['database', t('Database')], ['redis', 'Redis'], ['file', t('Files')]]],
+  ['storage', t('Storage'), t('Keeps files.'), [['', t('None')], ['local', t('Local disk')], ['s3', 'S3']]],
+  ['http', 'HTTP', t('Calls other services.'), [['', t('None')], ['client', t('Client')]]],
 ];
 
 /// The inputs for the app itself: shared by the wizard and the settings drawer.
 function AppForm(a) {
   return [
     h('div', { class: 'row2' },
-      field('Name', input(a.name, (v) => { a.name = v.trim(); }, { placeholder: 'shop' }), 'Lowercase, as in a folder name.'),
-      field('Time zone', input(a.timezone, (v) => { a.timezone = v.trim(); }, { placeholder: 'UTC', list: 'zones' }), 'Schedules run in it.')),
+      field(t('Name'), input(a.name, (v) => { a.name = v.trim(); }, { placeholder: 'shop' }), t('Lowercase, as in a folder name.')),
+      field(t('Time zone'), input(a.timezone, (v) => { a.timezone = v.trim(); }, { placeholder: 'UTC', list: 'zones' }), t('Schedules run in it.'))),
     h('datalist', { id: 'zones' }, ['UTC', 'Europe/London', 'Europe/Berlin', 'America/New_York', 'America/Los_Angeles', 'Asia/Dubai', 'Asia/Kolkata', 'Asia/Singapore', 'Asia/Tokyo', 'Australia/Sydney'].map((z) => h('option', { value: z }))),
-    field('Database', select(a.connections.default, DRIVERS, (v) => { a.connections.default = v; }), 'Where the records live. Its address and password stay in the app’s .env file, never here.'),
+    field(t('Database'), select(a.connections.default, DRIVERS, (v) => { a.connections.default = v; }), t('Where the records live. Its address and password stay in the app’s .env file, never here.')),
   ];
 }
 
@@ -631,24 +631,24 @@ DRAWERS.app = (d) => {
   const a = d.draft;
   const extra = Object.keys(a.connections).filter((k) => k !== 'default');
   return {
-    over: 'App',
-    title: a.name || 'Settings',
+    over: t('App'),
+    title: a.name || t('Settings'),
     body: [
-      sec('The app', AppForm(a)),
-      sec('More databases', para('A second database open at the same time, by name.'),
+      sec(t('The app'), AppForm(a)),
+      sec(t('More databases'), para(t('A second database open at the same time, by name.')),
         h('ul', { class: 'list' }, extra.map((name) => h('li', {}, h('strong', {}, name), h('span', { class: 'muted' }, a.connections[name]),
           h('span', { class: 'row-actions' }, h('button', { class: 'x', onclick: () => { delete a.connections[name]; redrawDrawer(); } }, '×'))))),
         h('div', { class: 'inline' }, input(d.conn.name, (v) => { d.conn.name = v.trim(); }, { placeholder: 'analytics' }), select(d.conn.driver, DRIVERS, (v) => { d.conn.driver = v; }),
-          button('Add', () => { if (d.conn.name) { a.connections[d.conn.name] = d.conn.driver; d.conn = { name: '', driver: 'pgsql' }; redrawDrawer(); } }))),
-      sec('Services', para('Its queue, scheduler, mail, search, cache, storage and HTTP client: ', code('primitives'), ' in ', code('app.json'), '.'), PrimitivesForm(a.primitives)),
-      sec('API', a.apis.map((api) => h('div', { class: 'api-row' },
+          button(t('Add'), () => { if (d.conn.name) { a.connections[d.conn.name] = d.conn.driver; d.conn = { name: '', driver: 'pgsql' }; redrawDrawer(); } }))),
+      sec(t('Services'), para(t('Its queue, scheduler, mail, search, cache, storage and HTTP client: {key} in {file}.', { key: code('primitives'), file: code('app.json') })), PrimitivesForm(a.primitives)),
+      sec(t('API'), a.apis.map((api) => h('div', { class: 'api-row' },
         h('strong', {}, api.version),
-        select(api.auth || 'token', [['token', 'Sign in with a token'], ['none', 'No sign-in']], (v) => { api.auth = v; if (v === 'none') delete api.register; redrawDrawer(); }),
-        api.auth !== 'none' && check('Anyone may register', api.register, (v) => { if (v) api.register = true; else delete api.register; }))),
-        !a.apis.length && para('No API yet. Adding a resource adds version v1.')),
-      sec('', h('div', { class: 'actions' }, button('Edit as JSON', () => openPanel('raw', { file: ref.file })))),
+        select(api.auth || 'token', [['token', t('Sign in with a token')], ['none', t('No sign-in')]], (v) => { api.auth = v; if (v === 'none') delete api.register; redrawDrawer(); }),
+        api.auth !== 'none' && check(t('Anyone may register'), api.register, (v) => { if (v) api.register = true; else delete api.register; }))),
+        !a.apis.length && para(t('No API yet. Adding a resource adds version v1.'))),
+      sec('', h('div', { class: 'actions' }, button(t('Edit as JSON'), () => openPanel('raw', { file: ref.file })))),
     ],
-    foot: button('Save settings', () => saveEntries([[ref, a]], () => { d.draft = null; }), 'primary'),
+    foot: button(t('Save settings'), () => saveEntries([[ref, a]], () => { d.draft = null; }), 'primary'),
   };
 };
 
@@ -687,7 +687,7 @@ DRAWERS.review = (d) => {
     const first = sorted.slice(0, 6);
     const rest = sorted.slice(6);
     return [h('ul', { class: 'list changes' }, first.map(row)),
-      rest.length ? h('details', { class: 'more' }, h('summary', {}, 'and ' + rest.length + ' more'), h('ul', { class: 'list changes' }, rest.map(row))) : ''];
+      rest.length ? h('details', { class: 'more' }, h('summary', {}, t.n(rest.length, 'and {n} more', 'and {n} more')), h('ul', { class: 'list changes' }, rest.map(row))) : ''];
   };
   const by = (action) => changed.filter((f) => f.action === action);
   // The consents ticked here, given with every apply made from here.
@@ -701,46 +701,46 @@ DRAWERS.review = (d) => {
     });
   };
   return {
-    over: live ? 'Running' : 'Review',
-    title: live ? (blocked ? 'Not applied' : unmigrated ? 'Not migrated' : 'Applied as you go') : 'Review and apply',
+    over: live ? t('Running') : t('Review'),
+    title: live ? (blocked ? t('Not applied') : unmigrated ? t('Not migrated') : t('Applied as you go')) : t('Review and apply'),
     body: [
-      bad.length ? sec('Problems', para('Nothing is generated until these are fixed.'), Problems(blockers())) : '',
-      stuck.length ? sec('The plan cannot be made', para('Nothing can be applied until this is fixed.'), Problems(blockers())) : '',
-      live && para('The app is running at ', h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), '. ', code('highlevel dev'), ' applies each change and migrates the database as you make it.',
-        blocked ? '' : applying ? ' A change is being applied now.' : changed.length ? ' What is listed below is not applied yet: Apply applies it.' : ''),
+      bad.length ? sec(t('Problems'), para(t('Nothing is generated until these are fixed.')), Problems(blockers())) : '',
+      stuck.length ? sec(t('The plan cannot be made'), para(t('Nothing can be applied until this is fixed.')), Problems(blockers())) : '',
+      live && para(t('The app is running at {address}. {command} applies each change and migrates the database as you make it.', { address: h('a', { href: st.app, target: '_blank', rel: 'noreferrer' }, st.app), command: code('highlevel dev') }),
+        blocked ? '' : applying ? ' ' + t('A change is being applied now.') : changed.length ? ' ' + t('What is listed below is not applied yet: Apply applies it.') : ''),
       blocked ? Blocked(blocked, { live, applyNow, d }) : '',
       unmigrated ? MigrationFailed(unmigrated) : '',
       // Not while the database is behind the code: the section above says so.
       made && !bad.length && !changed.length && !unmigrated && (madeHere()
-        ? para('Everything is applied: the code matches the entries.')
+        ? para(t('Everything is applied: the code matches the entries.'))
         // Written with no app to run it: what makes the app, and no steps for an app that is not there.
-        : [para('Everything is applied: the code matches the entries. There is no app here to run it yet: make it around them, in this folder.'),
-          h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))]),
-      noApp && !bad.length && changed.length ? sec('No app here yet',
-        h('p', { class: 'notice' }, h('strong', {}, 'This folder is not ' + l.an + ' app yet,'), ' so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries first, or tick below to write the code here all the same.'),
-        h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!st.ui))) : '',
-      (plan.schema || []).length ? sec('Database', lines(plan.schema, 'destructive', 'loses data')) : '',
-      (plan.api || []).length ? sec('API', lines(plan.api, 'breaking', 'breaks clients')) : '',
-      changed.length ? sec('Code',
-        para([by('create').length && by('create').length + ' new', by('update').length && by('update').length + ' changed', by('delete').length && by('delete').length + ' removed', by('conflict').length && by('conflict').length + ' edited by hand'].filter(Boolean).join(', ') + (changed.length === 1 ? ' file.' : ' files.')),
-        h('details', { class: 'more' }, h('summary', {}, 'Show the files'),
+        : [para(t('Everything is applied: the code matches the entries. There is no app here to run it yet: make it around them, in this folder.')),
+          h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, t('Make the app')), MakeApp(appLang(), !!st.ui))]),
+      noApp && !bad.length && changed.length ? sec(t('No app here yet'),
+        h('p', { class: 'notice' }, t('{not_an_app} so apply refuses to write the code here: it would have nothing to run in. Make the app around the entries first, or tick below to write the code here all the same.', { not_an_app: h('strong', {}, t('This folder is not a {framework} app yet,', { framework: l.framework })) })),
+        h('details', { class: 'more', open: S.make.running || S.make.lines.length > 0 }, h('summary', {}, t('Make the app')), MakeApp(appLang(), !!st.ui))) : '',
+      (plan.schema || []).length ? sec(t('Database'), lines(plan.schema, 'destructive', t('loses data'))) : '',
+      (plan.api || []).length ? sec(t('API'), lines(plan.api, 'breaking', t('breaks clients'))) : '',
+      changed.length ? sec(t('Code'),
+        para(t.n(changed.length, '{counts} file.', '{counts} files.', { counts: t.join([by('create').length && t.n(by('create').length, '{n} new', '{n} new'), by('update').length && t.n(by('update').length, '{n} changed', '{n} changed'), by('delete').length && t.n(by('delete').length, '{n} removed', '{n} removed'), by('conflict').length && t.n(by('conflict').length, '{n} edited by hand', '{n} edited by hand')].filter(Boolean)) })),
+        h('details', { class: 'more' }, h('summary', {}, t('Show the files')),
           h('ul', { class: 'list files' }, changed.map((f) => h('li', {}, tag(f.action, f.action), code(f.path)))))) : '',
-      own.length ? sec('Files of yours',
-        para('Apply also edits ' + (own.length === 1 ? 'this file' : 'these ' + own.length + ' files') + ' of yours in place, a few lines each.'),
-        h('details', { class: 'more' }, h('summary', {}, 'Show what it changes'),
-          h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag('edit', 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
-      (destructive || breaking || stubs.length || noApp) && !bad.length && !stuck.length && changed.length ? sec('Your consent',
-        noApp && check('Write the code here all the same, with no app to run it', d.allow.no_app, (v) => { d.allow.no_app = v; }),
-        noApp && h('p', { class: 'hint consent-cost' }, code('highlevel new'), ' still makes the app around the code later, but only while its files are left as Highlevel wrote them.'),
-        destructive && check('Drop the tables and columns listed, and the data in them', d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
-        breaking && check('Change the API in ways that break existing clients', d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
-        stubs.length ? check('Generate although ' + stubs.join(', ') + (stubs.length === 1 ? ' is' : ' are') + ' still a stub', d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',
-      d.result && sec('Done', para(d.result.count + (d.result.count === 1 ? ' file written.' : ' files written.')),
+      own.length ? sec(t('Files of yours'),
+        para(t.n(own.length, 'Apply also edits this file of yours in place, a few lines each.', 'Apply also edits these {n} files of yours in place, a few lines each.')),
+        h('details', { class: 'more' }, h('summary', {}, t('Show what it changes')),
+          h('ul', { class: 'list files' }, own.map((f) => h('li', {}, tag(t('edit'), 'update'), code(f.path), h('span', { class: 'muted' }, f.why.join('; '))))))) : '',
+      (destructive || breaking || stubs.length || noApp) && !bad.length && !stuck.length && changed.length ? sec(t('Your consent'),
+        noApp && check(t('Write the code here all the same, with no app to run it'), d.allow.no_app, (v) => { d.allow.no_app = v; }),
+        noApp && h('p', { class: 'hint consent-cost' }, t('{command} still makes the app around the code later, but only while its files are left as Highlevel wrote them.', { command: code('highlevel new') })),
+        destructive && check(t('Drop the tables and columns listed, and the data in them'), d.allow.allow_destructive, (v) => { d.allow.allow_destructive = v; }),
+        breaking && check(t('Change the API in ways that break existing clients'), d.allow.allow_breaking, (v) => { d.allow.allow_breaking = v; }),
+        stubs.length ? check(t.n(stubs.length, 'Generate although {names} is still a stub', 'Generate although {names} are still a stub', { names: t.join(stubs) }), d.allow.allow_stubs, (v) => { d.allow.allow_stubs = v; }) : '') : '',
+      d.result && sec(t('Done'), para(t.n(d.result.count, '{n} file written.', '{n} files written.')),
         (d.result.next || []).length && madeHere() ? h('ul', { class: 'list' }, d.result.next.map((n) => h('li', {}, n))) : '',
         // A migration that failed is shown above, with the ways on, until one succeeds.
-        d.result.migrated && d.result.migrated.ok && para('The database was migrated.')),
+        d.result.migrated && d.result.migrated.ok && para(t('The database was migrated.'))),
     ],
-    foot: !bad.length && !stuck.length && changed.length ? button(blocked && blocked.last ? 'Apply again' : 'Apply', () => applyNow(), 'primary') : null,
+    foot: !bad.length && !stuck.length && changed.length ? button(blocked && blocked.last ? t('Apply again') : t('Apply'), () => applyNow(), 'primary') : null,
   };
 };
 
@@ -756,66 +756,70 @@ function Blocked(blocked, { live, applyNow, d }) {
         h('ul', { class: 'list ways' }, w.files.slice(0, 8).map((f) => h('li', {},
           h('div', { class: 'way-file' }, code(f.path),
             h('span', { class: 'actions' },
-              w.kind === 'edited' && button(d.diffs[f.path] ? 'Hide the difference' : 'Show the difference', async () => {
+              w.kind === 'edited' && button(d.diffs[f.path] ? t('Hide the difference') : t('Show the difference'), async () => {
                 if (d.diffs[f.path]) { delete d.diffs[f.path]; redrawDrawer(); return; }
                 const r = await tool('diff', { file: f.path });
                 d.diffs[f.path] = r.ok && r.data ? r.data : { error: problems(r)[0].text };
                 redrawDrawer();
               }, 'small', { title: 'highlevel diff ' + f.path }),
-              button('Eject it', async () => {
+              button(t('Eject it'), async () => {
                 // A generated base under a class of yours is ejected only when asked for by name.
-                const base = f.yours ? ' It is the generated base that keeps ' + f.yours + ' in step with the entries; ejected, it stops following them.' : '';
-                if (!await ask('Eject ' + f.path + '?', { yes: 'Eject it', detail: 'Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.' + base })) return;
+                const base = f.yours ? ' ' + t('It is the generated base that keeps {name} in step with the entries; ejected, it stops following them.', { name: f.yours }) : '';
+                if (!await ask(t('Eject {file}?', { file: f.path }), { yes: t('Eject it'), detail: t('Highlevel stops writing it: it stays as it is, with the change, and keeping it in step with the entries is yours from now on.') + base })) return;
                 // Under `dev` the apply follows at once, as it would have.
                 act(tool('eject', f.yours ? { target: f.path, base: true } : { target: f.path }).then((r) => (r.ok && live ? tool('apply', d.allow) : r)), () => { d.diffs = {}; });
               }, 'small', { title: 'highlevel eject ' + f.path + (f.yours ? ' --base' : '') }))),
           w.kind === 'edited'
-            ? h('span', { class: 'hint' }, 'Or move the change ', f.yours ? ['into ', code(f.yours), ', the class of yours over it, '] : 'into the entries or a native function, ', 'where Highlevel does not write, and apply again.')
+            ? h('span', { class: 'hint' }, f.yours ? t('Or move the change into {class_name}, the class of yours over it, where Highlevel does not write, and apply again.', { class_name: code(f.yours) }) : t('Or move the change into the entries or a native function, where Highlevel does not write, and apply again.'))
             : h('span', { class: 'hint' }, f.note || ''),
           d.diffs[f.path] ? Diff(d.diffs[f.path]) : ''))),
-        h('div', { class: 'actions' }, button(w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', async () => {
-          const what = w.files.length === 1 ? w.files[0].path : w.files.length + ' files';
-          if (!await ask('Overwrite ' + what + ' with what Highlevel writes?', { yes: w.files.length === 1 ? 'Overwrite it' : 'Overwrite them', detail: 'The changes made by hand are lost.' })) return;
+        h('div', { class: 'actions' }, button(t.n(w.files.length, 'Overwrite it', 'Overwrite them'), async () => {
+          const question = w.files.length === 1 ? t('Overwrite {file} with what Highlevel writes?', { file: w.files[0].path }) : t.n(w.files.length, 'Overwrite {n} file with what Highlevel writes?', 'Overwrite {n} files with what Highlevel writes?');
+          if (!await ask(question, { yes: t.n(w.files.length, 'Overwrite it', 'Overwrite them'), detail: t('The changes made by hand are lost.') })) return;
           applyNow({ force: true });
-        }, 'small danger', { title: 'highlevel apply --force' }), h('span', { class: 'hint' }, 'with what Highlevel writes, as ', code('highlevel apply --force'), ' does.'))));
+        }, 'small danger', { title: 'highlevel apply --force' }), h('span', { class: 'hint' }, t('with what Highlevel writes, as {command} does.', { command: code('highlevel apply --force') })))));
     } else {
-      const tick = { destructive: 'Drop the tables and columns listed', breaking: 'Change the API in ways that break existing clients', stubs: 'Generate although' }[w.kind];
-      ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, 'Tick “' + tick + '…” below, then ' + (last ? 'Apply again.' : 'Apply.'),
-        live && w.kind === 'destructive' ? [' Or restart dev as ', code('highlevel dev --allow-destructive'), ' to allow it as you go.'] : '')));
+      const tick = last
+        ? { destructive: t('Tick “Drop the tables and columns listed…” below, then Apply again.'), breaking: t('Tick “Change the API in ways that break existing clients…” below, then Apply again.'), stubs: t('Tick “Generate although…” below, then Apply again.') }[w.kind]
+        : { destructive: t('Tick “Drop the tables and columns listed…” below, then Apply.'), breaking: t('Tick “Change the API in ways that break existing clients…” below, then Apply.'), stubs: t('Tick “Generate although…” below, then Apply.') }[w.kind];
+      ways.push(h('li', {}, h('strong', {}, w.text), h('span', { class: 'help' }, tick,
+        live && w.kind === 'destructive' ? [' ', t('Or restart dev as {command} to allow it as you go.', { command: code('highlevel dev --allow-destructive') })] : '')));
     }
   }
-  return sec(last ? 'The last apply was refused' : 'Apply is blocked',
+  return sec(last ? t('The last apply was refused') : t('Apply is blocked'),
     last
-      ? para(last.by === 'console' ? 'The apply made from here was refused' : [code('highlevel dev'), ' tried to apply the change and was refused'], ': nothing was changed, and ', live ? 'the app runs as it was last applied.' : 'the code is as it was last applied.')
-      : para('Apply would be refused, and change nothing, until one of the ways below is taken.'),
-    last && last.text ? h('details', { class: 'more said-by', open: !why.length }, h('summary', {}, 'What it said'), h('pre', { class: 'said-text' }, last.text)) : '',
-    ways.length ? h('ul', { class: 'problems ways-on' }, ways) : para('Apply again once the cause is put right.'));
+      ? para(last.by === 'console'
+        ? (live ? t('The apply made from here was refused: nothing was changed, and the app runs as it was last applied.') : t('The apply made from here was refused: nothing was changed, and the code is as it was last applied.'))
+        : (live ? t('{command} tried to apply the change and was refused: nothing was changed, and the app runs as it was last applied.', { command: code('highlevel dev') }) : t('{command} tried to apply the change and was refused: nothing was changed, and the code is as it was last applied.', { command: code('highlevel dev') })))
+      : para(t('Apply would be refused, and change nothing, until one of the ways below is taken.')),
+    last && last.text ? h('details', { class: 'more said-by', open: !why.length }, h('summary', {}, t('What it said')), h('pre', { class: 'said-text' }, last.text)) : '',
+    ways.length ? h('ul', { class: 'problems ways-on' }, ways) : para(t('Apply again once the cause is put right.')));
 }
 
 /// The migration after an apply failed: the code is applied and the
 /// database is not. What the migrator said, and the two ways on: put the
 /// cause right and migrate again, or change the entries.
 function MigrationFailed(m) {
-  return sec('The migration failed',
-    para(m.by === 'console' ? 'The apply made from here wrote the code, then ' : [code('highlevel dev'), ' applied the change, then '],
-      code('php artisan migrate'), ' failed: the code is applied, and the database is not up to date with it.'),
-    m.text ? h('details', { class: 'more said-by', open: true }, h('summary', {}, 'What the migrator said'), h('pre', { class: 'said-text' }, m.text)) : '',
+  return sec(t('The migration failed'),
+    para(m.by === 'console' ? t('The apply made from here wrote the code, then {command} failed: the code is applied, and the database is not up to date with it.', { command: code('php artisan migrate') })
+      : t('{dev} applied the change, then {command} failed: the code is applied, and the database is not up to date with it.', { dev: code('highlevel dev'), command: code('php artisan migrate') })),
+    m.text ? h('details', { class: 'more said-by', open: true }, h('summary', {}, t('What the migrator said')), h('pre', { class: 'said-text' }, m.text)) : '',
     h('ul', { class: 'problems ways-on' },
-      h('li', {}, h('strong', {}, 'Put the cause right, then migrate again.'),
-        h('span', { class: 'help' }, 'Migrate again runs ', code('php artisan migrate'), ' here. Run in another terminal instead, it is seen here at the next apply.'),
-        h('div', { class: 'actions' }, button('Migrate again', () => act(api('POST', '/api/migrate')), 'small', { title: 'php artisan migrate' }))),
-      h('li', {}, h('strong', {}, 'Or change the entries.'),
-        h('span', { class: 'help' }, code('highlevel dev'), ' applies the change, then migrates again.'))));
+      h('li', {}, h('strong', {}, t('Put the cause right, then migrate again.')),
+        h('span', { class: 'help' }, t('Migrate again runs {command} here. Run in another terminal instead, it is seen here at the next apply.', { command: code('php artisan migrate') })),
+        h('div', { class: 'actions' }, button(t('Migrate again'), () => act(api('POST', '/api/migrate')), 'small', { title: 'php artisan migrate' }))),
+      h('li', {}, h('strong', {}, t('Or change the entries.')),
+        h('span', { class: 'help' }, t('{command} applies the change, then migrates again.', { command: code('highlevel dev') })))));
 }
 
 /// How a file Highlevel writes differs from what it wrote, as `highlevel diff <file>` shows it.
 function Diff(data) {
   if (data.error) return h('p', { class: 'hint' }, data.error);
-  if (data.same) return h('p', { class: 'hint' }, 'It is as Highlevel writes it.');
+  if (data.same) return h('p', { class: 'hint' }, t('It is as Highlevel writes it.'));
   const kind = (line) => (line.startsWith('@@') ? 'hunk' : line[0] === '+' ? 'add' : line[0] === '-' ? 'del' : '');
   return h('pre', { class: 'diff' },
     h('span', { class: 'del' }, '--- ' + data.path + '   (' + data.compared_with + ')\n'),
-    h('span', { class: 'add' }, '+++ ' + data.path + '   (as it is)\n'),
+    h('span', { class: 'add' }, '+++ ' + data.path + '   (' + t('as it is') + ')\n'),
     (data.diff || []).map((line) => h('span', { class: kind(line) }, line + '\n')));
 }
 
@@ -826,15 +830,15 @@ DRAWERS.raw = (d) => {
   if (!d.file || !(d.file in S.files)) d.file = names[0];
   if (d.text === undefined || d.of !== d.file) { d.text = (S.state.files[d.file] || '').trimEnd(); d.of = d.file; }
   return {
-    over: 'Entry',
+    over: t('Entry'),
     title: d.file.replace(/^highlevel\//, ''),
     body: [
-      field('File', select(d.file, names.map((n) => [n, n.replace(/^highlevel\//, '')]), (v) => { d.file = v; redrawDrawer(); })),
-      para('The entry as it is stored. Saving checks the whole app with it first; nothing is written if it would not be valid.'),
+      field(t('File'), select(d.file, names.map((n) => [n, n.replace(/^highlevel\//, '')]), (v) => { d.file = v; redrawDrawer(); })),
+      para(t('The entry as it is stored. Saving checks the whole app with it first; nothing is written if it would not be valid.')),
       h('textarea', { class: 'json', spellcheck: 'false', oninput: (e) => { d.text = e.target.value; } }, d.text),
     ],
-    foot: button('Save', () => {
-      try { JSON.parse(d.text); } catch (e) { return showError([{ text: 'That is not JSON: ' + e.message }]); }
+    foot: button(t('Save'), () => {
+      try { JSON.parse(d.text); } catch (e) { return showError([{ text: t('That is not JSON: {error}', { error: e.message }) }]); }
       act(tool('write', { file: d.file, content: d.text }), () => { d.text = undefined; });
     }, 'primary'),
   };

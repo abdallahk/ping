@@ -10,10 +10,10 @@
 
 /// Where a deployment was started, as its record says.
 const DEPLOY_FROM = {
-  console: ['Monitor', 'This console'],
-  terminal: ['Terminal', 'A terminal'],
-  agent: ['Sparkles', 'An agent'],
-  elsewhere: ['Cloud', 'Laravel Cloud'],
+  console: ['Monitor', t('This console'), t('Deployed from this console; its log is kept here')],
+  terminal: ['Terminal', t('A terminal'), t('Deployed from a terminal; its log is kept here')],
+  agent: ['Sparkles', t('An agent'), t('Deployed from an agent; its log is kept here')],
+  elsewhere: ['Cloud', 'Laravel Cloud', t('Deployed from laravel cloud; its log is kept here')],
 };
 
 /// The section's state, a project's own: another project starts afresh.
@@ -58,7 +58,7 @@ async function deployCloud() {
   d.asking = true;
   deployDraw();
   let cloud;
-  try { cloud = await api('GET', '/api/deploy/cloud'); } catch (e) { cloud = { ok: false, message: 'The console did not answer.' }; }
+  try { cloud = await api('GET', '/api/deploy/cloud'); } catch (e) { cloud = { ok: false, message: t('The console did not answer.') }; }
   if (deployState() !== d) return;
   d.cloud = cloud;
   d.asking = false;
@@ -79,7 +79,7 @@ async function deployRecord(id) {
   const was = d.records[id] || {};
   d.records[id] = { ...was, asking: true };
   let got;
-  try { got = await api('GET', '/api/deploy/record?id=' + encodeURIComponent(id)); } catch (e) { got = { ok: false, text: 'The console did not answer.' }; }
+  try { got = await api('GET', '/api/deploy/record?id=' + encodeURIComponent(id)); } catch (e) { got = { ok: false, text: t('The console did not answer.') }; }
   if (deployState() !== d) return;
   d.records[id] = got.ok ? { record: got.record, at: Date.now() } : { record: was.record, problem: got.text, at: Date.now() };
   deployDraw();
@@ -144,8 +144,8 @@ async function deployEnded() {
   const run = d.run;
   if (run.what === 'auth') {
     Sound.play(run.ok ? 'done' : run.stopping ? 'click' : 'error');
-    if (run.ok) toast('Signed in to Laravel Cloud.');
-    else if (!run.stopping) toast('The sign-in did not finish. Its lines say why.', 'bad');
+    if (run.ok) toast(t('Signed in to Laravel Cloud.'));
+    else if (!run.stopping) toast(t('The sign-in did not finish. Its lines say why.'), 'bad');
     await deployCloud();
     return;
   }
@@ -153,10 +153,10 @@ async function deployEnded() {
   const rec = run.deployment && d.records[run.deployment] && d.records[run.deployment].record;
   const live = rec ? rec.state === 'ok' : run.ok;
   Sound.play(run.stopping || (rec && rec.state === 'cancelled') ? 'click' : live ? 'done' : 'error');
-  if (run.stopping) toast('No longer followed here. Laravel Cloud carries on with the deployment.', 'note');
-  else if (live) toast('Deployed' + (rec && rec.url ? ': live at ' + rec.url.replace(/^https?:\/\//, '') : '.'));
-  else if (rec && rec.state === 'cancelled') toast('Cancelled on Laravel Cloud. What was live stays live.', 'note');
-  else toast(rec && rec.failure ? 'The deploy did not go live: ' + rec.failure : 'The deploy did not go live. Its log says why.', 'bad');
+  if (run.stopping) toast(t('No longer followed here. Laravel Cloud carries on with the deployment.'), 'note');
+  else if (live) toast(rec && rec.url ? t('Deployed: live at {address}', { address: rec.url.replace(/^https?:\/\//, '') }) : t('Deployed.'));
+  else if (rec && rec.state === 'cancelled') toast(t('Cancelled on Laravel Cloud. What was live stays live.'), 'note');
+  else toast(rec && rec.failure ? t('The deploy did not go live: {reason}', { reason: rec.failure }) : t('The deploy did not go live. Its log says why.'), 'bad');
   await deployLoad();
   if (S.state) render();
 }
@@ -183,7 +183,7 @@ async function deployInstallPoll() {
     log.ok = got.ok;
     if (!log.running) {
       Sound.play(log.ok ? 'done' : 'error');
-      if (log.ok) { toast('Laravel Cloud’s CLI is installed.'); d.install = null; }
+      if (log.ok) { toast(t('Laravel Cloud’s CLI is installed.')); d.install = null; }
       await deployLoad();
       return;
     }
@@ -228,15 +228,15 @@ async function deployNow() {
   const d = deployState();
   const local = d.local || {};
   const env = d.cloud && d.cloud.environment;
-  const notes = [local.left_behind, deployOtherBranch()].filter(Boolean).map((n) => n.replace(/`/g, ''));
-  if (notes.length && !await ask('Deploy what ' + (env ? 'origin/' + env.branch : 'the remote') + ' holds?', { yes: 'Deploy', danger: false, detail: notes.join(' ') })) return;
+  const notes = [deployLeftBehind(local), deployOtherBranch()].filter(Boolean).map((n) => n.replace(/`/g, ''));
+  if (notes.length && !await ask(env ? t('Deploy what {branch} holds?', { branch: 'origin/' + env.branch }) : t('Deploy what the remote holds?'), { yes: t('Deploy'), danger: false, detail: notes.join(' ') })) return;
   await deployRun('deploy');
 }
 
 async function deployShip() {
   const d = deployState();
   const f = d.form;
-  if (!f.name.trim()) { toast('Name the application first.', 'bad'); return; }
+  if (!f.name.trim()) { toast(t('Name the application first.'), 'bad'); return; }
   await deployRun('ship', { name: f.name.trim(), region: f.region, database: f.database });
 }
 
@@ -254,20 +254,35 @@ async function deployCancel(rec) {
   const d = deployState();
   const named = [rec.dashboard, d.cloud && d.cloud.dashboard].find((u) => typeof u === 'string' && /^https?:\/\//.test(u));
   const where = named || 'https://cloud.laravel.com';
-  const yes = await ask('Cancel ' + rec.id + ' on Laravel Cloud?', {
-    yes: [Icon('ExternalLink'), 'Open Laravel Cloud'], no: 'Keep it building', danger: false,
-    detail: 'Laravel Cloud cancels a deployment on its dashboard, not through its CLI, so Highlevel cannot cancel it from here. On the environment’s page, Cancel is beside the deployment while it builds. What is live stays live, and this page says once it is cancelled.',
+  const yes = await ask(t('Cancel {deployment} on Laravel Cloud?', { deployment: rec.id }), {
+    yes: [Icon('ExternalLink'), t('Open Laravel Cloud')], no: t('Keep it building'), danger: false,
+    detail: t('Laravel Cloud cancels a deployment on its dashboard, not through its CLI, so Highlevel cannot cancel it from here. On the environment’s page, Cancel is beside the deployment while it builds. What is live stays live, and this page says once it is cancelled.'),
   });
   if (yes) window.open(where, '_blank', 'noopener');
 }
 
 /// The branch checked out is not the one Cloud deploys.
+/// What a deploy would leave behind, in the console's language: what is not
+/// committed, or not pushed. Laravel Cloud builds what `origin` holds.
+function deployLeftBehind(local) {
+  const git = (local && local.git) || {};
+  if (!local || !local.left_behind) return null;
+  const branch = git.branch || t('this branch');
+  const said = [];
+  if (git.changed > 0) said.push(t.n(git.changed, '{n} file changed not committed', '{n} files changed not committed'));
+  if (git.ahead > 0) said.push(t.n(git.ahead, '{n} commit not pushed', '{n} commits not pushed'));
+  else if (git.ahead == null && git.remote) said.push(t('`{branch}` not pushed to `origin` yet', { branch }));
+  if (!said.length) return local.left_behind;
+  const what = said.length > 1 ? t('{first}, and {second}', { first: said[0], second: said[1] }) : said[0];
+  return t('{what}. Laravel Cloud deploys what `origin/{branch}` holds, without them.', { what: what.replace(/^./, (c) => c.toUpperCase()), branch });
+}
+
 function deployOtherBranch() {
   const d = S.deploy;
   const env = d.cloud && d.cloud.environment;
   const branch = d.local && d.local.git && d.local.git.branch;
   return env && env.branch && branch && env.branch !== branch
-    ? 'This environment deploys `' + env.branch + '`, and `' + branch + '` is checked out here.'
+    ? t('This environment deploys `{deployed}`, and `{branch}` is checked out here.', { deployed: env.branch, branch })
     : null;
 }
 
@@ -282,9 +297,9 @@ function deploySaid(line) {
   let v;
   try { v = JSON.parse(line); } catch (e) { return line; }
   if (!v || typeof v !== 'object') return line;
-  if (v.status === 'initiated' && v.deployment_id) return 'Deployment ' + v.deployment_id + ' started.';
-  if (v.status === 'failed') return 'It failed' + (v.failed_step && v.failed_step.description ? ' at “' + v.failed_step.description + '”' : '') + ': ' + (v.failure_reason || 'Cloud gave no reason');
-  if (v.url && v.duration) return 'Live in ' + v.duration + ', at ' + v.url;
+  if (v.status === 'initiated' && v.deployment_id) return t('Deployment {id} started.', { id: v.deployment_id });
+  if (v.status === 'failed') return v.failed_step && v.failed_step.description ? t('It failed at “{step}”: {reason}', { step: v.failed_step.description, reason: v.failure_reason || t('Cloud gave no reason') }) : t('It failed: {reason}', { reason: v.failure_reason || t('Cloud gave no reason') });
+  if (v.url && v.duration) return t('Live in {duration}, at {address}', { duration: v.duration, address: v.url });
   return v.message || line;
 }
 
@@ -296,10 +311,10 @@ const deploySecs = (iso) => {
 function deployTook(secs) {
   if (secs == null || secs < 0) return '';
   const s = Math.round(secs);
-  return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's';
+  return s < 60 ? t('{seconds}s', { seconds: s }) : t('{minutes}m {seconds}s', { minutes: Math.floor(s / 60), seconds: String(s % 60).padStart(2, '0') });
 }
 
-const deployStepTook = (ms) => (ms == null ? '' : ms < 10000 ? (ms / 1000).toFixed(1) + 's' : deployTook(ms / 1000));
+const deployStepTook = (ms) => (ms == null ? '' : ms < 10000 ? t('{seconds}s', { seconds: (ms / 1000).toFixed(1) }) : deployTook(ms / 1000));
 
 const deployStarted = (x) => deploySecs(x.started) || x.began || null;
 
@@ -307,11 +322,11 @@ const DeployDot = (state) => h('span', { class: 'dstate ' + (state || 'running')
 
 const DeployHead = (title, sub, actions, back) => h('header', { class: 'page-head slim' },
   h('div', { class: 'page-head-main' },
-    back && h('a', { class: 'crumb', href: hashFor('deploy') }, Icon('ChevronRight', 'flip'), 'Deployments'),
+    back && h('a', { class: 'crumb', href: hashFor('deploy') }, Icon('ChevronRight', 'flip'), t('Deployments')),
     h('h1', {}, title), sub && h('p', { class: 'page-sub' }, sub)),
   h('div', { class: 'page-actions' }, actions));
 
-const deployOpenApp = (url) => url && h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noreferrer' }, Icon('ExternalLink'), 'Open the app');
+const deployOpenApp = (url) => url && h('a', { class: 'btn small', href: url, target: '_blank', rel: 'noreferrer' }, Icon('ExternalLink'), t('Open the app'));
 
 // ---------------------------------------------------------------- the page
 
@@ -331,29 +346,29 @@ function DeployHome() {
   const env = app && cloud.environment;
   const busy = d.run.running && d.run.what !== 'auth';
   const sub = app
-    ? ['Ships ', code(app.repository || 'this repository'), ' to Laravel Cloud. Each deployment’s build log is kept with the project.']
-    : 'From this repository to Laravel Cloud, through Cloud’s own CLI. Each deployment’s build log is kept with the project.';
+    ? t('Ships {repository} to Laravel Cloud. Each deployment’s build log is kept with the project.', { repository: code(app.repository || t('this repository')) })
+    : t('From this repository to Laravel Cloud, through Cloud’s own CLI. Each deployment’s build log is kept with the project.');
   let body;
-  if (!local) body = DeploySkeleton('Looking at the app and its repository…');
-  else if (local.failed) body = DeployTrouble('The console did not answer.', deployRefresh);
+  if (!local) body = DeploySkeleton(t('Looking at the app and its repository…'));
+  else if (local.failed) body = DeployTrouble(t('The console did not answer.'), deployRefresh);
   else if (local.blocked) body = DeployReady(local);
-  else if (!cloud) body = DeploySkeleton('Asking Laravel Cloud…');
+  else if (!cloud) body = DeploySkeleton(t('Asking Laravel Cloud…'));
   else if (!cloud.ok) body = [DeployTrouble(cloud.message, deployCloud), DeployKeptHere(local.kept)];
   else if (!cloud.signed_in) body = [DeploySignIn(), DeployKeptHere(local.kept)];
   else if (!app) body = DeployShip(local, cloud);
   else {
     body = [
       busy && DeployUnderWay(),
-      (local.left_behind || deployOtherBranch()) && h('div', { class: 'deploy-note warn' }, Icon('TriangleAlert'), h('p', { class: 'grow' }, deployCoded([local.left_behind, deployOtherBranch()].filter(Boolean).join(' '))), DeployGitActs(local)),
+      (local.left_behind || deployOtherBranch()) && h('div', { class: 'deploy-note warn' }, Icon('TriangleAlert'), h('p', { class: 'grow' }, deployCoded([deployLeftBehind(local), deployOtherBranch()].filter(Boolean).join(' '))), DeployGitActs(local)),
       DeployOverview(local, cloud),
       DeployHistory(cloud.deployments || [], cloud.trouble),
     ];
   }
   return h('main', { class: 'studio-page deploy-page' },
-    DeployHead('Deployments', sub, [
-      button(Icon(d.asking ? 'LoaderCircle' : 'RefreshCw', d.asking ? 'spin' : ''), deployRefresh, 'small icon-only', { title: 'Ask again', 'aria-label': 'Ask again', disabled: d.asking }),
+    DeployHead(t('Deployments'), sub, [
+      button(Icon(d.asking ? 'LoaderCircle' : 'RefreshCw', d.asking ? 'spin' : ''), deployRefresh, 'small icon-only', { title: t('Ask again'), 'aria-label': t('Ask again'), disabled: d.asking }),
       env && deployOpenApp(env.url),
-      app && button([Icon('Rocket'), busy ? 'Deploying…' : 'Deploy'], deployNow, 'primary small deploy-go', { disabled: busy || !env }),
+      app && button([Icon('Rocket'), busy ? t('Deploying…') : t('Deploy')], deployNow, 'primary small deploy-go', { disabled: busy || !env }),
     ]),
     h('div', { class: 'page-inner' }, body));
 }
@@ -364,8 +379,8 @@ function DeployGitActs(local) {
   const g = S.git;
   const busy = g && g.busy;
   if (!local.left_behind) return null;
-  if (git.changed > 0) return h('div', { class: 'deploy-note-acts' }, button([Icon('GitCommitHorizontal'), 'Commit…'], () => navigate('git'), 'small deploy-commit'));
-  return h('div', { class: 'deploy-note-acts' }, button(busy === 'push' ? [Icon('LoaderCircle', 'spin'), 'Pushing…'] : [Icon('ArrowUp'), 'Push'], async () => { gitState(); await gitPush(); }, 'small deploy-push', { disabled: !!busy }));
+  if (git.changed > 0) return h('div', { class: 'deploy-note-acts' }, button([Icon('GitCommitHorizontal'), t('Commit…')], () => navigate('git'), 'small deploy-commit'));
+  return h('div', { class: 'deploy-note-acts' }, button(busy === 'push' ? [Icon('LoaderCircle', 'spin'), t('Pushing…')] : [Icon('ArrowUp'), t('Push')], async () => { gitState(); await gitPush(); }, 'small deploy-push', { disabled: !!busy }));
 }
 
 function DeploySkeleton(words) {
@@ -377,7 +392,7 @@ function DeploySkeleton(words) {
 
 function DeployTrouble(message, again) {
   return h('section', { class: 'card deploy-trouble' },
-    h('div', { class: 'card-head' }, Icon('CircleAlert'), h('h3', {}, 'Laravel Cloud could not be asked'), button('Try again', again, 'small')),
+    h('div', { class: 'card-head' }, Icon('CircleAlert'), h('h3', {}, t('Laravel Cloud could not be asked')), button(t('Try again'), again, 'small')),
     h('p', { class: 'card-sub' }, deployCoded(message)));
 }
 
@@ -386,23 +401,23 @@ function DeployReady(local) {
   const d = S.deploy;
   const git = local.git || {};
   const blocked = local.blocked || {};
-  const why = (step, fallback) => (blocked.step === step ? blocked.why : fallback);
+  const why = (step, fallback) => (blocked.step === step ? t.sent(blocked.why) : fallback);
   const installing = d.install && d.install.running;
   const steps = [
-    { key: 'app', ok: local.app, title: 'The app', done: 'Made, in this folder',
-      why: why('app', 'Make the app first.'), act: button('Make the app', () => navigate('home'), 'small primary') },
-    { key: 'cli', ok: !!(local.cli && local.cli.version), title: 'Laravel Cloud’s CLI', done: local.cli && local.cli.version && 'Version ' + local.cli.version,
-      why: why('cli', (local.cli && local.cli.problem) || 'Not installed.'),
-      act: [button(installing ? [Icon('LoaderCircle', 'spin'), 'Installing…'] : [Icon('Download'), 'Install it'], deployInstall, 'small primary', { disabled: installing }),
-        h('a', { class: 'btn small', href: local.cli && local.cli.docs, target: '_blank', rel: 'noreferrer' }, 'Its docs')] },
-    { key: 'repo', ok: git.repo && !!git.head, title: 'A git repository', done: git.branch ? 'On ' + git.branch : 'Yes',
-      why: why('repo', 'This folder is not a git repository yet.'), act: button([Icon('GitBranch'), git.repo ? 'Commit it in Git' : 'Start it in Git'], () => navigate('git'), 'small primary') },
-    { key: 'remote', ok: !!git.repository, title: 'Pushed to GitHub, GitLab or Bitbucket', done: git.repository && git.provider + ' · ' + git.repository,
-      why: why('remote', 'Its `origin` is not on GitHub, GitLab or Bitbucket.'), act: !git.remote && button([Icon('Cloud'), 'Add its origin in Git'], () => navigate('git'), 'small primary') },
+    { key: 'app', ok: local.app, title: t('The app'), done: t('Made, in this folder'),
+      why: why('app', t('Make the app first.')), act: button(t('Make the app'), () => navigate('home'), 'small primary') },
+    { key: 'cli', ok: !!(local.cli && local.cli.version), title: t('Laravel Cloud’s CLI'), done: local.cli && local.cli.version && t('Version {version}', { version: local.cli.version }),
+      why: why('cli', (local.cli && local.cli.problem && t.sent(local.cli.problem)) || t('Not installed.')),
+      act: [button(installing ? [Icon('LoaderCircle', 'spin'), t('Installing…')] : [Icon('Download'), t('Install it')], deployInstall, 'small primary', { disabled: installing }),
+        h('a', { class: 'btn small', href: local.cli && local.cli.docs, target: '_blank', rel: 'noreferrer' }, t('Its docs'))] },
+    { key: 'repo', ok: git.repo && !!git.head, title: t('A git repository'), done: git.branch ? t('On {branch}', { branch: git.branch }) : t('Yes'),
+      why: why('repo', t('This folder is not a git repository yet.')), act: button([Icon('GitBranch'), git.repo ? t('Commit it in Git') : t('Start it in Git')], () => navigate('git'), 'small primary') },
+    { key: 'remote', ok: !!git.repository, title: t('Pushed to GitHub, GitLab or Bitbucket'), done: git.repository && git.provider + ' · ' + git.repository,
+      why: why('remote', t('Its `origin` is not on GitHub, GitLab or Bitbucket.')), act: !git.remote && button([Icon('Cloud'), t('Add its origin in Git')], () => navigate('git'), 'small primary') },
   ];
   return h('section', { class: 'card flush deploy-ready' },
-    h('header', { class: 'card-head' }, h('h3', {}, 'Before the first deploy'), button('Check again', deployRefresh, 'small')),
-    h('p', { class: 'card-sub pad slim' }, 'Laravel Cloud builds the app from its repository, so it deploys what is pushed. Each of these is checked on this computer.'),
+    h('header', { class: 'card-head' }, h('h3', {}, t('Before the first deploy')), button(t('Check again'), deployRefresh, 'small')),
+    h('p', { class: 'card-sub pad slim' }, t('Laravel Cloud builds the app from its repository, so it deploys what is pushed. Each of these is checked on this computer.')),
     h('ol', { class: 'deploy-steps' }, steps.map((s, i) => h('li', { class: s.ok ? 'ok' : blocked.step === s.key ? 'now' : 'todo', 'data-step': s.key },
       h('i', { class: 'deploy-step-mark' }, s.ok ? Icon('Check') : String(i + 1)),
       h('div', { class: 'grow' },
@@ -421,11 +436,11 @@ function DeploySignIn() {
     h('div', { class: 'deploy-hero' },
       h('span', { class: 'big-state ' + (signing ? 'now' : 'quiet') }, Icon(signing ? 'LoaderCircle' : 'Cloud', signing ? 'spin' : '')),
       h('div', { class: 'grow' },
-        h('h2', {}, signing ? 'Waiting for the browser' : 'Sign in to Laravel Cloud'),
+        h('h2', {}, signing ? t('Waiting for the browser') : t('Sign in to Laravel Cloud')),
         h('p', { class: 'muted' }, signing
-          ? ['Finish signing in on the page that opened. ', url ? ['If none did, open ', h('a', { href: url, target: '_blank', rel: 'noreferrer' }, 'Laravel Cloud’s sign-in'), '.'] : '']
-          : 'Cloud’s CLI signs this computer in through the browser and holds the token itself. Highlevel keeps none.')),
-      signing ? button('Cancel', deployStop, 'small') : button([Icon('LogIn'), 'Sign in'], () => deployRun('auth'), 'primary deploy-signin-go')),
+          ? [t('Finish signing in on the page that opened.'), ' ', url ? t('If none did, open {link}.', { link: h('a', { href: url, target: '_blank', rel: 'noreferrer' }, t('Laravel Cloud’s sign-in')) }) : '']
+          : t('Cloud’s CLI signs this computer in through the browser and holds the token itself. Highlevel keeps none.'))),
+      signing ? button(t('Cancel'), deployStop, 'small') : button([Icon('LogIn'), t('Sign in')], () => deployRun('auth'), 'primary deploy-signin-go')),
     failed && DeployTerminal('cloud auth', run.lines, false));
 }
 
@@ -440,26 +455,26 @@ function DeployShip(local, cloud) {
   // A Go or Rust app reaches only the databases its build has a driver for.
   const chosen = ship.databases.find((x) => x.key === f.database) || {};
   const built = {
-    go: 'Cloud reads it as a Laravel Go app, from `go.mod`: it builds the assets and `./app`, runs it, and, with a database, runs `./app migrate --force` before each deploy goes live.',
-    rust: 'Cloud reads it as a Laravel Rust app, from `Cargo.toml`: it builds the assets and the app with `cargo build --release`, which has 15 minutes, runs it, and, with a database, migrates before each deploy goes live.',
+    go: t('Cloud reads it as a Laravel Go app, from `go.mod`: it builds the assets and `./app`, runs it, and, with a database, runs `./app migrate --force` before each deploy goes live.'),
+    rust: t('Cloud reads it as a Laravel Rust app, from `Cargo.toml`: it builds the assets and the app with `cargo build --release`, which has 15 minutes, runs it, and, with a database, migrates before each deploy goes live.'),
   }[local.lang];
   return h('section', { class: 'card deploy-ship' },
     h('div', { class: 'deploy-hero' },
       h('span', { class: 'big-state quiet' }, Icon('CloudUpload')),
       h('div', { class: 'grow' },
-        h('h2', {}, 'Put it on Laravel Cloud'),
-        h('p', { class: 'muted' }, deployCoded('Cloud makes an application from `' + (git.repository || 'this repository') + '`, with an environment that deploys `' + (git.branch || 'main') + '`, and deploys it once. Its plan, and what it costs, are your Cloud organization’s.')),
+        h('h2', {}, t('Put it on Laravel Cloud')),
+        h('p', { class: 'muted' }, deployCoded(t('Cloud makes an application from `{repository}`, with an environment that deploys `{branch}`, and deploys it once. Its plan, and what it costs, are your Cloud organization’s.', { repository: git.repository || t('this repository'), branch: git.branch || 'main' }))),
         built && h('p', { class: 'muted deploy-built' }, deployCoded(built)))),
-    cloud.others > 0 && h('p', { class: 'deploy-note' }, Icon('Info'), h('span', {}, 'Your Cloud organization has ' + cloud.others + (cloud.others === 1 ? ' application' : ' applications') + '; none deploys ', code(git.repository || 'this repository'), '.')),
+    cloud.others > 0 && h('p', { class: 'deploy-note' }, Icon('Info'), h('span', {}, t.n(cloud.others, 'Your Cloud organization has {n} application; none deploys {repository}.', 'Your Cloud organization has {n} applications; none deploys {repository}.', { repository: code(git.repository || t('this repository')) }))),
     h('div', { class: 'deploy-form' },
-      field('Name', input(f.name, set('name'), { id: 'deploy-name', maxlength: '40' }), 'As Cloud lists it'),
-      field('Region', select(f.region, ship.regions.map((r) => [r.key, r.label]), set('region'), { id: 'deploy-region' }), 'Near the people who use it'),
-      field('Database', select(f.database, ship.databases.map((x) => [x.key, x.label + (x.unusable ? ', not in its build' : '')]), (value) => { f.database = value; render(); }, { id: 'deploy-database' }),
-        conn === 'sqlite' ? 'The app uses SQLite here; Cloud serves MySQL or Postgres' : 'As the app uses here')),
+      field(t('Name'), input(f.name, set('name'), { id: 'deploy-name', maxlength: '40' }), t('As Cloud lists it')),
+      field(t('Region'), select(f.region, ship.regions.map((r) => [r.key, r.label]), set('region'), { id: 'deploy-region' }), t('Near the people who use it')),
+      field(t('Database'), select(f.database, ship.databases.map((x) => [x.key, x.unusable ? t('{database}, not in its build', { database: x.label }) : x.label]), (value) => { f.database = value; render(); }, { id: 'deploy-database' }),
+        conn === 'sqlite' ? t('The app uses SQLite here; Cloud serves MySQL or Postgres') : t('As the app uses here'))),
     chosen.unusable && h('p', { class: 'deploy-note warn deploy-unusable' }, Icon('TriangleAlert'), h('span', {}, deployCoded(chosen.unusable))),
     h('div', { class: 'deploy-form-foot' },
-      h('span', { class: 'muted' }, 'Runs ', code('cloud ship'), ', then follows the first deploy.'),
-      button([Icon('Rocket'), 'Make it and deploy'], deployShip, 'primary deploy-ship-go', { disabled: d.run.running || !!chosen.unusable })));
+      h('span', { class: 'muted' }, t('Runs {command}, then follows the first deploy.', { command: code('cloud ship') })),
+      button([Icon('Rocket'), t('Make it and deploy')], deployShip, 'primary deploy-ship-go', { disabled: d.run.running || !!chosen.unusable })));
 }
 
 /// The application, its environment, and where it lives.
@@ -475,16 +490,16 @@ function DeployOverview(local, cloud) {
       h('span', { class: 'deploy-app-mark' }, Icon('Cloud')),
       h('div', { class: 'grow' },
         h('h2', {}, app.name),
-        env.url ? h('a', { class: 'deploy-url', href: env.url, target: '_blank', rel: 'noreferrer' }, env.url.replace(/^https?:\/\//, ''), Icon('ExternalLink')) : h('span', { class: 'muted' }, 'No address yet')),
-      live ? h('span', { class: 'pill ok' }, 'Live') : latest && latest.state === 'running' ? h('span', { class: 'pill live' }, Icon('LoaderCircle', 'spin'), latest.words) : h('span', { class: 'pill quiet' }, latest ? 'Not live' : 'Not deployed yet')),
+        env.url ? h('a', { class: 'deploy-url', href: env.url, target: '_blank', rel: 'noreferrer' }, env.url.replace(/^https?:\/\//, ''), Icon('ExternalLink')) : h('span', { class: 'muted' }, t('No address yet'))),
+      live ? h('span', { class: 'pill ok' }, t('Live')) : latest && latest.state === 'running' ? h('span', { class: 'pill live' }, Icon('LoaderCircle', 'spin'), latest.words) : h('span', { class: 'pill quiet' }, latest ? t('Not live') : t('Not deployed yet'))),
     h('div', { class: 'deploy-facts' },
-      fact('Environment', [env.name || '—', env.branch ? [' · ', code(env.branch)] : '', env.status ? [' ', h('span', { class: 'tag' }, env.status)] : '']),
-      fact('Region', region),
-      fact('Repository', app.repository),
-      fact('Organization', app.organization),
-      fact('Live now', live && h('a', { href: hashFor('deploy', live.id) }, live.commit ? code(live.commit) : live.id, ' ', live.message || '')),
-      fact('Environments', (cloud.environments || []).length > 1 && cloud.environments.map((e) => e.name + (e.branch ? ' (' + e.branch + ')' : '')).join(', '))),
-    app.several > 1 && h('p', { class: 'muted card-note' }, deployCoded(app.several + ' applications deploy this repository. This one is linked in `.cloud/config.json`, or else is the first Cloud lists.')));
+      fact(t('Environment'), [env.name || '—', env.branch ? [' · ', code(env.branch)] : '', env.status ? [' ', h('span', { class: 'tag' }, env.status)] : '']),
+      fact(t('Region'), region),
+      fact(t('Repository'), app.repository),
+      fact(t('Organization'), app.organization),
+      fact(t('Live now'), live && h('a', { href: hashFor('deploy', live.id) }, live.commit ? code(live.commit) : live.id, ' ', live.message || '')),
+      fact(t('Environments'), (cloud.environments || []).length > 1 && t.join(cloud.environments.map((e) => e.name + (e.branch ? ' (' + e.branch + ')' : ''))))),
+    app.several > 1 && h('p', { class: 'muted card-note' }, deployCoded(t.n(app.several, '{n} application deploys this repository. This one is linked in `.cloud/config.json`, or else is the first Cloud lists.', '{n} applications deploy this repository. This one is linked in `.cloud/config.json`, or else is the first Cloud lists.'))));
 }
 
 /// The deployment this console started, while it goes.
@@ -495,10 +510,10 @@ function DeployUnderWay() {
   return h('a', { class: 'card deploy-under-way', href: hashFor('deploy', run.deployment || 'now') },
     h('span', { class: 'big-state now' }, Icon('LoaderCircle', 'spin')),
     h('div', { class: 'grow' },
-      h('strong', {}, run.what === 'ship' && !rec ? 'Making the application' : (rec && rec.words) || 'Starting the deploy'),
-      h('span', { class: 'muted' }, rec ? [rec.commit ? code(rec.commit) : '', ' ', rec.message || '', step ? ' · ' + step : ''] : 'Laravel Cloud is starting it.')),
+      h('strong', {}, run.what === 'ship' && !rec ? t('Making the application') : (rec && rec.words) || t('Starting the deploy')),
+      h('span', { class: 'muted' }, rec ? [rec.commit ? code(rec.commit) : '', ' ', rec.message || '', step ? ' · ' + step : ''] : t('Laravel Cloud is starting it.'))),
     rec && rec.began && h('span', { class: 'deploy-clock', 'data-since': rec.began }, deployTook(Date.now() / 1000 - rec.began)),
-    h('span', { class: 'btn small' }, 'Watch it', Icon('ArrowRight')));
+    h('span', { class: 'btn small' }, t('Watch it'), Icon('ArrowRight')));
 }
 
 function deployCurrentStep(rec) {
@@ -509,31 +524,31 @@ function deployCurrentStep(rec) {
 
 function DeployHistory(list, trouble) {
   return h('section', { class: 'card flush deploy-history' },
-    h('header', { class: 'card-head' }, h('h3', {}, 'History'), list.length > 0 && h('span', { class: 'muted' }, list.length === 1 ? 'The first deployment' : 'The latest ' + list.length)),
+    h('header', { class: 'card-head' }, h('h3', {}, t('History')), list.length > 0 && h('span', { class: 'muted' }, t.n(list.length, 'The first deployment', 'The latest {n}'))),
     trouble && h('p', { class: 'card-sub pad bad' }, deployCoded(trouble)),
-    list.length ? DeployTable(list) : !trouble && h('div', { class: 'deploy-empty' }, Icon('Rocket', 'huge'), h('p', {}, 'Nothing deployed yet.'), h('p', { class: 'muted' }, 'Deploy sends what the remote holds, and its build log streams here.')));
+    list.length ? DeployTable(list) : !trouble && h('div', { class: 'deploy-empty' }, Icon('Rocket', 'huge'), h('p', {}, t('Nothing deployed yet.')), h('p', { class: 'muted' }, t('Deploy sends what the remote holds, and its build log streams here.'))));
 }
 
 /// Records kept on this computer, when Cloud cannot be asked.
 function DeployKeptHere(kept) {
   if (!kept || !kept.length) return null;
   return h('section', { class: 'card flush deploy-history' },
-    h('header', { class: 'card-head' }, h('h3', {}, 'Kept on this computer'), h('span', { class: 'muted' }, kept.length + (kept.length === 1 ? ' deployment' : ' deployments'))),
+    h('header', { class: 'card-head' }, h('h3', {}, t('Kept on this computer')), h('span', { class: 'muted' }, t.n(kept.length, '{n} deployment', '{n} deployments'))),
     DeployTable(kept.map((r) => ({ ...r, kept: true }))));
 }
 
 function DeployTable(list) {
   const open = (x) => navigate('deploy', x.id);
   return h('div', { class: 'grid-scroll' }, h('table', { class: 'grid deploy-grid' },
-    h('thead', {}, h('tr', {}, h('th', {}, 'Status'), h('th', {}, 'Commit'), h('th', {}, 'From'), h('th', {}, 'Started'), h('th', { class: 'c-num' }, 'Took'), h('th', { class: 'c-act' }))),
+    h('thead', {}, h('tr', {}, h('th', {}, t('Status')), h('th', {}, t('Commit')), h('th', {}, t('From')), h('th', {}, t('Started')), h('th', { class: 'c-num' }, t('Took')), h('th', { class: 'c-act' }))),
     h('tbody', {}, list.map((x) => {
-      const [icon, from] = x.kept ? DEPLOY_FROM[x.from] || DEPLOY_FROM.elsewhere : DEPLOY_FROM.elsewhere;
+      const [icon, from, keptFrom] = x.kept ? DEPLOY_FROM[x.from] || DEPLOY_FROM.elsewhere : DEPLOY_FROM.elsewhere;
       const at = deployStarted(x);
       return h('tr', { tabindex: '0', 'data-id': x.id, onclick: () => open(x), onkeydown: (e) => { if (e.key === 'Enter') open(x); } },
-        h('td', { class: 'c-status' }, DeployDot(x.state), h('span', {}, x.words || x.status), x.live && h('span', { class: 'tag ok' }, 'Live')),
+        h('td', { class: 'c-status' }, DeployDot(x.state), h('span', {}, x.words || x.status), x.live && h('span', { class: 'tag ok' }, t('Live'))),
         h('td', { class: 'c-commit' }, x.commit && code(x.commit), h('span', { class: 'deploy-msg' }, x.message || ''), x.branch && h('span', { class: 'muted deploy-branch' }, Icon('GitBranch'), x.branch)),
-        h('td', { class: 'c-from muted', title: x.kept ? 'Deployed from ' + from.toLowerCase() + '; its log is kept here' : 'Deployed outside Highlevel' }, Icon(icon), from),
-        h('td', { class: 'muted', title: at ? new Date(at * 1000).toLocaleString() : '' }, at ? ago(at) : '—'),
+        h('td', { class: 'c-from muted', title: x.kept ? keptFrom : t('Deployed outside Highlevel') }, Icon(icon), from),
+        h('td', { class: 'muted', title: at ? new Date(at * 1000).toLocaleString(I18N.locale) : '' }, at ? ago(at) : '—'),
         h('td', { class: 'c-num muted' }, x.state === 'running' ? '…' : deployTook(x.seconds) || '—'),
         h('td', { class: 'c-act' }, h('span', { class: 'row-hint' }, Icon('ChevronRight'))));
     }))));
@@ -548,9 +563,9 @@ function DeployRunPage() {
   const done = !run.running;
   const failed = done && run.run !== null && run.ok === false;
   return h('main', { class: 'studio-page deploy-page deploy-run' },
-    DeployHead(done ? (failed ? (ship ? 'The application was not made' : 'The deploy did not start') : 'Nothing under way') : ship ? 'Making the application' : 'Starting the deploy',
-      done ? (failed ? 'Laravel Cloud’s CLI said why, below.' : 'No deploy is under way from this console.') : ['Running ', code(run.command || 'cloud'), '. Its build log follows as soon as Cloud names the deployment.'],
-      [done && button('Back to Deployments', () => navigate('deploy'), 'small')], true),
+    DeployHead(done ? (failed ? (ship ? t('The application was not made') : t('The deploy did not start')) : t('Nothing under way')) : ship ? t('Making the application') : t('Starting the deploy'),
+      done ? (failed ? t('Laravel Cloud’s CLI said why, below.') : t('No deploy is under way from this console.')) : t('Running {command}. Its build log follows as soon as Cloud names the deployment.', { command: code(run.command || 'cloud') }),
+      [done && button(t('Back to Deployments'), () => navigate('deploy'), 'small')], true),
     h('div', { class: 'page-inner' },
       h('div', { class: 'deploy-head-state' },
         h('span', { class: 'big-state ' + (failed ? 'bad' : done ? 'quiet' : 'now') }, Icon(failed ? 'CircleX' : done ? 'Info' : 'LoaderCircle', done ? '' : 'spin'))),
@@ -558,12 +573,12 @@ function DeployRunPage() {
 }
 
 function DeploySkeletonPage() {
-  return h('main', { class: 'studio-page deploy-page' }, h('div', { class: 'page-inner' }, DeploySkeleton('Opening the deployment…')));
+  return h('main', { class: 'studio-page deploy-page' }, h('div', { class: 'page-inner' }, DeploySkeleton(t('Opening the deployment…'))));
 }
 
 function DeployTerminal(title, lines, running, stop) {
   return h('div', { class: 'terminal-frame deploy-terminal' },
-    h('div', { class: 'terminal-bar' }, h('i'), h('i'), h('i'), h('span', {}, title), stop && h('button', { class: 'terminal-stop', onclick: stop }, 'Stop')),
+    h('div', { class: 'terminal-bar' }, h('i'), h('i'), h('i'), h('span', {}, title), stop && h('button', { class: 'terminal-stop', onclick: stop }, t('Stop'))),
     h('pre', { class: 'make-log terminal deploy-out', 'data-key': 'terminal', 'aria-live': 'polite' }, lines.map((l) => [deployLinked(l), '\n']), running && h('span', { class: 'caret' })));
 }
 
@@ -585,7 +600,7 @@ function DeployRecordPage(id) {
   if (!got && !following) deployRecord(id);
   const rec = got && got.record;
   if (!rec) {
-    if (got && got.problem) return h('main', { class: 'studio-page deploy-page' }, DeployHead('Deployment ' + id, null, [], true), h('div', { class: 'page-inner' }, DeployTrouble(got.problem, () => deployRecord(id))));
+    if (got && got.problem) return h('main', { class: 'studio-page deploy-page' }, DeployHead(t('Deployment {id}', { id }), null, [], true), h('div', { class: 'page-inner' }, DeployTrouble(got.problem, () => deployRecord(id))));
     return DeploySkeletonPage();
   }
   const state = rec.state || 'running';
@@ -596,46 +611,46 @@ function DeployRecordPage(id) {
   const appUrl = rec.url || (rec.environment && rec.environment.url);
   const [fromIcon, fromWords] = DEPLOY_FROM[rec.from] || DEPLOY_FROM.elsewhere;
   const fact = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
-  const title = rec.words || (running ? 'Deploying' : rec.status);
+  const title = rec.words || (running ? t('Deploying') : rec.status);
   const mark = state === 'ok' ? ['ok', 'CircleCheck'] : state === 'failed' ? ['bad', 'CircleX'] : running ? ['now', 'LoaderCircle'] : state === 'cancelled' ? ['quiet', 'CircleStop'] : ['quiet', 'CircleAlert'];
   return h('main', { class: 'studio-page deploy-page deploy-record', 'data-state': state },
     DeployHead(h('span', { class: 'deploy-title' }, h('span', { class: 'big-state ' + mark[0] }, Icon(mark[1], running ? 'spin' : '')), title),
       [rec.commit ? code(rec.commit) : '', ' ', rec.message || '', rec.branch ? h('span', { class: 'muted' }, ' · ', rec.branch, ' → ', (rec.environment && rec.environment.name) || 'Cloud') : ''],
       [running && rec.began && h('span', { class: 'deploy-clock', 'data-since': rec.began }, deployTook(Date.now() / 1000 - rec.began)),
-        running && rec.cancellable && button([Icon('CircleStop'), 'Cancel'], () => deployCancel(rec), 'small deploy-cancel'),
+        running && rec.cancellable && button([Icon('CircleStop'), t('Cancel')], () => deployCancel(rec), 'small deploy-cancel'),
         state === 'ok' && deployOpenApp(appUrl),
-        !running && d.cloud && d.cloud.application && button([Icon('Rocket'), 'Deploy again'], deployNow, 'small', { disabled: d.run.running })], true),
+        !running && d.cloud && d.cloud.application && button([Icon('Rocket'), t('Deploy again')], deployNow, 'small', { disabled: d.run.running })], true),
     h('div', { class: 'page-inner' },
       state === 'failed' && h('div', { class: 'deploy-note bad' }, Icon('CircleX'), h('div', {},
-        h('strong', {}, rec.failure || 'It failed.'),
-        failedStep && h('p', {}, 'At “' + failedStep.description + '”. Its output is open below.'))),
+        h('strong', {}, rec.failure || t('It failed.')),
+        failedStep && h('p', {}, t('At “{step}”. Its output is open below.', { step: failedStep.description })))),
       state === 'cancelled' && h('div', { class: 'deploy-note deploy-cancelled' }, Icon('CircleStop'), h('div', {},
-        h('strong', {}, 'Cancelled on Laravel Cloud.'),
-        h('p', {}, 'It stopped before it went live, so what was live stays live. Its log below runs to where it stopped.'))),
+        h('strong', {}, t('Cancelled on Laravel Cloud.')),
+        h('p', {}, t('It stopped before it went live, so what was live stays live. Its log below runs to where it stopped.')))),
       h('div', { class: 'deploy-record-grid' },
         h('section', { class: 'card flush deploy-log' },
-          h('header', { class: 'card-head' }, h('h3', {}, 'Build log'), h('span', { class: 'muted' }, steps.length ? steps.length + (steps.length === 1 ? ' step' : ' steps') : running ? 'Waiting for the first step' : 'No steps')),
+          h('header', { class: 'card-head' }, h('h3', {}, t('Build log')), h('span', { class: 'muted' }, steps.length ? t.n(steps.length, '{n} build step', '{n} build steps') : running ? t('Waiting for the first step') : t('No steps'))),
           steps.length ? ['build', 'deploy'].map((phase) => {
             const mine = steps.filter((s) => s.phase === phase);
-            return mine.length > 0 && h('div', { class: 'deploy-phase' }, h('div', { class: 'deploy-phase-head' }, phase === 'build' ? 'Build' : 'Deploy'), mine.map((s) => DeployStep(id, s)));
-          }) : h('p', { class: 'card-sub pad' }, running ? [Icon('LoaderCircle', 'spin'), ' Laravel Cloud is starting the build.'] : 'Laravel Cloud kept no log of this deployment’s steps.')),
+            return mine.length > 0 && h('div', { class: 'deploy-phase' }, h('div', { class: 'deploy-phase-head' }, phase === 'build' ? t('Build') : t('Deploy')), mine.map((s) => DeployStep(id, s)));
+          }) : h('p', { class: 'card-sub pad' }, running ? [Icon('LoaderCircle', 'spin'), ' ', t('Laravel Cloud is starting the build.')] : t('Laravel Cloud kept no log of this deployment’s steps.'))),
         h('aside', { class: 'deploy-side' },
           h('section', { class: 'card' },
             h('dl', { class: 'deploy-facts one' },
-              fact('Application', rec.application && rec.application.name),
-              fact('Environment', rec.environment && rec.environment.name),
-              fact('Address', appUrl && h('a', { href: appUrl, target: '_blank', rel: 'noreferrer' }, appUrl.replace(/^https?:\/\//, ''))),
-              fact('Branch', rec.branch && code(rec.branch)),
-              fact('Commit', rec.commit && [code(rec.commit), rec.author ? ' by ' + rec.author : '']),
-              fact('Started', at && h('span', { title: new Date(at * 1000).toLocaleString() }, ago(at))),
-              fact('Took', !running && deployTook(rec.seconds)),
-              fact('Started by', rec.by),
-              fact('From', [Icon(fromIcon), ' ', fromWords]),
-              fact('Deployment', code(rec.id)))),
+              fact(t('Application'), rec.application && rec.application.name),
+              fact(t('Environment'), rec.environment && rec.environment.name),
+              fact(t('Address'), appUrl && h('a', { href: appUrl, target: '_blank', rel: 'noreferrer' }, appUrl.replace(/^https?:\/\//, ''))),
+              fact(t('Branch'), rec.branch && code(rec.branch)),
+              fact(t('Commit'), rec.commit && (rec.author ? t('{commit} by {author}', { commit: code(rec.commit), author: rec.author }) : code(rec.commit))),
+              fact(t('Started'), at && h('span', { title: new Date(at * 1000).toLocaleString(I18N.locale) }, ago(at))),
+              fact(t('Took'), !running && deployTook(rec.seconds)),
+              fact(t('Started by'), rec.by),
+              fact(t('From'), [Icon(fromIcon), ' ', fromWords]),
+              fact(t('Deployment'), code(rec.id)))),
           (rec.events || []).length > 0 && h('section', { class: 'card deploy-events' },
-            h('header', { class: 'card-head' }, h('h3', {}, 'What Cloud said')),
-            h('ol', {}, rec.events.map((e) => h('li', {}, h('time', {}, new Date(e.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })), h('span', {}, deployLinked(e.text)))))),
-          h('p', { class: 'muted deploy-kept' }, Icon('FileJson'), h('span', {}, 'Kept in ', code('.highlevel/deployments/' + rec.id + '.json')))))));
+            h('header', { class: 'card-head' }, h('h3', {}, t('What Cloud said'))),
+            h('ol', {}, rec.events.map((e) => h('li', {}, h('time', {}, new Date(e.at * 1000).toLocaleTimeString(I18N.locale, { hour: '2-digit', minute: '2-digit', second: '2-digit' })), h('span', {}, deployLinked(e.text)))))),
+          h('p', { class: 'muted deploy-kept' }, Icon('FileJson'), h('span', {}, t('Kept in {file}', { file: code('.highlevel/deployments/' + rec.id + '.json') })))))));
 }
 
 function DeployStep(id, s) {
@@ -648,9 +663,9 @@ function DeployStep(id, s) {
     h('button', { class: 'deploy-step-head', 'aria-expanded': String(!shut), onclick: () => { d.open[key] = shut; deployDraw(); } },
       h('i', { class: 'deploy-step-mark' }, Icon(mark[1], s.status === 'running' ? 'spin' : '')),
       h('span', { class: 'grow' }, s.description || s.step),
-      h('span', { class: 'muted deploy-step-took' }, s.status === 'cancelled' && !s.durationMs ? 'Cancelled' : deployStepTook(s.durationMs)),
+      h('span', { class: 'muted deploy-step-took' }, s.status === 'cancelled' && !s.durationMs ? t('Cancelled') : deployStepTook(s.durationMs)),
       Icon('ChevronDown', 'chev')),
-    !shut && h('pre', { class: 'deploy-out', 'data-key': key }, s.output ? lines.map((l, i) => h('span', { class: 'ln' }, h('em', {}, String(i + 1)), l + '\n')) : h('span', { class: 'muted' }, 'No output.')));
+    !shut && h('pre', { class: 'deploy-out', 'data-key': key }, s.output ? lines.map((l, i) => h('span', { class: 'ln' }, h('em', {}, String(i + 1)), l + '\n')) : h('span', { class: 'muted' }, t('No output.'))));
 }
 
 // ---------------------------------------------------------------- staying put
@@ -682,12 +697,12 @@ function settleDeploy(kept) {
 }
 
 addSection({
-  id: 'deploy', label: 'Deployments', icon: 'Rocket', order: 80, group: 'ship', keys: 'y',
+  id: 'deploy', label: t('Deployments'), icon: 'Rocket', order: 80, group: 'ship', keys: 'y',
   main: DeployMain, keep: keepDeploy, settle: settleDeploy,
   count: () => (S.deploy && S.deploy.folder === (S.folder || '') && S.deploy.run.running && S.deploy.run.what !== 'auth' ? Icon('LoaderCircle', 'spin') : null),
 });
 
-addCommand({ label: 'Deploy to Laravel Cloud', icon: 'Rocket', run: () => {
+addCommand({ label: t('Deploy to Laravel Cloud'), icon: 'Rocket', run: () => {
   const d = deployState();
   navigate('deploy');
   if (d.cloud && d.cloud.application) deployNow();

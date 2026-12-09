@@ -9,11 +9,11 @@
 /// The agents the console runs, and how each is installed and signed in.
 const HARNESSES = {
   claude: { name: 'Claude Code', install: 'curl -fsSL https://claude.ai/install.sh | bash', variable: 'HIGHLEVEL_CLAUDE',
-    about: 'It works with a Claude subscription or an API key.' },
+    about: t('It works with a Claude subscription or an API key.') },
   opencode: { name: 'OpenCode', install: 'curl -fsSL https://opencode.ai/v2/install | bash', variable: 'HIGHLEVEL_OPENCODE',
-    about: 'It works with the model provider you sign it in to, or with a provider’s API key in the environment.' },
+    about: t('It works with the model provider you sign it in to, or with a provider’s API key in the environment.') },
   grok: { name: 'Grok Build', install: 'curl -fsSL https://x.ai/cli/unified/install.sh | bash', variable: 'HIGHLEVEL_GROK',
-    about: 'It works with a Grok account or an xAI API key.' },
+    about: t('It works with a Grok account or an xAI API key.') },
 };
 /// The agent this console runs: the one chosen, of those it can run.
 const harnessKey = () => (HARNESSES[chosenAgent()] ? chosenAgent() : 'claude');
@@ -148,7 +148,7 @@ function toolSaid(name, input) {
   return text.length > 80 ? text.slice(0, 80) + '…' : text;
 }
 
-const TOOL_WORDS = { check: 'Checked the entries', status: 'Read the status', plan: 'Planned the apply', apply: 'Applied', write: 'Wrote an entry', Read: 'Read', Glob: 'Looked for files', Grep: 'Searched', Edit: 'Edited', Write: 'Wrote' };
+const TOOL_WORDS = { check: t('Checked the entries'), status: t('Read the status'), plan: t('Planned the apply'), apply: t('Applied the entries'), write: t('Wrote an entry'), Read: t('Read'), Glob: t('Looked for files'), Grep: t('Searched the files'), Edit: t('Edited'), Write: t('Wrote') };
 
 function ToolRow(e, result) {
   const label = TOOL_WORDS[e.name] || title(String(e.name).replace(/_/g, ' '));
@@ -169,20 +169,20 @@ function Turn(turn, last) {
   for (const e of turn.items) {
     if (e.kind === 'tool') tools.push(ToolRow(e, results[e.id]));
     else if (e.kind === 'text') { flush(); body.push(h('div', { class: 'msg agent' }, Prose(e.text))); }
-    else if (e.kind === 'start' && e.server !== 'connected') { flush(); body.push(h('div', { class: 'msg note bad' }, Icon('TriangleAlert'), 'Highlevel’s tools did not reach the agent (' + e.server + ').')); }
+    else if (e.kind === 'start' && e.server !== 'connected') { flush(); body.push(h('div', { class: 'msg note bad' }, Icon('TriangleAlert'), t('Highlevel’s tools did not reach the agent ({status}).', { status: e.server }))); }
   }
   flush();
   const working = last && a.running;
   if (working && a.partial) body.push(h('div', { class: 'msg agent writing' }, Prose(a.partial)));
-  if (working) body.push(h('div', { class: 'msg note working' }, h('i', { class: 'spark working' }), a.partial ? 'Writing…' : 'Working…'));
-  if (turn.done && !turn.done.ok) body.push(h('div', { class: 'msg note bad' }, Icon('CircleAlert'), turn.done.text || 'The agent stopped.'));
+  if (working) body.push(h('div', { class: 'msg note working' }, h('i', { class: 'spark working' }), a.partial ? t('Writing…') : t('Working…')));
+  if (turn.done && !turn.done.ok) body.push(h('div', { class: 'msg note bad' }, Icon('CircleAlert'), turn.done.text || t('The agent stopped.')));
   if (turn.changes) body.push(ChangesCard(turn));
   if (turn.done && turn.done.ok) {
-    const took = [turn.done.turns && turn.done.turns + (turn.done.turns === 1 ? ' step' : ' steps'), turn.done.ms && (turn.done.ms < 60000 ? Math.max(1, Math.round(turn.done.ms / 1000)) + 's' : Math.round(turn.done.ms / 60000) + 'm')].filter(Boolean).join(' · ');
-    body.push(h('div', { class: 'turn-end' }, Icon('Check'), 'Done', took && h('span', {}, took)));
+    const took = [turn.done.turns && t.n(turn.done.turns, '{n} step', '{n} steps'), turn.done.ms && (turn.done.ms < 60000 ? t('{seconds}s', { seconds: Math.max(1, Math.round(turn.done.ms / 1000)) }) : t('{minutes}m', { minutes: Math.round(turn.done.ms / 60000) }))].filter(Boolean).join(' · ');
+    body.push(h('div', { class: 'turn-end' }, Icon('Check'), t('Done'), took && h('span', {}, took)));
   }
   return h('section', { class: 'turn' },
-    turn.switched && h('div', { class: 'turn-switch' }, Icon('ArrowLeftRight'), 'A new conversation, with ' + turn.switched.name),
+    turn.switched && h('div', { class: 'turn-switch' }, Icon('ArrowLeftRight'), t('A new conversation, with {agent}', { agent: turn.switched.name })),
     turn.user && h('div', { class: 'msg you' }, turn.user.context && h('span', { class: 'asked-on' }, Icon('AtSign'), turn.user.context), h('div', {}, turn.user.text),
       turn.user.attachments && turn.user.attachments.length > 0 && SentFiles(turn.user.attachments)),
     body);
@@ -201,26 +201,26 @@ function ChangesCard(turn) {
   const live = !!(S.state && S.state.app);
   return h('div', { class: 'changes-card' + (turn.undone ? ' undone' : '') },
     h('div', { class: 'changes-head' },
-      Icon('FileJson'), h('strong', {}, files.length === 1 ? 'Changed 1 file' : 'Changed ' + files.length + ' files'),
-      turn.undone && tag('Undone')),
+      Icon('FileJson'), h('strong', {}, t.n(files.length, 'Changed {n} file', 'Changed {n} files')),
+      turn.undone && tag(t('Undone'))),
     h('ul', {}, files.map((f) => {
       const [plus, minus] = count(f);
       return h('li', { class: 'cf-' + f.status },
-        h('button', { class: 'linkbtn', title: 'See the change', onclick: () => openPanel('agent-diff', { run: c.run, path: f.path }) }, f.path.replace(/^highlevel\//, '')),
+        h('button', { class: 'linkbtn', title: t('See the change'), onclick: () => openPanel('agent-diff', { run: c.run, path: f.path }) }, f.path.replace(/^highlevel\//, '')),
         h('span', { class: 'delta' }, plus ? h('b', { class: 'plus' }, '+' + plus) : '', minus ? h('b', { class: 'minus' }, '−' + minus) : ''));
     })),
     !turn.undone && h('div', { class: 'changes-actions' },
-      button([Icon('GitBranch'), 'Review'], () => openPanel('agent-diff', { run: c.run })),
-      latest && button([Icon('Undo2'), 'Undo this run'], () => undoRun(c.run)),
-      latest && pending > 0 && !live && button([Icon('Play'), 'Apply ' + pending], () => openPanel('review'), 'primary')));
+      button([Icon('GitBranch'), t('Review')], () => openPanel('agent-diff', { run: c.run })),
+      latest && button([Icon('Undo2'), t('Undo this run')], () => undoRun(c.run)),
+      latest && pending > 0 && !live && button([Icon('Play'), t('Apply {count}', { count: pending })], () => openPanel('review'), 'primary')));
 }
 
 async function undoRun(run) {
-  const yes = await ask('Take back what the agent changed?', { yes: 'Undo', detail: 'Each file it changed goes back to how it was before it ran. Code already applied from them stays until the next apply.' });
+  const yes = await ask(t('Take back what the agent changed?'), { yes: t('Undo'), detail: t('Each file it changed goes back to how it was before it ran. Code already applied from them stays until the next apply.') });
   if (!yes) return;
   const r = await api('POST', '/api/agent/undo', { run });
   if (!r.ok) { toast(r.text, 'bad'); return; }
-  toast(r.files === 1 ? 'Run undone. 1 file is back as it was.' : 'Run undone. ' + r.files + ' files are back as they were.');
+  toast(t.n(r.files, 'Run undone. {n} file is back as it was.', 'Run undone. {n} files are back as they were.'));
   if (S.drawer && S.drawer.type === 'agent-diff') S.drawer = null;
   await reload();
   render();
@@ -270,7 +270,7 @@ function DiffView(before, after) {
   d.forEach((l, i) => { if (l[0] !== ' ') for (let k = i - 3; k <= i + 3; k++) near.add(k); });
   const rows = [];
   let skipped = 0;
-  const fold = () => { if (skipped) rows.push(h('div', { class: 'dl fold' }, '⋯ ' + skipped + (skipped === 1 ? ' line' : ' lines'))); skipped = 0; };
+  const fold = () => { if (skipped) rows.push(h('div', { class: 'dl fold' }, '⋯ ' + t.n(skipped, '{n} line', '{n} lines'))); skipped = 0; };
   d.forEach((l, i) => {
     if (!near.has(i)) { skipped++; return; }
     fold();
@@ -285,17 +285,17 @@ DRAWERS['agent-diff'] = (d) => {
   if (!turn) return DRAWERS.missing();
   const files = turn.changes.files.filter((f) => !d.path || f.path === d.path);
   return {
-    over: 'What the agent changed',
-    title: d.path ? d.path.replace(/^highlevel\//, '') : files.length + (files.length === 1 ? ' file' : ' files'),
+    over: t('What the agent changed'),
+    title: d.path ? d.path.replace(/^highlevel\//, '') : t.n(files.length, '{n} file', '{n} files'),
     body: [
-      turn.user && para(h('span', { class: 'muted' }, 'Asked: '), turn.user.text),
+      turn.user && para(h('span', { class: 'muted' }, t('Asked:'), ' '), turn.user.text),
       files.map((f) => h('section', { class: 'diff-file' },
-        h('header', {}, h('strong', {}, f.path), tag(f.status, f.status === 'removed' ? 'delete' : f.status === 'added' ? 'ok' : '')),
+        h('header', {}, h('strong', {}, f.path), tag({ added: t('added'), removed: t('removed'), changed: t('changed') }[f.status] || f.status, f.status === 'removed' ? 'delete' : f.status === 'added' ? 'ok' : '')),
         DiffView(f.before, f.after))),
     ],
     foot: !turn.undone && [
-      d.path && turn.changes.files.length > 1 && button('Every file', () => openPanel('agent-diff', { run: d.run })),
-      button([Icon('Undo2'), 'Undo the run'], () => undoRun(d.run)),
+      d.path && turn.changes.files.length > 1 && button(t('Every file'), () => openPanel('agent-diff', { run: d.run })),
+      button([Icon('Undo2'), t('Undo the run')], () => undoRun(d.run)),
     ],
   };
 };
@@ -306,15 +306,15 @@ function DockHead() {
   const a = S.agent;
   const st = harnessState();
   const name = harness().name;
-  const sub = !st ? (a.checking ? 'Looking for ' + name + '…' : 'Not answering')
-    : !st.installed ? name + ' is not installed'
-      : !st.signed_in ? name + ', not signed in'
-        : a.running ? 'Working on it…' : name + (st.method ? ', signed in ' + st.method : '');
+  const sub = !st ? (a.checking ? t('Looking for {agent}…', { agent: name }) : t('Not answering'))
+    : !st.installed ? t('{agent} is not installed', { agent: name })
+      : !st.signed_in ? t('{agent}, not signed in', { agent: name })
+        : a.running ? t('Working on it…') : st.method ? t('{agent}, signed in {method}', { agent: name, method: t.sent(st.method) }) : name;
   return h('header', { class: 'dock-head' },
-    h('div', { class: 'dock-title' }, h('i', { class: 'spark' + (a.running ? ' working' : '') }), h('div', {}, h('strong', {}, 'Agent'), h('span', {}, sub))),
+    h('div', { class: 'dock-title' }, h('i', { class: 'spark' + (a.running ? ' working' : '') }), h('div', {}, h('strong', {}, t('Agent')), h('span', {}, sub))),
     h('div', { class: 'dock-tools' },
-      a.events.length > 0 && h('button', { class: 'icon-btn', title: 'New conversation', 'aria-label': 'New conversation', onclick: newConversation }, Icon('Plus')),
-      h('button', { class: 'icon-btn', title: 'Close the agent (⌘J)', 'aria-label': 'Close the agent', onclick: closeDock }, Icon('PanelRightClose'))));
+      a.events.length > 0 && h('button', { class: 'icon-btn', title: t('New conversation'), 'aria-label': t('New conversation'), onclick: newConversation }, Icon('Plus')),
+      h('button', { class: 'icon-btn', title: t('Close the agent (⌘J)'), 'aria-label': t('Close the agent'), onclick: closeDock }, Icon('PanelRightClose'))));
 }
 
 async function newConversation() {
@@ -331,37 +331,37 @@ function agentIdeas() {
   const r = S.route || {};
   const ms = modelNames();
   if (r.section === 'models' && r.item && named('model', r.item)) {
-    return ['What is ' + r.item + ' for, and what uses it?', 'Who may delete ' + plural(lower(r.item)) + '?', 'Add a status to ' + r.item + ': draft, active and archived'];
+    return [t('What is {model} for, and what uses it?', { model: r.item }), t('Who may delete {records}?', { records: many(r.item) }), t('Add a status to {model}: draft, active and archived', { model: r.item })];
   }
-  if (!ms.length) return ['Set up a small shop: products, customers and orders', 'A blog: posts, comments and tags, with authors', 'A CRM: companies, contacts and deals'];
-  if (diagnostics().length) return ['Fix the problems the check finds', 'Explain the first problem'];
-  if (r.section === 'api') return ['Which endpoints may anyone call without signing in?', 'Add a search to the ' + lower(ms[0]) + ' list'];
-  return ['Explain what this app does', 'What would apply change now?', 'Add an optional phone number to ' + ms[0]];
+  if (!ms.length) return [t('Set up a small shop: products, customers and orders'), t('A blog: posts, comments and tags, with authors'), t('A CRM: companies, contacts and deals')];
+  if (diagnostics().length) return [t('Fix the problems the check finds'), t('Explain the first problem')];
+  if (r.section === 'api') return [t('Which endpoints may anyone call without signing in?'), t('Add a search to the {model} list', { model: lower(ms[0]) })];
+  return [t('Explain what this app does'), t('What would apply change now?'), t('Add an optional phone number to {model}', { model: ms[0] })];
 }
 
 function DockBody() {
   const a = S.agent;
   const st = harnessState();
   const which = harness();
-  if (!st) return [h('div', { class: 'dock-empty' }, para(a.checking ? 'Looking for ' + which.name + '…' : 'The console is not answering.'))];
+  if (!st) return [h('div', { class: 'dock-empty' }, para(a.checking ? t('Looking for {agent}…', { agent: which.name }) : t('The console is not answering.')))];
   if (!st.installed) {
     const workspace = S.hub && S.hub.mode === 'workspace';
     return [h('div', { class: 'connect' },
-      h('h4', {}, 'Connect ' + which.name),
-      para('The agent is ' + which.name + ', run on this computer with Highlevel’s operations as its tools. ' + which.about),
-      workspace ? para('Install it from Setup, or in a terminal:') : para('Install it in a terminal:'),
+      h('h4', {}, t('Connect {agent}', { agent: which.name })),
+      para(t('The agent is {agent}, run on this computer with Highlevel’s operations as its tools.', { agent: which.name }) + ' ' + which.about),
+      workspace ? para(t('Install it from Setup, or in a terminal:')) : para(t('Install it in a terminal:')),
       h('pre', {}, which.install),
-      para('If it is installed somewhere unusual, start Highlevel with ', code(which.variable), ' set to its path. Another agent can be chosen in ', h('a', { href: hashFor('settings') }, 'Settings'), '.'),
+      para(t('If it is installed somewhere unusual, start Highlevel with {variable} set to its path.', { variable: code(which.variable) }), ' ', t('Another agent can be chosen in {settings}.', { settings: h('a', { href: hashFor('settings') }, t('Settings')) })),
       h('div', { class: 'actions' },
-        workspace && button('Install it with Setup', () => location.assign('/#/setup/tools'), 'primary'),
-        button(a.checking ? 'Checking…' : 'Check again', agentStatus, workspace ? '' : 'primary')))];
+        workspace && button(t('Install it with Setup'), () => location.assign('/#/setup/tools'), 'primary'),
+        button(a.checking ? t('Checking…') : t('Check again'), agentStatus, workspace ? '' : 'primary')))];
   }
   if (!st.signed_in) return [harnessKey() === 'opencode' ? OpenCodeSignIn(st) : harnessKey() === 'grok' ? GrokSignIn(st) : LoginCard()];
   const turns = agentTurns();
   if (!turns.length) {
     return [h('div', { class: 'dock-empty' },
-      h('div', { class: 'hello' }, h('i', { class: 'spark big' }), h('h4', {}, 'What should change?'),
-        para('Ask in plain words. The agent works with the same operations as this console, so every check and refusal applies to it, and you see each file it changes.')),
+      h('div', { class: 'hello' }, h('i', { class: 'spark big' }), h('h4', {}, t('What should change?')),
+        para(t('Ask in plain words. The agent works with the same operations as this console, so every check and refusal applies to it, and you see each file it changes.'))),
       h('div', { class: 'ideas' }, agentIdeas().map((idea) => h('button', { class: 'idea', onclick: () => askAgent(idea) }, Icon('Sparkles'), h('span', {}, idea)))))];
   }
   return turns.map((t, i) => Turn(t, i === turns.length - 1));
@@ -373,22 +373,22 @@ function LoginCard() {
   const text = login.text || '';
   const link = (text.match(/https:\/\/\S+/) || [])[0];
   return h('div', { class: 'connect' },
-    h('h4', {}, 'Sign in to Claude'),
-    para('The agent is the Claude Code installed on this computer. It signs in itself: Highlevel never sees or keeps the sign-in, or any key.'),
+    h('h4', {}, t('Sign in to Claude')),
+    para(t('The agent is the Claude Code installed on this computer. It signs in itself: Highlevel never sees or keeps the sign-in, or any key.')),
     h('div', { class: 'stack' },
-      !login.running && button('Sign in with a Claude subscription', async () => { const r = await api('POST', '/api/agent/login', { harness: 'claude' }); if (!r.ok) toast(r.text, 'bad'); await agentPoll(true); }, 'primary'),
+      !login.running && button(t('Sign in with a Claude subscription'), async () => { const r = await api('POST', '/api/agent/login', { harness: 'claude' }); if (!r.ok) toast(r.text, 'bad'); await agentPoll(true); }, 'primary'),
       login.running && [
-        para('Claude Code has opened the sign-in page in your browser. If it did not open, use this link:'),
+        para(t('Claude Code has opened the sign-in page in your browser. If it did not open, use this link:')),
         link && h('a', { class: 'login-link', href: link, target: '_blank', rel: 'noreferrer' }, link),
         h('div', { class: 'inline' },
-          input(a.code || '', (v) => { a.code = v; }, { placeholder: 'Paste the code here, if the page gives you one' }),
-          button('Continue', async () => { const r = await api('POST', '/api/agent/login/answer', { text: a.code || '' }); if (!r.ok) toast(r.text, 'bad'); a.code = ''; })),
-        button('Cancel', async () => { await api('POST', '/api/agent/login/cancel'); await agentPoll(true); }),
+          input(a.code || '', (v) => { a.code = v; }, { placeholder: t('Paste the code here, if the page gives you one') }),
+          button(t('Continue'), async () => { const r = await api('POST', '/api/agent/login/answer', { text: a.code || '' }); if (!r.ok) toast(r.text, 'bad'); a.code = ''; })),
+        button(t('Cancel'), async () => { await api('POST', '/api/agent/login/cancel'); await agentPoll(true); }),
       ],
-      login.ok === false && para('The sign-in did not finish. Try again, or run ', code('claude auth login'), ' in a terminal.')),
-    h('h4', {}, 'Or use an API key'),
-    para('Set ', code('ANTHROPIC_API_KEY'), ' in the terminal before starting Highlevel, and Claude Code uses it. ', a.status && a.status.api_key ? 'One is set, but Claude Code does not accept it as it is.' : 'None is set now.'),
-    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus)));
+      login.ok === false && para(t('The sign-in did not finish. Try again, or run {command} in a terminal.', { command: code('claude auth login') }))),
+    h('h4', {}, t('Or use an API key')),
+    para(t('Set {variable} in the terminal before starting Highlevel, and Claude Code uses it.', { variable: code('ANTHROPIC_API_KEY') }), ' ', a.status && a.status.api_key ? t('One is set, but Claude Code does not accept it as it is.') : t('None is set now.')),
+    h('div', { class: 'actions' }, button(a.checking ? t('Checking…') : t('Check again'), agentStatus)));
 }
 
 /// OpenCode signs in to a provider of its own choosing, in a terminal: its
@@ -396,50 +396,50 @@ function LoginCard() {
 function OpenCodeSignIn(st) {
   const a = S.agent;
   return h('div', { class: 'connect' },
-    h('h4', {}, 'Sign OpenCode in to a model provider'),
-    para('OpenCode is installed (' + (st.version || 'its version unknown') + ') and has no provider yet. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.'),
+    h('h4', {}, t('Sign OpenCode in to a model provider')),
+    para(t('OpenCode is installed ({version}) and has no provider yet. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.', { version: st.version || t('its version unknown') })),
     h('pre', {}, 'opencode auth login'),
-    para('Or set a provider’s key, such as ', code('ANTHROPIC_API_KEY'), ' or ', code('OPENAI_API_KEY'), ', in the terminal before starting Highlevel.'),
-    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')));
+    para(t('Or set a provider’s key, such as {first} or {second}, in the terminal before starting Highlevel.', { first: code('ANTHROPIC_API_KEY'), second: code('OPENAI_API_KEY') })),
+    h('div', { class: 'actions' }, button(a.checking ? t('Checking…') : t('Check again'), agentStatus, 'primary')));
 }
 
 /// Grok Build signs in in a terminal, where its sign-in waits for the browser to finish.
 function GrokSignIn(st) {
   const a = S.agent;
   return h('div', { class: 'connect' },
-    h('h4', {}, 'Sign in to Grok'),
-    para('Grok Build is installed (' + (st.version || 'its version unknown') + ') and not signed in. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.'),
+    h('h4', {}, t('Sign in to Grok')),
+    para(t('Grok Build is installed ({version}) and not signed in. It signs in itself, in a terminal: Highlevel never sees or keeps the sign-in, or any key.', { version: st.version || t('its version unknown') })),
     h('pre', {}, 'grok login'),
-    para('Or set ', code('XAI_API_KEY'), ' in the terminal before starting Highlevel, and Grok Build uses it.'),
-    h('div', { class: 'actions' }, button(a.checking ? 'Checking…' : 'Check again', agentStatus, 'primary')));
+    para(t('Or set {variable} in the terminal before starting Highlevel, and Grok Build uses it.', { variable: code('XAI_API_KEY') })),
+    h('div', { class: 'actions' }, button(a.checking ? t('Checking…') : t('Check again'), agentStatus, 'primary')));
 }
 
 /// What the console shows, as the agent is told it.
 function agentContext() {
   const r = S.route || {};
-  if (S.drawer && S.drawer.model && S.drawer.type !== 'agent-diff') return 'the ' + S.drawer.model + ' model';
-  if (S.drawer && S.drawer.job) return 'the job ' + S.drawer.job;
-  if (S.drawer && S.drawer.action) return 'the action ' + S.drawer.action;
-  if (S.drawer && S.drawer.notification) return 'the notification ' + S.drawer.notification;
-  if (r.item && r.section === 'models') return 'the ' + r.item + ' model';
-  if (r.item && r.section === 'pages') return 'the page ' + r.item;
-  if (r.item && r.section === 'api') return 'the endpoint ' + r.item;
+  if (S.drawer && S.drawer.model && S.drawer.type !== 'agent-diff') return t('the {model} model', { model: S.drawer.model });
+  if (S.drawer && S.drawer.job) return t('the job {name}', { name: S.drawer.job });
+  if (S.drawer && S.drawer.action) return t('the action {name}', { name: S.drawer.action });
+  if (S.drawer && S.drawer.notification) return t('the notification {name}', { name: S.drawer.notification });
+  if (r.item && r.section === 'models') return t('the {model} model', { model: r.item });
+  if (r.item && r.section === 'pages') return t('the page {name}', { name: r.item });
+  if (r.item && r.section === 'api') return t('the endpoint {name}', { name: r.item });
   const sec = typeof currentSection === 'function' ? currentSection() : null;
-  return sec && sec.id !== 'home' ? 'the ' + sec.label + ' section' : '';
+  return sec && sec.id !== 'home' ? t('the {section} section', { section: sec.label }) : '';
 }
 
 function ContextChips() {
   const context = agentContext();
   if (!context || S.dock.without === context) return [];
-  return [h('span', { class: 'context-chip', title: 'The agent is told what you are looking at' }, Icon('AtSign'), context,
-    h('button', { class: 'x', title: 'Do not tell the agent', 'aria-label': 'Do not tell the agent', onclick: () => { S.dock.without = context; redrawAgent(); } }, Icon('X')))];
+  return [h('span', { class: 'context-chip', title: t('The agent is told what you are looking at') }, Icon('AtSign'), context,
+    h('button', { class: 'x', title: t('Do not tell the agent'), 'aria-label': t('Do not tell the agent'), onclick: () => { S.dock.without = context; redrawAgent(); } }, Icon('X')))];
 }
 
 function AgentBar() {
   const a = S.agent;
   return a.running
-    ? h('button', { class: 'send stop', title: 'Stop', 'aria-label': 'Stop the agent', onclick: () => api('POST', '/api/agent/stop') }, Icon('Square'))
-    : h('button', { class: 'send', title: 'Send (Enter)', 'aria-label': 'Send', disabled: !agentReady(), onclick: sendToAgent }, Icon('ArrowUp'));
+    ? h('button', { class: 'send stop', title: t('Stop'), 'aria-label': t('Stop the agent'), onclick: () => api('POST', '/api/agent/stop') }, Icon('Square'))
+    : h('button', { class: 'send', title: t('Send (Enter)'), 'aria-label': t('Send'), disabled: !agentReady(), onclick: sendToAgent }, Icon('ArrowUp'));
 }
 
 /// Entries a message can name with @.
@@ -498,8 +498,8 @@ function Composer() {
   const a = S.agent;
   const ready = agentReady();
   const box = h('textarea', {
-    class: 'agent-input', rows: '1', disabled: !ready, 'aria-label': 'Ask the agent',
-    placeholder: !ready ? 'Connect ' + harness().name + ' to ask the agent' : 'Ask for a change, or ask a question…',
+    class: 'agent-input', rows: '1', disabled: !ready, 'aria-label': t('Ask the agent'),
+    placeholder: !ready ? t('Connect {agent} to ask the agent', { agent: harness().name }) : t('Ask for a change, or ask a question…'),
     oninput: (e) => { a.input = e.target.value; growBox(e.target); findMention(e.target); drawMentions(); },
     onkeydown: (e) => {
       const m = S.dock.mention;
@@ -528,8 +528,8 @@ function Composer() {
       h('div', { class: 'composer-row' },
         h('span', { class: 'composer-tools' },
           picker,
-          h('button', { class: 'icon-btn attach-btn', type: 'button', disabled: !ready || !rules, title: attachTitle(), 'aria-label': 'Attach files', onclick: () => picker.click() }, Icon('Paperclip')),
-          h('span', { class: 'hint' }, h('kbd', {}, '↵'), ' to send', h('kbd', {}, '@'), ' to name a model')),
+          h('button', { class: 'icon-btn attach-btn', type: 'button', disabled: !ready || !rules, title: attachTitle(), 'aria-label': t('Attach files'), onclick: () => picker.click() }, Icon('Paperclip')),
+          h('span', { class: 'hint' }, t('{key} to send', { key: h('kbd', {}, '↵') }), t('{key} to name a model', { key: h('kbd', {}, '@') }))),
         h('span', { class: 'agent-bar' }, AgentBar()))));
 }
 
@@ -539,25 +539,26 @@ function Composer() {
 const attachRules = () => (S.agent.status && S.agent.status.attach) || null;
 
 function sizeWords(bytes) {
-  if (bytes < 1024) return bytes + ' bytes';
-  if (bytes < 1024 * 1024) return Math.ceil(bytes / 1024) + ' KB';
+  if (bytes < 1024) return t.n(bytes, '{n} byte', '{n} bytes');
+  if (bytes < 1024 * 1024) return t('{size} KB', { size: Math.ceil(bytes / 1024) });
   const tenths = Math.ceil((bytes * 10) / (1024 * 1024));
-  return (tenths % 10 ? (tenths / 10).toFixed(1) : String(tenths / 10)) + ' MB';
+  return t('{size} MB', { size: tenths % 10 ? (tenths / 10).toFixed(1) : String(tenths / 10) });
 }
 
-function attachTitle() {
+function attachTitle(bare) {
   const rules = attachRules();
-  if (!rules) return 'Attach files';
-  return 'Attach files: ' + rules.kinds.map((k) => k.label.toLowerCase().replace(/^pdfs$/, 'PDFs') + ' up to ' + sizeWords(k.most)).join(', ') + '. Up to ' + rules.files + ' with a message.';
+  if (!rules) return t('Attach files');
+  const what = t('{kinds}. Up to {files} with a message.', { kinds: t.join(rules.kinds.map((k) => t('{kind} up to {size}', { kind: t.sent(k.label).toLowerCase().replace(/^pdfs$/, 'PDFs'), size: sizeWords(k.most) }))), files: rules.files });
+  return bare ? what : t('Attach files: {what}', { what });
 }
 
 /// Why a file cannot go with a message, before it is sent: the console checks it again, and what it holds.
 function cannotAttach(file, rules) {
   const ending = (file.name.match(/\.([^.\/]+)$/) || [])[1];
   const kind = ending && rules.kinds.find((k) => k.endings.includes(ending.toLowerCase()));
-  if (!kind) return file.name + ' is not a kind of file the agent reads. It reads images (PNG, JPEG, GIF, WebP), PDFs, and text and code.';
-  if (!file.size) return file.name + ' is empty.';
-  if (file.size > kind.most) return file.name + ' is ' + sizeWords(file.size) + '; ' + kind.plural + ' go up to ' + sizeWords(kind.most) + '.';
+  if (!kind) return t('{file} is not a kind of file the agent reads. It reads images (PNG, JPEG, GIF, WebP), PDFs, and text and code.', { file: file.name });
+  if (!file.size) return t('{file} is empty.', { file: file.name });
+  if (file.size > kind.most) return t('{file} is {size}; {kinds} go up to {most}.', { file: file.name, size: sizeWords(file.size), kinds: t.sent(kind.plural), most: sizeWords(kind.most) });
   return null;
 }
 
@@ -567,7 +568,7 @@ async function attachFiles(list) {
   for (const file of [...list]) {
     const refused = cannotAttach(file, rules);
     if (refused) { toast(refused, 'bad'); continue; }
-    if (S.dock.files.length >= rules.files) { toast('A message carries up to ' + rules.files + ' files.', 'bad'); break; }
+    if (S.dock.files.length >= rules.files) { toast(t.n(rules.files, 'A message carries up to {n} file.', 'A message carries up to {n} files.'), 'bad'); break; }
     const item = { key: Math.random().toString(36).slice(2), name: file.name, size: file.size, state: 'sending', id: null, thumb: null,
       image: /\.(png|jpe?g|gif|webp)$/i.test(file.name), kind: /\.pdf$/i.test(file.name) ? 'pdf' : null };
     S.dock.files.push(item);
@@ -581,10 +582,10 @@ async function attachFiles(list) {
     try {
       const response = await fetch((S.base || '') + '/api/agent/attach?name=' + encodeURIComponent(file.name), { method: 'POST', headers: { 'X-Highlevel-Token': TOKEN, 'Content-Type': 'application/octet-stream' }, body: file });
       sent = await response.json();
-    } catch (e) { sent = { ok: false, text: 'The console did not answer.' }; }
+    } catch (e) { sent = { ok: false, text: t('The console did not answer.') }; }
     if (!S.dock.files.includes(item)) continue;
     if (sent.ok) { item.id = sent.file.id; item.kind = sent.file.kind; item.state = 'ready'; }
-    else { S.dock.files = S.dock.files.filter((f) => f !== item); toast(sent.text || sent.error || (file.name + ' could not be attached.'), 'bad'); }
+    else { S.dock.files = S.dock.files.filter((f) => f !== item); toast(sent.text || sent.error || t('{file} could not be attached.', { file: file.name }), 'bad'); }
     drawAttachments();
   }
 }
@@ -594,10 +595,10 @@ function FileMark(f, thumb) {
 }
 
 function AttachChips() {
-  return S.dock.files.map((f) => h('span', { class: 'attach-chip ' + f.state, title: f.name + ' · ' + sizeWords(f.size) + (f.state === 'sending' ? ' · attaching…' : '') },
+  return S.dock.files.map((f) => h('span', { class: 'attach-chip ' + f.state, title: f.name + ' · ' + sizeWords(f.size) + (f.state === 'sending' ? ' · ' + t('attaching…') : '') },
     f.state === 'sending' ? Icon('LoaderCircle', 'spin') : FileMark(f, f.thumb),
     h('span', { class: 'attach-name' }, f.name), h('span', { class: 'attach-size' }, sizeWords(f.size)),
-    h('button', { class: 'x', type: 'button', title: 'Take it off', 'aria-label': 'Take ' + f.name + ' off', onclick: () => { S.dock.files = S.dock.files.filter((x) => x !== f); drawAttachments(); } }, Icon('X'))));
+    h('button', { class: 'x', type: 'button', title: t('Take it off'), 'aria-label': t('Take {file} off', { file: f.name }), onclick: () => { S.dock.files = S.dock.files.filter((x) => x !== f); drawAttachments(); } }, Icon('X'))));
 }
 
 function drawAttachments() {
@@ -636,10 +637,10 @@ async function sendToAgent() {
   if (!prompt || a.running) return;
   if (!agentReady()) { openDock(true); return; }
   const context = agentContext();
-  if (S.dock.files.some((f) => f.state === 'sending')) { toast('The files are still being attached. Send once they are.', 'bad'); return; }
+  if (S.dock.files.some((f) => f.state === 'sending')) { toast(t('The files are still being attached. Send once they are.'), 'bad'); return; }
   const files = S.dock.files.filter((f) => f.state === 'ready');
   const sent = await api('POST', '/api/agent/send', { prompt, context: S.dock.without === context ? '' : context, harness: harnessKey(), attachments: files.map((f) => f.id) });
-  if (!sent.ok) { toast(sent.text || 'The agent could not be started.', 'bad'); return; }
+  if (!sent.ok) { toast(sent.text || t('The agent could not be started.'), 'bad'); return; }
   for (const f of files) if (f.thumb) S.dock.thumbs[f.id] = f.thumb;
   S.dock.files = [];
   drawAttachments();
@@ -691,12 +692,12 @@ setInterval(agentPoll, 700);
 
 /// The dock: the agent's head, the conversation and the composer.
 function Dock() {
-  const el = h('aside', { class: 'dock', 'aria-label': 'Agent' },
-    h('div', { class: 'dock-resize', title: 'Drag to resize', onpointerdown: resizeDock }),
+  const el = h('aside', { class: 'dock', 'aria-label': t('Agent') },
+    h('div', { class: 'dock-resize', title: t('Drag to resize'), onpointerdown: resizeDock }),
     DockHead(),
     h('div', { class: 'dock-body', 'aria-live': 'polite' }, DockBody()),
     Composer(),
-    h('div', { class: 'drop-veil', 'aria-hidden': 'true' }, Icon('Paperclip'), h('strong', {}, 'Drop to attach'), h('span', {}, attachTitle().replace(/^Attach files: /, ''))));
+    h('div', { class: 'drop-veil', 'aria-hidden': 'true' }, Icon('Paperclip'), h('strong', {}, t('Drop to attach')), h('span', {}, attachTitle(true))));
   dropOnDock(el);
   requestAnimationFrame(() => { const log = el.querySelector('.dock-body'); if (log) log.scrollTop = log.scrollHeight; });
   return el;

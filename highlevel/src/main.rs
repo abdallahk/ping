@@ -1,5 +1,19 @@
 //! Highlevel: an app described in JSON in, ordinary Laravel code out.
 
+/// A sentence the console shows that the server writes: Setup's notes on a
+/// tool, the agent's sign-in, a page component's help. Each language's
+/// catalogue says it (src/console/i18n), and the page says it in its own
+/// language as it arrives. With values, it is `format!`'s, written with
+/// names: `said!("{name} is not found on this computer.", name = tool.name)`.
+macro_rules! said {
+    ($text:literal) => {
+        $text
+    };
+    ($text:literal, $($value:tt)*) => {
+        format!($text, $($value)*)
+    };
+}
+
 mod acp;
 mod app;
 mod attach;

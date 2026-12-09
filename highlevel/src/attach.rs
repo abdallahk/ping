@@ -28,12 +28,12 @@ pub struct Kind {
 }
 
 pub const KINDS: [Kind; 3] = [
-    Kind { key: "image", label: "Images", plural: "images", holds: "an image, as PNG, JPEG, GIF or WebP", endings: &["png", "jpg", "jpeg", "gif", "webp"], most: 5 * MB },
+    Kind { key: "image", label: said!("Images"), plural: said!("images"), holds: "an image, as PNG, JPEG, GIF or WebP", endings: &["png", "jpg", "jpeg", "gif", "webp"], most: 5 * MB },
     Kind { key: "pdf", label: "PDFs", plural: "PDFs", holds: "a PDF", endings: &["pdf"], most: 32 * MB },
     Kind {
         key: "text",
-        label: "Text and code",
-        plural: "text and code files",
+        label: said!("Text and code"),
+        plural: said!("text and code files"),
         holds: "text, in UTF-8",
         endings: &[
             "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "html", "htm", "css", "scss", "sql", "log", "php", "js", "mjs", "cjs", "ts", "tsx",

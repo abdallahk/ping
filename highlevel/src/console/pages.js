@@ -6,19 +6,21 @@
 // change_block, remove.
 'use strict';
 
-VIEWS.push(['pages', 'Pages']);
+VIEWS.push(['pages', t('Pages')]);
 if (sessionStorage.getItem('highlevel-view') === 'pages') S.view = 'pages';
 
 const RANGES = ['today', '7d', '30d', '90d', '12m', 'mtd', 'qtd', 'ytd', 'all'];
 const PAGE_RANGES = ['7d', '30d', '90d', '12m', 'all'];
 const RANGE_LABEL = { page: 'Page', today: 'Today', '7d': '7D', '30d': '30D', '90d': '90D', '12m': '12M', mtd: 'MTD', qtd: 'QTD', ytd: 'YTD', all: 'All' };
+const RANGE_SAID = { page: t('Page'), today: t('Today'), '7d': t('7D'), '30d': t('30D'), '90d': t('90D'), '12m': t('12M'), mtd: t('MTD'), qtd: t('QTD'), ytd: t('YTD'), all: t('All') };
 // As a menu says a range, as a sentence does, and the range before it.
 const RANGE_NAME = { today: 'Today', '7d': 'Last 7 days', '30d': 'Last 30 days', '90d': 'Last 90 days', '12m': 'Last 12 months', mtd: 'Month to date', qtd: 'Quarter to date', ytd: 'Year to date', all: 'All time' };
-const OVER = { today: 'today so far', '7d': 'over the last 7 days', '30d': 'over the last 30 days', '90d': 'over the last 90 days', '12m': 'over the last 12 months', mtd: 'this month so far', qtd: 'this quarter so far', ytd: 'this year so far', all: 'over all time' };
+const OVER = { today: t('today so far'), '7d': t('over the last 7 days'), '30d': t('over the last 30 days'), '90d': t('over the last 90 days'), '12m': t('over the last 12 months'), mtd: t('this month so far'), qtd: t('this quarter so far'), ytd: t('this year so far'), all: t('over all time') };
 const EARLIER = { today: 'yesterday', '7d': 'the 7 days before', '30d': 'the 30 days before', '90d': 'the 90 days before', '12m': 'the 12 months before', mtd: 'the same days last month', qtd: 'the same days last quarter', ytd: 'the same days last year' };
 const HOLDS = ['grid', 'section', 'tabs'];
 const PAGE_MEASURES = ['count', 'sum', 'avg', 'min', 'max'];
-const VIEW_WORD = { list: 'List', create: 'New', record: 'Record' };
+const SUMS = { count: t('Count'), sum: t('Sum'), avg: t('Average'), min: t('Min'), max: t('Max') };
+const VIEW_WORD = { list: t('List'), create: t('New'), record: t('Record') };
 
 function pg() {
   if (!S.pg) {
@@ -74,7 +76,7 @@ function load(slot, key, ask, done) {
     done(r);
     if (S.view === 'pages' && !S.wizard) render();
   };
-  ask().then(settle, () => settle({ ok: false, text: 'The console is not answering.' }));
+  ask().then(settle, () => settle({ ok: false, text: t('The console is not answering.') }));
 }
 
 const currentPage = () => { const P = pg(); return (P.list || []).find((p) => p.name === P.name) || null; };
@@ -133,7 +135,7 @@ function pickPage(name, record = null) {
 async function pickBlock(id) {
   const P = pg();
   if (P.sel === id) return;
-  if (Object.keys(P.draft).length && !await ask('Leave the changes to ' + P.sel + ' unsaved?', { yes: 'Leave them', no: 'Keep editing' })) return;
+  if (Object.keys(P.draft).length && !await ask(t('Leave the changes to {block} unsaved?', { block: P.sel }), { yes: t('Leave them'), no: t('Keep editing') })) return;
   P.sel = id; P.draft = {}; P.text = {}; P.bad = {}; P.armed = null;
   render();
   const inspect = root.querySelector('.pg-inspect');
@@ -227,23 +229,23 @@ function PagesRail() {
   for (const p of list.filter((x) => x.view !== 'custom')) (byModel[p.model] = byModel[p.model] || []).push(p);
   const link = (p, label, sub) => h('button', {
     class: 'rail-link pg-link' + (p.name === P.name ? ' on' : '') + (p.written ? ' written' : ''),
-    title: p.written ? 'Its blocks are written in an entry' : 'Its default blocks',
+    title: p.written ? t('Its blocks are written in an entry') : t('Its default blocks'),
     'data-page': p.name,
     onclick: () => pickPage(p.name),
   }, h('span', {}, label), h('span', { class: 'sub mono' }, sub));
   return h('nav', { class: 'rail rail-pages' },
-    h('div', { class: 'rail-head' }, 'Pages', h('button', { class: 'add', title: 'Add a page', onclick: () => openPanel('page-new') }, '+')),
+    h('div', { class: 'rail-head' }, t('Pages'), h('button', { class: 'add', title: t('Add a page'), onclick: () => openPanel('page-new') }, '+')),
     P.list === null
-      ? h('p', { class: 'rail-note muted' }, 'Reading…')
-      : custom.length ? custom.map((p) => link(p, p.title, p.url)) : h('p', { class: 'rail-note muted' }, 'None yet.'),
-    Object.keys(byModel).length > 0 && h('div', { class: 'rail-head' }, 'Resources'),
+      ? h('p', { class: 'rail-note muted' }, t('Reading…'))
+      : custom.length ? custom.map((p) => link(p, p.title, p.url)) : h('p', { class: 'rail-note muted' }, t('None yet.')),
+    Object.keys(byModel).length > 0 && h('div', { class: 'rail-head' }, t('Resources')),
     Object.entries(byModel).map(([model, views]) => [
-      h('div', { class: 'rail-domain' }, plural(title(model))),
-      views.map((p) => link(p, VIEW_WORD[p.view] || p.view, p.blocks + (p.blocks === 1 ? ' block' : ' blocks'))),
+      h('div', { class: 'rail-domain' }, Many(model)),
+      views.map((p) => link(p, VIEW_WORD[p.view] || p.view, t.n(p.blocks, '{n} block', '{n} blocks'))),
     ]),
     h('div', { class: 'rail-foot' },
-      h('button', { class: 'rail-link', onclick: () => openPanel('page-new') }, 'Add a page'),
-      h('button', { class: 'rail-link', onclick: () => switchView('design') }, 'Design tokens')));
+      h('button', { class: 'rail-link', onclick: () => openPanel('page-new') }, t('Add a page')),
+      h('button', { class: 'rail-link', onclick: () => switchView('design') }, t('Design tokens'))));
 }
 
 // ---------------------------------------------------------------- the view
@@ -256,11 +258,11 @@ function Pages() {
   if (P.list && !page) {
     return h('main', { class: 'pg pg-none' },
       h('div', { class: 'pg-empty' },
-        h('h1', {}, 'No pages yet'),
-        h('p', { class: 'muted' }, 'A model has its pages already: a list, a form to make one, and a page for each record. Add a model, or a page of your own.'),
-        button('Add a page', () => openPanel('page-new'), 'primary')));
+        h('h1', {}, t('No pages yet')),
+        h('p', { class: 'muted' }, t('A model has its pages already: a list, a form to make one, and a page for each record. Add a model, or a page of your own.')),
+        button(t('Add a page'), () => openPanel('page-new'), 'primary')));
   }
-  if (!page) return h('main', { class: 'pg' }, h('p', { class: 'loading' }, 'Reading the pages…'));
+  if (!page) return h('main', { class: 'pg' }, h('p', { class: 'loading' }, t('Reading the pages…')));
   const data = dataFor();
   return h('main', { class: 'pg', 'data-view': 'pages' },
     h('header', { class: 'pg-top' },
@@ -268,20 +270,20 @@ function Pages() {
         h('h1', {}, (data && data.title) || page.title),
         h('p', {},
           h('span', { class: 'mono' }, data && data.url ? data.url : page.url),
-          h('span', { class: 'muted' }, page.view === 'custom' ? 'A page of its own' : (VIEW_WORD[page.view] || page.view) + ' of ' + plural(lower(page.model))),
-          data && data.for && h('span', { class: 'muted' }, 'Opens for ', h('code', {}, data.for)))),
+          h('span', { class: 'muted' }, page.view === 'custom' ? t('A page of its own') : t('{view} of {models}', { view: VIEW_WORD[page.view] || page.view, models: many(page.model) })),
+          data && data.for && h('span', { class: 'muted' }, t('Opens for {who}', { who: h('code', {}, data.for) })))),
       h('div', { class: 'pg-actions' },
         page.view === 'custom'
-          ? button(P.armed === 'page' ? 'Remove ' + page.name + '?' : 'Remove page', () => {
+          ? button(P.armed === 'page' ? t('Remove {name}?', { name: page.name }) : t('Remove page'), () => {
             if (P.armed !== 'page') { P.armed = 'page'; render(); return; }
             act(tool('remove', { what: 'page', names: [page.name] }), () => { P.name = null; P.sel = null; P.armed = null; });
           }, 'danger')
           : page.written
-            ? button(P.armed === 'page' ? 'Put the defaults back?' : 'Reset to default', () => {
+            ? button(P.armed === 'page' ? t('Put the defaults back?') : t('Reset to default'), () => {
               if (P.armed !== 'page') { P.armed = 'page'; render(); return; }
               act(tool('remove', { what: 'page', names: [page.name] }), () => { P.sel = null; P.armed = null; });
-            }, P.armed === 'page' ? 'danger' : '', { title: 'Its entry goes, and the page draws its default blocks again' })
-            : h('span', { class: 'pg-note' }, 'Its default blocks: the first change writes them out'))),
+            }, P.armed === 'page' ? 'danger' : '', { title: t('Its entry goes, and the page draws its default blocks again') })
+            : h('span', { class: 'pg-note' }, t('Its default blocks: the first change writes them out')))),
     h('div', { class: 'pg-split' },
       h('section', { class: 'pg-side' + (P.sel ? ' choosing' : '') }, Outline(), Inspector()),
       h('section', { class: 'pg-stage' }, StageBar(page, data), PagePreview(page, data))));
@@ -293,7 +295,7 @@ function Outline() {
   const P = pg();
   const shown = shownFor();
   if (P.showError) return h('div', { class: 'pg-outline' }, h('p', { class: 'refused' }, P.showError));
-  if (!shown) return h('div', { class: 'pg-outline' }, h('p', { class: 'muted pg-pad' }, 'Reading…'));
+  if (!shown) return h('div', { class: 'pg-outline' }, h('p', { class: 'muted pg-pad' }, t('Reading…')));
   const all = nodes();
   const rows = [];
   const addRow = (depth, label, place) => h('button', {
@@ -307,24 +309,24 @@ function Outline() {
       const node = all.find((n) => n.id === b.id);
       rows.push(OutlineRow(node));
       if (b.type === 'tabs') {
-        for (const t of b.tabs || []) {
-          rows.push(h('div', { class: 'pg-tab', style: '--depth:' + (depth + 1) }, t.label));
-          walk(t.blocks || [], depth + 2, node, t.label);
-          rows.push(addRow(depth + 2, 'Add to ' + t.label, { into: b.id, tab: t.label }));
+        for (const tab of b.tabs || []) {
+          rows.push(h('div', { class: 'pg-tab', style: '--depth:' + (depth + 1) }, tab.label));
+          walk(tab.blocks || [], depth + 2, node, tab.label);
+          rows.push(addRow(depth + 2, t('Add to {tab}', { tab: tab.label }), { into: b.id, tab: tab.label }));
         }
       } else if (Array.isArray(b.blocks)) {
         walk(b.blocks, depth + 1, node, null);
-        rows.push(addRow(depth + 1, 'Add into ' + b.id, { into: b.id }));
+        rows.push(addRow(depth + 1, t('Add into {block}', { block: b.id }), { into: b.id }));
       }
     }
   };
   walk(shown.blocks || [], 0, null, null);
   return h('div', { class: 'pg-outline' },
     h('div', { class: 'pg-outline-head' },
-      h('h2', {}, 'Blocks'), h('span', { class: 'muted' }, all.length),
-      button('Add a block', () => openPanel('page-block', { page: P.name, place: { last: true } }), 'small')),
-    h('div', { class: 'pg-rows', role: 'tree', 'aria-label': 'Blocks' }, rows),
-    addRow(0, 'Add at the end of the page', { last: true }));
+      h('h2', {}, t('Blocks')), h('span', { class: 'muted' }, all.length),
+      button(t('Add a block'), () => openPanel('page-block', { page: P.name, place: { last: true } }), 'small')),
+    h('div', { class: 'pg-rows', role: 'tree', 'aria-label': t('Blocks') }, rows),
+    addRow(0, t('Add at the end of the page'), { last: true }));
 }
 
 let dragId = null;
@@ -386,7 +388,7 @@ function pvButtons(buttons) {
   const lead = buttons.find((x) => x.kind === 'create') || (buttons.length === 1 && buttons[0].kind === 'endpoint' ? buttons[0] : null);
   const place = (x) => (x.kind === 'delete' ? 2 : x === lead ? 1 : 0);
   return [...buttons].sort((a, c) => place(a) - place(c)).map((x) => {
-    if (x.kind === 'delete' && buttons.length > 1) return h('span', { class: 'pv-btn outline', title: x.label + ' is in this menu' }, '⋯');
+    if (x.kind === 'delete' && buttons.length > 1) return h('span', { class: 'pv-btn outline', title: t('{label} is in this menu', { label: String(x.label) }) }, '⋯');
     const cls = x === lead ? 'primary' : x.kind === 'delete' ? 'outline danger' : 'outline';
     const icon = buttonIcon(x);
     return h('span', { class: 'pv-btn ' + cls, 'data-button': x.key }, PageIcon(icon), x.kind === 'create' && !icon ? '+ ' + x.label : x.label);
@@ -404,13 +406,13 @@ function blockSummary(b) {
   const named = b.title || b.label;
   if (b.type === 'header') return named || '';
   if (b.type === 'text') return String(b.body || '').split('\n')[0].slice(0, 60);
-  if (b.type === 'grid') return (b.columns || 2) + ' columns';
-  if (b.type === 'tabs') return (b.tabs || []).map((t) => t.label).join(', ');
+  if (b.type === 'grid') return t.n(b.columns || 2, '{n} column', '{n} columns');
+  if (b.type === 'tabs') return t.join((b.tabs || []).map((tab) => tab.label));
   if (b.type === 'action') return named || b.endpoint;
   if (b.type === 'custom') return b.component || '';
-  if (b.type === 'form') return named || (b.mode === 'update' ? 'Change ' : 'New ') + lower(b.model || '');
+  if (b.type === 'form') return named || (b.mode === 'update' ? t('Change {model}', { model: lower(b.model || '') }) : t('New {model}', { model: lower(b.model || '') }));
   if (named) return named;
-  if (b.model) return plural(lower(b.model));
+  if (b.model) return many(b.model);
   return '';
 }
 
@@ -454,11 +456,11 @@ function Inspector() {
   const P = pg();
   if (!P.sel) {
     return h('div', { class: 'pg-inspect pg-inspect-none' },
-      h('p', { class: 'muted' }, 'Choose a block, here or in the page, to set its props. Drag one to move it; Alt+↑ and Alt+↓ move the one chosen.'));
+      h('p', { class: 'muted' }, t('Choose a block, here or in the page, to set its props. Drag one to move it; Alt+↑ and Alt+↓ move the one chosen.')));
   }
   const node = nodeOf(P.sel);
   const comp = node && component(node.type);
-  if (!node || !comp) return h('div', { class: 'pg-inspect' }, h('p', { class: 'muted' }, 'Reading…'));
+  if (!node || !comp) return h('div', { class: 'pg-inspect' }, h('p', { class: 'muted' }, t('Reading…')));
   const page = currentPage();
   const model = (draftAt(node, 'model').value) || node.shown.model || (page && page.model) || null;
   const ctx = {
@@ -477,33 +479,33 @@ function Inspector() {
   };
   const armed = P.armed === 'block:' + node.id;
   const containers = nodes().filter((n) => HOLDS.includes(n.type) && n.id !== node.id && !within(n, node));
-  const intoOptions = [['', 'Move to…']];
-  if (node.parent) intoOptions.push(['before:' + node.parent.id, 'Out of ' + node.parent.id]);
-  if (node.parent || node.index < node.list.length - 1) intoOptions.push(['last', 'The end of the page']);
+  const intoOptions = [['', t('Move to…')]];
+  if (node.parent) intoOptions.push(['before:' + node.parent.id, t('Out of {block}', { block: node.parent.id })]);
+  if (node.parent || node.index < node.list.length - 1) intoOptions.push(['last', t('The end of the page')]);
   for (const c of containers) {
-    if (c.type === 'tabs') for (const t of c.shown.tabs || []) intoOptions.push(['tab:' + c.id + ':' + t.label, 'The tab ' + t.label + ' of ' + c.id]);
-    else intoOptions.push(['into:' + c.id, 'Into ' + c.id + ' (' + c.type + ')']);
+    if (c.type === 'tabs') for (const tab of c.shown.tabs || []) intoOptions.push(['tab:' + c.id + ':' + tab.label, t('The tab {tab} of {block}', { tab: tab.label, block: c.id })]);
+    else intoOptions.push(['into:' + c.id, t('Into {block} ({type})', { block: c.id, type: c.type })]);
   }
   return h('div', { class: 'pg-inspect' },
     h('header', { class: 'pg-inspect-head' },
       h('div', {},
         h('h2', {}, title(node.type), h('span', { class: 'mono muted' }, node.id)),
-        h('p', { class: 'pg-about' }, About(comp.about))),
+        h('p', { class: 'pg-about' }, About(t.sent(comp.about)))),
       h('div', { class: 'pg-tools' },
-        h('button', { class: 'x', title: 'Move up (Alt+↑)', 'aria-label': 'Move up', disabled: node.index === 0, onclick: () => moveUp(node) }, '↑'),
-        h('button', { class: 'x', title: 'Move down (Alt+↓)', 'aria-label': 'Move down', disabled: node.index === node.list.length - 1, onclick: () => moveDown(node) }, '↓'),
+        h('button', { class: 'x', title: t('Move up (Alt+↑)'), 'aria-label': t('Move up'), disabled: node.index === 0, onclick: () => moveUp(node) }, '↑'),
+        h('button', { class: 'x', title: t('Move down (Alt+↓)'), 'aria-label': t('Move down'), disabled: node.index === node.list.length - 1, onclick: () => moveDown(node) }, '↓'),
         intoOptions.length > 1 && select('', intoOptions, (v) => {
           if (v === 'last') moveBlock(node.id, { last: true });
           else if (v.startsWith('before:')) moveBlock(node.id, { before: v.slice(7) });
           else if (v.startsWith('into:')) moveBlock(node.id, { into: v.slice(5) });
           else if (v.startsWith('tab:')) { const [, into, ...label] = v.split(':'); moveBlock(node.id, { into, tab: label.join(':') }); }
-        }, { class: 'pg-move', 'aria-label': 'Move to' }),
-        h('button', { class: 'btn small danger', onclick: () => removeBlock(node.id) }, armed ? 'Remove it and what is in it?' : 'Remove'))),
+        }, { class: 'pg-move', 'aria-label': t('Move to') }),
+        h('button', { class: 'btn small danger', onclick: () => removeBlock(node.id) }, armed ? t('Remove it and what is in it?') : t('Remove')))),
     PropsForm(comp, ctx),
     h('div', { class: 'pg-save' + (dirty() ? ' dirty' : '') },
-      h('span', { class: 'muted pg-save-note' }, dirty() ? changedWords() : 'Saved'),
-      button('Discard', discardBlock, 'small pg-discard', { disabled: !dirty() }),
-      button('Save', saveBlock, 'small primary pg-commit', { disabled: !dirty() || Object.values(P.bad).some(Boolean) })),
+      h('span', { class: 'muted pg-save-note' }, dirty() ? changedWords() : t('Saved')),
+      button(t('Discard'), discardBlock, 'small pg-discard', { disabled: !dirty() }),
+      button(t('Save'), saveBlock, 'small primary pg-commit', { disabled: !dirty() || Object.values(P.bad).some(Boolean) })),
     h('div', { class: 'error-slot' }),
     Reads(node));
 }
@@ -512,7 +514,7 @@ const within = (n, ancestor) => { for (let p = n.parent; p; p = p.parent) if (p.
 
 function changedWords() {
   const keys = Object.keys(pg().draft);
-  return 'Changed: ' + keys.map(words).join(', ');
+  return t('Changed: {props}', { props: t.join(keys.map(words)) });
 }
 
 /// Keep the save bar in step while a prop is typed, without drawing again.
@@ -521,7 +523,7 @@ function touchSave() {
   const bar = root.querySelector('.pg-save');
   if (!bar) return;
   bar.classList.toggle('dirty', dirty());
-  bar.querySelector('.pg-save-note').textContent = dirty() ? changedWords() : 'Saved';
+  bar.querySelector('.pg-save-note').textContent = dirty() ? changedWords() : t('Saved');
   bar.querySelector('.pg-discard').disabled = !dirty();
   bar.querySelector('.pg-commit').disabled = !dirty() || Object.values(P.bad).some(Boolean);
   for (const [name, bad] of Object.entries(P.bad)) {
@@ -560,7 +562,7 @@ function effectiveOf(comp, shown, name) {
 
 function PropsForm(comp, ctx) {
   const props = comp.props.filter((p) => p.type !== 'blocks');
-  if (!props.length) return h('p', { class: 'muted pg-pad' }, 'It has no props.');
+  if (!props.length) return h('p', { class: 'muted pg-pad' }, t('It has no props.'));
   const ordered = [...props.filter((p) => p.required), ...props.filter((p) => !p.required)];
   return h('div', { class: 'pg-props' }, ordered.map((p) => PropRow(p, ctx)));
 }
@@ -571,10 +573,10 @@ function PropRow(p, ctx) {
   return h('div', { class: 'pg-prop' + (set ? ' is-set' : '') + (ctx.bad[p.name] ? ' bad' : ''), 'data-prop': p.name },
     h('div', { class: 'pg-prop-head' },
       h('label', { for: 'pp-' + ctx.key + '-' + p.name }, title(p.name)),
-      p.required && h('span', { class: 'pg-req' }, 'required'),
-      set && !p.required && h('button', { type: 'button', class: 'pg-reset', title: 'Take it out: the default applies', onclick: () => ctx.reset(p.name) }, 'Use the default')),
+      p.required && h('span', { class: 'pg-req' }, t('required')),
+      set && !p.required && h('button', { type: 'button', class: 'pg-reset', title: t('Take it out: the default applies'), onclick: () => ctx.reset(p.name) }, t('Use the default'))),
     PropControl(p, set ? value : undefined, eff, ctx),
-    p.about && h('p', { class: 'pg-about' }, About(p.about)));
+    p.about && h('p', { class: 'pg-about' }, About(t.sent(p.about))));
 }
 
 function PropControl(p, value, eff, ctx) {
@@ -586,20 +588,20 @@ function PropControl(p, value, eff, ctx) {
       const on = value !== undefined ? !!value : !!eff;
       return h('div', { class: 'pg-inline' },
         Switch(on, (v) => ctx.set(p.name, v, true), title(p.name), id, value === undefined),
-        h('span', { class: 'muted' }, on ? 'Yes' : 'No', value === undefined ? ', the default' : ''));
+        h('span', { class: 'muted' }, value === undefined ? (on ? t('Yes, the default') : t('No, the default')) : on ? t('Yes') : t('No')));
     }
     case 'choice':
-      return Choice(value !== undefined ? value : eff, (p.values || []).map((v) => [v, RANGE_LABEL[v] && p.name === 'range' ? RANGE_LABEL[v] : title(v)]),
+      return Choice(value !== undefined ? value : eff, (p.values || []).map((v) => [v, RANGE_SAID[v] && p.name === 'range' ? RANGE_SAID[v] : title(v)]),
         (v) => ctx.set(p.name, v, true), title(p.name), value === undefined);
     case 'number':
       return h('input', { type: 'number', id, class: 'pg-num', value: value === undefined ? '' : value, placeholder: plain(eff), 'data-focus': focus,
         oninput: (e) => ctx.set(p.name, e.target.value === '' ? undefined : Number(e.target.value)), onkeydown: enterSaves(ctx) });
     case 'model': {
-      const first = ctx.pageModel ? [['', ctx.pageModel + ', the page’s']] : [['', eff ? eff : 'Choose a model']];
+      const first = ctx.pageModel ? [['', t('{model}, the page’s', { model: ctx.pageModel })]] : [['', eff ? eff : t('Choose a model')]];
       return select(value || '', [...first, ...allModels().map((m) => [m, m])], (v) => ctx.set(p.name, v || undefined, true), { id });
     }
     case 'field':
-      return select(value || '', [['', eff ? eff + ', the default' : 'None'], ...fieldPaths(ctx.model).map((f) => [f, f])], (v) => ctx.set(p.name, v || undefined, true), { id });
+      return select(value || '', [['', eff ? t('{field}, the default', { field: eff }) : t('None')], ...fieldPaths(ctx.model).map((f) => [f, f])], (v) => ctx.set(p.name, v || undefined, true), { id });
     case 'fields':
       return FieldChips(value, eff, ctx.type === 'form' ? storedFields(ctx.model).map((f) => f.name) : fieldPaths(ctx.model), (v) => ctx.set(p.name, v, true), id);
     case 'buttons':
@@ -609,7 +611,7 @@ function PropControl(p, value, eff, ctx) {
     case 'sort':
       return Sort(value, eff, ctx, p, id);
     case 'endpoint':
-      return select(value || '', [['', 'Choose an endpoint'], ...endpointsOf(ctx.pageModel, true).map((e) => [e, e])], (v) => ctx.set(p.name, v || undefined, true), { id });
+      return select(value || '', [['', t('Choose an endpoint')], ...endpointsOf(ctx.pageModel, true).map((e) => [e, e])], (v) => ctx.set(p.name, v || undefined, true), { id });
     case 'tabs':
       return TabsEditor(value, ctx, p);
     case 'icon':
@@ -626,7 +628,7 @@ function PropControl(p, value, eff, ctx) {
       return h('div', { class: 'pg-stack' },
         h('div', { class: 'pg-inline' },
           Switch(!off, (on) => ctx.set(p.name, on ? undefined : false, true), title(p.name), id + '-on', value === undefined),
-          h('span', { class: 'muted' }, off ? 'None' : value === undefined ? 'Every one the user may do, the default' : 'These')),
+          h('span', { class: 'muted' }, off ? t('None') : value === undefined ? t('Every one the user may do, the default') : t('These'))),
         !off && FieldChips(Array.isArray(value) ? value : undefined, eff, options, (v) => ctx.set(p.name, v.length ? v : false, true), id));
     }
     case 'search': {
@@ -634,7 +636,7 @@ function PropControl(p, value, eff, ctx) {
       return h('div', { class: 'pg-stack' },
         h('div', { class: 'pg-inline' },
           Switch(!off, (on) => ctx.set(p.name, on ? undefined : false, true), title(p.name), id + '-on', value === undefined),
-          h('span', { class: 'muted' }, off ? 'No search' : value === undefined || value === true ? 'Its text columns, the default' : 'These columns')),
+          h('span', { class: 'muted' }, off ? t('No search') : value === undefined || value === true ? t('Its text columns, the default') : t('These columns'))),
         !off && FieldChips(Array.isArray(value) ? value : undefined, Array.isArray(eff) ? eff : undefined, searchable(ctx.model), (v) => ctx.set(p.name, v.length ? v : true, true), id));
     }
     case 'ranges':
@@ -703,9 +705,9 @@ function FieldChips(value, eff, options, onchange, id) {
         next.splice(i, 0, moved);
         put(next);
       },
-    }, String(keyOf(x)), h('button', { type: 'button', class: 'pg-chip-x', 'aria-label': 'Take out ' + keyOf(x), onclick: () => put(list.filter((_, j) => j !== i)) }, '×'))),
-    left.length > 0 && select('', [['', list.length ? 'Add…' : 'Choose…'], ...left.map((o) => [o, o])], (v) => { if (v) put([...list, v]); }, { id, class: 'pg-chip-add' }),
-    !own && list.length > 0 && h('span', { class: 'muted pg-chip-note' }, 'the default'));
+    }, String(keyOf(x)), h('button', { type: 'button', class: 'pg-chip-x', 'aria-label': t('Take out {name}', { name: String(keyOf(x)) }), onclick: () => put(list.filter((_, j) => j !== i)) }, '×'))),
+    left.length > 0 && select('', [['', list.length ? t('Add…') : t('Choose…')], ...left.map((o) => [o, o])], (v) => { if (v) put([...list, v]); }, { id, class: 'pg-chip-add' }),
+    !own && list.length > 0 && h('span', { class: 'muted pg-chip-note' }, t('the default')));
 }
 
 function Measure(value, eff, ctx, p, id) {
@@ -714,8 +716,8 @@ function Measure(value, eff, ctx, p, id) {
   const numeric = numericFields(ctx.model);
   const put = (a, f) => ctx.set(p.name, a === 'count' ? 'count' : a + ':' + (f || numeric[0] || ''), true);
   return h('div', { class: 'pg-measure' },
-    Choice(agg, PAGE_MEASURES.map((a) => [a, a === 'avg' ? 'Average' : title(a)]), (a) => put(a, field), 'Measure', value === undefined),
-    agg !== 'count' && select(field, numeric.map((f) => [f, f]), (f) => put(agg, f), { id, 'aria-label': 'Of the field' }));
+    Choice(agg, PAGE_MEASURES.map((a) => [a, SUMS[a] || title(a)]), (a) => put(a, field), t('Measure'), value === undefined),
+    agg !== 'count' && select(field, numeric.map((f) => [f, f]), (f) => put(agg, f), { id, 'aria-label': t('Of the field') }));
 }
 
 function Sort(value, eff, ctx, p, id) {
@@ -725,19 +727,19 @@ function Sort(value, eff, ctx, p, id) {
   const put = (f, d) => ctx.set(p.name, (d ? '-' : '') + f, true);
   return h('div', { class: 'pg-inline' },
     select(field, fieldPaths(ctx.model).filter((f) => !f.includes('.')).map((f) => [f, f]), (f) => put(f, down), { id }),
-    Choice(down ? 'down' : 'up', [['down', 'High to low'], ['up', 'Low to high']], (d) => put(field, d === 'down'), 'Order', value === undefined));
+    Choice(down ? 'down' : 'up', [['down', t('High to low')], ['up', t('Low to high')]], (d) => put(field, d === 'down'), t('Order'), value === undefined));
 }
 
 function TabsEditor(value, ctx, p) {
   const tabs = Array.isArray(value) ? value : ctx.tabsOf();
   const put = (next) => ctx.set(p.name, next, true);
   return h('div', { class: 'pg-tabs-edit' },
-    tabs.map((t, i) => h('div', { class: 'pg-inline' },
-      h('input', { type: 'text', value: t.label || '', 'aria-label': 'Tab ' + (i + 1), 'data-focus': ctx.key + ':tab' + i,
+    tabs.map((tab, i) => h('div', { class: 'pg-inline' },
+      h('input', { type: 'text', value: tab.label || '', 'aria-label': t('Tab {n}', { n: i + 1 }), 'data-focus': ctx.key + ':tab' + i,
         oninput: (e) => { const next = copy(tabs); next[i].label = e.target.value; ctx.set(p.name, next); } }),
-      h('span', { class: 'muted pg-count' }, (t.blocks || []).length + ((t.blocks || []).length === 1 ? ' block' : ' blocks')),
-      h('button', { type: 'button', class: 'x', disabled: (t.blocks || []).length > 0, title: (t.blocks || []).length ? 'Move its blocks out first' : 'Take the tab out', onclick: () => put(tabs.filter((_, j) => j !== i)) }, '×'))),
-    button('Add a tab', () => put([...copy(tabs), { label: 'Tab ' + (tabs.length + 1), blocks: [] }]), 'small quiet'));
+      h('span', { class: 'muted pg-count' }, t.n((tab.blocks || []).length, '{n} block', '{n} blocks')),
+      h('button', { type: 'button', class: 'x', disabled: (tab.blocks || []).length > 0, title: (tab.blocks || []).length ? t('Move its blocks out first') : t('Take the tab out'), onclick: () => put(tabs.filter((_, j) => j !== i)) }, '×'))),
+    button(t('Add a tab'), () => put([...copy(tabs), { label: 'Tab ' + (tabs.length + 1), blocks: [] }]), 'small quiet'));
 }
 
 /// The kind of a field, or of a relation's field: `customer.name`.
@@ -789,21 +791,21 @@ function ColumnsEditor(value, eff, ctx, p, id) {
       const editable = ownField && (kind === 'enum' || kind === 'boolean');
       return h('div', { class: 'pg-col', 'data-col': c.field },
         h('div', { class: 'pg-inline' },
-          h('code', { class: 'pg-col-field', title: kind ? c.field + ', ' + kind : c.field + ', not a field of ' + ctx.model }, c.field),
-          h('input', { type: 'text', value: c.label || '', placeholder: title(String(c.field).split('.').pop()), 'aria-label': 'Label of ' + c.field, 'data-focus': ctx.key + ':col' + i + ':label',
+          h('code', { class: 'pg-col-field', title: kind ? c.field + ', ' + kind : t('{field}, not a field of {model}', { field: String(c.field), model: String(ctx.model) }) }, c.field),
+          h('input', { type: 'text', value: c.label || '', placeholder: title(String(c.field).split('.').pop()), 'aria-label': t('Label of {field}', { field: String(c.field) }), 'data-focus': ctx.key + ':col' + i + ':label',
             oninput: (e) => { const next = list.map((x) => ({ ...x })); next[i].label = e.target.value || undefined; ctx.set(p.name, next.map(plain)); } }),
-          h('button', { type: 'button', class: 'x', disabled: i === 0, 'aria-label': 'Move ' + c.field + ' up', onclick: () => move(i, -1) }, '↑'),
-          h('button', { type: 'button', class: 'x', disabled: i === list.length - 1, 'aria-label': 'Move ' + c.field + ' down', onclick: () => move(i, 1) }, '↓'),
-          h('button', { type: 'button', class: 'x', 'aria-label': 'Take out ' + c.field, onclick: () => put(list.filter((_, j) => j !== i)) }, '×')),
+          h('button', { type: 'button', class: 'x', disabled: i === 0, 'aria-label': t('Move {field} up', { field: String(c.field) }), onclick: () => move(i, -1) }, '↑'),
+          h('button', { type: 'button', class: 'x', disabled: i === list.length - 1, 'aria-label': t('Move {field} down', { field: String(c.field) }), onclick: () => move(i, 1) }, '↓'),
+          h('button', { type: 'button', class: 'x', 'aria-label': t('Take out {name}', { name: String(c.field) }), onclick: () => put(list.filter((_, j) => j !== i)) }, '×')),
         h('div', { class: 'pg-inline pg-col-more' },
-          kind && select(c.as || '', [['', 'Shown as its kind'], ...ways(kind).map((w) => [w, title(w)])], (v) => change(i, 'as', v || undefined), { 'aria-label': 'How ' + c.field + ' is shown' }),
-          sums.length > 0 && select(c.summary || '', [['', 'No total'], ...sums.map((w) => [w, w === 'avg' ? 'Average' : title(w)])], (v) => change(i, 'summary', v || undefined), { 'aria-label': 'What ' + c.field + ' sums up to' }),
-          h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.hidden, onchange: (e) => change(i, 'hidden', e.target.checked || undefined) }), 'Hidden at first'),
-          editable && h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.editable, onchange: (e) => change(i, 'editable', e.target.checked || undefined) }), 'Change in place')));
+          kind && select(c.as || '', [['', t('Shown as its kind')], ...ways(kind).map((w) => [w, title(w)])], (v) => change(i, 'as', v || undefined), { 'aria-label': t('How {field} is shown', { field: String(c.field) }) }),
+          sums.length > 0 && select(c.summary || '', [['', t('No total')], ...sums.map((w) => [w, SUMS[w] || title(w)])], (v) => change(i, 'summary', v || undefined), { 'aria-label': t('What {field} sums up to', { field: String(c.field) }) }),
+          h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.hidden, onchange: (e) => change(i, 'hidden', e.target.checked || undefined) }), t('Hidden at first')),
+          editable && h('label', { class: 'pg-check' }, h('input', { type: 'checkbox', checked: !!c.editable, onchange: (e) => change(i, 'editable', e.target.checked || undefined) }), t('Change in place'))));
     }),
     h('div', { class: 'pg-inline' },
-      left.length > 0 && select('', [['', list.length ? 'Add a column…' : 'Choose columns…'], ...left.map((o) => [o, o])], (v) => { if (v) put([...list, { field: v }]); }, { id, class: 'pg-chip-add' }),
-      !own && list.length > 0 && h('span', { class: 'muted pg-chip-note' }, 'the default')));
+      left.length > 0 && select('', [['', list.length ? t('Add a column…') : t('Choose columns…')], ...left.map((o) => [o, o])], (v) => { if (v) put([...list, { field: v }]); }, { id, class: 'pg-chip-add' }),
+      !own && list.length > 0 && h('span', { class: 'muted pg-chip-note' }, t('the default'))));
 }
 
 /// A table's views: tabs over its records, each a label and a `where`.
@@ -815,9 +817,9 @@ function ViewsEditor(value, ctx, p) {
       const key = ctx.key + ':view' + i;
       const text = ctx.text[key] !== undefined ? ctx.text[key] : v.where ? JSON.stringify(v.where) : '';
       return h('div', { class: 'pg-inline pg-view' },
-        h('input', { type: 'text', value: v.label || '', placeholder: 'Label', 'aria-label': 'View ' + (i + 1), 'data-focus': key + ':label',
+        h('input', { type: 'text', value: v.label || '', placeholder: t('Label'), 'aria-label': t('View {n}', { n: i + 1 }), 'data-focus': key + ':label',
           oninput: (e) => { const next = copy(views); next[i].label = e.target.value; ctx.set(p.name, next); } }),
-        h('input', { type: 'text', class: 'mono', value: text, placeholder: '{"status": "paid"}', 'aria-label': 'Where of view ' + (i + 1), 'data-focus': key + ':where', spellcheck: 'false',
+        h('input', { type: 'text', class: 'mono', value: text, placeholder: '{"status": "paid"}', 'aria-label': t('Where of view {n}', { n: i + 1 }), 'data-focus': key + ':where', spellcheck: 'false',
           oninput: (e) => {
             ctx.text[key] = e.target.value;
             try {
@@ -828,10 +830,10 @@ function ViewsEditor(value, ctx, p) {
               ctx.set(p.name, next);
             } catch { /* kept as typed until it reads */ }
           } }),
-        h('button', { type: 'button', class: 'x', 'aria-label': 'Take out ' + (v.label || 'this view'), onclick: () => put(views.filter((_, j) => j !== i)) }, '×'));
+        h('button', { type: 'button', class: 'x', 'aria-label': v.label ? t('Take out {name}', { name: String(v.label) }) : t('Take out this view'), onclick: () => put(views.filter((_, j) => j !== i)) }, '×'));
     }),
-    button('Add a view', () => put([...copy(views), { label: 'View ' + (views.length + 1), where: {} }]), 'small quiet'),
-    views.length > 0 && h('p', { class: 'muted pg-about' }, '“All” comes first, before these.'));
+    button(t('Add a view'), () => put([...copy(views), { label: 'View ' + (views.length + 1), where: {} }]), 'small quiet'),
+    views.length > 0 && h('p', { class: 'muted pg-about' }, t('“All” comes first, before these.')));
 }
 
 function JsonArea(p, value, eff, ctx, id, focus) {
@@ -897,27 +899,47 @@ function Reads(node) {
   const b = data && data.blocks ? data.blocks[node.id] : null;
   let line;
   if (P.dataError) line = h('p', { class: 'refused' }, P.dataError);
-  else if (!data) line = h('p', { class: 'muted' }, 'Reading…');
-  else if (!data.opens) line = h('p', {}, 'The page does not open for ' + (data.as ? data.as.name : 'a guest') + ': ' + data.why + '.');
-  else if (!b) line = h('p', { class: 'muted' }, 'Not read.');
-  else if (b.hidden) line = h('p', {}, 'Hidden from ' + (data.as ? data.as.name : 'a guest') + ': ' + b.hidden + '.');
+  else if (!data) line = h('p', { class: 'muted' }, t('Reading…'));
+  else if (!data.opens) line = h('p', {}, data.as ? t('The page does not open for {name}: {why}.', { name: String(data.as.name), why: String(data.why) }) : t('The page does not open for a guest: {why}.', { why: String(data.why) }));
+  else if (!b) line = h('p', { class: 'muted' }, t('Not read.'));
+  else if (b.hidden) line = h('p', {}, data.as ? t('Hidden from {name}: {why}.', { name: String(data.as.name), why: String(b.hidden) }) : t('Hidden from a guest: {why}.', { why: String(b.hidden) }));
   else if (b.error) line = h('p', { class: 'refused' }, b.error);
   else line = h('p', {}, readsLine(node.shown, b.data || {}));
   return h('div', { class: 'pg-reads' },
-    h('h3', {}, 'What it reads'),
+    h('h3', {}, t('What it reads')),
     line,
-    b && b.data && h('details', { class: 'pg-raw' }, h('summary', {}, 'As the page receives it'), h('pre', { class: 'mono' }, JSON.stringify(b.data, null, 1))));
+    b && b.data && h('details', { class: 'pg-raw' }, h('summary', {}, t('As the page receives it')), h('pre', { class: 'mono' }, JSON.stringify(b.data, null, 1))));
 }
 
 function readsLine(shown, d) {
-  const span = d.range && d.range !== 'all' ? ', ' + (OVER[d.range] || d.range) : '';
+  const over = d.range && d.range !== 'all' ? String(OVER[d.range] || d.range) : '';
   switch (shown.type) {
-    case 'stat': return pvNumber(d.value, shown.format) + span + (d.previous != null ? '; ' + pvNumber(d.previous, shown.format) + (d.range === 'today' ? ' ' : ' in ') + (EARLIER[d.range] || 'the range before') : '') + '.';
-    case 'progress': return pvNumber(d.value, shown.format) + ' of ' + pvNumber(d.target, shown.format) + span + '.';
-    case 'chart': return (d.keys || []).length + ' ' + (d.unit ? plural(d.unit) : 'groups') + ', ' + (d.series || []).length + ' series' + span + '.';
-    case 'table': return (d.rows || []).length + ' rows on page ' + (d.page || 1) + ' of ' + (d.last_page || 1) + ', ' + (d.total || 0) + ' in all' + (d.views ? '; views ' + Object.entries(d.views).map(([k, n]) => k + ' ' + n).join(', ') : '') + '.';
-    case 'kanban': return (d.lanes || []).map((l) => l.value + ' ' + l.count).join(', ') + '.';
-    default: return (d.rows || []).length + ' ' + ((d.rows || []).length === 1 ? 'record' : 'records') + '.';
+    case 'stat': {
+      const value = pvNumber(d.value, shown.format);
+      if (d.previous == null) return over ? t('{value}, {over}.', { value, over }) : t('{value}.', { value });
+      const previous = pvNumber(d.previous, shown.format);
+      const earlier = { '7d': t('the 7 days before'), '30d': t('the 30 days before'), '90d': t('the 90 days before'), '12m': t('the 12 months before'), mtd: t('the same days last month'), qtd: t('the same days last quarter'), ytd: t('the same days last year') }[d.range] || t('the range before');
+      const then = d.range === 'today' ? t('{previous} yesterday', { previous }) : t('{previous} in {earlier}', { previous, earlier });
+      return over ? t('{value}, {over}; {then}.', { value, over, then }) : t('{value}; {then}.', { value, then });
+    }
+    case 'progress': {
+      const value = pvNumber(d.value, shown.format);
+      const target = pvNumber(d.target, shown.format);
+      return over ? t('{value} of {target}, {over}.', { value, target, over }) : t('{value} of {target}.', { value, target });
+    }
+    case 'chart': {
+      const k = (d.keys || []).length;
+      const keys = d.unit === 'hour' ? t.n(k, '{n} hour', '{n} hours') : d.unit === 'day' ? t.n(k, '{n} day', '{n} days') : d.unit === 'week' ? t.n(k, '{n} week', '{n} weeks') : d.unit === 'month' ? t.n(k, '{n} month', '{n} months') : d.unit ? k + ' ' + plural(d.unit) : t.n(k, '{n} group', '{n} groups');
+      const series = t.n((d.series || []).length, '{n} series', '{n} series');
+      return over ? t('{keys}, {series}, {over}.', { keys, series, over }) : t('{keys}, {series}.', { keys, series });
+    }
+    case 'table': {
+      const rows = t.n((d.rows || []).length, '{n} row on page {page} of {last}', '{n} rows on page {page} of {last}', { page: d.page || 1, last: d.last_page || 1 });
+      const total = d.total || 0;
+      return d.views ? t('{rows}, {total} in all; views {views}.', { rows, total, views: t.join(Object.entries(d.views).map(([k, n]) => k + ' ' + n)) }) : t('{rows}, {total} in all.', { rows, total });
+    }
+    case 'kanban': return t('{value}.', { value: t.join((d.lanes || []).map((l) => l.value + ' ' + l.count)) });
+    default: return t.n((d.rows || []).length, '{n} record.', '{n} records.');
   }
 }
 
@@ -932,18 +954,18 @@ function StageBar(page, data) {
   const rec = Number(P.record || (data && data.record && data.record.id) || 1);
   const stepRecord = (by) => { P.record = Math.min(Math.max(1, rec + by), Math.max(1, count)); render(); };
   return h('div', { class: 'pg-bar' },
-    page.view === 'record' && h('div', { class: 'pg-stepper', role: 'group', 'aria-label': 'Record' },
-      h('button', { type: 'button', class: 'x', 'aria-label': 'The record before', disabled: rec <= 1, onclick: () => stepRecord(-1) }, '‹'),
-      h('span', { class: 'pv-num' }, title(page.model) + ' ' + rec, count ? h('span', { class: 'muted' }, ' of ' + count) : ''),
-      h('button', { type: 'button', class: 'x', 'aria-label': 'The record after', disabled: count && rec >= count, onclick: () => stepRecord(1) }, '›')),
-    users.length > 0 && h('label', { class: 'pg-as' }, h('span', { class: 'muted' }, 'As'),
-      select(P.as || (data && data.as ? String(data.as.id) : 'guest'), [...users.map((u) => [String(u.id), u.name]), ['guest', 'Nobody signed in']], (v) => { P.as = v; render(); })),
+    page.view === 'record' && h('div', { class: 'pg-stepper', role: 'group', 'aria-label': t('Record') },
+      h('button', { type: 'button', class: 'x', 'aria-label': t('The record before'), disabled: rec <= 1, onclick: () => stepRecord(-1) }, '‹'),
+      h('span', { class: 'pv-num' }, title(page.model) + ' ' + rec, count ? h('span', { class: 'muted' }, ' ', t('of {count}', { count })) : ''),
+      h('button', { type: 'button', class: 'x', 'aria-label': t('The record after'), disabled: count && rec >= count, onclick: () => stepRecord(1) }, '›')),
+    users.length > 0 && h('label', { class: 'pg-as' }, h('span', { class: 'muted' }, t('As')),
+      select(P.as || (data && data.as ? String(data.as.id) : 'guest'), [...users.map((u) => [String(u.id), u.name]), ['guest', t('Nobody signed in')]], (v) => { P.as = v; render(); })),
     h('span', { class: 'pg-grow' }),
-    (P.loading.data || P.loading.shown) && h('span', { class: 'muted pg-busy' }, 'Reading…'),
-    data && data.scenario && h('span', { class: 'muted pg-sample', title: 'The preview reads made-up records: about a hundred of each model, made over the past year, most of them lately. Nothing is read from the app’s database.' },
-      'Sample records'),
-    h('label', { class: 'pg-nav-switch' }, Switch(P.chrome !== false, (v) => { P.chrome = v; sessionStorage.setItem('highlevel-page-chrome', v ? 'on' : 'off'); render(); }, 'Navigation'), h('span', { class: 'muted' }, 'Navigation')),
-    Choice(pageMode(), [['light', 'Light'], ['dark', 'Dark', shellLook().dark ? null : 'The app has no dark mode: see Design.']], (m) => { P.mode = m; sessionStorage.setItem('highlevel-design-mode', m); render(); }, 'Mode'));
+    (P.loading.data || P.loading.shown) && h('span', { class: 'muted pg-busy' }, t('Reading…')),
+    data && data.scenario && h('span', { class: 'muted pg-sample', title: t('The preview reads made-up records: about a hundred of each model, made over the past year, most of them lately. Nothing is read from the app’s database.') },
+      t('Sample records')),
+    h('label', { class: 'pg-nav-switch' }, Switch(P.chrome !== false, (v) => { P.chrome = v; sessionStorage.setItem('highlevel-page-chrome', v ? 'on' : 'off'); render(); }, t('Navigation')), h('span', { class: 'muted' }, t('Navigation'))),
+    Choice(pageMode(), [['light', t('Light')], ['dark', t('Dark'), shellLook().dark ? null : t('The app has no dark mode: see Design.')]], (m) => { P.mode = m; sessionStorage.setItem('highlevel-design-mode', m); render(); }, t('Mode')));
 }
 
 /// The mode the preview is drawn in: light, when the app has no dark mode.
@@ -959,10 +981,10 @@ function PagePreview(page, data) {
   const narrow = rest.length > 0 && rest.every((b) => b.type === 'form' || b.type === 'callout');
   let body;
   if (P.dataError) body = h('div', { class: 'pv-closed' }, P.dataError);
-  else if (data && !data.opens) body = h('div', { class: 'pv-closed' }, h('b', {}, 'This page does not open for ' + (data.as ? data.as.name : 'nobody signed in') + '.'), h('span', {}, data.why ? 'Because ' + data.why + '.' : ''));
+  else if (data && !data.opens) body = h('div', { class: 'pv-closed' }, h('b', {}, data.as ? t('This page does not open for {name}.', { name: String(data.as.name) }) : t('This page does not open for nobody signed in.')), h('span', {}, data.why ? t('Because {why}.', { why: String(data.why) }) : ''));
   else {
     body = h('div', { class: 'pv-page' + (narrow ? ' narrow' : '') }, blocks.map((b) => Block(b, ctx)),
-      rest.length === 0 && h('button', { type: 'button', class: 'pv-add', onclick: (e) => { e.stopPropagation(); openPanel('page-block', { page: P.name, place: { last: true } }); } }, '+ Add a block'));
+      rest.length === 0 && h('button', { type: 'button', class: 'pv-add', onclick: (e) => { e.stopPropagation(); openPanel('page-block', { page: P.name, place: { last: true } }); } }, t('+ Add a block')));
   }
   const mode = pageMode();
   // The breadcrumbs as the app has them: `Orders / A-1001`, `Orders / New order`.
@@ -986,7 +1008,7 @@ function Block(b, ctx) {
   const entry = ctx.data.blocks ? ctx.data.blocks[b.id] : null;
   const comp = component(b.type);
   let inner;
-  if (entry && entry.hidden) inner = h('div', { class: 'pv-ghost' }, h('b', {}, b.title || b.label || b.id), h('span', {}, 'Hidden: ' + entry.hidden + '.'));
+  if (entry && entry.hidden) inner = h('div', { class: 'pv-ghost' }, h('b', {}, b.title || b.label || b.id), h('span', {}, t('Hidden: {why}.', { why: String(entry.hidden) })));
   else if (entry && entry.error) inner = h('div', { class: 'pv-ghost bad' }, h('b', {}, b.title || b.label || b.id), h('span', {}, entry.error));
   else if (comp && comp.server && !entry && !Object.keys(ctx.data.blocks || {}).length) inner = h('div', { class: 'pv-card pv-wait' }, b.title || b.label || '');
   else inner = (DRAW[b.type] || DRAW.unknown)(b, (entry && entry.data) || {}, ctx);
@@ -1159,7 +1181,7 @@ function Titled(b, text) {
 function OwnRange(b, d) {
   if (!b.ranges || !b.ranges.length) return null;
   const at = d.range || b.range;
-  return h('span', { class: 'pv-muted', title: 'Its menu offers: ' + b.ranges.map((r) => RANGE_NAME[r] || r).join(', ') }, (RANGE_NAME[at] || at) + ' ▾');
+  return h('span', { class: 'pv-muted', title: t('Its menu offers: {ranges}', { ranges: t.join(b.ranges.map((r) => RANGE_NAME[r] || r)) }) }, (RANGE_NAME[at] || at) + ' ▾');
 }
 
 function Delta(value, previous, range, up) {
@@ -1272,7 +1294,7 @@ const DRAW = {
     const control = !range ? null : offered.length <= 5
       ? h('span', { class: 'pv-seg live', role: 'radiogroup', 'aria-label': 'Range' }, offered.map((r) => h('button', {
           type: 'button', role: 'radio', 'aria-checked': r === range ? 'true' : 'false', class: r === range ? 'on' : '',
-          title: 'Read the page as it is ' + (OVER[r] || r),
+          title: t('Read the page as it is {over}', { over: String(OVER[r] || r) }),
           onclick: (e) => { e.stopPropagation(); choose(r); },
         }, RANGE_LABEL[r])))
       : select(range, offered.map((r) => [r, RANGE_NAME[r] || r]), choose, { 'aria-label': 'Range', class: 'pv-select', onclick: (e) => e.stopPropagation() });
@@ -1291,15 +1313,15 @@ const DRAW = {
   divider: () => h('hr', { class: 'pv-hr' }),
   custom: (b) => h('div', { class: 'pv-ghost' },
     h('b', {}, b.component),
-    h('span', {}, 'Your own component. The app draws it; the console shows where it goes.'),
+    h('span', {}, t('Your own component. The app draws it; the console shows where it goes.')),
     h('span', { class: 'mono pv-props' }, 'resources/js/components/custom/' + b.component + '.tsx'),
     Object.keys(b.props || {}).length > 0 && h('span', { class: 'mono pv-props' }, JSON.stringify(b.props))),
   grid: (b, d, ctx) => h('div', { class: 'pv-grid', style: '--cols:' + (b.columns || 2) }, (b.blocks || []).map((x) => Block(x, ctx)),
-    !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, 'An empty grid: add blocks into it.')),
+    !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, t('An empty grid: add blocks into it.'))),
   section: (b, d, ctx) => h('div', { class: 'pv-section' },
     h('div', {}, h('h5', {}, Titled(b, b.title)), b.description && h('p', { class: 'pv-muted' }, b.description)),
     (b.blocks || []).map((x) => Block(x, ctx)),
-    !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, 'An empty section: add blocks into it.')),
+    !(b.blocks || []).length && h('div', { class: 'pv-ghost' }, t('An empty section: add blocks into it.'))),
   tabs(b, d, ctx) {
     const P = pg();
     const tabs = b.tabs || [];
@@ -1307,7 +1329,7 @@ const DRAW = {
     return h('div', { class: 'pv-tabs' },
       h('div', { class: 'pv-tablist' }, tabs.map((t, i) => h('button', { type: 'button', class: i === at ? 'on' : '', onclick: (e) => { e.stopPropagation(); P.tabs[b.id] = i; render(); } }, t.label))),
       tabs[at] && (tabs[at].blocks || []).map((x) => Block(x, ctx)),
-      tabs[at] && !(tabs[at].blocks || []).length && h('div', { class: 'pv-ghost' }, 'Nothing on this tab yet.'));
+      tabs[at] && !(tabs[at].blocks || []).length && h('div', { class: 'pv-ghost' }, t('Nothing on this tab yet.')));
   },
   stat: (b, d) => Card(null,
     h('div', { class: 'pv-stat' },
@@ -1354,8 +1376,8 @@ const DRAW = {
         (b.filters || []).map((f) => h('span', { class: 'pv-btn outline dashed' }, '+ ' + (f.label || title(f.key || f.name || f)))),
         h('span', { class: 'pv-grow' }),
         // With the icons the kit draws them with: import and export the standard actions', View its own.
-        b.import && h('span', { class: 'pv-btn outline', title: 'Makes ' + (b.model || 'records') + ' records from the rows of a CSV file, matching its columns to ' + b.import.fields.length + ' fields' }, PageIcon(actionIcon('import')), 'Import'),
-        Array.isArray(b.export) && b.export.length > 0 && rows.length > 0 && h('span', { class: 'pv-btn outline', title: 'Downloads the rows as a CSV or an Excel file, with ' + b.export.length + ' columns to pick from' }, PageIcon(actionIcon('export')), 'Export'),
+        b.import && h('span', { class: 'pv-btn outline', title: t.n(b.import.fields.length, 'Makes {model} records from the rows of a CSV file, matching its columns to {n} field', 'Makes {model} records from the rows of a CSV file, matching its columns to {n} fields', { model: String(b.model || 'records') }) }, PageIcon(actionIcon('import')), 'Import'),
+        Array.isArray(b.export) && b.export.length > 0 && rows.length > 0 && h('span', { class: 'pv-btn outline', title: t.n(b.export.length, 'Downloads the rows as a CSV or an Excel file, with {n} column to pick from', 'Downloads the rows as a CSV or an Excel file, with {n} columns to pick from') }, PageIcon(actionIcon('export')), 'Export'),
         h('span', { class: 'pv-btn outline' }, PageIcon('SlidersHorizontal'), 'View')),
       h('div', { class: 'pv-table', style: '--cols:' + Math.max(1, cols.length) },
         h('div', { class: 'pv-tr pv-th' }, cols.map((c) => h('span', { class: right(c) }, c.label, c.sort && d.sort && d.sort.replace(/^-/, '') === c.key ? (d.sort.startsWith('-') ? ' ↓' : ' ↑') : ''))),
@@ -1365,7 +1387,7 @@ const DRAW = {
         summed && rows.length > 0 && h('div', { class: 'pv-tr pv-sum' }, cols.map((c) => h('span', { class: right(c) }, c.summary ? h('span', { class: 'pv-num' }, pvNumber((d.summaries || {})[c.key], c.kind === 'money' ? 'money' : 'number'), h('small', { class: 'pv-muted' }, ' ' + (c.summary === 'avg' ? 'average' : c.summary))) : '')))),
       rows.length > 0 && h('div', { class: 'pv-foot' },
         h('span', { class: 'pv-muted pv-num' }, (d.from || 1) + '–' + (d.to || rows.length) + ' of ' + (d.total || rows.length)),
-        b.poll && h('span', { class: 'pv-muted', title: 'It reads its records again every ' + b.poll + ' seconds' }, '· updates every ' + (b.poll >= 60 ? b.poll / 60 + ' min' : b.poll + 's')),
+        b.poll && h('span', { class: 'pv-muted', title: t.n(b.poll, 'It reads its records again every {n} second', 'It reads its records again every {n} seconds') }, '· updates every ' + (b.poll >= 60 ? b.poll / 60 + ' min' : b.poll + 's')),
         h('span', { class: 'pv-grow' }),
         h('span', { class: 'pv-muted pv-num' }, (d.per_page || b.per_page || 25) + ' a page'),
         h('span', { class: 'pv-btn outline' }, '‹'), h('span', { class: 'pv-num pv-muted' }, (d.page || 1) + ' of ' + (d.last_page || 1)), h('span', { class: 'pv-btn outline' }, '›')));
@@ -1523,28 +1545,28 @@ DRAWERS['page-new'] = (d) => {
   const domains = [...new Set(models().map((m) => m.entry.domain).filter(Boolean))];
   const kebab = (n) => String(n).replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
   return {
-    over: 'Pages',
-    title: 'Add a page',
+    over: t('Pages'),
+    title: t('Add a page'),
     body: [
-      field('Name', input(a.name, (v) => { a.name = v.trim(); }, { placeholder: 'SalesReport', 'data-focus': 'new:name' }), 'In StudlyCase. It names the page’s controller and its file.'),
+      field(t('Name'), input(a.name, (v) => { a.name = v.trim(); }, { placeholder: 'SalesReport', 'data-focus': 'new:name' }), t('In StudlyCase. It names the page’s controller and its file.')),
       h('div', { class: 'row2' },
-        field('Title', input(a.title, (v) => { a.title = v || undefined; }, { placeholder: a.name ? words(a.name) : 'Sales report' })),
-        field('Address', input(a.path, (v) => { a.path = v || undefined; }, { placeholder: a.name ? kebab(a.name) : 'sales-report' }))),
-      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Icon'),
+        field(t('Title'), input(a.title, (v) => { a.title = v || undefined; }, { placeholder: a.name ? words(a.name) : t('Sales report') })),
+        field(t('Address'), input(a.path, (v) => { a.path = v || undefined; }, { placeholder: a.name ? kebab(a.name) : 'sales-report' }))),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('Icon')),
         IconField({ key: 'page-new:icon', current: a.icon, placeholder: 'LayoutGrid', redraw: redrawDrawer,
           onpick: (name) => { a.icon = name; redrawDrawer(); }, ondefault: () => { a.icon = undefined; redrawDrawer(); } }),
-        h('span', { class: 'hint' }, 'Beside its title in the sidebar: lucide’s, or one of yours.')),
-      domains.length > 0 && field('Domain', select(a.domain || '', [['', 'None'], ...domains.map((x) => [x, x])], (v) => { a.domain = v || undefined; })),
-      h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Range'),
-        Choice(a.range || '', [['', 'None'], ...PAGE_RANGES.map((r) => [r, RANGE_LABEL[r]])], (r) => { a.range = r || undefined; redrawDrawer(); }, 'Range'),
-        h('span', { class: 'hint' }, 'A date control above the blocks, starting here. Blocks with the range “page” follow it.')),
-      field('Who may open it', input((a.allow || []).join(', '), (v) => { a.allow = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'authenticated' }), 'As a policy writes it: authenticated, role:admin. Several with commas.'),
-      h('div', { class: 'pg-inline' }, Switch(a.nav !== false, (v) => { a.nav = v; redrawDrawer(); }, 'In the sidebar'), h('span', {}, 'In the sidebar')),
+        h('span', { class: 'hint' }, t('Beside its title in the sidebar: lucide’s, or one of yours.'))),
+      domains.length > 0 && field(t('Domain'), select(a.domain || '', [['', t('None')], ...domains.map((x) => [x, x])], (v) => { a.domain = v || undefined; })),
+      h('div', { class: 'field' }, h('span', { class: 'field-label' }, t('Range')),
+        Choice(a.range || '', [['', t('None')], ...PAGE_RANGES.map((r) => [r, RANGE_SAID[r]])], (r) => { a.range = r || undefined; redrawDrawer(); }, t('Range')),
+        h('span', { class: 'hint' }, t('A date control above the blocks, starting here. Blocks with the range “page” follow it.'))),
+      field(t('Who may open it'), input((a.allow || []).join(', '), (v) => { a.allow = v.split(',').map((x) => x.trim()).filter(Boolean); }, { placeholder: 'authenticated' }), t('As a policy writes it: authenticated, role:admin. Several with commas.')),
+      h('div', { class: 'pg-inline' }, Switch(a.nav !== false, (v) => { a.nav = v; redrawDrawer(); }, t('In the sidebar')), h('span', {}, t('In the sidebar'))),
     ],
     foot: [
-      button('Cancel', closeDrawer),
-      button('Add the page', () => {
-        if (!/^[A-Z][A-Za-z0-9]*$/.test(a.name || '')) return showError([{ text: 'Give it a name in StudlyCase, such as SalesReport.' }]);
+      button(t('Cancel'), closeDrawer),
+      button(t('Add the page'), () => {
+        if (!/^[A-Z][A-Za-z0-9]*$/.test(a.name || '')) return showError([{ text: t('Give it a name in StudlyCase, such as SalesReport.') }]);
         const args = { name: a.name };
         for (const k of ['title', 'path', 'icon', 'range', 'domain']) if (a[k]) args[k] = a[k];
         if (a.allow && a.allow.length) args.allow = a.allow;
@@ -1563,10 +1585,10 @@ DRAWERS['page-block'] = (d) => {
   d.text = d.text || {};
   d.bad = d.bad || {};
   if (!d.comp) {
-    const groups = [['layout', 'Layout'], ['data', 'Data'], ['record', 'Records and input'], ['custom', 'Your own']];
+    const groups = [['layout', t('Layout')], ['data', t('Data')], ['record', t('Records and input')], ['custom', t('Your own')]];
     return {
       over: d.page,
-      title: 'Add a block',
+      title: t('Add a block'),
       body: groups.map(([g, label]) => {
         const list = comps.filter((c) => (g === 'record' ? !['layout', 'data', 'custom'].includes(c.group) : c.group === g))
           .filter((c) => !c.views.length || (page && c.views.includes(page.view)));
@@ -1575,9 +1597,9 @@ DRAWERS['page-block'] = (d) => {
           h('div', { class: 'pg-palette' }, list.map((c) => h('button', {
             type: 'button', class: 'pg-tile',
             onclick: () => { d.comp = c.name; d.draft = starter(c, page); redrawDrawer(); },
-          }, h('span', { class: 'pg-tile-head' }, Glyph(c.name), h('b', {}, title(c.name))), h('span', { class: 'pg-tile-about' }, About(c.about))))));
+          }, h('span', { class: 'pg-tile-head' }, Glyph(c.name), h('b', {}, title(c.name))), h('span', { class: 'pg-tile-about' }, About(t.sent(c.about)))))));
       }),
-      foot: [button('Cancel', closeDrawer)],
+      foot: [button(t('Cancel'), closeDrawer)],
     };
   }
   const comp = comps.find((c) => c.name === d.comp);
@@ -1598,20 +1620,20 @@ DRAWERS['page-block'] = (d) => {
     save: false,
   };
   const all = nodes();
-  const places = [['last', 'At the end of the page']];
+  const places = [['last', t('At the end of the page')]];
   for (const n of all) {
-    if (n.type === 'grid' || n.type === 'section') places.push(['into:' + n.id, 'At the end of ' + n.id]);
-    if (n.type === 'tabs') for (const t of n.shown.tabs || []) places.push(['tab:' + n.id + ':' + t.label, 'On the tab ' + t.label + ' of ' + n.id]);
+    if (n.type === 'grid' || n.type === 'section') places.push(['into:' + n.id, t('At the end of {block}', { block: n.id })]);
+    if (n.type === 'tabs') for (const tab of n.shown.tabs || []) places.push(['tab:' + n.id + ':' + tab.label, t('On the tab {tab} of {block}', { tab: tab.label, block: n.id })]);
   }
-  for (const n of all) places.push(['before:' + n.id, 'Before ' + n.id]);
+  for (const n of all) places.push(['before:' + n.id, t('Before {block}', { block: n.id })]);
   const placeKey = d.place && d.place.before ? 'before:' + d.place.before : d.place && d.place.tab != null ? 'tab:' + d.place.into + ':' + d.place.tab : d.place && d.place.into ? 'into:' + d.place.into : 'last';
   return {
     over: d.page,
-    title: 'Add ' + an(d.comp),
+    title: t('Add {component}', { component: an(d.comp) }),
     body: [
-      h('button', { type: 'button', class: 'btn small quiet pg-back', onclick: () => { d.comp = null; d.draft = {}; redrawDrawer(); } }, '← Every component'),
-      h('p', { class: 'para' }, About(comp.about)),
-      field('Place it', select(placeKey, places, (v) => {
+      h('button', { type: 'button', class: 'btn small quiet pg-back', onclick: () => { d.comp = null; d.draft = {}; redrawDrawer(); } }, t('← Every component')),
+      h('p', { class: 'para' }, About(t.sent(comp.about))),
+      field(t('Place it'), select(placeKey, places, (v) => {
         if (v === 'last') d.place = { last: true };
         else if (v.startsWith('before:')) d.place = { before: v.slice(7) };
         else if (v.startsWith('into:')) d.place = { into: v.slice(5) };
@@ -1620,11 +1642,11 @@ DRAWERS['page-block'] = (d) => {
       PropsForm(comp, ctx),
     ],
     foot: [
-      button('Cancel', closeDrawer),
-      button('Add the block', () => {
+      button(t('Cancel'), closeDrawer),
+      button(t('Add the block'), () => {
         const missing = comp.props.filter((p) => p.required && p.type !== 'blocks' && (d.draft[p.name] === undefined || d.draft[p.name] === ''));
-        if (missing.length) return showError([{ text: 'Say its ' + missing.map((p) => words(p.name)).join(' and ') + '.' }]);
-        if (Object.values(d.bad).some(Boolean)) return showError([{ text: 'A prop is not JSON yet.' }]);
+        if (missing.length) return showError([{ text: t('Say its {props}.', { props: missing.map((p) => words(p.name)).reduce((one, other) => t('{one} and {other}', { one, other })) }) }]);
+        if (Object.values(d.bad).some(Boolean)) return showError([{ text: t('A prop is not JSON yet.') }]);
         const args = { page: d.page, block: { type: d.comp, ...d.draft } };
         if (d.place && d.place.before) args.before = d.place.before;
         if (d.place && d.place.into) { args.into = d.place.into; if (d.place.tab != null) args.tab = d.place.tab; }

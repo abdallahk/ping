@@ -228,14 +228,14 @@ fn method(auth: &Value) -> String {
     let how = auth.get("authMethod").and_then(Value::as_str).unwrap_or("");
     let provider = auth.get("apiProvider").and_then(Value::as_str).unwrap_or("firstParty");
     if provider != "firstParty" {
-        return format!("through {provider}");
+        return said!("through {provider}", provider = provider);
     }
     match how {
-        "claude.ai" => "with a Claude subscription".to_string(),
-        "oauth_token" => "with a Claude sign-in token".to_string(),
-        "api_key" | "apiKey" | "console" => "with an API key".to_string(),
+        "claude.ai" => said!("with a Claude subscription").to_string(),
+        "oauth_token" => said!("with a Claude sign-in token").to_string(),
+        "api_key" | "apiKey" | "console" => said!("with an API key").to_string(),
         "" => String::new(),
-        other => format!("with {}", other.replace('_', " ")),
+        other => said!("with {method}", method = other.replace('_', " ")),
     }
 }
 
@@ -370,7 +370,7 @@ pub fn opencode_events_of(line: &str) -> (Vec<Value>, Option<String>) {
 /// How OpenCode is signed in: the providers `opencode auth list` names.
 fn opencode_signed_in(listed: &Value) -> Option<String> {
     let names: Vec<&str> = listed.as_array()?.iter().filter_map(|i| i.get("name").or_else(|| i.get("id")).and_then(Value::as_str)).collect();
-    (!names.is_empty()).then(|| format!("to {}", names.join(", ")))
+    (!names.is_empty()).then(|| said!("to {providers}", providers = names.join(", ")))
 }
 
 /// What OpenCode is told for the console's runs, and for no other: Highlevel's
@@ -432,7 +432,7 @@ fn grok_status() -> Value {
     let Some(version) = Harness::Grok.version() else { return json!({ "installed": false, "program": program }) };
     let login = grok_home().is_some_and(|home| home.join("auth.json").is_file());
     let key = std::env::var_os("XAI_API_KEY").is_some_and(|k| !k.is_empty());
-    let method = if login { "with its own sign-in" } else if key { "with XAI_API_KEY" } else { "" };
+    let method = if login { said!("with its own sign-in") } else if key { said!("with XAI_API_KEY") } else { "" };
     json!({ "installed": true, "program": program, "version": version, "signed_in": login || key, "method": method })
 }
 

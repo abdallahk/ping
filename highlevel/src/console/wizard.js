@@ -4,18 +4,18 @@
 // ---------------------------------------------------------------- wizard
 
 const WIZARD_STEPS = [
-  ['The app', 'Its name, its language, its time zone and its database.'],
-  ['Services', 'The queue, the scheduler and the rest behind it.'],
-  ['The API', 'How the app is reached and who signs in.'],
-  ['Models', 'The records the app keeps.'],
-  ['Policies and pages', 'Who may use each model, and whether the app has pages.'],
-  ['Create', 'Write the entries, then make the app around them.'],
+  [t('The app'), t('Its name, its language, its time zone and its database.')],
+  [t('Services'), t('The queue, the scheduler and the rest behind it.')],
+  [t('The API'), t('How the app is reached and who signs in.')],
+  [t('Models'), t('The records the app keeps.')],
+  [t('Policies and pages'), t('Who may use each model, and whether the app has pages.')],
+  [t('Create'), t('Write the entries, then make the app around them.')],
 ];
 
 const LANG_ABOUT = {
-  php: 'Laravel itself.',
-  go: 'Laravel for Go: the same app, generated in Go.',
-  rust: 'Laravel for Rust: the same app, generated in Rust.',
+  php: t('Laravel itself.'),
+  go: t('Laravel for Go: the same app, generated in Go.'),
+  rust: t('Laravel for Rust: the same app, generated in Rust.'),
 };
 
 const TEMPLATES = {
@@ -67,16 +67,16 @@ function leaveWizard() {
 const wizardEntities = (w) => w.entities.filter((e) => (e.name || '').trim());
 
 function wizardCheck(w) {
-  if (w.step === 0 && !/^[a-z][a-z0-9_]*$/.test(w.app.name)) return 'Name the app in lowercase letters, digits and underscores, such as shop.';
+  if (w.step === 0 && !/^[a-z][a-z0-9_]*$/.test(w.app.name)) return t('Name the app in lowercase letters, digits and underscores, such as shop.');
   if (w.step === 3) {
     const seen = new Set(modelNames());
     for (const e of wizardEntities(w)) {
-      if (!/^[A-Z][A-Za-z0-9]*$/.test(e.name)) return 'Name each model with a capitalised word: “' + e.name + '” is not one.';
-      if (seen.has(e.name)) return 'There are two models named ' + e.name + '.';
+      if (!/^[A-Z][A-Za-z0-9]*$/.test(e.name)) return t('Name each model with a capitalised word: “{name}” is not one.', { name: e.name });
+      if (seen.has(e.name)) return t('There are two models named {name}.', { name: e.name });
       seen.add(e.name);
       for (const f of e.fields.filter((x) => (x.name || '').trim())) {
-        if (isRelation(f) && !f.model) return e.name + '.' + f.name + ' needs the model it relates to.';
-        if (f.type === 'enum' && !(f.values || []).length) return e.name + '.' + f.name + ' needs its list of values.';
+        if (isRelation(f) && !f.model) return t('{field} needs the model it relates to.', { field: e.name + '.' + f.name });
+        if (f.type === 'enum' && !(f.values || []).length) return t('{field} needs its list of values.', { field: e.name + '.' + f.name });
       }
     }
   }
@@ -88,9 +88,9 @@ function wizardCheck(w) {
 function wizardPlan(w) {
   const steps = [];
   const version = w.api.version || 'v1';
-  if (!S.state.project) steps.push({ label: 'Start the project in highlevel/', command: 'highlevel init --name ' + w.app.name + ' --lang ' + w.lang, run: () => tool('init', { name: w.app.name, lang: w.lang }) });
+  if (!S.state.project) steps.push({ label: t('Start the project in highlevel/'), command: 'highlevel init --name ' + w.app.name + ' --lang ' + w.lang, run: () => tool('init', { name: w.app.name, lang: w.lang }) });
   steps.push({
-    label: 'Write the app’s settings: ' + LANGS[w.lang].framework + ', its services and its API',
+    label: t('Write the app’s settings: {framework}, its services and its API', { framework: LANGS[w.lang].framework }),
     command: 'highlevel/app.json',
     again: true,
     run: () => {
@@ -112,18 +112,18 @@ function wizardPlan(w) {
   const added = wizardEntities(w);
   if (added.length) {
     steps.push({
-      label: 'Add the ' + (added.length === 1 ? 'model ' : 'models ') + added.map((e) => e.name).join(', '),
+      label: t.n(added.length, 'Add the model {names}', 'Add the models {names}', { names: t.join(added.map((e) => e.name)) }),
       command: added.map((e) => modelPath(e.name, e.domain)).join('  '),
       run: () => createEntities(added.map((e) => ({ ...e, access: 'none' }))),
     });
     for (const e of added) {
       const rules = (ACCESS[e.access] || ACCESS.none).rules;
       if (!rules) continue;
-      steps.push({ label: 'Write ' + e.name + '’s policy', command: 'highlevel add policy ' + e.name + ' ' + rules.join(' '), run: () => tool('add_policy', { model: e.name, rules }) });
-      steps.push({ label: 'Add ' + e.name + '’s resource to the API, with its requests and controller', command: 'highlevel add resource ' + e.name + ' --api ' + version, run: () => tool('add_resource', { model: e.name, api: version }) });
+      steps.push({ label: t('Write {model}’s policy', { model: e.name }), command: 'highlevel add policy ' + e.name + ' ' + rules.join(' '), run: () => tool('add_policy', { model: e.name, rules }) });
+      steps.push({ label: t('Add {model}’s resource to the API, with its requests and controller', { model: e.name }), command: 'highlevel add resource ' + e.name + ' --api ' + version, run: () => tool('add_resource', { model: e.name, api: version }) });
     }
   }
-  if (w.pages && !S.state.ui) steps.push({ label: 'Turn on the pages', command: 'highlevel add ui --api ' + version, run: () => tool('add_ui', { api: version }) });
+  if (w.pages && !S.state.ui) steps.push({ label: t('Turn on the pages'), command: 'highlevel add ui --api ' + version, run: () => tool('add_ui', { api: version }) });
   return steps;
 }
 
@@ -139,7 +139,7 @@ async function runWizard(w) {
     w.log.push({ label, command, ok: null });
     render();
     let result;
-    try { result = await step.run(); } catch (e) { result = { ok: false, text: 'The console is not answering.' }; }
+    try { result = await step.run(); } catch (e) { result = { ok: false, text: t('The console is not answering.') }; }
     // The steps after this one read the entries as they now are.
     await reload();
     w.log[w.log.length - 1].ok = result.ok;
@@ -163,13 +163,13 @@ function WizardNext(w) {
   const l = LANGS[w.lang];
   if (!madeHere(w.lang)) {
     return [
-      h('h3', { class: 'wizard-sub' }, 'Now make the app around them'),
+      h('h3', { class: 'wizard-sub' }, t('Now make the app around them')),
       MakeApp(w.lang, w.pages),
     ];
   }
   return [
-    h('p', { class: 'hint' }, 'Next: review what will be generated and apply it, or start ', code('highlevel dev'), ' to have each change applied as you make it.'),
-    w.pages && h('p', { class: 'hint' }, 'The pages are drawn on the shadcn Laravel starter kit (' + l.kit + '), as ', code('highlevel new' + (w.lang === 'php' ? '' : ' --lang ' + w.lang)), ' makes an app. ', code('highlevel doctor'), ' says whether this one has what they need, with the command for what it lacks.'),
+    h('p', { class: 'hint' }, t('Next: review what will be generated and apply it, or start {command} to have each change applied as you make it.', { command: code('highlevel dev') })),
+    w.pages && h('p', { class: 'hint' }, t('The pages are drawn on the shadcn Laravel starter kit ({kit}), as {command} makes an app.', { kit: l.kit, command: code('highlevel new' + (w.lang === 'php' ? '' : ' --lang ' + w.lang)) }), ' ', t('{command} says whether this one has what they need, with the command for what it lacks.', { command: code('highlevel doctor') })),
   ];
 }
 
@@ -179,69 +179,69 @@ function WizardStep(w) {
   if (w.step === 0) {
     const l = LANGS[w.lang];
     return [
-      h('p', { class: 'lead' }, 'Highlevel keeps an app as a small set of entries in a ', code('highlevel/'), ' folder and generates the code around them. This wizard writes the first ones; the storyboard is where you carry on.'),
-      h('div', { class: 'field', role: 'radiogroup', 'aria-label': 'Language' }, h('span', { class: 'field-label' }, 'Language'),
+      h('p', { class: 'lead' }, t('Highlevel keeps an app as a small set of entries in a {folder} folder and generates the code around them. This wizard writes the first ones; the storyboard is where you carry on.', { folder: code('highlevel/') })),
+      h('div', { class: 'field', role: 'radiogroup', 'aria-label': t('Language') }, h('span', { class: 'field-label' }, t('Language')),
         h('div', { class: 'choices three' }, Object.entries(LANGS).map(([key, x]) => WizardChoice(w.lang === key, 'lang', x.name, LANG_ABOUT[key], () => { w.lang = key; })))),
       AppForm(w.app),
-      h('p', { class: 'hint where' }, 'In ', code(S.state.root), madeHere(w.lang)
-        ? ' · already ' + l.an + ' app.'
-        : ' · not ' + l.an + ' app yet: the entries are written first, and the last step makes the app around them.'),
+      h('p', { class: 'hint where' }, madeHere(w.lang)
+        ? t('In {folder} · already {a_framework} app.', { folder: code(S.state.root), a_framework: l.an })
+        : t('In {folder} · not {a_framework} app yet: the entries are written first, and the last step makes the app around them.', { folder: code(S.state.root), a_framework: l.an })),
     ];
   }
-  if (w.step === 1) return [h('p', { class: 'lead' }, 'Choose what is there. Each can be changed later, and none of them holds a password: those stay in the app’s .env file.'), PrimitivesForm(w.prims)];
+  if (w.step === 1) return [h('p', { class: 'lead' }, t('Choose what is there. Each can be changed later, and none of them holds a password: those stay in the app’s .env file.')), PrimitivesForm(w.prims)];
   if (w.step === 2) {
     return [
-      h('p', { class: 'lead' }, 'Everything the app does is reached through a versioned API. The tables and forms on the storyboard are drawn from its resources and requests.'),
+      h('p', { class: 'lead' }, t('Everything the app does is reached through a versioned API. The tables and forms on the storyboard are drawn from its resources and requests.')),
       h('div', { class: 'choices' },
-        WizardChoice(signs, 'auth', 'People sign in', 'Each request carries a token. The API gets endpoints to sign in and out, and policies can speak of signed-in users, roles and owners.', () => { w.api.auth = 'token'; }),
-        WizardChoice(!signs, 'auth', 'No sign-in', 'Anyone who can reach the API can use what is open. For an internal service, or to start with.', () => { w.api.auth = 'none'; w.entities.forEach((e) => { e.access = e.access === 'none' ? 'none' : 'open'; }); })),
-      signs && check('Anyone may register an account', w.api.register, (v) => { w.api.register = v; }),
-      h('div', { class: 'row2' }, field('Version', input(w.api.version, (v) => { w.api.version = v.trim(); }, { placeholder: 'v1' }), 'Paths start with /api/' + (w.api.version || 'v1') + '.')),
+        WizardChoice(signs, 'auth', t('People sign in'), t('Each request carries a token. The API gets endpoints to sign in and out, and policies can speak of signed-in users, roles and owners.'), () => { w.api.auth = 'token'; }),
+        WizardChoice(!signs, 'auth', t('No sign-in'), t('Anyone who can reach the API can use what is open. For an internal service, or to start with.'), () => { w.api.auth = 'none'; w.entities.forEach((e) => { e.access = e.access === 'none' ? 'none' : 'open'; }); })),
+      signs && check(t('Anyone may register an account'), w.api.register, (v) => { w.api.register = v; }),
+      h('div', { class: 'row2' }, field(t('Version'), input(w.api.version, (v) => { w.api.version = v.trim(); }, { placeholder: 'v1' }), t('Paths start with /api/{version}.', { version: w.api.version || 'v1' }))),
     ];
   }
   if (w.step === 3) {
     const have = modelNames();
     const names = [...have, ...wizardEntities(w).map((e) => e.name)];
     return [
-      h('p', { class: 'lead' }, 'A model is one kind of record the app keeps, with its fields, in a table of its own. Start from an example or from nothing.'),
-      h('div', { class: 'templates' }, Object.keys(TEMPLATES).map((name) => button(name, () => {
+      h('p', { class: 'lead' }, t('A model is one kind of record the app keeps, with its fields, in a table of its own. Start from an example or from nothing.')),
+      h('div', { class: 'templates' }, Object.keys(TEMPLATES).map((name) => button({ Shop: t('Shop'), Blog: t('Blog'), Tasks: t('Tasks') }[name] || name, () => {
         w.entities.push(...copy(TEMPLATES[name]).filter((e) => !names.includes(e.name)).map((e) => ({ ...e, domain: '', access: signs ? 'members' : 'open' })));
         redraw();
-      }, 'chipbtn')), h('span', { class: 'hint' }, 'adds an example')),
-      have.length ? h('p', { class: 'hint' }, 'Already here: ' + have.join(', ') + '.') : '',
+      }, 'chipbtn')), h('span', { class: 'hint' }, t('adds an example'))),
+      have.length ? h('p', { class: 'hint' }, t('Already here: {models}.', { models: t.join(have) })) : '',
       w.entities.map((e, i) => h('div', { class: 'entity-card' },
         h('div', { class: 'entity-top' },
-          input(e.name, (v) => { e.name = v.trim(); }, { placeholder: 'Model name, such as Order', class: 'entity-name', 'aria-label': 'Model name' }),
-          input(e.domain, (v) => { e.domain = v.trim(); }, { placeholder: 'domain (optional)', class: 'entity-domain', 'aria-label': 'Domain' }),
-          h('button', { class: 'x', title: 'Remove this model', onclick: () => { w.entities.splice(i, 1); redraw(); } }, '×')),
+          input(e.name, (v) => { e.name = v.trim(); }, { placeholder: t('Model name, such as Order'), class: 'entity-name', 'aria-label': t('Model name') }),
+          input(e.domain, (v) => { e.domain = v.trim(); }, { placeholder: t('domain (optional)'), class: 'entity-domain', 'aria-label': t('Domain') }),
+          h('button', { class: 'x', title: t('Remove this model'), onclick: () => { w.entities.splice(i, 1); redraw(); } }, '×')),
         FieldRows(e.fields, redraw, names))),
-      button('+ Model', () => { w.entities.push({ name: '', domain: '', fields: [{ name: 'name', type: 'text' }], access: signs ? 'members' : 'open' }); redraw(); }),
-      h('p', { class: 'hint' }, 'Every model also gets an id and the times it was created and updated. ', code('User'), ' is built in: relate to it for owners and authors.'),
+      button(t('+ Model'), () => { w.entities.push({ name: '', domain: '', fields: [{ name: 'name', type: 'text' }], access: signs ? 'members' : 'open' }); redraw(); }),
+      h('p', { class: 'hint' }, t('Every model also gets an id and the times it was created and updated.'), ' ', t('{model} is built in: relate to it for owners and authors.', { model: code('User') })),
     ];
   }
   if (w.step === 4) {
     const added = wizardEntities(w);
     return [
-      h('p', { class: 'lead' }, 'A model in the API has a policy, which says who may list, show, create, update and delete its records, and a resource, with a request for each of its forms.'),
-      !added.length && h('p', { class: 'hint' }, 'No new models. You can add them on the storyboard.'),
+      h('p', { class: 'lead' }, t('A model in the API has a policy, which says who may list, show, create, update and delete its records, and a resource, with a request for each of its forms.')),
+      !added.length && h('p', { class: 'hint' }, t('No new models. You can add them on the storyboard.')),
       h('div', { class: 'access-list' }, added.map((e) => h('label', { class: 'access-row' },
-        h('span', {}, h('strong', {}, e.name), h('span', { class: 'hint' }, e.access === 'none' ? 'Kept in the database, but not in the API.' : 'Policy · resource and requests · controller' + (w.pages ? ' · pages' : ''))),
+        h('span', {}, h('strong', {}, e.name), h('span', { class: 'hint' }, e.access === 'none' ? t('Kept in the database, but not in the API.') : w.pages ? t('Policy · resource and requests · controller · pages') : t('Policy · resource and requests · controller'))),
         select(e.access, accessChoices(signs), (v) => { e.access = v; redraw(); })))),
-      h('h3', { class: 'wizard-sub' }, 'Pages'),
+      h('h3', { class: 'wizard-sub' }, t('Pages')),
       S.state.ui
-        ? h('p', { class: 'hint' }, 'The app has its pages already: each model in the API is in them.')
+        ? h('p', { class: 'hint' }, t('The app has its pages already: each model in the API is in them.'))
         : h('div', { class: 'choices' },
-          WizardChoice(w.pages, 'pages', 'With pages', ['A list, a form to create and a record page for each model in the API, in the app’s own navigation, on the shadcn Laravel starter kit. The same as ', code('highlevel add ui'), '.'], () => { w.pages = true; }),
-          WizardChoice(!w.pages, 'pages', 'API only', 'JSON endpoints and no pages of its own. Pages can be turned on later, under Design.', () => { w.pages = false; })),
+          WizardChoice(w.pages, 'pages', t('With pages'), t('A list, a form to create and a record page for each model in the API, in the app’s own navigation, on the shadcn Laravel starter kit. The same as {command}.', { command: code('highlevel add ui') }), () => { w.pages = true; }),
+          WizardChoice(!w.pages, 'pages', t('API only'), t('JSON endpoints and no pages of its own. Pages can be turned on later, under Design.'), () => { w.pages = false; })),
     ];
   }
   const plan = wizardPlan(w);
   const lines = w.log.length ? w.log : plan.map(({ label, command }) => ({ label, command, ok: undefined }));
   return [
-    h('p', { class: 'lead' }, w.finished ? ['The entries are written, in ', code('highlevel/'), '.'] : 'This is what will be written, each with the command that does the same. Nothing here runs or deploys anything.'),
+    h('p', { class: 'lead' }, w.finished ? t('The entries are written, in {folder}.', { folder: code('highlevel/') }) : t('This is what will be written, each with the command that does the same. Nothing here runs or deploys anything.')),
     h('ol', { class: 'plan' }, lines.map((line) => h('li', { class: line.ok === true ? 'ok' : line.ok === false ? 'bad' : line.ok === null ? 'now' : '' },
       h('span', {}, line.label), line.command && h('code', { class: 'plan-cmd' }, line.command)))),
-    w.failed && h('div', { class: 'refused' }, h('p', {}, 'That step was refused, and nothing from it was written:'), Problems(w.failed), h('p', {}, 'Go back, change it, and create again. What was already written is kept.')),
+    w.failed && h('div', { class: 'refused' }, h('p', {}, t('That step was refused, and nothing from it was written:')), Problems(w.failed), h('p', {}, t('Go back, change it, and create again. What was already written is kept.'))),
     w.finished && WizardNext(w),
   ];
 }
@@ -258,20 +258,20 @@ function Wizard() {
   return h('div', { class: 'wizard' },
     h('aside', { class: 'wizard-side' },
       h('div', { class: 'brand' }, h('span', { class: 'mark' }, 'highlevel')),
-      h('p', { class: 'tagline' }, 'Compose the app. The code is generated.'),
+      h('p', { class: 'tagline' }, t('Compose the app. The code is generated.')),
       h('ol', { class: 'wizard-steps' }, WIZARD_STEPS.map(([name, about], i) => h('li', { class: i === w.step ? 'on' : i < w.step ? 'done' : '', onclick: () => { if (i < w.step && !w.running) go(i); } },
         h('span', { class: 'n' }, i < w.step ? '✓' : i + 1), h('span', {}, h('strong', {}, name), h('span', { class: 'hint' }, about))))),
-      S.state.project && h('button', { class: 'skip', onclick: leaveWizard }, 'Skip to the project →')),
+      S.state.project && h('button', { class: 'skip', onclick: leaveWizard }, t('Skip to the project →'))),
     h('main', { class: 'wizard-main' },
       h('div', { class: 'wizard-card' },
-        h('span', { class: 'over' }, 'Step ' + (w.step + 1) + ' of ' + WIZARD_STEPS.length),
+        h('span', { class: 'over' }, t('Step {step} of {total}', { step: w.step + 1, total: WIZARD_STEPS.length })),
         h('h1', {}, WIZARD_STEPS[w.step][0]),
         WizardStep(w),
         w.problem && h('div', { class: 'refused' }, h('p', {}, w.problem)),
         h('div', { class: 'wizard-foot' },
-          w.step > 0 && !w.finished && button('Back', () => go(w.step - 1), '', { disabled: w.running }),
+          w.step > 0 && !w.finished && button(t('Back'), () => go(w.step - 1), '', { disabled: w.running }),
           h('span', { class: 'grow' }),
-          !last && button('Continue', () => go(w.step + 1), 'primary'),
-          last && !w.finished && button(w.running ? 'Writing…' : w.failed ? 'Create again' : 'Create the app', () => runWizard(w), 'primary', { disabled: w.running }),
-          last && w.finished && button('Open the project', leaveWizard, 'primary')))));
+          !last && button(t('Continue'), () => go(w.step + 1), 'primary'),
+          last && !w.finished && button(w.running ? t('Writing…') : w.failed ? t('Create again') : t('Create the app'), () => runWizard(w), 'primary', { disabled: w.running }),
+          last && w.finished && button(t('Open the project'), leaveWizard, 'primary')))));
 }

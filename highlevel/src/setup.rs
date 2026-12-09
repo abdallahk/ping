@@ -29,19 +29,19 @@ pub struct Tool {
 }
 
 pub const TOOLS: [Tool; 12] = [
-    Tool { key: "php", name: "PHP", about: "runs Laravel apps", need: "8.3", link: "https://www.php.net/downloads" },
-    Tool { key: "composer", name: "Composer", about: "installs PHP packages", need: "2", link: "https://getcomposer.org/download/" },
-    Tool { key: "node", name: "Node.js", about: "builds the pages", need: "20", link: "https://nodejs.org/en/download" },
-    Tool { key: "pnpm", name: "pnpm", about: "installs the starter kit's components", need: "", link: "https://pnpm.io/installation" },
+    Tool { key: "php", name: "PHP", about: said!("runs Laravel apps"), need: "8.3", link: "https://www.php.net/downloads" },
+    Tool { key: "composer", name: "Composer", about: said!("installs PHP packages"), need: "2", link: "https://getcomposer.org/download/" },
+    Tool { key: "node", name: "Node.js", about: said!("builds the pages"), need: "20", link: "https://nodejs.org/en/download" },
+    Tool { key: "pnpm", name: "pnpm", about: said!("installs the starter kit's components"), need: "", link: "https://pnpm.io/installation" },
     // 1.21 is the first Go that fetches the Go an app's go.mod asks for by itself.
-    Tool { key: "go", name: "Go", about: "runs Laravel for Go apps, and fetches the Go each app asks for", need: "1.21", link: "https://go.dev/dl/" },
-    Tool { key: "rust", name: "Rust", about: "runs Laravel for Rust apps, with rustup to install the Rust each app asks for", need: "", link: "https://rustup.rs" },
-    Tool { key: "cc", name: "C compiler", about: "links Rust apps", need: "", link: CC_LINK },
-    Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/rust/docs/installation" },
-    Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
-    Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
-    Tool { key: "grok", name: "Grok Build", about: "an agent, signed in with your Grok account or an xAI API key", need: "", link: "https://docs.x.ai/build/overview" },
-    Tool { key: "cloud", name: "Laravel Cloud CLI", about: "deploys the app to Laravel Cloud", need: "", link: crate::deploy::DOCS },
+    Tool { key: "go", name: "Go", about: said!("runs Laravel for Go apps, and fetches the Go each app asks for"), need: "1.21", link: "https://go.dev/dl/" },
+    Tool { key: "rust", name: "Rust", about: said!("runs Laravel for Rust apps, with rustup to install the Rust each app asks for"), need: "", link: "https://rustup.rs" },
+    Tool { key: "cc", name: said!("C compiler"), about: said!("links Rust apps"), need: "", link: CC_LINK },
+    Tool { key: "laravel", name: "Laravel CLI", about: said!("makes Go and Rust apps"), need: "", link: "https://laravel.com/rust/docs/installation" },
+    Tool { key: "claude", name: "Claude Code", about: said!("an agent, signed in with your Claude account"), need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
+    Tool { key: "opencode", name: "OpenCode", about: said!("an agent, with the model provider you choose"), need: "", link: "https://opencode.ai/docs" },
+    Tool { key: "grok", name: "Grok Build", about: said!("an agent, signed in with your Grok account or an xAI API key"), need: "", link: "https://docs.x.ai/build/overview" },
+    Tool { key: "cloud", name: "Laravel Cloud CLI", about: said!("deploys the app to Laravel Cloud"), need: "", link: crate::deploy::DOCS },
 ];
 
 /// What each kind of app needs: its key, its name, its framework and its tools.
@@ -421,10 +421,10 @@ pub(crate) fn found(key: &str) -> (Option<String>, Option<String>) {
             let rustup = output("rustup", &["--version"], &[]).is_some();
             return match cargo {
                 Some(have) if !rustup && !at_least(&have, RUST_NEED) => {
-                    (Some(have.clone()), Some(format!("Rust {have} is installed without rustup, and Laravel for Rust needs Rust {RUST_NEED} or later. Install rustup: it installs the Rust each app asks for.")))
+                    (Some(have.clone()), Some(said!("Rust {have} is installed without rustup, and Laravel for Rust needs Rust {need} or later. Install rustup: it installs the Rust each app asks for.", have = have, need = RUST_NEED)))
                 }
                 Some(have) => (Some(have), None),
-                None if rustup => (None, Some("rustup is installed with no Rust yet: run `rustup default stable`.".into())),
+                None if rustup => (None, Some(said!("rustup is installed with no Rust yet: run `rustup default stable`.").into())),
                 None => (None, None),
             };
         }
@@ -433,9 +433,13 @@ pub(crate) fn found(key: &str) -> (Option<String>, Option<String>) {
             return match laravel_cli() {
                 Ok((_, said)) => (word(said.clone(), 2).or(Some(said)), None),
                 Err(NoLaravelCli::Other { at, said }) => {
-                    let why = other_laravel(&at, &said);
-                    let why = why[..1].to_uppercase() + &why[1..];
-                    (None, Some(format!("{why}. Install the Laravel CLI beside it: Highlevel finds it in ~/.laravel/bin, wherever the other one is on your PATH.")))
+                    let at = shown(&at);
+                    let problem = if said.starts_with("Laravel Installer") {
+                        said!("The only `laravel` here, at {at}, is Laravel's older installer (it says “{said}”), which makes PHP apps only. Install the Laravel CLI beside it: Highlevel finds it in ~/.laravel/bin, wherever the other one is on your PATH.", at = at, said = said)
+                    } else {
+                        said!("The only `laravel` here, at {at}, is not the Laravel CLI (it says “{said}”). Install the Laravel CLI beside it: Highlevel finds it in ~/.laravel/bin, wherever the other one is on your PATH.", at = at, said = said)
+                    };
+                    (None, Some(problem))
                 }
                 Err(NoLaravelCli::Missing) => (None, None),
             };
@@ -450,7 +454,7 @@ pub(crate) fn found(key: &str) -> (Option<String>, Option<String>) {
             // Laravel Cloud's CLI runs on Node.js 22 or later: with an older one it is said before it is installed, or why it does not answer.
             if version.is_none() && problem.is_none() {
                 if let Some(node) = output("node", &["--version"], &[]).and_then(|t| last_version(&t)).filter(|v| !at_least(v, "22")) {
-                    return (None, Some(format!("Laravel Cloud's CLI needs Node.js 22 or later, and Node.js {node} is installed here. Install a newer Node.js first.")));
+                    return (None, Some(said!("Laravel Cloud's CLI needs Node.js 22 or later, and Node.js {node} is installed here. Install a newer Node.js first.", node = node)));
                 }
             }
             return (version, problem);
@@ -470,19 +474,19 @@ fn c_compiler() -> (Option<String>, Option<String>) {
         let at = output(&vswhere.to_string_lossy(), &["-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "catalog_productDisplayVersion"], &[]);
         return match at.filter(|v| !v.is_empty()) {
             Some(version) => (Some(version), None),
-            None => (None, Some("Rust links apps with the Visual Studio Build Tools' C++ linker, which is not installed. Install them, with “Desktop development with C++”.".into())),
+            None => (None, Some(said!("Rust links apps with the Visual Studio Build Tools' C++ linker, which is not installed. Install them, with “Desktop development with C++”.").into())),
         };
     }
     if cfg!(target_os = "macos") {
         // `cc` is there on every Mac, and asks for the Command Line Tools when they are not.
         if output("xcode-select", &["-p"], &[]).is_none() {
-            return (None, Some("Rust links apps with Apple’s Command Line Tools, which are not installed. Installing them opens a window of macOS’s own; it takes a few minutes.".into()));
+            return (None, Some(said!("Rust links apps with Apple’s Command Line Tools, which are not installed. Installing them opens a window of macOS’s own; it takes a few minutes.").into()));
         }
     }
     match output("cc", &["--version"], &[]) {
         Some(said) => (said.lines().next().and_then(|l| last_version(l)).or(Some("installed".into())), None),
         None if cfg!(target_os = "macos") => (None, None),
-        None => (None, Some("Rust links apps with the system's C compiler, `cc`, which is not installed. Install your system's build tools as an administrator: `sudo apt install build-essential` on Debian and Ubuntu, `sudo dnf install gcc` on Fedora.".into())),
+        None => (None, Some(said!("Rust links apps with the system's C compiler, `cc`, which is not installed. Install your system's build tools as an administrator: `sudo apt install build-essential` on Debian and Ubuntu, `sudo dnf install gcc` on Fedora.").into())),
     }
 }
 
@@ -491,9 +495,9 @@ pub fn tool_problem(key: &str) -> Option<String> {
     let tool = TOOLS.iter().find(|t| t.key == key)?;
     let (version, problem) = found(key);
     problem.or_else(|| match &version {
-        Some(have) if !at_least(have, tool.need) => Some(format!("{} {have} is installed; {} {} or later is needed.", tool.name, tool.name, tool.need)),
+        Some(have) if !at_least(have, tool.need) => Some(said!("{name} {have} is installed; {name} {need} or later is needed.", name = tool.name, have = have, need = tool.need)),
         Some(_) => None,
-        None => Some(format!("{} is not found on this computer.", tool.name)),
+        None => Some(said!("{name} is not found on this computer.", name = tool.name)),
     })
 }
 
@@ -501,47 +505,47 @@ pub fn tool_problem(key: &str) -> Option<String> {
 /// and run, and what it does. None where it is installed by hand.
 pub fn recipe(key: &str) -> Option<(String, &'static str)> {
     if let Some(instead) = std::env::var(format!("{INSTEAD}{}", key.to_ascii_uppercase())).ok().filter(|c| !c.is_empty()) {
-        return Some((instead, "A stand-in for the installer."));
+        return Some((instead, said!("A stand-in for the installer.")));
     }
     let os = if cfg!(target_os = "macos") { "mac" } else if cfg!(windows) { "windows" } else { "linux" };
-    let php = "Laravel's own installer, php.new: PHP 8.4, Composer and the Laravel installer, in your home folder.";
+    let php = said!("Laravel's own installer, php.new: PHP 8.4, Composer and the Laravel installer, in your home folder.");
     let found = match (key, os) {
         ("php" | "composer", "windows") => ("Set-ExecutionPolicy Bypass -Scope Process -Force; [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; iex ((New-Object System.Net.WebClient).DownloadString('https://php.new/install/windows/8.4'))".to_string(), php),
         ("php" | "composer", os) => (format!("/bin/bash -c \"$(curl -fsSL https://php.new/install/{os}/8.4)\""), php),
-        ("node", "windows") => ("winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements".to_string(), "The LTS release of Node.js, with winget. Windows may ask to allow it."),
+        ("node", "windows") => ("winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements".to_string(), said!("The LTS release of Node.js, with winget. Windows may ask to allow it.")),
         ("node", _) => (
             "export NVM_DIR=\"$HOME/.nvm\" && curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . \"$NVM_DIR/nvm.sh\" && nvm install --lts".to_string(),
-            "nvm, then the LTS release of Node.js with it, in your home folder.",
+            said!("nvm, then the LTS release of Node.js with it, in your home folder."),
         ),
-        ("pnpm", "windows") => ("Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression".to_string(), "pnpm's own installer, in your home folder."),
+        ("pnpm", "windows") => ("Invoke-WebRequest https://get.pnpm.io/install.ps1 -UseBasicParsing | Invoke-Expression".to_string(), said!("pnpm's own installer, in your home folder.")),
         ("pnpm", _) => ("curl -fsSL https://get.pnpm.io/install.sh | sh -".to_string(), "pnpm's own installer, in your home folder."),
-        ("go", "windows") => ("winget install --id GoLang.Go -e --accept-source-agreements --accept-package-agreements".to_string(), "The latest Go, with winget. Windows may ask to allow it."),
+        ("go", "windows") => ("winget install --id GoLang.Go -e --accept-source-agreements --accept-package-agreements".to_string(), said!("The latest Go, with winget. Windows may ask to allow it.")),
         ("go", os) => {
             let os = if os == "mac" { "darwin" } else { "linux" };
             (
                 format!("arch=$(uname -m); case $arch in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; esac; version=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -n 1) && mkdir -p \"$HOME/.local\" && rm -rf \"$HOME/.local/go\" && curl -fsSL \"https://go.dev/dl/$version.{os}-$arch.tar.gz\" | tar -xz -C \"$HOME/.local\" && \"$HOME/.local/go/bin/go\" version"),
-                "The latest Go, from go.dev, into ~/.local/go.",
+                said!("The latest Go, from go.dev, into ~/.local/go."),
             )
         }
-        ("rust", "windows") => ("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements".to_string(), "rustup, which installs Rust, with winget. Windows may ask to allow it."),
-        ("rust", _) => ("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y".to_string(), "rustup, Rust's own installer, and the stable Rust with it, in your home folder."),
+        ("rust", "windows") => ("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements".to_string(), said!("rustup, which installs Rust, with winget. Windows may ask to allow it.")),
+        ("rust", _) => ("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y".to_string(), said!("rustup, Rust's own installer, and the stable Rust with it, in your home folder.")),
         ("cc", "windows") => (
             "winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --override \"--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"".to_string(),
             "The Visual Studio Build Tools, with their C++ linker, with winget. Windows asks to allow it, and it takes a while.",
         ),
-        ("cc", "mac") => ("xcode-select --install".to_string(), "Apple’s Command Line Tools. macOS opens a window of its own to install them: answer it, then check again here."),
+        ("cc", "mac") => ("xcode-select --install".to_string(), said!("Apple’s Command Line Tools. macOS opens a window of its own to install them: answer it, then check again here.")),
         // Installed with the system's package manager, as an administrator: by hand.
         ("cc", _) => return None,
-        ("laravel", "windows") => (LARAVEL_INSTALL_WINDOWS.to_string(), "The Laravel CLI's own installer, into %USERPROFILE%\\.laravel\\bin."),
-        ("laravel", _) => (LARAVEL_INSTALL.to_string(), "The Laravel CLI's own installer, into ~/.laravel/bin."),
-        ("claude", "windows") => ("irm https://claude.ai/install.ps1 | iex".to_string(), "Claude Code's own installer, in your home folder."),
-        ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), "Claude Code's own installer, in your home folder."),
+        ("laravel", "windows") => (LARAVEL_INSTALL_WINDOWS.to_string(), said!("The Laravel CLI's own installer, into %USERPROFILE%\\.laravel\\bin.")),
+        ("laravel", _) => (LARAVEL_INSTALL.to_string(), said!("The Laravel CLI's own installer, into ~/.laravel/bin.")),
+        ("claude", "windows") => ("irm https://claude.ai/install.ps1 | iex".to_string(), said!("Claude Code's own installer, in your home folder.")),
+        ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), said!("Claude Code's own installer, in your home folder.")),
         ("opencode", "windows") => return None,
-        ("opencode", _) => ("curl -fsSL https://opencode.ai/v2/install | bash".to_string(), "OpenCode's own installer, in your home folder."),
-        ("grok", "windows") => ("irm https://x.ai/cli/unified/install.ps1 | iex".to_string(), "Grok Build's own installer, in your home folder."),
-        ("grok", _) => ("curl -fsSL https://x.ai/cli/unified/install.sh | bash".to_string(), "Grok Build's own installer, in your home folder."),
-        ("cloud", "windows") => ("npm install --global @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, for your user. It needs Node.js 22 or later."),
-        ("cloud", _) => ("npm install --global --prefix \"$HOME/.local\" @laravel/cloud-cli".to_string(), "Laravel Cloud's CLI, from npm, into ~/.local. It needs Node.js 22 or later."),
+        ("opencode", _) => ("curl -fsSL https://opencode.ai/v2/install | bash".to_string(), said!("OpenCode's own installer, in your home folder.")),
+        ("grok", "windows") => ("irm https://x.ai/cli/unified/install.ps1 | iex".to_string(), said!("Grok Build's own installer, in your home folder.")),
+        ("grok", _) => ("curl -fsSL https://x.ai/cli/unified/install.sh | bash".to_string(), said!("Grok Build's own installer, in your home folder.")),
+        ("cloud", "windows") => ("npm install --global @laravel/cloud-cli".to_string(), said!("Laravel Cloud's CLI, from npm, for your user. It needs Node.js 22 or later.")),
+        ("cloud", _) => ("npm install --global --prefix \"$HOME/.local\" @laravel/cloud-cli".to_string(), said!("Laravel Cloud's CLI, from npm, into ~/.local. It needs Node.js 22 or later.")),
         _ => return None,
     };
     Some(found)
@@ -561,7 +565,7 @@ pub fn tools() -> Value {
         .map(|t| {
             let (version, problem) = found_at.remove(t.key).unwrap_or((None, None));
             let problem = problem.or_else(|| match &version {
-                Some(have) if !at_least(have, t.need) => Some(format!("{} {have} is installed; {} {} or later is needed.", t.name, t.name, t.need)),
+                Some(have) if !at_least(have, t.need) => Some(said!("{name} {have} is installed; {name} {need} or later is needed.", name = t.name, have = have, need = t.need)),
                 _ => None,
             });
             let ok = version.is_some() && problem.is_none();
@@ -609,7 +613,7 @@ impl Setup {
                 }
                 if let Some((_, Some(problem))) = checked.as_ref() {
                     out["ok"] = json!(false);
-                    out["still"] = json!(format!("The installer ended without an error, and this is still so: {problem} Its output above may say why: a download that failed, or a step it asks you to take."));
+                    out["still"] = json!(said!("The installer ended without an error, and this is still so: {problem} Its output above may say why: a download that failed, or a step it asks you to take.", problem = problem));
                 }
             }
         }
@@ -617,8 +621,8 @@ impl Setup {
     }
 
     pub fn install(&self, key: &str) -> Result<(), String> {
-        let tool = TOOLS.iter().find(|t| t.key == key).ok_or_else(|| format!("`{key}` is not a tool Setup installs."))?;
-        let (script, _) = recipe(key).ok_or_else(|| format!("{} is installed by hand here: {}", tool.name, tool.link))?;
+        let tool = TOOLS.iter().find(|t| t.key == key).ok_or_else(|| said!("`{key}` is not a tool Setup installs.", key = key))?;
+        let (script, _) = recipe(key).ok_or_else(|| said!("{name} is installed by hand here: {link}", name = tool.name, link = tool.link))?;
         let mut command = if cfg!(windows) {
             let mut c = Command::new("powershell");
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script]);

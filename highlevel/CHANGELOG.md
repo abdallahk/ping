@@ -11,6 +11,26 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
+## Unreleased
+
+### The console in ten languages
+
+- **The console speaks English, 简体中文, हिन्दी, Español, العربية, Français, বাংলা, Português, Русский and Bahasa Indonesia.** It opens in the browser's own language when it is one of them. The picker in the work directory's header, and Settings in a project, name each language in itself, and the language chosen is kept for that browser.
+- **Arabic is laid out from right to left**, with arrows that point the way the page reads. Code stays left to right: entries, commands, paths, diffs, logs and terminals.
+- **Counted words agree with their number** in each language's own way, Arabic's six forms and Russian's four included, and dates, times and lists are written the language's way.
+- **What the server says is translated too**: Setup's notes and problems, the agent's sign-in, deploy's reasons, the standard functions and the page blocks. Your own names, the module catalogue, the generated app, program output, the CLI and the MCP server stay in English.
+- **A test holds every language to every sentence.** A sentence added to the console, or one the server sends, fails the tests until each language says it, with the same placeholders and the same code.
+
+### Lighter cards
+
+- **Cards say less, and say it once.** Setup's stacks and agents, the projects, the modules and a project's home each show a name, one line and where it stands. The labels set in code type, the numbered points, the tinted icons, the stack logos behind the cards and the home's second copy of the agent's suggestions are gone, and the home's counts and steps are plain lines.
+
+### Fixes
+
+- The email box for the first admin, on a project's home and in New project, is drawn like the other boxes.
+- The note under Settings' agents sits inside its card.
+- Setup names its tools in the page's language wherever it lists them, "C compiler" included.
+
 ## 0.2.1 (9 December 2026)
 
 The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.

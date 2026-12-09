@@ -1535,7 +1535,7 @@ async function main() {
   await page.click('.mod-page .crumb');
   await page.fill('#mod-filter', '');
   await page.click('[data-mod-category="feature"]');
-  await page.waitForFunction(() => document.querySelectorAll('.mod-tile').length > 0 && [...document.querySelectorAll('.mod-tile')].every((t) => t.querySelector('.mod-kind')));
+  await page.waitForFunction(() => document.querySelectorAll('.mod-tile').length > 0 && !document.querySelector('.mod-tile[data-module="stripe"]'));
   check('Features lists the parts of an app, apart from the integrations', (await page.locator('.mod-tile[data-module="teams"]').count()) === 1 && (await page.locator('.mod-tile[data-module="stripe"]').count()) === 0);
   await page.click('.mod-tile[data-module="teams"]');
   await page.waitForSelector('.mod-models');
@@ -1934,6 +1934,57 @@ async function main() {
     await page.waitForSelector('.deploy-unusable', { state: 'detached' });
     check('with Postgres again, it can', !(await page.isDisabled('.deploy-ship-go')));
     await page.goto('about:blank');
+  }
+
+  console.log('The console in other languages: Arabic, right to left, and Chinese');
+  {
+    const said = (lang) => JSON.parse(fs.readFileSync(path.join(repo, 'src', 'console', 'i18n', lang + '.json'), 'utf8'));
+    const ar = said('ar');
+    const zh = said('zh');
+    const tongues = path.join(work, 'tongues');
+    fs.mkdirSync(tongues);
+    const there = await workspaceIn(tongues, { HOME: path.join(work, 'home') });
+    // A browser whose own language is Arabic, as Egypt's would be: no choice made yet.
+    const context = await browser.newContext({ locale: 'ar-EG', viewport: { width: 1400, height: 900 } });
+    const p = await context.newPage();
+    p.setDefaultTimeout(8000);
+    p.on('pageerror', (e) => errors.push('in Arabic: ' + e.message));
+    p.on('console', (m) => { if (m.type() === 'error') errors.push('in Arabic: ' + m.text()); });
+    await p.goto(there.url);
+    await p.waitForSelector('.welcome');
+    check('a browser that speaks Arabic is answered in Arabic, right to left', (await p.getAttribute('html', 'lang')) === 'ar' && (await p.getAttribute('html', 'dir')) === 'rtl');
+    check('the welcome says what it says in the Arabic catalogue', !!ar['Describe it high level.'] && (await p.innerText('.welcome h1')).includes(ar['Describe it high level.']) && (await p.innerText('.welcome .lead')).includes(ar['Write your models, rules and pages as short JSON entries. Highlevel generates the app you would have written by hand, and keeps it in step as the entries change.'].slice(0, 20)));
+    const box = async (sel) => p.locator(sel).first().boundingBox();
+    check('the page is laid out from the right: the brand on the right, the controls on the left', (await box('.ws-brand')).x > (await box('.ws-top-end')).x);
+    check('code stays left to right inside it', await p.evaluate(() => getComputedStyle(document.querySelector('.welcome-where code')).direction === 'ltr'));
+    check('the picker names the language in itself, and offers all ten', (await p.innerText('.lang-pick .lang-name')) === 'العربية' && (await p.locator('.lang-pick option').count()) === 10 && (await p.inputValue('.lang-pick select')) === 'ar');
+    check('each named in its own language', (await p.locator('.lang-pick option[value="zh"]').innerText()) === '简体中文' && (await p.locator('.lang-pick option[value="hi"]').getAttribute('lang')) === 'hi');
+    await shot('lang-1-arabic');
+    await Promise.all([p.waitForNavigation(), p.selectOption('.lang-pick select', 'zh')]);
+    await p.waitForSelector('.welcome');
+    check('Chinese chosen, the page is drawn again in Chinese, left to right', (await p.getAttribute('html', 'lang')) === 'zh' && (await p.getAttribute('html', 'dir')) === 'ltr' && (await p.innerText('.welcome h1')).includes(zh['Describe it high level.']));
+    const again = await context.newPage();
+    await again.goto(there.url);
+    await again.waitForSelector('.welcome');
+    check('the choice is kept, though the browser still speaks Arabic', (await again.getAttribute('html', 'lang')) === 'zh');
+    await again.close();
+    await Promise.all([p.waitForNavigation(), p.selectOption('.lang-pick select', 'en')]);
+    await p.waitForSelector('.welcome');
+    check('and English chosen, the English is back', (await p.getAttribute('html', 'lang')) === 'en' && (await p.innerText('.welcome h1')).includes('Describe it high level.'));
+    await there.stop();
+
+    // A project's studio, in Arabic.
+    await context.clearCookies();
+    await p.goto(await consoleIn(shop));
+    await p.waitForSelector('.nav-item[data-section="settings"]');
+    check('the studio is in Arabic too, its sections named in Arabic', (await p.getAttribute('html', 'dir')) === 'rtl' && (await p.getAttribute('.nav-item[data-section="settings"]', 'title')).startsWith(ar['Settings']));
+    check('its side bar is on the right', (await box('.nav')).x > 700);
+    check('a way on points the way the page reads', await p.evaluate(() => { const lu = document.querySelector('.lu.mirror'); return !lu || getComputedStyle(lu).transform !== 'none'; }));
+    await p.click('.nav-item[data-section="settings"]');
+    await p.waitForSelector('.lang-pick.roomy');
+    check('Settings has the language, Arabic chosen', (await p.inputValue('.lang-pick.roomy select')) === 'ar');
+    await shot('lang-2-studio-arabic');
+    await context.close();
   }
 
   check('the page logged no errors: ' + errors.join(' | '), errors.length === 0);

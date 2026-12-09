@@ -7,7 +7,7 @@
 const pascal = (name) => String(name).split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
 const snake = (name) => lower(name).replace(/ /g, '_');
 const CADENCES = ['every 5 minutes', 'hourly', 'daily at 02:00', 'weekly on monday at 08:00', 'monthly on 1 at 00:00'];
-const HOWS = [['endpoint', 'An endpoint of the API'], ['schedule', 'A schedule'], ['record', 'A hook: a record created, updated or deleted']];
+const HOWS = [['endpoint', t('An endpoint of the API')], ['schedule', t('A schedule')], ['record', t('A hook: a record created, updated or deleted')]];
 
 /// The name the work gets when none is typed: `pay` on an order is PayOrder, `ship_paid` on all of them ShipPaidOrders.
 function workName(spec) {
@@ -45,17 +45,17 @@ DRAWERS['new-entry'] = (d) => {
   const domain = model && named('model', model) ? named('model', model).entry.domain : '';
   const kind = how === 'endpoint' ? 'action' : 'job';
   const address = how === 'endpoint' && ctrl ? spec.method.toUpperCase() + ' /api/' + ctrl.entry.api + endpointPath(model, { on: spec.on, name: spec.name || '…' }) : '';
-  const cannot = how === 'endpoint' && !served.length ? 'No model is in the API yet. Add a resource from a model’s Table frame on the storyboard.'
-    : how === 'record' && !modelNames().length ? 'There is no model yet.' : '';
+  const cannot = how === 'endpoint' && !served.length ? t('No model is in the API yet. Add a resource from a model’s Table frame on the storyboard.')
+    : how === 'record' && !modelNames().length ? t('There is no model yet.') : '';
 
   const create = () => {
     // Read when it is pressed: the name may have been typed since the form was drawn.
     const work = workName(spec);
-    if (how === 'endpoint' && !/^[a-z][a-z0-9_]*$/.test(spec.name)) return showError([{ text: 'Name the endpoint in lowercase, with underscores, such as pay or mark_shipped.' }]);
-    if (how === 'schedule' && !spec.cadence.trim()) return showError([{ text: 'Say when it runs, such as daily at 02:00.' }]);
-    if (!/^[A-Z][A-Za-z0-9]*$/.test(work)) return showError([{ text: 'Name the ' + kind + ' with a capitalised word, such as ' + (kind === 'action' ? 'PayOrder' : 'SendReceipt') + '.' }]);
-    if (named(kind, work)) return showError([{ text: 'There already is ' + (kind === 'action' ? 'an action' : 'a job') + ' called ' + work + '. Choose another name, or serve the one that exists from the storyboard.' }]);
-    if (verbOf(spec.step) === 'call' && !spec.step.call) return showError([{ text: 'Choose the function its first step calls.' }]);
+    if (how === 'endpoint' && !/^[a-z][a-z0-9_]*$/.test(spec.name)) return showError([{ text: t('Name the endpoint in lowercase, with underscores, such as pay or mark_shipped.') }]);
+    if (how === 'schedule' && !spec.cadence.trim()) return showError([{ text: t('Say when it runs, such as {example}.', { example: 'daily at 02:00' }) }]);
+    if (!/^[A-Z][A-Za-z0-9]*$/.test(work)) return showError([{ text: kind === 'action' ? t('Name the action with a capitalised word, such as PayOrder.') : t('Name the job with a capitalised word, such as SendReceipt.') }]);
+    if (named(kind, work)) return showError([{ text: kind === 'action' ? t('There already is an action called {name}. Choose another name, or serve the one that exists from the storyboard.', { name: work }) : t('There already is a job called {name}. Choose another name, or serve the one that exists from the storyboard.', { name: work }) }]);
+    if (verbOf(spec.step) === 'call' && !spec.step.call) return showError([{ text: t('Choose the function its first step calls.') }]);
     const entry = { kind, name: work };
     const filed = how === 'schedule' ? '' : domain;
     if (filed) entry.domain = filed;
@@ -92,36 +92,36 @@ DRAWERS['new-entry'] = (d) => {
   };
 
   return {
-    over: 'New',
-    title: 'Entry point',
+    over: t('New'),
+    title: t('Entry point'),
     body: [
-      para('A way into the app, and the work behind it. Make it with its first step; add the rest on its workflow, then press play to try it.'),
-      field('What starts it', select(how, HOWS, (v) => { spec.how = v; redrawDrawer(); }, { 'data-new': 'how' })),
+      para(t('A way into the app, and the work behind it. Make it with its first step; add the rest on its workflow, then press play to try it.')),
+      field(t('What starts it'), select(how, HOWS, (v) => { spec.how = v; redrawDrawer(); }, { 'data-new': 'how' })),
       cannot && para(cannot),
       !cannot && how === 'endpoint' && [
         h('div', { class: 'row2' },
-          field('Of which model', select(model, served, (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
-          field('On', select(spec.on, [['record', 'One ' + lower(model)], ['collection', 'All of them']], (v) => { spec.on = v; redrawDrawer(); }, { 'data-new': 'on' }))),
+          field(t('Of which model'), select(model, served, (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
+          field(t('Acts on'), select(spec.on, [['record', t('One {model}', { model: lower(model) })], ['collection', t('All of them')]], (v) => { spec.on = v; redrawDrawer(); }, { 'data-new': 'on' }))),
         h('div', { class: 'row2' },
-          field('Called', input(spec.name, (v) => { spec.name = v.trim(); if (!spec.named) { const el = document.querySelector('[data-new=work]'); if (el) el.value = workName(spec); } const at = document.querySelector('.new-address'); if (at) at.textContent = spec.method.toUpperCase() + ' /api/' + ctrl.entry.api + endpointPath(model, { on: spec.on, name: spec.name || '…' }); }, { placeholder: 'pay', 'data-new': 'name', autofocus: true }), 'Lowercase, with underscores.'),
-          field('How', select(spec.method, [['post', 'POST: it changes something'], ['get', 'GET: it only reads'], ['put', 'PUT'], ['patch', 'PATCH'], ['delete', 'DELETE']], (v) => { spec.method = v; redrawDrawer(); }))),
+          field(t('Called'), input(spec.name, (v) => { spec.name = v.trim(); if (!spec.named) { const el = document.querySelector('[data-new=work]'); if (el) el.value = workName(spec); } const at = document.querySelector('.new-address'); if (at) at.textContent = spec.method.toUpperCase() + ' /api/' + ctrl.entry.api + endpointPath(model, { on: spec.on, name: spec.name || '…' }); }, { placeholder: 'pay', 'data-new': 'name', autofocus: true }), t('Lowercase, with underscores.')),
+          field(t('How'), select(spec.method, [['post', t('POST: it changes something')], ['get', t('GET: it only reads')], ['put', 'PUT'], ['patch', 'PATCH'], ['delete', 'DELETE']], (v) => { spec.method = v; redrawDrawer(); }))),
         h('p', { class: 'new-address mono' }, address),
-        field('Who may', select(spec.allow, [...ALLOW.filter(([k]) => signsIn() || k === 'public'), ...owners.map((o) => ['owner:' + o + ',role:admin', 'Its ' + o + ', and admins'])], (v) => { spec.allow = v; }, { 'data-new': 'allow' })),
+        field(t('Who may'), select(spec.allow, [...ALLOW.filter(([k]) => signsIn() || k === 'public'), ...owners.map((o) => ['owner:' + o + ',role:admin', t('Its {field}, and admins', { field: o })])], (v) => { spec.allow = v; }, { 'data-new': 'allow' })),
       ],
-      !cannot && how === 'schedule' && field('When', [input(spec.cadence, (v) => { spec.cadence = v; }, { placeholder: 'daily at 02:00', list: 'new-cadences', 'data-new': 'cadence' }), h('datalist', { id: 'new-cadences' }, CADENCES.map((c) => h('option', { value: c })))], 'In words: every 5 minutes, hourly, daily at 02:00, weekly on monday at 08:00.'),
+      !cannot && how === 'schedule' && field(t('When'), [input(spec.cadence, (v) => { spec.cadence = v; }, { placeholder: 'daily at 02:00', list: 'new-cadences', 'data-new': 'cadence' }), h('datalist', { id: 'new-cadences' }, CADENCES.map((c) => h('option', { value: c })))], t('In words: {examples}.', { examples: 'every 5 minutes, hourly, daily at 02:00, weekly on monday at 08:00' })),
       !cannot && how === 'record' && h('div', { class: 'row2' },
-        field('Which model', select(model, modelNames(), (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
-        field('When it is', select(spec.moment, ['created', 'updated', 'deleted'], (v) => { spec.moment = v; }, { 'data-new': 'moment' }))),
-      !cannot && sec('The work it does',
+        field(t('Which model'), select(model, modelNames(), (v) => { spec.model = v; redrawDrawer(); }, { 'data-new': 'model' })),
+        field(t('When'), select(spec.moment, ['created', 'updated', 'deleted'].map((x) => [x, moment(x, 'when')]), (v) => { spec.moment = v; }, { 'data-new': 'moment' }))),
+      !cannot && sec(t('The work it does'),
         h('div', { class: 'row2' },
-          field(kind === 'action' ? 'The action it runs' : 'The job it starts', input(workName(spec), (v) => { spec.work = v.trim(); spec.named = !!spec.work; }, { placeholder: kind === 'action' ? 'PayOrder' : how === 'schedule' ? 'PruneDrafts' : 'SendReceipt', 'data-new': 'work' }), 'What it does, capitalised.'),
+          field(kind === 'action' ? t('The action it runs') : t('The job it starts'), input(workName(spec), (v) => { spec.work = v.trim(); spec.named = !!spec.work; }, { placeholder: kind === 'action' ? 'PayOrder' : how === 'schedule' ? 'PruneDrafts' : 'SendReceipt', 'data-new': 'work' }), t('What it does, capitalised.')),
           kind === 'job'
-            ? field('Runs', select(spec.run, [['async', 'On the queue'], ['sync', 'In place']], (v) => { spec.run = v; }))
-            : field('It is given', h('div', { class: 'given' }, shape.params.length ? code(shape.params[0].name + ': ' + model) : 'Nothing'))),
-        kind === 'job' && shape.params.length ? para('It is given ', code(shape.params[0].name + ': ' + model), ', the record that changed.') : null,
-        field('In a sentence', input(spec.about, (v) => { spec.about = v; }, { placeholder: 'Marks a draft order as paid and tells the customer.', 'data-new': 'about' }), 'Optional. It becomes the comment in the code and the description in the API document.')),
-      !cannot && sec('Its first step', StepForm(spec.step, shape, [0], redrawDrawer)),
+            ? field(t('Runs'), select(spec.run, [['async', t('On the queue')], ['sync', t('In place')]], (v) => { spec.run = v; }))
+            : field(t('It is given'), h('div', { class: 'given' }, shape.params.length ? code(shape.params[0].name + ': ' + model) : t('Nothing')))),
+        kind === 'job' && shape.params.length ? para(t('It is given {param}, the record that changed.', { param: code(shape.params[0].name + ': ' + model) })) : null,
+        field(t('In a sentence'), input(spec.about, (v) => { spec.about = v; }, { placeholder: t('Marks a draft order as paid and tells the customer.'), 'data-new': 'about' }), t('Optional. It becomes the comment in the code and the description in the API document.'))),
+      !cannot && sec(t('Its first step'), StepForm(spec.step, shape, [0], redrawDrawer)),
     ],
-    foot: !cannot && button('Create it', create, 'primary'),
+    foot: !cannot && button(t('Create it'), create, 'primary'),
   };
 };

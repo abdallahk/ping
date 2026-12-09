@@ -108,7 +108,7 @@ const Sound = (() => {
 /// The button that turns the sounds on and off.
 function SoundToggle(cls) {
   const on = Sound.enabled();
-  return h('button', { class: 'sound-toggle ' + (cls || ''), 'aria-pressed': String(on), title: on ? 'Sounds on: turn them off' : 'Sounds off: turn them on', 'aria-label': on ? 'Turn sounds off' : 'Turn sounds on',
+  return h('button', { class: 'sound-toggle ' + (cls || ''), 'aria-pressed': String(on), title: on ? t('Sounds on: turn them off') : t('Sounds off: turn them on'), 'aria-label': on ? t('Turn sounds off') : t('Turn sounds on'),
     onclick: () => { Sound.set(!on); if (S.state) render(); else if (S.ws) renderWorkspace(); } },
-  Icon(on ? 'Volume2' : 'VolumeX'), cls && cls.includes('nav-item') ? h('span', { class: 'nav-label' }, on ? 'Sounds on' : 'Sounds off') : '');
+  Icon(on ? 'Volume2' : 'VolumeX'), cls && cls.includes('nav-item') ? h('span', { class: 'nav-label' }, on ? t('Sounds on') : t('Sounds off')) : '');
 }

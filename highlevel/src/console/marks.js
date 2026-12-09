@@ -60,7 +60,7 @@ const shortCount = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1).re
 /// A link to the repository, to star it, with how many have.
 function GitHubStar(compact) {
   const count = repoStars();
-  return h('a', { class: 'gh-star' + (compact ? ' compact' : ''), href: 'https://github.com/' + REPO, target: '_blank', rel: 'noreferrer', title: 'Star Highlevel on GitHub' },
-    Mark('github'), !compact && h('span', { class: 'gh-label' }, 'Star'),
+  return h('a', { class: 'gh-star' + (compact ? ' compact' : ''), href: 'https://github.com/' + REPO, target: '_blank', rel: 'noreferrer', title: t('Star Highlevel on GitHub') },
+    Mark('github'), !compact && h('span', { class: 'gh-label' }, t('Star')),
     h('span', { class: 'gh-count', hidden: count == null }, count == null ? '' : shortCount(count)));
 }

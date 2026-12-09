@@ -3,7 +3,7 @@
 // pointer, with a map of the whole in the corner.
 'use strict';
 
-const VIEWS = [['board', 'Storyboard'], ['entry', 'Entry points']];
+const VIEWS = [['board', t('Storyboard')], ['entry', t('Entry points')]];
 const ZOOM_MIN = 0.2;
 const ZOOM_MAX = 2;
 const ZOOM_STOPS = [0.25, 0.33, 0.5, 0.67, 0.8, 1, 1.25, 1.5, 2];
@@ -203,11 +203,11 @@ function drawTools() {
   if (!el) return;
   const z = zoomNow();
   el.replaceChildren(
-    h('button', { title: 'Zoom out (−)', disabled: z <= ZOOM_STOPS[0], onclick: () => zoomStep(-1) }, '−'),
-    h('button', { class: 'pct', title: 'Actual size (0)', onclick: () => zoomTo(1) }, Math.round(z * 100) + '%'),
-    h('button', { title: 'Zoom in (+)', disabled: z >= ZOOM_MAX, onclick: () => zoomStep(1) }, '+'),
+    h('button', { title: t('Zoom out (−)'), disabled: z <= ZOOM_STOPS[0], onclick: () => zoomStep(-1) }, '−'),
+    h('button', { class: 'pct', title: t('Actual size (0)'), onclick: () => zoomTo(1) }, Math.round(z * 100) + '%'),
+    h('button', { title: t('Zoom in (+)'), disabled: z >= ZOOM_MAX, onclick: () => zoomStep(1) }, '+'),
     h('span', { class: 'sep' }),
-    h('button', { class: 'word', title: 'See everything (F)', onclick: zoomFit }, 'Fit'));
+    h('button', { class: 'word', title: t('See everything (F)'), onclick: zoomFit }, t('Fit')));
 }
 
 /// The map: every lane and workflow as a block, and the part in view as a window over them.

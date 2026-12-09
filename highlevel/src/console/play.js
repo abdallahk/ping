@@ -4,8 +4,8 @@
 // or started.
 'use strict';
 
-const STATUS_WORDS = { 200: 'OK', 201: 'Created', 204: 'No content', 401: 'Not signed in', 403: 'Not allowed', 404: 'Not found', 409: 'Refused', 422: 'Validation failed', 429: 'Too many requests', 500: 'Server error: the code would throw' };
-const REGION_WORDS = { entered: 'running', done: 'done', undone: 'its writes are undone', failed: 'failed', queued: 'handed to the queue', dropped: 'never started', sent: 'sent', skipped: 'skipped' };
+const STATUS_WORDS = { 200: t('OK'), 201: t('Created'), 204: t('No content'), 401: t('Not signed in'), 403: t('Not allowed'), 404: t('Not found'), 409: t('Refused'), 422: t('Validation failed'), 429: t('Too many requests'), 500: t('Server error: the code would throw') };
+const REGION_WORDS = { entered: t('running'), done: t('done'), undone: t('its writes are undone'), failed: t('failed'), queued: t('handed to the queue'), dropped: t('never started'), sent: t('sent'), skipped: t('skipped') };
 
 const runs = () => (S.runs || (S.runs = {}));
 const runOf = (id) => runs()[id] || (runs()[id] = { args: {}, result: null, error: null, form: null, shown: 0, busy: false, timer: null });
@@ -25,19 +25,19 @@ function entryText(play, args) {
 /// How a run ended, in a word, and whether that is good news.
 function endOf(result, item) {
   const o = result.outcome || {};
-  if (o.kind === 'command') return { text: 'exit ' + o.exit, tone: o.exit === 0 ? 'ok' : 'bad', words: String(o.output || o.message || '').trim() };
+  if (o.kind === 'command') return { text: t('exit {code}', { code: o.exit }), tone: o.exit === 0 ? 'ok' : 'bad', words: String(o.output || o.message || '').trim() };
   if (o.kind === 'schedule') {
     const due = o.due || [];
     const mine = item && item.play.kind === 'schedule' ? taskName(result, item.play) : null;
     const others = due.map((name) => dueText(result, name)).join('; ');
-    if (!due.length) return { text: 'nothing due', tone: 'no', words: 'Nothing is due in that minute.' };
-    if (mine && !due.includes(mine)) return { text: 'not due', tone: 'no', words: 'This one is not due in that minute: ' + others + ' is.' };
-    return { text: 'due', tone: 'ok', words: 'Due: ' + others + '.' };
+    if (!due.length) return { text: t('nothing due'), tone: 'no', words: t('Nothing is due in that minute.') };
+    if (mine && !due.includes(mine)) return { text: t('not due'), tone: 'no', words: t('This one is not due in that minute: {tasks} is.', { tasks: others }) };
+    return { text: t('due'), tone: 'ok', words: t('Due: {tasks}.', { tasks: others }) };
   }
   if (o.kind === 'response') return { text: String(o.status), tone: o.status >= 500 ? 'bad' : o.status >= 400 ? 'no' : 'ok', words: STATUS_WORDS[o.status] || '' };
-  if (o.kind === 'failed') return { text: 'failed', tone: o.broke ? 'bad' : 'no', words: o.message || '' };
-  if (o.kind === 'returned') return { text: 'gave back', tone: 'ok', words: o.shown || '' };
-  return { text: 'done', tone: 'ok', words: '' };
+  if (o.kind === 'failed') return { text: t('failed'), tone: o.broke ? 'bad' : 'no', words: o.message || '' };
+  if (o.kind === 'returned') return { text: t('gave back'), tone: 'ok', words: o.shown || '' };
+  return { text: t('done'), tone: 'ok', words: '' };
 }
 
 // ---------------------------------------------------------------- playing
@@ -63,7 +63,7 @@ async function playEntry(item, args) {
   try {
     answer = await tool('try', sent);
   } catch (e) {
-    answer = { ok: false, text: 'The console is not answering. Is `highlevel console` still running?' };
+    answer = { ok: false, text: t('The console is not answering. Is `highlevel console` still running?') };
   }
   run.busy = false;
   if (answer.ok && answer.data && answer.data.trace) {
@@ -168,7 +168,7 @@ function paintRun(article, run) {
     }
     was.state = event.state;
     was.text = text;
-    if (text) was.all.push((event.round ? 'round ' + event.round + ': ' : '') + text);
+    if (text) was.all.push(event.round ? t('round {round}: {text}', { round: event.round, text }) : text);
     told.set(el, was);
   };
 
@@ -180,15 +180,15 @@ function paintRun(article, run) {
         // An `if`: the branch that was taken is the one that is lit.
         const taken = event.branch && el.querySelector(':scope > .region[data-branch="' + event.branch + '"]');
         const then = el.querySelector(':scope > .region[data-branch="then"]');
-        if (taken) tell(taken, { state: 'done' }, event.branch === 'then' ? 'it is so' : 'it is not so');
-        else if (then) tell(then, { state: event.state === 'failed' ? 'failed' : 'skipped' }, event.state === 'failed' ? event.result : 'it is not so: passed over');
+        if (taken) tell(taken, { state: 'done' }, event.branch === 'then' ? t('it is so') : t('it is not so'));
+        else if (then) tell(then, { state: event.state === 'failed' ? 'failed' : 'skipped' }, event.state === 'failed' ? event.result : t('it is not so: passed over'));
       } else if (el.classList.contains('region')) {
         const was = told.get(el) || {};
         const given = event.state === 'entered' ? event.given || [] : was.given || [];
         const how = event.state === 'entered' ? event.how || '' : was.how || '';
         let text = event.result || REGION_WORDS[event.state] || event.state;
-        if (!event.result && event.state === 'done' && event.kind) text = ['done', how, given.length ? 'given ' + given.join(', ') : ''].filter(Boolean).join(' · ');
-        if (event.state === 'entered') text = ['running', how, given.length ? 'given ' + given.join(', ') : ''].filter(Boolean).join(' · ');
+        if (!event.result && event.state === 'done' && event.kind) text = [t('done'), how, given.length ? t('given {values}', { values: t.join(given) }) : ''].filter(Boolean).join(' · ');
+        if (event.state === 'entered') text = [t('running'), how, given.length ? t('given {values}', { values: t.join(given) }) : ''].filter(Boolean).join(' · ');
         tell(el, event, text);
       } else {
         tell(el, event, event.result || '');
@@ -210,10 +210,10 @@ function PlayCap(item) {
   const run = runs()[item.id];
   const end = run && run.result ? endOf(run.result, item) : null;
   return [
-    h('button', { class: 'play' + (run && run.busy ? ' busy' : ''), type: 'button', title: 'Dry run: play it on sample records. Nothing is written, sent or started.', 'aria-label': 'Dry run: ' + item.title,
+    h('button', { class: 'play' + (run && run.busy ? ' busy' : ''), type: 'button', title: t('Dry run: play it on sample records. Nothing is written, sent or started.'), 'aria-label': t('Dry run: {name}', { name: item.title }),
       onclick: (e) => { e.stopPropagation(); playEntry(item); } }, h('i', { class: 'tri' })),
-    end && h('button', { class: 'ran-chip tone-' + end.tone, type: 'button', title: 'Open the dry run' + (end.words ? ': ' + end.words : ''), onclick: (e) => { e.stopPropagation(); openPanel('play', { item: item.id }, item.id); } }, end.text),
-    end && h('button', { class: 'ran-clear', type: 'button', title: 'Clear the dry run', 'aria-label': 'Clear the dry run', onclick: (e) => { e.stopPropagation(); clearRun(item.id); } }, '×'),
+    end && h('button', { class: 'ran-chip tone-' + end.tone, type: 'button', title: end.words ? t('Open the dry run: {outcome}', { outcome: end.words }) : t('Open the dry run'), onclick: (e) => { e.stopPropagation(); openPanel('play', { item: item.id }, item.id); } }, end.text),
+    end && h('button', { class: 'ran-clear', type: 'button', title: t('Clear the dry run'), 'aria-label': t('Clear the dry run'), onclick: (e) => { e.stopPropagation(); clearRun(item.id); } }, '×'),
   ];
 }
 
@@ -299,7 +299,7 @@ function argsOf(item, run) {
     try {
       args.records = JSON.parse(form.records);
     } catch (e) {
-      return { error: 'The records are not JSON: ' + e.message };
+      return { error: t('The records are not JSON: {error}', { error: e.message }) };
     }
   } else if (run.args.records) {
     args.records = run.args.records;
@@ -312,12 +312,12 @@ function InputControl(input, form, records) {
   const value = form.data[input.name] == null ? '' : form.data[input.name];
   const more = { 'data-input': input.name };
   const withOdd = (options) => (value !== '' && !options.some((o) => String(o[0]) === String(value)) ? [...options, [value, value]] : options);
-  if (input.values) return select(value, withOdd([['', 'Not sent'], ...input.values.map((v) => [v, v])]), set, more);
-  if (input.type === 'boolean') return select(value, withOdd([['', 'Not sent'], ['true', 'Yes'], ['false', 'No']]), set, more);
+  if (input.values) return select(value, withOdd([['', t('Not sent')], ...input.values.map((v) => [v, v])]), set, more);
+  if (input.type === 'boolean') return select(value, withOdd([['', t('Not sent')], ['true', t('Yes')], ['false', t('No')]]), set, more);
   const of = /^(\w+) id$/.exec(input.type || '');
-  if (of && records[of[1]]) return select(value, withOdd([['', 'Not sent'], ...records[of[1]].map((row) => [String(row.id), recordLabel(of[1], row)])]), set, more);
+  if (of && records[of[1]]) return select(value, withOdd([['', t('Not sent')], ...records[of[1]].map((row) => [String(row.id), recordLabel(of[1], row)])]), set, more);
   // What each kind is typed as: a file by its name, pairs as JSON.
-  const hint = { tags: 'new, sale', keyvalue: '{"color": "Oak"}', file: 'guide.pdf', image: 'photo.jpg', richtext: '<p>Formatted text</p>' }[input.type] || input.type;
+  const hint = { tags: t('new, sale'), keyvalue: '{"color": "Oak"}', file: 'guide.pdf', image: 'photo.jpg', richtext: '<p>Formatted text</p>' }[input.type] || input.type;
   return input.type === 'longtext' || input.type === 'richtext'
     ? h('textarea', { rows: 2, spellcheck: 'false', placeholder: input.type === 'richtext' ? hint : null, oninput: (e) => set(e.target.value), ...more }, value)
     : h('input', { type: 'text', value, spellcheck: 'false', autocomplete: 'off', placeholder: hint, oninput: (e) => set(e.target.value), ...more });
@@ -333,32 +333,32 @@ function ScenarioForm(item, run) {
   for (const name of Object.keys(form.data)) if (!inputs.some((i) => i.name === name)) inputs.push({ name, type: 'any', required: false });
   const rows = (records[play.model] || []).map((row) => [String(row.id), recordLabel(play.model, row)]);
   const known = rows.some((o) => o[0] === form.id);
-  const which = play.record && r && [...rows, ...(play.kind === 'http' ? [['0', 'One that does not exist']] : []), ...(form.id && form.id !== '0' && !known ? [[form.id, '#' + form.id]] : [])];
+  const which = play.record && r && [...rows, ...(play.kind === 'http' ? [['0', t('One that does not exist')]] : []), ...(form.id && form.id !== '0' && !known ? [[form.id, '#' + form.id]] : [])];
   const pretended = Object.keys(form.pretend);
   const why = (name) => ((r && r.pretended) || []).find((p) => p.function === name);
   return h('div', { class: 'scenario' },
-    play.kind === 'http' && r && field(['Who calls', Opt('--as')], select(form.as, [...(sc.users || []).map((u) => [String(u.id), u.name]), ['guest', 'Nobody: no token is sent']], (v) => { form.as = v; }, { 'data-scenario': 'as' })),
-    play.kind === 'command' && field('How it is run', select(form.queue ? 'queue' : '', [['', 'In place, as the command runs it'], ['queue', 'Handed to a queue worker: --queue']], (v) => { form.queue = v === 'queue'; redrawDrawer(); }, { 'data-scenario': 'queue' }),
+    play.kind === 'http' && r && field([t('Who calls'), Opt('--as')], select(form.as, [...(sc.users || []).map((u) => [String(u.id), u.name]), ['guest', t('Nobody: no token is sent')]], (v) => { form.as = v; }, { 'data-scenario': 'as' })),
+    play.kind === 'command' && field(t('How it is run'), select(form.queue ? 'queue' : '', [['', t('In place, as the command runs it')], ['queue', t('Handed to a queue worker: --queue')]], (v) => { form.queue = v === 'queue'; redrawDrawer(); }, { 'data-scenario': 'queue' }),
       code(commandLine(play.command) + (form.queue ? ' --queue' : ''))),
-    which && field(play.kind === 'event' ? 'Which ' + lower(play.model) + ' it happens to' : 'Which ' + lower(play.model), select(form.id, which, (v) => { form.id = v; }, { 'data-scenario': 'id' })),
+    which && field(play.kind === 'event' ? t('Which {model} it happens to', { model: lower(play.model) }) : t('Which {model}', { model: lower(play.model) }), select(form.id, which, (v) => { form.id = v; }, { 'data-scenario': 'id' })),
     inputs.length ? h('div', { class: 'sent' },
-      h('div', { class: 'field-label' }, play.kind === 'http' ? (r.entry.method === 'GET' ? 'What is asked: the query string' : 'What is sent: the request body') : 'What it is given: its arguments', Opt('--data')),
+      h('div', { class: 'field-label' }, play.kind === 'http' ? (r.entry.method === 'GET' ? t('What is asked: the query string') : t('What is sent: the request body')) : t('What it is given: its arguments'), Opt('--data')),
       inputs.map((input) => h('label', { class: 'sent-row' },
         h('span', { class: 'sent-name' }, input.name, input.required && h('i', { class: 'req' }, '*')),
         InputControl(input, form, records))),
-      h('span', { class: 'hint' }, 'Exactly this is sent: what is left empty is left out.')) : null,
+      h('span', { class: 'hint' }, t('Exactly this is sent: what is left empty is left out.'))) : null,
     pretended.length ? h('div', { class: 'sent' },
-      h('div', { class: 'field-label' }, 'What stands in for code that cannot run: its stubs', Opt('--pretend')),
+      h('div', { class: 'field-label' }, t('What stands in for code that cannot run: its stubs'), Opt('--pretend')),
       pretended.map((name) => h('label', { class: 'sent-row' },
         h('span', { class: 'sent-name mono' }, name, why(name) && why(name).times > 1 ? ' ×' + why(name).times : ''),
-        h('input', { type: 'text', value: form.pretend[name], spellcheck: 'false', autocomplete: 'off', placeholder: 'what it returns, as JSON', 'data-pretend': name, oninput: (e) => { form.pretend[name] = e.target.value; } }))),
-      h('span', { class: 'hint' }, 'Code written by hand, and reads of the cache, the network and files, are not run. Say what each gives back.')) : null,
+        h('input', { type: 'text', value: form.pretend[name], spellcheck: 'false', autocomplete: 'off', placeholder: t('what it returns, as JSON'), 'data-pretend': name, oninput: (e) => { form.pretend[name] = e.target.value; } }))),
+      h('span', { class: 'hint' }, t('Code written by hand, and reads of the cache, the network and files, are not run. Say what each gives back.'))) : null,
     play.kind === 'schedule'
-      ? field(['At what minute, in UTC', Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: 'the next minute it is due', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } }),
-        ['Every task due in that minute runs, each read on the clock of its own time zone. Left empty, the next minute this one is due', localText(run, form.now), '.'])
-      : field(['At what moment', Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: sc.now || '2026-03-14 09:30', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } })),
-    r && h('details', { class: 'more' }, h('summary', {}, 'The records it starts from', Opt('--records')),
-      h('p', { class: 'hint' }, 'Three sample records of every model, and a user for every role. Change them to set the scene: a relation is the id it points to.'),
+      ? field([t('At what minute, in UTC'), Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: t('the next minute it is due'), 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } }),
+        [t('Every task due in that minute runs, each read on the clock of its own time zone. Left empty, the next minute this one is due.'), localText(run, form.now)])
+      : field([t('At what moment'), Opt('--now')], h('input', { type: 'text', value: form.now, spellcheck: 'false', autocomplete: 'off', placeholder: sc.now || '2026-03-14 09:30', 'data-scenario': 'now', oninput: (e) => { form.now = e.target.value; } })),
+    r && h('details', { class: 'more' }, h('summary', {}, t('The records it starts from'), Opt('--records')),
+      h('p', { class: 'hint' }, t('Three sample records of every model, and a user for every role. Change them to set the scene: a relation is the id it points to.')),
       h('textarea', { class: 'records mono', rows: 12, spellcheck: 'false', 'data-scenario': 'records', oninput: (e) => { form.records = e.target.value; } }, form.records != null ? form.records : JSON.stringify(records, null, 2))));
 }
 
@@ -373,22 +373,22 @@ function OutcomeBox(result, item) {
   const who = result.scenario && result.scenario.as;
   const queued = !!(result.scenario && result.scenario.data && result.scenario.data['--queue']);
   const asked = e.kind === 'http' ? [h('b', { class: 'method m-' + String(e.method).toLowerCase() }, e.method), ' ', h('span', { class: 'path' }, e.address)]
-    : e.kind === 'event' ? [e.model + ' #' + e.id + ' is ' + e.on]
-      : e.kind === 'command' ? [h('span', { class: 'path' }, commandLine(e.command) + (queued ? ' --queue' : '')), ' is run']
-        : e.kind === 'schedule' ? ['The scheduler, at ' + String(e.at || '').slice(0, 16) + ' UTC']
-          : [(e.job || e.action || '') + ' is started'];
+    : e.kind === 'event' ? [moment(e.on, 'recordIs', { record: e.model + ' #' + e.id })]
+      : e.kind === 'command' ? t('{command} is run', { command: h('span', { class: 'path' }, commandLine(e.command) + (queued ? ' --queue' : '')) })
+        : e.kind === 'schedule' ? [t('The scheduler, at {time} UTC', { time: String(e.at || '').slice(0, 16) })]
+          : [t('{name} is started', { name: e.job || e.action || '' })];
   return h('div', { class: 'outcome tone-' + end.tone },
-    h('div', { class: 'outcome-asked' }, asked, e.kind === 'http' && h('span', { class: 'muted' }, who ? ' as ' + who.name : ' with no token')),
-    h('div', { class: 'outcome-end' }, h('b', { class: 'outcome-status' }, o.kind === 'response' ? o.status : title(end.text)), h('span', {}, o.kind === 'command' ? (o.exit === 0 ? 'It succeeds.' : 'It fails.') : o.kind === 'response' ? end.words : o.kind === 'failed' && !o.broke && o.status ? end.words + ' (' + o.status + ')' : end.words)),
+    h('div', { class: 'outcome-asked' }, asked, e.kind === 'http' && h('span', { class: 'muted' }, who ? ' ' + t('as {name}', { name: who.name }) : ' ' + t('with no token'))),
+    h('div', { class: 'outcome-end' }, h('b', { class: 'outcome-status' }, o.kind === 'response' ? o.status : title(end.text)), h('span', {}, o.kind === 'command' ? (o.exit === 0 ? t('It succeeds.') : t('It fails.')) : o.kind === 'response' ? end.words : o.kind === 'failed' && !o.broke && o.status ? end.words + ' (' + o.status + ')' : end.words)),
     o.kind === 'command' && (o.output || o.message) && h('pre', { class: 'json' }, String(o.output || o.message).replace(/\n$/, '')),
     typeof o.broke === 'string' && h('p', { class: 'outcome-broke' }, o.broke),
-    o.broke === true && h('p', { class: 'outcome-broke' }, 'The code would throw here, and the job or action would fail.'),
-    o.kind === 'response' && (o.body == null ? h('p', { class: 'muted' }, 'No body.') : Json(o.body)),
+    o.broke === true && h('p', { class: 'outcome-broke' }, t('The code would throw here, and the job or action would fail.')),
+    o.kind === 'response' && (o.body == null ? h('p', { class: 'muted' }, t('No body.')) : Json(o.body)),
     o.kind === 'returned' && o.value != null && typeof o.value === 'object' && Json(o.value));
 }
 
 function changeText(changes) {
-  return Object.entries(changes || {}).map(([name, pair]) => name + ' ' + asText(pair[0] == null ? 'nothing' : pair[0]) + ' → ' + asText(pair[1] == null ? 'nothing' : pair[1])).join(', ');
+  return t.join(Object.entries(changes || {}).map(([name, pair]) => name + ' ' + asText(pair[0] == null ? t('nothing') : pair[0]) + ' → ' + asText(pair[1] == null ? t('nothing') : pair[1])));
 }
 
 function Effects(result) {
@@ -396,27 +396,29 @@ function Effects(result) {
   const li = (kind, undone, ...kids) => h('li', { class: 'fx fx-' + kind + (undone ? ' undone' : '') }, h('i', { class: 'glyph' }), h('div', {}, kids));
   const rows = [];
   for (const w of fx.writes || []) {
-    const verb = { created: 'Stores ', updated: 'Changes ', deleted: 'Deletes ' }[w.what] || w.what + ' ';
-    rows.push(li('write', w.undone, h('b', {}, verb + lower(w.model) + ' #' + w.id), w.what === 'updated' && h('span', { class: 'mono' }, ' ' + changeText(w.changes)),
-      w.what === 'created' && w.record && h('details', { class: 'more' }, h('summary', {}, 'the record'), Json(w.record)),
-      w.undone && h('span', { class: 'fx-note bad' }, 'undone: the transaction was rolled back')));
+    const record = lower(w.model) + ' #' + w.id;
+    const verb = { created: t('Stores {record}', { record }), updated: t('Changes {record}', { record }), deleted: t('Deletes {record}', { record }) }[w.what] || w.what + ' ' + record;
+    rows.push(li('write', w.undone, h('b', {}, verb), w.what === 'updated' && h('span', { class: 'mono' }, ' ' + changeText(w.changes)),
+      w.what === 'created' && w.record && h('details', { class: 'more' }, h('summary', {}, t('the record')), Json(w.record)),
+      w.undone && h('span', { class: 'fx-note bad' }, t('undone: the transaction was rolled back'))));
   }
-  for (const t of fx.told || []) {
-    const dropped = t.state === 'dropped';
-    rows.push(li('tell', dropped, h('b', {}, 'Tells ' + String(t.to).replace(/^\w+ #\d+ \((.*)\)$/, '$1')), ' ', h('span', { class: 'muted' }, t.notification + ', ' + (t.via || []).map((v) => (v === 'mail' ? 'by mail' : 'kept in the app')).join(' and ')),
-      t.subject && h('div', { class: 'mail' }, h('div', { class: 'mail-subject' }, t.subject), (t.lines || []).map((line) => h('p', {}, line)), t.action && h('p', {}, h('span', { class: 'mail-button' }, t.action.text), ' ', h('span', { class: 'muted mono' }, t.action.url))),
-      t.data && Object.keys(t.data).length ? h('div', { class: 'mono muted' }, JSON.stringify(t.data)) : null,
-      dropped && h('span', { class: 'fx-note bad' }, 'never sent: the writes were undone')));
+  for (const note of fx.told || []) {
+    const dropped = note.state === 'dropped';
+    const channels = (note.via || []).map((v) => (v === 'mail' ? t('by mail') : t('kept in the app'))).reduce((a, b) => (a ? t('{a} and {b}', { a, b }) : b), '');
+    rows.push(li('tell', dropped, h('b', {}, t('Tells {who}', { who: String(note.to).replace(/^\w+ #\d+ \((.*)\)$/, '$1') })), ' ', h('span', { class: 'muted' }, t('{notification}, {channels}', { notification: note.notification, channels })),
+      note.subject && h('div', { class: 'mail' }, h('div', { class: 'mail-subject' }, note.subject), (note.lines || []).map((line) => h('p', {}, line)), note.action && h('p', {}, h('span', { class: 'mail-button' }, note.action.text), ' ', h('span', { class: 'muted mono' }, note.action.url))),
+      note.data && Object.keys(note.data).length ? h('div', { class: 'mono muted' }, JSON.stringify(note.data)) : null,
+      dropped && h('span', { class: 'fx-note bad' }, t('never sent: the writes were undone'))));
   }
   for (const j of fx.jobs || []) {
     const bad = j.state !== 'done';
-    rows.push(li('start', j.state === 'dropped', h('b', {}, 'Runs ' + j.job), ' ', h('span', { class: 'muted' }, [j.how, (j.given || []).length ? 'given ' + j.given.join(', ') : ''].filter(Boolean).join(', ')),
-      bad && h('span', { class: 'fx-note bad' }, (j.state === 'failed' ? 'fails: ' : '') + (j.message || j.state) + (j.retries ? ' It would be tried ' + j.retries + ' times.' : ''))));
+    rows.push(li('start', j.state === 'dropped', h('b', {}, t('Runs {job}', { job: j.job })), ' ', h('span', { class: 'muted' }, [j.how, (j.given || []).length ? t('given {values}', { values: t.join(j.given) }) : ''].filter(Boolean).join(', ')),
+      bad && h('span', { class: 'fx-note bad' }, (j.state === 'failed' ? t('fails: {message}', { message: j.message || j.state }) : j.message || j.state) + (j.retries ? ' ' + t.n(j.retries, 'It would be tried {n} times.', 'It would be tried {n} times.') : ''))));
   }
-  for (const l of fx.logs || []) rows.push(li('log', false, h('b', {}, 'Logs '), h('span', { class: 'muted' }, l.level + ' '), '“' + l.message + '”'));
-  for (const o of (fx.other || []).filter((x) => x.request)) rows.push(li('other', false, h('b', {}, 'Sends '), h('span', { class: 'mono' }, o.request.method + ' ' + o.request.url), h('span', { class: 'fx-note' }, 'not sent: a reply is stood in for')));
-  for (const o of (fx.other || []).filter((x) => !x.request)) rows.push(li('other', false, h('b', {}, 'Calls '), h('span', { class: 'mono' }, o.function + '(' + (o.args || []).map(asText).join(', ') + ')'), o.native && h('span', { class: 'fx-note' }, 'written by hand: not run here')));
-  return rows.length ? h('ul', { class: 'fxs' }, rows) : para('Nothing is written, sent or started.');
+  for (const l of fx.logs || []) rows.push(li('log', false, h('b', {}, t('Logs')), ' ', h('span', { class: 'muted' }, l.level + ' '), '“' + l.message + '”'));
+  for (const o of (fx.other || []).filter((x) => x.request)) rows.push(li('other', false, h('b', {}, t('Sends')), ' ', h('span', { class: 'mono' }, o.request.method + ' ' + o.request.url), h('span', { class: 'fx-note' }, t('not sent: a reply is stood in for'))));
+  for (const o of (fx.other || []).filter((x) => !x.request)) rows.push(li('other', false, h('b', {}, t('Calls')), ' ', h('span', { class: 'mono' }, o.function + '(' + (o.args || []).map(asText).join(', ') + ')'), o.native && h('span', { class: 'fx-note' }, t('written by hand: not run here'))));
+  return rows.length ? h('ul', { class: 'fxs' }, rows) : para(t('Nothing is written, sent or started.'));
 }
 
 /// The run as a list, every round of every loop: a line leads to its card.
@@ -430,11 +432,11 @@ function TraceList(item, result) {
     const depth = Math.min(4, (event.at.match(/>/g) || []).length);
     const name = event.step || event.at.split('>').pop();
     const words = event.state === 'entered'
-      ? ['starts', event.how, (event.given || []).length ? 'given ' + event.given.join(', ') : ''].filter(Boolean).join(' · ')
+      ? [t('starts'), event.how, (event.given || []).length ? t('given {values}', { values: t.join(event.given) }) : ''].filter(Boolean).join(' · ')
       : event.result || (event.kind && event.kind !== 'gate' ? REGION_WORDS[event.state] : '') || '';
     return h('li', { class: 'trace-row', 'data-ran': event.state, style: 'padding-left:' + depth * 12 + 'px', onclick: () => go(event.at) },
       h('i', { class: 'ran-mark' }),
-      h('span', { class: 'trace-step' + (event.kind === 'gate' || event.kind === 'trigger' || event.kind === 'answer' ? '' : ' mono') }, name, event.round && h('span', { class: 'trace-round' }, 'round ' + event.round)),
+      h('span', { class: 'trace-step' + (event.kind === 'gate' || event.kind === 'trigger' || event.kind === 'answer' ? '' : ' mono') }, name, event.round && h('span', { class: 'trace-round' }, t('round {round}', { round: event.round }))),
       words && h('span', { class: 'trace-result' }, words));
   }));
 }
@@ -451,20 +453,20 @@ DRAWERS.play = (d) => {
     playEntry(item, read.args);
   };
   return {
-    over: 'Dry run',
+    over: t('Dry run'),
     title: item.title,
     body: [
-      para('Played in memory, on sample records. Nothing is written, sent or started, and the app does not have to be running.'),
-      run.error && h('div', { class: 'refused' }, h('p', {}, 'It cannot be played like this:'), h('p', {}, run.error)),
+      para(t('Played in memory, on sample records. Nothing is written, sent or started, and the app does not have to be running.')),
+      run.error && h('div', { class: 'refused' }, h('p', {}, t('It cannot be played like this:')), h('p', {}, run.error)),
       r && OutcomeBox(r, item),
-      r && sec('What it would do', Effects(r)),
-      sec(r ? 'Try it another way' : 'The scenario', ScenarioForm(item, run)),
-      r && sec('Step by step', TraceList(item, r)),
+      r && sec(t('What it would do'), Effects(r)),
+      sec(r ? t('Try it another way') : t('The scenario'), ScenarioForm(item, run)),
+      r && sec(t('Step by step'), TraceList(item, r)),
     ],
     foot: [
-      button([h('i', { class: 'tri' }), r ? 'Play again' : 'Play'], again, 'primary play-again'),
-      r && button('Watch it again', () => playback(item.id), ''),
-      button('Clear', () => clearRun(item.id), 'quiet'),
+      button([h('i', { class: 'tri' }), r ? t('Play again') : t('Play')], again, 'primary play-again'),
+      r && button(t('Watch it again'), () => playback(item.id), ''),
+      button(t('Clear'), () => clearRun(item.id), 'quiet'),
     ],
   };
 };
@@ -481,8 +483,8 @@ function taskName(result, play) {
 /// A task that is due, as a person reads it: its job and its cadence.
 function dueText(result, name) {
   const tasks = (result.entry && result.entry.tasks) || [];
-  const t = tasks[Number((/:(\d+)$/.exec(name) || [])[1]) - 1];
-  return t ? t.job + ', ' + t.when + (t.timezone && t.timezone !== 'UTC' ? ' in ' + t.timezone : '') : name;
+  const task = tasks[Number((/:(\d+)$/.exec(name) || [])[1]) - 1];
+  return task ? (task.timezone && task.timezone !== 'UTC' ? t('{job}, {when} in {zone}', { job: task.job, when: task.when, zone: task.timezone }) : t('{job}, {when}', { job: task.job, when: task.when })) : name;
 }
 
 const MONTH_NAMES = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -590,7 +592,7 @@ function localText(run, now) {
   try {
     const k = clockIn(task.timezone, at);
     const pad = (n) => String(n).padStart(2, '0');
-    return ['. In ', task.timezone, ' that is ', ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][k.weekday], ' ', pad(k.hour), ':', pad(k.minute)].join('');
+    return ' ' + t('In {zone} that is {day} {time}.', { zone: task.timezone, day: [t('Sunday'), t('Monday'), t('Tuesday'), t('Wednesday'), t('Thursday'), t('Friday'), t('Saturday')][k.weekday], time: pad(k.hour) + ':' + pad(k.minute) });
   } catch (e) {
     return '';
   }

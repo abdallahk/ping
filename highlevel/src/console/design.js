@@ -6,30 +6,30 @@
 // the CSS that tweakcn and ui.shadcn.com/themes give) and goes out as one.
 'use strict';
 
-VIEWS.push(['design', 'Design']);
+VIEWS.push(['design', t('Design')]);
 if (sessionStorage.getItem('highlevel-view') === 'design') S.view = 'design';
 
 const MODES = ['theme', 'light', 'dark'];
 
 /// The tokens as the screens use them, in groups a person thinks in.
 const TOKEN_GROUPS = [
-  { key: 'brand', label: 'Brand colour', about: 'The colour of buttons, links and what is chosen, and the text on it.', names: ['primary', 'primary-foreground', 'ring'] },
-  { key: 'surfaces', label: 'Surfaces', about: 'The page, and the cards and menus on it.', names: ['background', 'foreground', 'card', 'card-foreground', 'popover', 'popover-foreground'] },
-  { key: 'quiet', label: 'Quiet colours', about: 'Secondary buttons, hovered rows, hints and labels.', names: ['secondary', 'secondary-foreground', 'muted', 'muted-foreground', 'accent', 'accent-foreground'] },
-  { key: 'lines', label: 'Lines and danger', about: 'Borders, the edges of inputs, and what deletes.', names: ['border', 'input', 'destructive', 'destructive-foreground'] },
-  { key: 'sidebar', label: 'Sidebar', about: 'The navigation beside every page.', names: ['sidebar', 'sidebar-foreground', 'sidebar-primary', 'sidebar-primary-foreground', 'sidebar-accent', 'sidebar-accent-foreground', 'sidebar-border', 'sidebar-ring'] },
-  { key: 'charts', label: 'Charts', about: 'The series of a chart, in order.', names: ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5'] },
+  { key: 'brand', label: t('Brand colour'), about: t('The colour of buttons, links and what is chosen, and the text on it.'), names: ['primary', 'primary-foreground', 'ring'] },
+  { key: 'surfaces', label: t('Surfaces'), about: t('The page, and the cards and menus on it.'), names: ['background', 'foreground', 'card', 'card-foreground', 'popover', 'popover-foreground'] },
+  { key: 'quiet', label: t('Quiet colours'), about: t('Secondary buttons, hovered rows, hints and labels.'), names: ['secondary', 'secondary-foreground', 'muted', 'muted-foreground', 'accent', 'accent-foreground'] },
+  { key: 'lines', label: t('Lines and danger'), about: t('Borders, the edges of inputs, and what deletes.'), names: ['border', 'input', 'destructive', 'destructive-foreground'] },
+  { key: 'sidebar', label: t('Sidebar'), about: t('The navigation beside every page.'), names: ['sidebar', 'sidebar-foreground', 'sidebar-primary', 'sidebar-primary-foreground', 'sidebar-accent', 'sidebar-accent-foreground', 'sidebar-border', 'sidebar-ring'] },
+  { key: 'charts', label: t('Charts'), about: t('The series of a chart, in order.'), names: ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5'] },
 ];
 
 /// Tailwind's palette, at the shades shadcn's own themes use: the darker in
 /// light mode, the lighter in dark mode.
 const PRESETS = [
-  { name: 'Neutral', light: null, dark: null },
-  { name: 'Blue', light: 'oklch(0.546 0.245 262.881)', dark: 'oklch(0.707 0.165 254.624)' },
-  { name: 'Green', light: 'oklch(0.627 0.194 149.214)', dark: 'oklch(0.792 0.209 151.711)' },
-  { name: 'Rose', light: 'oklch(0.586 0.253 17.585)', dark: 'oklch(0.712 0.194 13.428)' },
-  { name: 'Orange', light: 'oklch(0.646 0.222 41.116)', dark: 'oklch(0.75 0.183 55.934)' },
-  { name: 'Violet', light: 'oklch(0.541 0.281 293.009)', dark: 'oklch(0.702 0.183 293.541)' },
+  { name: t('Neutral'), light: null, dark: null },
+  { name: t('Blue'), light: 'oklch(0.546 0.245 262.881)', dark: 'oklch(0.707 0.165 254.624)' },
+  { name: t('Green'), light: 'oklch(0.627 0.194 149.214)', dark: 'oklch(0.792 0.209 151.711)' },
+  { name: t('Rose'), light: 'oklch(0.586 0.253 17.585)', dark: 'oklch(0.712 0.194 13.428)' },
+  { name: t('Orange'), light: 'oklch(0.646 0.222 41.116)', dark: 'oklch(0.75 0.183 55.934)' },
+  { name: t('Violet'), light: 'oklch(0.541 0.281 293.009)', dark: 'oklch(0.702 0.183 293.541)' },
 ];
 const BRAND_TOKENS = ['primary', 'ring', 'sidebar-primary'];
 /// Icons offered before a search: ones a mark is often made of.
@@ -37,12 +37,12 @@ const MARK_ICONS = ['Sparkles', 'ShoppingBag', 'Store', 'Rocket', 'Zap', 'Leaf',
   'Box', 'Package', 'Layers', 'Hexagon', 'Triangle', 'Feather', 'Mountain', 'Sun', 'Cloud', 'Coffee', 'BookOpen', 'GraduationCap',
   'Briefcase', 'Building2', 'Plane', 'Music', 'Camera', 'Palette', 'PenTool', 'Code', 'Terminal', 'Cpu', 'Database', 'Shield',
   'Activity', 'Anchor', 'Aperture', 'Atom', 'Award', 'Bird', 'Compass', 'Cookie', 'Dna', 'Fish', 'Flower2', 'Wallet'];
-const DENSITIES = [['compact', 'Compact', 0.9], ['default', 'Default', 1], ['comfortable', 'Comfortable', 1.1]];
+const DENSITIES = [['compact', t('Compact'), 0.9], ['default', t('Default'), 1], ['comfortable', t('Comfortable'), 1.1]];
 const FONTS = [
-  ['Kit', null],
-  ['System', 'ui-sans-serif, system-ui, sans-serif'],
-  ['Serif', 'ui-serif, Georgia, Cambria, "Times New Roman", serif'],
-  ['Mono', 'ui-monospace, SFMono-Regular, Menlo, monospace'],
+  [t('Kit'), null],
+  [t('System'), 'ui-sans-serif, system-ui, sans-serif'],
+  [t('Serif'), 'ui-serif, Georgia, Cambria, "Times New Roman", serif'],
+  [t('Mono'), 'ui-monospace, SFMono-Regular, Menlo, monospace'],
 ];
 
 // ---------------------------------------------------------------- the draft
@@ -206,14 +206,14 @@ function textOn(value) {
 /// A theme pasted in: a shadcn registry item, its cssVars, or CSS with
 /// `:root { … }` and `.dark { … }` (and `@theme { … }`) blocks.
 function readTheme(text) {
-  const t = text.trim();
-  if (!t) throw new Error('Paste a theme first.');
-  if (t.startsWith('{')) {
+  const given = text.trim();
+  if (!given) throw new Error(t('Paste a theme first.'));
+  if (given.startsWith('{')) {
     let value;
-    try { value = JSON.parse(t); } catch (e) { throw new Error('That is not JSON that can be read: ' + e.message); }
+    try { value = JSON.parse(given); } catch (e) { throw new Error(t('That is not JSON that can be read: {error}', { error: String(e.message) })); }
     const vars = value.cssVars || value;
     if (!vars || typeof vars !== 'object' || !['theme', 'light', 'dark'].some((m) => vars[m])) {
-      throw new Error('A theme is a shadcn registry item with cssVars, or the cssVars themselves: { "light": { … }, "dark": { … } }.');
+      throw new Error(t('A theme is a shadcn registry item with cssVars, or the cssVars themselves: { "light": { … }, "dark": { … } }.'));
     }
     const out = emptyTokens();
     for (const mode of MODES) {
@@ -224,7 +224,7 @@ function readTheme(text) {
   const out = emptyTokens();
   const block = /([^{}]+)\{([^{}]*)\}/g;
   let found = false;
-  for (const [, selector, body] of t.matchAll(block)) {
+  for (const [, selector, body] of given.matchAll(block)) {
     const sel = selector.trim();
     const mode = /\.dark\b/.test(sel) ? 'dark' : /@theme/.test(sel) ? 'theme' : /:root|html/.test(sel) ? 'light' : null;
     if (!mode) continue;
@@ -237,7 +237,7 @@ function readTheme(text) {
       out[target][name] = v.trim();
     }
   }
-  if (!found) throw new Error('No tokens were found: paste a registry item, its cssVars, or CSS with :root and .dark blocks.');
+  if (!found) throw new Error(t('No tokens were found: paste a registry item, its cssVars, or CSS with :root and .dark blocks.'));
   return { tokens: out, name: null };
 }
 
@@ -275,7 +275,7 @@ async function saveDesign() {
   await saveEntries([[ref, entry]], () => {
     S.design.draft = stored();
     S.design.saved = draftKey(S.design.draft);
-    toast(S.state.app ? 'Saved. The running app takes the new look at the next build.' : 'Saved to highlevel/ui.json. Apply to write it into the app.');
+    toast(S.state.app ? t('Saved. The running app takes the new look at the next build.') : t('Saved to highlevel/ui.json. Apply to write it into the app.'));
   });
 }
 
@@ -295,7 +295,7 @@ async function turnOnPages(spec) {
     S.design.saved = null;
     syncDesign();
     S.design.draft.tokens = { ...emptyTokens(), ...tried };
-    toast(designDirty() ? 'The pages are on. Save the tokens you tried, then review and apply.' : 'The pages are on. Review and apply to write them.');
+    toast(designDirty() ? t('The pages are on. Save the tokens you tried, then review and apply.') : t('The pages are on. Review and apply to write them.'));
   });
 }
 
@@ -306,25 +306,25 @@ function DesignRail() {
   const ui = uiState();
   const go = (key) => (e) => { e.preventDefault(); designGo(key); };
   return h('nav', { class: 'rail rail-design' },
-    h('div', { class: 'rail-head' }, 'The app'),
-    h('a', { class: 'rail-link', href: '#dz-nav', onclick: go('nav') }, 'Navigation', h('span', { class: 'sub' }, shellNav().layout === 'header' ? 'Across the top' : 'Down the side')),
-    h('a', { class: 'rail-link', href: '#dz-look', onclick: go('look') }, 'Light and dark', h('span', { class: 'sub' }, shellLook().dark ? 'Both' : 'Light only')),
-    h('a', { class: 'rail-link', href: '#dz-mark', onclick: go('mark') }, 'Mark and name', h('span', { class: 'sub' }, { kit: 'The kit’s', letters: 'Letters', icon: 'Icon', image: 'Image' }[markOf(shellBrand())])),
-    h('a', { class: 'rail-link', href: '#dz-shape', onclick: go('shape') }, 'Shape', h('span', { class: 'sub' }, densityWord())),
-    S.state.icons && h('a', { class: 'rail-link', href: '#dz-icons', onclick: go('icons') }, 'Icons', h('span', { class: 'sub' }, iconsWord())),
-    h('div', { class: 'rail-head' }, 'Tokens'),
-    [['presets', 'Presets'], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['type', 'Type'], ['more', 'Other tokens']]
+    h('div', { class: 'rail-head' }, t('The app')),
+    h('a', { class: 'rail-link', href: '#dz-nav', onclick: go('nav') }, t('Navigation'), h('span', { class: 'sub' }, shellNav().layout === 'header' ? t('Across the top') : t('Down the side'))),
+    h('a', { class: 'rail-link', href: '#dz-look', onclick: go('look') }, t('Light and dark'), h('span', { class: 'sub' }, shellLook().dark ? t('Both') : t('Light only'))),
+    h('a', { class: 'rail-link', href: '#dz-mark', onclick: go('mark') }, t('Mark and name'), h('span', { class: 'sub' }, { kit: t('The kit’s'), letters: t('Letters'), icon: t('Icon'), image: t('Image') }[markOf(shellBrand())])),
+    h('a', { class: 'rail-link', href: '#dz-shape', onclick: go('shape') }, t('Shape'), h('span', { class: 'sub' }, densityWord())),
+    S.state.icons && h('a', { class: 'rail-link', href: '#dz-icons', onclick: go('icons') }, t('Icons'), h('span', { class: 'sub' }, iconsWord())),
+    h('div', { class: 'rail-head' }, t('Tokens')),
+    [['presets', t('Presets')], ...TOKEN_GROUPS.map((g) => [g.key, g.label]), ['type', t('Fonts')], ['more', t('Other tokens')]]
       .map(([key, label]) => h('a', { class: 'rail-link', href: '#dz-' + key, onclick: (e) => { e.preventDefault(); designGo(key); } }, label)),
-    h('div', { class: 'rail-head' }, 'Pages'),
+    h('div', { class: 'rail-head' }, t('Pages')),
     ui
       ? (ui.screens.length
         ? ui.screens.map((s) => h('a', { class: 'rail-link', href: '#dz-pages', onclick: (e) => { e.preventDefault(); designGo('pages'); } }, s.title, h('span', { class: 'sub mono' }, pagePath(s))))
-        : h('p', { class: 'rail-note muted' }, 'No model is in the API yet.'))
-      : h('p', { class: 'rail-note muted' }, 'Not on yet.'),
+        : h('p', { class: 'rail-note muted' }, t('No model is in the API yet.')))
+      : h('p', { class: 'rail-note muted' }, t('Not on yet.')),
     h('div', { class: 'rail-foot' },
-      h('button', { class: 'rail-link', onclick: () => openPanel('design-import') }, 'Import a shadcn theme'),
-      ui && h('button', { class: 'rail-link', onclick: () => openPanel('design-export') }, 'Export as a registry item'),
-      h('button', { class: 'rail-link', onclick: () => switchView('board') }, 'Storyboard')));
+      h('button', { class: 'rail-link', onclick: () => openPanel('design-import') }, t('Import a shadcn theme')),
+      ui && h('button', { class: 'rail-link', onclick: () => openPanel('design-export') }, t('Export as a registry item')),
+      h('button', { class: 'rail-link', onclick: () => switchView('board') }, t('Storyboard'))));
 }
 
 function designGo(key) {
@@ -347,13 +347,13 @@ function Design() {
   return h('main', { class: 'design dz-room', 'data-view': 'design' },
     h('header', { class: 'dz-top' },
       h('div', {},
-        h('h1', {}, 'Design'),
-        h('p', { class: 'muted' }, 'The app’s own pages sit on the shadcn Laravel starter kit, and look as its design tokens say. Change a token and see it at once, in light and dark; what you leave alone stays the kit’s.')),
+        h('h1', {}, t('Design')),
+        h('p', { class: 'muted' }, t('The app’s own pages sit on the shadcn Laravel starter kit, and look as its design tokens say. Change a token and see it at once, in light and dark; what you leave alone stays the kit’s.'))),
       ui && h('div', { class: 'dz-actions' },
-        d.changedUnder && h('span', { class: 'pill warn', title: 'Something else changed highlevel/ui.json while this draft was open. Saving puts the draft in its place.' }, 'Changed on disk'),
-        dirty ? h('span', { class: 'pill quiet' }, 'Not saved') : h('span', { class: 'pill ok' }, 'Saved'),
-        button('Discard', discardDesign, '', { disabled: !dirty }),
-        button('Save', saveDesign, 'primary', { disabled: !dirty }))),
+        d.changedUnder && h('span', { class: 'pill warn', title: t('Something else changed highlevel/ui.json while this draft was open. Saving puts the draft in its place.') }, t('Changed on disk')),
+        dirty ? h('span', { class: 'pill quiet' }, t('Not saved')) : h('span', { class: 'pill ok' }, t('Saved')),
+        button(t('Discard'), discardDesign, '', { disabled: !dirty }),
+        button(t('Save'), saveDesign, 'primary', { disabled: !dirty }))),
     ui ? null : TurnOn(),
     h('div', { class: 'dz-split' },
       h('div', { class: 'dz-editor' },
@@ -377,19 +377,19 @@ function TurnOn() {
   const apis = (appEntry().apis || []).map((a) => a.version);
   const spec = S.design.turnOn || (S.design.turnOn = { api: apis[0] || '', prefix: '' });
   return h('section', { class: 'dz-turn-on' },
-    h('h2', {}, 'Turn on the pages'),
-    h('p', {}, 'Highlevel draws a list, a form to create and a record page for each model of an API, with its endpoints as buttons, as Inertia and React pages in the shadcn Laravel starter kit. They use the API’s requests, resources and policies, and sit in the kit’s sidebar beside its own pages.'),
+    h('h2', {}, t('Turn on the pages')),
+    h('p', {}, t('Highlevel draws a list, a form to create and a record page for each model of an API, with its endpoints as buttons, as Inertia and React pages in the shadcn Laravel starter kit. They use the API’s requests, resources and policies, and sit in the kit’s sidebar beside its own pages.')),
     h('div', { class: 'muted' },
       madeHere()
-        ? h('p', {}, 'They need an app made from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + '), as ', code('highlevel new'), ' makes one. ', code('highlevel doctor'), ' says whether this app has what they need, with the command for what it lacks.')
-        : h('p', {}, 'They are drawn in the app made from the starter kit (' + (LANGS[appLang()] || LANGS.php).kit + ') around these entries, in this folder. Until then the tokens can be tried here, on the kit’s own look.'),
-      !madeHere() && h('details', { class: 'more', open: S.make.running }, h('summary', {}, 'Make the app'), MakeApp(appLang(), !!S.state.ui))),
+        ? h('p', {}, t('They need an app made from the starter kit ({kit}), as {make} makes one. {doctor} says whether this app has what they need, with the command for what it lacks.', { kit: String((LANGS[appLang()] || LANGS.php).kit), make: code('highlevel new'), doctor: code('highlevel doctor') }))
+        : h('p', {}, t('They are drawn in the app made from the starter kit ({kit}) around these entries, in this folder. Until then the tokens can be tried here, on the kit’s own look.', { kit: String((LANGS[appLang()] || LANGS.php).kit) })),
+      !madeHere() && h('details', { class: 'more', open: S.make.running }, h('summary', {}, t('Make the app')), MakeApp(appLang(), !!S.state.ui))),
     apis.length
       ? h('div', { class: 'dz-turn-on-form' },
-        field('API', select(spec.api, apis, (v) => { spec.api = v; })),
-        field('Served under', input(spec.prefix, (v) => { spec.prefix = v; }, { placeholder: 'nothing, or admin' }), 'A path in front of every page, if any.'),
-        button('Turn on the pages', () => turnOnPages(spec), 'primary'))
-      : h('p', { class: 'notice quiet' }, 'The pages are drawn from an API. Add one first, with a model in it.'));
+        field(t('API'), select(spec.api, apis, (v) => { spec.api = v; })),
+        field(t('Served under'), input(spec.prefix, (v) => { spec.prefix = v; }, { placeholder: t('nothing, or admin') }), t('A path in front of every page, if any.')),
+        button(t('Turn on the pages'), () => turnOnPages(spec), 'primary'))
+      : h('p', { class: 'notice quiet' }, t('The pages are drawn from an API. Add one first, with a model in it.')));
 }
 
 // ---------------------------------------------------------------- the app's shell
@@ -412,19 +412,19 @@ function NavSettings() {
     type: 'button', class: 'dz-layout' + (nav.layout === layout ? ' on' : ''), role: 'radio', 'aria-checked': nav.layout === layout ? 'true' : 'false',
     onclick: () => setShell('nav', 'layout', layout),
   }, h('i', { class: 'dz-layout-draw ' + layout }, h('b'), h('u')), h('span', {}, name), h('span', { class: 'sub' }, about));
-  return section('nav', 'Navigation', 'Where the app’s pages are listed: the kit’s sidebar or its header, with the kit’s own links beside them.',
-    h('div', { class: 'dz-layouts', role: 'radiogroup', 'aria-label': 'Navigation' },
-      tile('sidebar', 'Sidebar', 'Down the side'),
-      tile('header', 'Header', 'Across the top')),
+  return section('nav', t('Navigation'), t('Where the app’s pages are listed: the kit’s sidebar or its header, with the kit’s own links beside them.'),
+    h('div', { class: 'dz-layouts', role: 'radiogroup', 'aria-label': t('Navigation') },
+      tile('sidebar', t('Sidebar'), t('Down the side')),
+      tile('header', t('Header'), t('Across the top'))),
     h('div', { class: 'dz-options' },
-      side && option('Sidebar', 'Inset sets the page on the sidebar’s colour.',
-        Choice(nav.variant, [['inset', 'Inset'], ['sidebar', 'Edge to edge'], ['floating', 'Floating']], (v) => setShell('nav', 'variant', v), 'Sidebar')),
-      side && option('Closing it', nav.collapsible === 'none' ? 'It stays open: there is no button to close it.' : 'The button by the page’s title closes it. Try it in the preview.',
-        Choice(nav.collapsible, [['icon', 'To its icons'], ['offcanvas', 'Out of sight'], ['none', 'Stays open']], (v) => setShell('nav', 'collapsible', v), 'Closing it')),
-      option('Grouped by domain', nav.groups
-        ? (side ? 'A heading over each domain’s pages.' : 'A menu for each domain, and a link for a domain of one page.')
-        : 'Every page a link of its own, in one list.',
-      Switch(nav.groups, (v) => setShell('nav', 'groups', v), 'Grouped by domain'))),
+      side && option(t('Sidebar'), t('Inset sets the page on the sidebar’s colour.'),
+        Choice(nav.variant, [['inset', t('Inset')], ['sidebar', t('Edge to edge')], ['floating', t('Floating')]], (v) => setShell('nav', 'variant', v), t('Sidebar'))),
+      side && option(t('Closing it'), nav.collapsible === 'none' ? t('It stays open: there is no button to close it.') : t('The button by the page’s title closes it. Try it in the preview.'),
+        Choice(nav.collapsible, [['icon', t('To its icons')], ['offcanvas', t('Out of sight')], ['none', t('Stays open')]], (v) => setShell('nav', 'collapsible', v), t('Closing it'))),
+      option(t('Grouped by domain'), nav.groups
+        ? (side ? t('A heading over each domain’s pages.') : t('A menu for each domain, and a link for a domain of one page.'))
+        : t('Every page a link of its own, in one list.'),
+      Switch(nav.groups, (v) => setShell('nav', 'groups', v), t('Grouped by domain')))),
     NavPlaces(nav, side));
 }
 
@@ -439,13 +439,13 @@ function NavPlaces(nav, side) {
   const items = shellMenu();
   const domains = [...new Set(items.map((i) => i.domain).filter(Boolean))];
   const ofDomain = (d) => (k) => items.some((i) => i.key === k && i.domain === d);
-  const place = (label, on, onpick, off) => Choice(on ? 'bottom' : 'top', [['top', 'Top', off], ['bottom', 'Bottom', off]], onpick, label + ': top or bottom');
+  const place = (label, on, onpick, off) => Choice(on ? 'bottom' : 'top', [['top', t('Top'), off], ['bottom', t('Bottom'), off]], onpick, t('{name}: top or bottom', { name: String(label) }));
   const row = (item, inner) => {
     const withDomain = item.domain && bottom.includes('domain:' + item.domain);
     return h('div', { class: 'dz-place' + (inner ? ' inner' : ''), 'data-key': item.key },
       h('span', { class: 'dz-place-name' }, ShellIcon(item.icon), h('span', {}, item.title)),
       place(item.title, down(item), (v) => move(v === 'bottom' ? [...bottom, item.key] : bottom.filter((k) => k !== item.key)),
-        withDomain ? 'At the foot with the rest of ' + title(item.domain) + ': move the domain' : null));
+        withDomain ? t('At the foot with the rest of {domain}: move the domain', { domain: title(item.domain) }) : null));
   };
   const domainRow = (d) => {
     const key = 'domain:' + d;
@@ -455,35 +455,35 @@ function NavPlaces(nav, side) {
       place(d, bottom.includes(key), (v) => move(v === 'bottom' ? [...bottom.filter((k) => !ofDomain(d)(k)), key] : bottom.filter((k) => k !== key && !ofDomain(d)(k)))));
   };
   return h('div', { class: 'dz-places' },
-    h('div', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, 'Top or bottom'),
-      h('span', { class: 'dz-option-about' }, side ? 'Links at the bottom sit at the foot of the sidebar, smaller. A domain moves with its pages.' : 'Links at the bottom come last in the header. A domain moves with its pages.')),
+    h('div', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, t('Top or bottom')),
+      h('span', { class: 'dz-option-about' }, side ? t('Links at the bottom sit at the foot of the sidebar, smaller. A domain moves with its pages.') : t('Links at the bottom come last in the header. A domain moves with its pages.'))),
     items.filter((i) => !i.domain).map((i) => row(i)),
     domains.map((d) => [domainRow(d), items.filter((i) => i.domain === d).map((i) => row(i, true))]));
 }
 
 function LookSettings() {
   const look = shellLook();
-  const noDark = look.dark ? null : 'The app has no dark mode.';
-  return section('look', 'Light and dark', 'Which modes the app has, which it opens in, and where its people choose.',
+  const noDark = look.dark ? null : t('The app has no dark mode.');
+  return section('look', t('Light and dark'), t('Which modes the app has, which it opens in, and where its people choose.'),
     h('div', { class: 'dz-options' },
-      option('Dark mode', look.dark ? 'Pages follow the mode chosen, or the computer’s.' : 'Every page is light, whatever the computer says.',
-        Switch(look.dark, (v) => setShell('appearance', 'dark', v), 'Dark mode')),
-      option('Opens in', look.dark
-        ? (look.default === 'system' ? 'The computer’s mode, until someone picks one.' : 'This mode, until someone picks another.')
-        : 'Light: there is nothing else.',
-      Choice(look.dark ? look.default : 'light', [['system', 'System', noDark], ['light', 'Light'], ['dark', 'Dark', noDark]], (v) => setShell('appearance', 'default', v), 'Opens in')),
-      option('A light/dark button in the top bar', !look.dark ? 'With one mode there is nothing to switch.'
-        : look.toggle ? 'One press for the other mode, beside the bell. Settings keeps light, dark and system.' : 'Only in Settings, under Appearance.',
-      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), 'A light/dark button in the top bar', null, false, noDark))));
+      option(t('Dark mode'), look.dark ? t('Pages follow the mode chosen, or the computer’s.') : t('Every page is light, whatever the computer says.'),
+        Switch(look.dark, (v) => setShell('appearance', 'dark', v), t('Dark mode'))),
+      option(t('Opens in'), look.dark
+        ? (look.default === 'system' ? t('The computer’s mode, until someone picks one.') : t('This mode, until someone picks another.'))
+        : t('Light: there is nothing else.'),
+      Choice(look.dark ? look.default : 'light', [['system', t('System'), noDark], ['light', t('Light')], ['dark', t('Dark'), noDark]], (v) => setShell('appearance', 'default', v), t('Opens in'))),
+      option(t('A light/dark button in the top bar'), !look.dark ? t('With one mode there is nothing to switch.')
+        : look.toggle ? t('One press for the other mode, beside the bell. Settings keeps light, dark and system.') : t('Only in Settings, under Appearance.'),
+      Switch(look.toggle && look.dark, (v) => setShell('appearance', 'toggle', v), t('A light/dark button in the top bar'), null, false, noDark))));
 }
 
 function ModeSwitch() {
   return h('div', { class: 'dz-mode' },
-    h('span', { class: 'muted' }, 'Editing'),
-    h('div', { class: 'seg' }, [['light', 'Light'], ['dark', 'Dark']].map(([mode, label]) =>
+    h('span', { class: 'muted' }, t('Editing')),
+    h('div', { class: 'seg' }, [['light', t('Light')], ['dark', t('Dark')]].map(([mode, label]) =>
       h('button', { class: S.design.mode === mode ? 'on' : '', onclick: () => { S.design.mode = mode; sessionStorage.setItem('highlevel-design-mode', mode); render(); } }, label))),
-    h('span', { class: 'hint' }, S.design.mode === 'light' ? 'A light token leaves dark mode as it is.'
-      : shellLook().dark ? 'A dark token leaves light mode as it is.' : 'The app has no dark mode: dark tokens are kept, and no page uses them.'));
+    h('span', { class: 'hint' }, S.design.mode === 'light' ? t('A light token leaves dark mode as it is.')
+      : shellLook().dark ? t('A dark token leaves light mode as it is.') : t('The app has no dark mode: dark tokens are kept, and no page uses them.')));
 }
 
 function section(key, label, about, ...body) {
@@ -495,11 +495,11 @@ function section(key, label, about, ...body) {
 function Presets() {
   const current = (mode) => valueOf(mode, 'primary');
   const chosen = PRESETS.find((p) => (p.light ? same(current('light'), p.light) && same(current('dark'), p.dark) : !isSet('light', 'primary') && !isSet('dark', 'primary')));
-  return section('presets', 'Presets', 'A brand colour for buttons, focus rings and the sidebar, in both modes. Fine-tune it below.',
+  return section('presets', t('Presets'), t('A brand colour for buttons, focus rings and the sidebar, in both modes. Fine-tune it below.'),
     h('div', { class: 'dz-presets' }, PRESETS.map((p) => h('button', {
       type: 'button',
       class: 'dz-preset' + (p === chosen ? ' on' : ''),
-      title: p.light ? `${p.light} in light, ${p.dark} in dark` : 'The kit’s own black and white',
+      title: p.light ? t('{light} in light, {dark} in dark', { light: p.light, dark: p.dark }) : t('The kit’s own black and white'),
       onclick: () => applyPreset(p),
     }, h('i', { style: `background:${p.light || kitOf('light', 'primary')}` }), h('i', { style: `background:${p.dark || kitOf('dark', 'primary')}` }), p.name))));
 }
@@ -534,7 +534,7 @@ function TokenRow(mode, name, more) {
   const set = isSet(mode, name);
   const row = h('div', { class: 'dz-row' + (set ? ' is-set' : ''), 'data-token': mode + ':' + name },
     colour
-      ? h('label', { class: 'dz-swatch', title: 'Pick a colour' },
+      ? h('label', { class: 'dz-swatch', title: t('Pick a colour') },
         h('i', { style: `background:${cssColour(value)}` }),
         h('input', { type: 'color', value: toHex(value), oninput: (e) => { const v = hexToOklch(e.target.value); setToken(mode, name, v); refreshRow(row, mode, name, v); } }))
       : h('span', { class: 'dz-swatch none' }),
@@ -552,8 +552,8 @@ function TokenRow(mode, name, more) {
 function ResetToken(mode, name) {
   const kit = kitOf(mode, name);
   return isSet(mode, name)
-    ? h('button', { class: 'dz-reset', type: 'button', title: 'Back to the kit’s: ' + (kit === undefined ? 'none' : kit), onclick: () => { setToken(mode, name, null); render(); } }, kit === undefined ? 'Remove' : 'Kit')
-    : h('span', { class: 'dz-reset quiet' }, 'kit');
+    ? h('button', { class: 'dz-reset', type: 'button', title: kit === undefined ? t('Back to the kit’s: none') : t('Back to the kit’s: {value}', { value: String(kit) }), onclick: () => { setToken(mode, name, null); render(); } }, kit === undefined ? t('Remove') : t('Kit'))
+    : h('span', { class: 'dz-reset quiet' }, t('kit'));
 }
 
 /// After a keystroke: the row and the previews follow, and the rest is left
@@ -580,7 +580,7 @@ function refreshSaved() {
   const discard = root.querySelector('.dz-actions .btn:not(.primary)');
   if (discard) discard.disabled = !dirty;
   const pill = root.querySelector('.dz-actions .pill.ok, .dz-actions .pill.quiet');
-  if (pill) { pill.className = 'pill ' + (dirty ? 'quiet' : 'ok'); pill.textContent = dirty ? 'Not saved' : 'Saved'; }
+  if (pill) { pill.className = 'pill ' + (dirty ? 'quiet' : 'ok'); pill.textContent = dirty ? t('Not saved') : t('Saved'); }
 }
 
 // ---------------------------------------------------------------- the mark and the name
@@ -622,26 +622,26 @@ function MarkSettings() {
     render();
   };
   const nameKind = typeof brand.name !== 'string' ? 'app' : brand.name === '' ? 'none' : 'own';
-  const tileAbout = brand.tile !== false ? 'On a square of the sidebar’s brand colour, rounded as the corners are.' : 'The mark alone, in the text colour.';
-  return section('mark', 'Mark and name', 'Where the kit draws its logo: the sidebar or the header, the menu on a phone, and the sign-in pages. The browser’s icon is drawn from it.',
+  const tileAbout = brand.tile !== false ? t('On a square of the sidebar’s brand colour, rounded as the corners are.') : t('The mark alone, in the text colour.');
+  return section('mark', t('Mark and name'), t('Where the kit draws its logo: the sidebar or the header, the menu on a phone, and the sign-in pages. The browser’s icon is drawn from it.'),
     h('div', { class: 'dz-options' },
-      option('Mark', { kit: 'The kit’s own logo.', letters: 'One or two letters, in the app’s type.', icon: 'One of lucide’s icons, as the pages use.', image: 'An SVG, PNG, JPEG, WebP or GIF of at most 1 MB.' }[shown],
-        Choice(shown, [['kit', 'Kit'], ['letters', 'Letters'], ['icon', 'Icon'], ['image', 'Image']], pickMark, 'Mark')),
+      option(t('Mark'), { kit: t('The kit’s own logo.'), letters: t('One or two letters, in the app’s type.'), icon: t('One of lucide’s icons, as the pages use.'), image: t('An SVG, PNG, JPEG, WebP or GIF of at most 1 MB.') }[shown],
+        Choice(shown, [['kit', t('Kit')], ['letters', t('Letters')], ['icon', t('Icon')], ['image', t('Image')]], pickMark, t('Mark'))),
       shown === 'letters' && h('div', { class: 'dz-option dz-option-body' },
-        h('input', { type: 'text', class: 'dz-letters', maxlength: '2', value: brand.letters || '', 'aria-label': 'Letters', spellcheck: 'false', autocomplete: 'off',
+        h('input', { type: 'text', class: 'dz-letters', maxlength: '2', value: brand.letters || '', 'aria-label': t('Letters'), spellcheck: 'false', autocomplete: 'off',
           oninput: (e) => { const v = e.target.value.replace(/\s/g, ''); S.design.lastLetters = v; d.brand = { ...d.brand, letters: v || undefined }; S.design.markTab = 'letters'; repaintBrand(); } }),
-        h('span', { class: 'dz-option-about' }, 'Without spaces: S, Nw, 42.')),
+        h('span', { class: 'dz-option-about' }, t('Without spaces: S, Nw, 42.'))),
       shown === 'icon' && h('div', { class: 'dz-option dz-option-body' }, IconPicker({ key: 'brand', current: brand.icon, suggest: MARK_ICONS,
         onpick: (name) => { S.design.lastIcon = name; S.design.markTab = 'icon'; setBrand({ ...clear, icon: name }); } })),
       shown === 'image' && h('div', { class: 'dz-option dz-option-body' }, ImagePicker(brand)),
-      option('Name beside it', nameKind === 'app' ? 'The app’s name, as APP_NAME sets it.' : nameKind === 'none' ? 'The mark alone, as for a logo that holds the name.' : 'A name of its own, in place of the app’s.',
-        Choice(nameKind, [['app', 'The app’s'], ['own', 'Its own'], ['none', 'None']], (v) => setBrand({ name: v === 'app' ? undefined : v === 'none' ? '' : brand.name || title(appEntry().name || 'App') }), 'Name beside it')),
+      option(t('Name beside it'), nameKind === 'app' ? t('The app’s name, as APP_NAME sets it.') : nameKind === 'none' ? t('The mark alone, as for a logo that holds the name.') : t('A name of its own, in place of the app’s.'),
+        Choice(nameKind, [['app', t('The app’s')], ['own', t('Its own')], ['none', t('None')]], (v) => setBrand({ name: v === 'app' ? undefined : v === 'none' ? '' : brand.name || title(appEntry().name || 'App') }), t('Name beside it'))),
       nameKind === 'own' && h('div', { class: 'dz-option dz-option-body' },
-        h('input', { type: 'text', class: 'dz-brand-name', maxlength: '60', value: brand.name, 'aria-label': 'Name', autocomplete: 'off',
+        h('input', { type: 'text', class: 'dz-brand-name', maxlength: '60', value: brand.name, 'aria-label': t('Name'), autocomplete: 'off',
           oninput: (e) => { d.brand = { ...d.brand, name: e.target.value }; repaintBrand(); } })),
-      option('On a tile', tileAbout, Switch(brand.tile !== false, (v) => setBrand({ tile: v }), 'On a tile')),
-      option('The browser’s icon', markOf(brand) === 'kit' ? 'The kit’s, until the app has a mark of its own.' : brand.favicon !== false ? 'Drawn from the mark, in light and dark as the computer is.' : 'The kit’s own.',
-        Switch(brand.favicon !== false && markOf(brand) !== 'kit', (v) => setBrand({ favicon: v }), 'The browser’s icon', null, false, markOf(brand) === 'kit' ? 'The app has no mark of its own.' : null))),
+      option(t('On a tile'), tileAbout, Switch(brand.tile !== false, (v) => setBrand({ tile: v }), t('On a tile'))),
+      option(t('The browser’s icon'), markOf(brand) === 'kit' ? t('The kit’s, until the app has a mark of its own.') : brand.favicon !== false ? t('Drawn from the mark, in light and dark as the computer is.') : t('The kit’s own.'),
+        Switch(brand.favicon !== false && markOf(brand) !== 'kit', (v) => setBrand({ favicon: v }), t('The browser’s icon'), null, false, markOf(brand) === 'kit' ? t('The app has no mark of its own.') : null))),
     BrowserTabs());
 }
 
@@ -653,7 +653,7 @@ function BrowserTabs() {
   const tab = (mode) => h('div', { class: 'dz-tab dz-tab-' + mode, 'data-mode': mode, style: previewVars(mode) },
     own ? BrandMark(brand, 'fav') : h('i', { class: 'sh-logo fav kit-fav' }),
     h('span', {}, 'Dashboard - ' + name));
-  return h('div', { class: 'dz-tabs', 'aria-label': 'The browser’s tab' }, tab('light'), shellLook().dark && tab('dark'));
+  return h('div', { class: 'dz-tabs', 'aria-label': t('The browser’s tab') }, tab('light'), shellLook().dark && tab('dark'));
 }
 
 function ImagePicker(brand) {
@@ -663,7 +663,7 @@ function ImagePicker(brand) {
     input.onchange = () => {
       const file = input.files && input.files[0];
       if (!file) return;
-      if (file.size > 1024 * 1024) return toast(`The image is ${Math.round(file.size / 1024)} KB; a mark may be at most 1024 KB.`, 'bad');
+      if (file.size > 1024 * 1024) return toast(t('The image is {size} KB; a mark may be at most 1024 KB.', { size: Math.round(file.size / 1024) }), 'bad');
       const reader = new FileReader();
       reader.onload = () => {
         d.images = { ...(d.images || {}), [which]: reader.result };
@@ -679,14 +679,14 @@ function ImagePicker(brand) {
   const light = brand.image && brandImage(brand.image);
   const dark = brand.image_dark && brandImage(brand.image_dark);
   const slot = (which, url, label, about) => h('div', { class: 'dz-image ' + which },
-    h('span', { class: 'dz-image-well' }, url ? h('img', { src: url, alt: '' }) : h('span', { class: 'muted' }, 'None')),
+    h('span', { class: 'dz-image-well' }, url ? h('img', { src: url, alt: '' }) : h('span', { class: 'muted' }, t('None'))),
     h('span', { class: 'dz-option-text' }, h('span', { class: 'dz-option-name' }, label), h('span', { class: 'dz-option-about' }, about)),
     h('span', { class: 'dz-image-acts' },
-      button(url ? 'Replace' : 'Choose…', () => choose(which)),
-      which === 'dark' && url && button('Remove', () => { if (d.images) delete d.images.dark; setBrand({ image_dark: undefined }); })));
+      button(url ? t('Replace') : t('Choose…'), () => choose(which)),
+      which === 'dark' && url && button(t('Remove'), () => { if (d.images) delete d.images.dark; setBrand({ image_dark: undefined }); })));
   return h('div', { class: 'dz-images' },
-    slot('light', light, 'Image', 'Kept as SVG in highlevel/brand/. One that runs scripts or loads from elsewhere is refused.'),
-    brand.image && slot('dark', dark, 'In dark mode', dark ? 'Drawn where the page is dark.' : 'For when the image would not show on a dark sidebar.'));
+    slot('light', light, t('Image'), t('Kept as SVG in highlevel/brand/. One that runs scripts or loads from elsewhere is refused.')),
+    brand.image && slot('dark', dark, t('In dark mode'), dark ? t('Drawn where the page is dark.') : t('For when the image would not show on a dark sidebar.')));
 }
 
 // ---------------------------------------------------------------- icons
@@ -695,7 +695,7 @@ function ImagePicker(brand) {
 function iconsWord() {
   const list = (S.state.icons && S.state.icons.icons) || [];
   const set = list.filter((s) => s.set).length;
-  return set ? set + ' set' : 'By default';
+  return set ? t.n(set, '{n} set', '{n} set') : t('By default');
 }
 
 /// Every slot an icon marks, as `ui icon` lists them, in groups: each model
@@ -709,9 +709,9 @@ function slotGroups() {
     return g;
   };
   for (const s of (S.state.icons && S.state.icons.icons) || []) {
-    if (s.kind === 'domain') group('domains', 'Domains', 'Their headings in the navigation').rows.push(s);
-    else if (s.kind === 'notification') group('notifications', 'Notifications', 'Their lines in the bell').rows.push(s);
-    else { const model = s.slot.split('.')[0]; group('model:' + model, title(model), 'Its pages, its own endpoints, the values of its enums').rows.push(s); }
+    if (s.kind === 'domain') group('domains', t('Domains'), t('Their headings in the navigation')).rows.push(s);
+    else if (s.kind === 'notification') group('notifications', t('Notifications'), t('Their lines in the bell')).rows.push(s);
+    else { const model = s.slot.split('.')[0]; group('model:' + model, title(model), t('Its pages, its own endpoints, the values of its enums')).rows.push(s); }
   }
   const rank = (g) => (g.key === 'domains' ? 1 : g.key === 'notifications' ? 2 : 0);
   return groups.map((g, i) => [g, i]).sort(([a, i], [b, j]) => rank(a) - rank(b) || i - j).map(([g]) => g);
@@ -738,13 +738,13 @@ function SlotRow(s) {
   return [
     h('button', {
       type: 'button', class: 'dz-slot' + (open ? ' open' : '') + (s.set ? ' is-set' : ''), 'data-slot': s.slot, 'aria-expanded': open ? 'true' : 'false',
-      title: s.set ? 'Chosen for it' : s.icon ? 'From the words of its name' : 'None of the words of its name is known',
+      title: s.set ? t('Chosen for it') : s.icon ? t('From the words of its name') : t('None of the words of its name is known'),
       onclick: () => openPicker(key),
     },
     h('span', { class: 'ip-well' + (s.icon ? '' : ' quiet') }, s.icon ? LucideIcon(s.icon) : null),
     h('span', { class: 'dz-slot-text' }, h('span', { class: 'dz-slot-name' }, slotWords(s)), h('span', { class: 'dz-slot-key mono' }, s.slot)),
-    h('span', { class: 'dz-slot-icon mono' }, s.icon ? s.icon + (s.own ? ', yours' : '') : ''),
-    h('span', { class: 'dz-slot-how ' + how.replace(' ', '-') }, how)),
+    h('span', { class: 'dz-slot-icon mono' }, s.icon ? (s.own ? t('{icon}, yours', { icon: String(s.icon) }) : s.icon) : ''),
+    h('span', { class: 'dz-slot-how ' + how.replace(' ', '-') }, s.set ? t('set') : s.icon ? t('by default') : t('none'))),
     open && h('div', { class: 'dz-slot-pick' }, IconPicker({
       key, current: s.icon, close: true, isDefault: !s.set,
       onpick: (name) => setSlotIcon(s.slot, name, key),
@@ -757,20 +757,20 @@ function SlotRow(s) {
 function StandardRows() {
   const standard = (S.state.icons && S.state.icons.standard) || {};
   return Object.entries(standard).map(([action, icon]) => h('div', {
-    class: 'dz-slot fixed', 'data-action': action, title: 'Drawn alike on every model, so that a button means one thing wherever it is',
+    class: 'dz-slot fixed', 'data-action': action, title: t('Drawn alike on every model, so that a button means one thing wherever it is'),
   },
   h('span', { class: 'ip-well' }, LucideIcon(icon)),
   h('span', { class: 'dz-slot-text' }, h('span', { class: 'dz-slot-name' }, title(action)), h('span', { class: 'dz-slot-key mono' }, action)),
   h('span', { class: 'dz-slot-icon mono' }, icon),
-  h('span', { class: 'dz-slot-how fixed' }, 'fixed')));
+  h('span', { class: 'dz-slot-how fixed' }, t('fixed'))));
 }
 
 function IconsSettings() {
   const head = (label, about) => h('div', { class: 'dz-slot-head' }, h('span', {}, label), about && h('span', { class: 'muted' }, about));
-  return section('icons', 'Icons', ['What marks each thing on the pages: a model, its own endpoints, the values of its enums, a domain, a notification. One left alone takes an icon from the words of its name. A choice is saved at once, as ', code('highlevel ui icon'), ' saves it.'],
+  return section('icons', t('Icons'), t('What marks each thing on the pages: a model, its own endpoints, the values of its enums, a domain, a notification. One left alone takes an icon from the words of its name. A choice is saved at once, as {command} saves it.', { command: code('highlevel ui icon') }),
     h('div', { class: 'dz-slots' },
       slotGroups().map((g) => h('div', { class: 'dz-slot-group', 'data-group': g.key }, head(g.label, g.about), g.rows.map(SlotRow))),
-      h('div', { class: 'dz-slot-group', 'data-group': 'standard' }, head('Standard actions', 'The same on every model'), StandardRows())));
+      h('div', { class: 'dz-slot-group', 'data-group': 'standard' }, head(t('Standard actions'), t('The same on every model')), StandardRows())));
 }
 
 // ---------------------------------------------------------------- shape
@@ -790,6 +790,16 @@ function densityWord() {
   const named = DENSITIES.find(([, , r]) => Math.abs(r - d) < 1e-6);
   return named ? named[1] : Math.round(d * 100) + '%';
 }
+
+/// A shadow preset's name and what it does, in the console's language. A
+/// preset the console does not know yet is shown as the server names it.
+const SHADOW_WORDS = {
+  flat: () => [t('Flat'), t('Buttons, fields and cards lie flat on the page, set apart by their borders; menus and dialogs keep a shadow.')],
+  kit: () => [t('Kit'), t("Tailwind's own, as the kit has them.")],
+  raised: () => [t('Raised'), t('Softer and wider, so cards and menus stand off the page.')],
+};
+const shadowName = (p) => (SHADOW_WORDS[p.name] ? SHADOW_WORDS[p.name]()[0] : p.name[0].toUpperCase() + p.name.slice(1));
+const shadowAbout = (p) => (SHADOW_WORDS[p.name] ? SHADOW_WORDS[p.name]()[1] : p.about.replace(/^./, (c) => c.toUpperCase()) + '.');
 
 /// The preset the shadows are, as the draft has them.
 function shadowPresetNow() {
@@ -825,29 +835,29 @@ function ShapeSettings() {
   const r = remOf(valueOf('light', 'radius'));
   const d = densityNow();
   const preset = shadowPresetNow();
-  const corners = (v) => (v === 0 ? 'Square' : num(v, 4) + 'rem · ' + num(v * 16, 1) + 'px');
+  const corners = (v) => (v === 0 ? t('Square') : num(v, 4) + 'rem · ' + num(v * 16, 1) + 'px');
   const named = DENSITIES.find(([, , ratio]) => Math.abs(ratio - d) < 1e-6);
-  return section('shape', 'Shape', 'How round the corners are, how close things sit, and how shadows fall: the radius, Tailwind’s spacing and its shadows, as tokens.',
+  return section('shape', t('Shape'), t('How round the corners are, how close things sit, and how shadows fall: the radius, Tailwind’s spacing and its shadows, as tokens.'),
     h('div', { class: 'dz-options' },
-      option('Corners', 'Buttons and fields take this, less a little; cards and dialogs a little more.',
+      option(t('Corners'), t('Buttons and fields take this, less a little; cards and dialogs a little more.'),
         Slider(r, 0, 1.25, 0.0625, corners, (v) => setToken('light', 'radius', num(v, 4) + 'rem'))),
-      option('Density', named && named[0] !== 'default' ? `Every gap, padding and control height is ${Math.round(d * 100)}% of the kit’s; text keeps its size.` : 'How much room there is around everything: padding, gaps and the height of controls.',
+      option(t('Density'), named && named[0] !== 'default' ? t('Every gap, padding and control height is {percent}% of the kit’s; text keeps its size.', { percent: Math.round(d * 100) }) : t('How much room there is around everything: padding, gaps and the height of controls.'),
         h('span', { class: 'dz-inline' },
-          Choice(named ? named[0] : '', DENSITIES.map(([k, label]) => [k, label]), (k) => { const ratio = DENSITIES.find(([key]) => key === k)[2]; setToken('theme', 'spacing', ratio === 1 ? null : num(0.25 * ratio, 4) + 'rem'); render(); }, 'Density'),
+          Choice(named ? named[0] : '', DENSITIES.map(([k, label]) => [k, label]), (k) => { const ratio = DENSITIES.find(([key]) => key === k)[2]; setToken('theme', 'spacing', ratio === 1 ? null : num(0.25 * ratio, 4) + 'rem'); render(); }, t('Density')),
           Slider(d, 0.75, 1.25, 0.025, (v) => Math.round(v * 100) + '%', (v) => setToken('theme', 'spacing', Math.abs(v - 1) < 1e-6 ? null : num(0.25 * v, 4) + 'rem')))),
-      option('Shadows', preset ? preset.about.replace(/^./, (c) => c.toUpperCase()) + '.' : 'Shadows of their own, set below as tokens.',
-        h('span', { class: 'dz-shadows', role: 'radiogroup', 'aria-label': 'Shadows' }, shapePresets().map((p) => h('button', {
+      option(t('Shadows'), preset ? shadowAbout(preset) : t('Shadows of their own, set below as tokens.'),
+        h('span', { class: 'dz-shadows', role: 'radiogroup', 'aria-label': t('Shadows') }, shapePresets().map((p) => h('button', {
           type: 'button', class: 'dz-shadow' + (preset === p ? ' on' : ''), role: 'radio', 'aria-checked': preset === p ? 'true' : 'false', onclick: () => applyShadows(p),
-        }, h('i', { style: `box-shadow:${p.light[2]}` }), p.name === 'kit' ? 'Kit' : p.name[0].toUpperCase() + p.name.slice(1)))))));
+        }, h('i', { style: `box-shadow:${p.light[2]}` }), shadowName(p)))))));
 }
 
 function TypeSettings() {
   const font = valueOf('theme', 'font-sans');
-  return section('type', 'Type', 'The type the pages are set in, in light and dark.',
-    h('div', { class: 'dz-chips' }, h('span', { class: 'muted' }, 'Type'),
+  return section('type', t('Fonts'), t('The type the pages are set in, in light and dark.'),
+    h('div', { class: 'dz-chips' }, h('span', { class: 'muted' }, t('Fonts')),
       FONTS.map(([label, value]) => h('button', { type: 'button', class: 'dz-chip' + ((value ? same(font, value) : !isSet('theme', 'font-sans')) ? ' on' : ''), style: `font-family:${value || kitOf('theme', 'font-sans')}`, onclick: () => { setToken('theme', 'font-sans', value); render(); } }, label))),
     h('div', { class: 'dz-rows' }, ['font-sans', 'font-serif', 'font-mono'].map((n) => TokenRow('theme', n))),
-    h('p', { class: 'hint' }, 'A font the kit does not load, such as Inter, is loaded by the app: add it to resources/views/app.blade.php.'));
+    h('p', { class: 'hint' }, t('A font the kit does not load, such as Inter, is loaded by the app: add it to resources/views/app.blade.php.')));
 }
 
 function OtherTokens() {
@@ -855,19 +865,19 @@ function OtherTokens() {
   const rows = [];
   for (const mode of MODES) {
     for (const name of Object.keys(draftTokens()[mode] || {})) {
-      if (!known.has(name) && (mode === 'theme' || mode === S.design.mode)) rows.push(TokenRow(mode, name, h('span', { class: 'tag' }, mode === 'theme' ? 'both' : mode)));
+      if (!known.has(name) && (mode === 'theme' || mode === S.design.mode)) rows.push(TokenRow(mode, name, h('span', { class: 'tag' }, { theme: t('both'), light: t('light'), dark: t('dark') }[mode] || mode)));
     }
   }
   const add = S.design.adding || (S.design.adding = { name: '', value: '', both: false });
-  return section('more', 'Other tokens', 'A token of your own, for a class of your own: `font-heading` gives Tailwind `font-heading`.',
+  return section('more', t('Other tokens'), t('A token of your own, for a class of your own: `font-heading` gives Tailwind `font-heading`.'),
     rows.length ? h('div', { class: 'dz-rows' }, rows) : null,
     h('div', { class: 'dz-add' },
-      input(add.name, (v) => { add.name = v.replace(/^--/, '').trim(); }, { placeholder: 'name, such as font-heading', class: 'mono' }),
-      input(add.value, (v) => { add.value = v; }, { placeholder: 'value', class: 'mono' }),
-      check('In both modes', add.both, (v) => { add.both = v; }),
-      button('Add', () => {
-        if (!/^[a-z][a-z0-9-]*$/.test(add.name)) return toast('A token’s name is lowercase letters, digits and dashes, such as font-heading.', 'bad');
-        if (!add.value.trim()) return toast('Give the token a value.', 'bad');
+      input(add.name, (v) => { add.name = v.replace(/^--/, '').trim(); }, { placeholder: t('name, such as font-heading'), class: 'mono' }),
+      input(add.value, (v) => { add.value = v; }, { placeholder: t('value'), class: 'mono' }),
+      check(t('In both modes'), add.both, (v) => { add.both = v; }),
+      button(t('Add'), () => {
+        if (!/^[a-z][a-z0-9-]*$/.test(add.name)) return toast(t('A token’s name is lowercase letters, digits and dashes, such as font-heading.'), 'bad');
+        if (!add.value.trim()) return toast(t('Give the token a value.'), 'bad');
         setToken(add.both ? 'theme' : S.design.mode, add.name, add.value.trim());
         S.design.adding = null;
         render();
@@ -878,13 +888,13 @@ function PagesSettings() {
   const d = S.design.draft;
   const ui = uiState();
   const apis = (appEntry().apis || []).map((a) => a.version);
-  return section('pages', 'Pages', 'Where the pages are and what they are drawn from. Each model of the API has a list, a form to create one and a record page, as its policy allows.',
+  return section('pages', t('Pages'), t('Where the pages are and what they are drawn from. Each model of the API has a list, a form to create one and a record page, as its policy allows.'),
     h('div', { class: 'dz-settings' },
-      field('Kit', select(d.kit, [['react', 'React (php-react)'], ['vue', 'Vue: planned'], ['svelte', 'Svelte: planned']], (v) => { d.kit = v; render(); })),
-      field('API', select(d.api || apis[0] || '', apis, (v) => { d.api = v; render(); })),
-      field('Served under', input(d.prefix, (v) => { d.prefix = v; refreshSaved(); }, { placeholder: 'nothing, or admin', onchange: () => render() }), 'A path in front of every page.')),
+      field(t('Kit'), select(d.kit, [['react', 'React (php-react)'], ['vue', t('{kit}: planned', { kit: 'Vue' })], ['svelte', t('{kit}: planned', { kit: 'Svelte' })]], (v) => { d.kit = v; render(); })),
+      field(t('API'), select(d.api || apis[0] || '', apis, (v) => { d.api = v; render(); })),
+      field(t('Served under'), input(d.prefix, (v) => { d.prefix = v; refreshSaved(); }, { placeholder: t('nothing, or admin'), onchange: () => render() }), t('A path in front of every page.'))),
     h('table', { class: 'dz-pages' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Model'), h('th', {}, 'Path'), h('th', {}, 'Pages'), h('th', {}, 'Buttons'), h('th', {}, 'Icon'))),
+      h('thead', {}, h('tr', {}, h('th', {}, t('Model')), h('th', {}, t('Path')), h('th', {}, t('Pages')), h('th', {}, t('Buttons')), h('th', {}, t('Icon')))),
       h('tbody', {}, ui.screens.map((s) => {
         const key = 'pages:' + s.model;
         const open = ip().open === key;
@@ -894,10 +904,10 @@ function PagesSettings() {
             h('td', {}, s.title, h('span', { class: 'sub mono' }, s.model)),
             h('td', { class: 'mono' }, pagePath(s)),
             h('td', {}, s.pages.map((p) => tag(p))),
-            h('td', {}, s.endpoints.length ? s.endpoints.map((e) => h('span', { class: 'tag dz-endpoint' }, PageIcon(slotIcon(s.model + '.' + e.name)), e.label + (e.on === 'collection' ? ' (list)' : ''))) : h('span', { class: 'muted' }, 'none')),
-            h('td', {}, h('button', { type: 'button', class: 'ip-current small', 'data-model': s.model, 'aria-expanded': open ? 'true' : 'false', title: slot.set ? 'Chosen for it' : 'By default: from the words of its name', onclick: () => openPicker(key) },
+            h('td', {}, s.endpoints.length ? s.endpoints.map((e) => h('span', { class: 'tag dz-endpoint' }, PageIcon(slotIcon(s.model + '.' + e.name)), e.on === 'collection' ? t('{endpoint} (list)', { endpoint: String(e.label) }) : e.label)) : h('span', { class: 'muted' }, t('none'))),
+            h('td', {}, h('button', { type: 'button', class: 'ip-current small', 'data-model': s.model, 'aria-expanded': open ? 'true' : 'false', title: slot.set ? t('Chosen for it') : t('By default: from the words of its name'), onclick: () => openPicker(key) },
               h('span', { class: 'ip-well' + (slot.icon ? '' : ' quiet') }, slot.icon && LucideIcon(slot.icon)),
-              h('span', { class: 'mono' + (slot.set ? '' : ' muted') }, slot.icon || 'None')))),
+              h('span', { class: 'mono' + (slot.set ? '' : ' muted') }, slot.icon || t('None'))))),
           open && h('tr', { class: 'dz-pick-row' }, h('td', { colspan: 5 }, IconPicker({
             key, current: slot.icon, close: true, isDefault: !slot.set,
             onpick: (name) => setSlotIcon(s.model, name, key),
@@ -905,7 +915,7 @@ function PagesSettings() {
           }))),
         ];
       }))),
-    h('p', { class: 'hint' }, 'A model’s icon marks it in the navigation and on its pages. Its buttons and the values of its enums have theirs: see Icons, above.'));
+    h('p', { class: 'hint' }, t('A model’s icon marks it in the navigation and on its pages. Its buttons and the values of its enums have theirs: see Icons, above.')));
 }
 
 // ---------------------------------------------------------------- the preview
@@ -962,8 +972,8 @@ function Preview(mode) {
   const pick = () => { S.design.mode = mode; sessionStorage.setItem('highlevel-design-mode', mode); render(); };
   const unused = mode === 'dark' && !shellLook().dark;
   return h('section', { class: 'dz-pane' + (editing ? ' on' : '') + (unused ? ' unused' : ''), onclick: (e) => { if (!editing && !e.target.closest('input')) pick(); } },
-    h('header', { class: 'dz-pane-head' }, h('span', {}, mode === 'light' ? 'Light' : 'Dark'), editing && h('span', { class: 'tag' }, 'editing'),
-      unused && h('span', { class: 'dz-pane-note' }, 'Not used: the app has no dark mode.')),
+    h('header', { class: 'dz-pane-head' }, h('span', {}, mode === 'light' ? t('Light') : t('Dark')), editing && h('span', { class: 'tag' }, t('editing')),
+      unused && h('span', { class: 'dz-pane-note' }, t('Not used: the app has no dark mode.'))),
     h('div', { class: 'dz-preview dz-' + mode, 'data-mode': mode, style: previewVars(mode) }, AppShell({
       scope: mode, mode, crumb: first.title, current: first.model ? first.model + '.list' : '',
       onlook: () => { if (shellLook().dark) { S.design.mode = mode === 'light' ? 'dark' : 'light'; sessionStorage.setItem('highlevel-design-mode', S.design.mode); render(); } },
@@ -998,25 +1008,25 @@ DRAWERS['design-import'] = (d) => {
     try { read = readTheme(d.text); problem = null; } catch (e) { read = null; problem = e.message; }
   };
   return {
-    over: 'Design',
-    title: 'Import a shadcn theme',
+    over: t('Design'),
+    title: t('Import a shadcn theme'),
     body: [
-      para('Paste a theme made for shadcn, as tweakcn or ui.shadcn.com/themes give it: a registry item (registry:theme), its cssVars, or the CSS with :root and .dark. It goes into the draft, to be seen before it is saved; what says the same as the kit is left out.'),
+      para(t('Paste a theme made for shadcn, as tweakcn or ui.shadcn.com/themes give it: a registry item (registry:theme), its cssVars, or the CSS with :root and .dark. It goes into the draft, to be seen before it is saved; what says the same as the kit is left out.')),
       h('textarea', { class: 'mono dz-paste', rows: 14, spellcheck: 'false', placeholder: '{ "name": "…", "type": "registry:theme", "cssVars": { "light": { … }, "dark": { … } } }', oninput: (e) => { d.text = e.target.value; } }, d.text),
-      check('Keep the tokens there are, and lay the theme’s over them', d.merge, (v) => { d.merge = v; }),
+      check(t('Keep the tokens there are, and lay the theme’s over them'), d.merge, (v) => { d.merge = v; }),
     ],
     foot: [
-      button('Cancel', closeDrawer),
-      button('Import into the draft', () => {
+      button(t('Cancel'), closeDrawer),
+      button(t('Import into the draft'), () => {
         parse();
         if (!read) return showError([{ text: problem }]);
-        if (!uiState()) return showError([{ text: 'Turn the pages on first: the theme is kept with them.' }]);
+        if (!uiState()) return showError([{ text: t('Turn the pages on first: the theme is kept with them.') }]);
         const base = d.merge ? draftTokens() : emptyTokens();
         for (const mode of MODES) Object.assign(base[mode], read.tokens[mode]);
         S.design.draft.tokens = { ...emptyTokens(), ...trimmed(base) };
         const count = MODES.reduce((n, m) => n + Object.keys(S.design.draft.tokens[m]).length, 0);
         closeDrawer();
-        toast(`Imported ${read.name ? '“' + read.name + '”' : 'the theme'}: ${count} token${count === 1 ? '' : 's'} differ from the kit. Save to keep ${count === 1 ? 'it' : 'them'}.`);
+        toast(read.name ? t.n(count, 'Imported “{name}”: {n} token differ from the kit. Save to keep it.', 'Imported “{name}”: {n} tokens differ from the kit. Save to keep them.', { name: String(read.name) }) : t.n(count, 'Imported the theme: {n} token differ from the kit. Save to keep it.', 'Imported the theme: {n} tokens differ from the kit. Save to keep them.'));
       }, 'primary'),
     ],
   };
@@ -1029,16 +1039,16 @@ DRAWERS['design-export'] = (d) => {
   }
   const text = d.item ? JSON.stringify(d.item, null, 2) : '';
   return {
-    over: 'Design',
-    title: 'Export as a registry item',
+    over: t('Design'),
+    title: t('Export as a registry item'),
     body: [
-      para('The tokens as a shadcn registry item, whole: every token the pages use, so it looks the same in a project with other defaults. Serve it as JSON and add it to another project with npx shadcn add <url>.'),
-      designDirty() && h('p', { class: 'notice' }, 'This is the theme as saved. Save the draft to include its changes.'),
-      d.error ? h('p', { class: 'refused' }, d.error) : text ? h('pre', { class: 'mono dz-export' }, text) : h('p', { class: 'muted' }, 'Reading…'),
+      para(t('The tokens as a shadcn registry item, whole: every token the pages use, so it looks the same in a project with other defaults. Serve it as JSON and add it to another project with npx shadcn add <url>.')),
+      designDirty() && h('p', { class: 'notice' }, t('This is the theme as saved. Save the draft to include its changes.')),
+      d.error ? h('p', { class: 'refused' }, d.error) : text ? h('pre', { class: 'mono dz-export' }, text) : h('p', { class: 'muted' }, t('Reading…')),
     ],
     foot: [
-      button('Close', closeDrawer),
-      text && button('Copy', () => { navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('The browser did not let the page copy: select the text instead.', 'bad')); }, 'primary'),
+      button(t('Close'), closeDrawer),
+      text && button(t('Copy'), () => { navigator.clipboard.writeText(text).then(() => toast(t('Copied.')), () => toast(t('The browser did not let the page copy: select the text instead.'), 'bad')); }, 'primary'),
     ],
   };
 };
