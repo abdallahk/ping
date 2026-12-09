@@ -124,7 +124,7 @@ async function main() {
   // A home of its own, where the stand-in for the Laravel CLI's installer puts it.
   const home = path.join(work, 'home');
   const projects = path.join(work, 'projects');
-  const laravelAt = path.join(home, '.local', 'bin', 'laravel');
+  const laravelAt = path.join(home, '.laravel', 'bin', 'laravel');
   fs.mkdirSync(path.dirname(laravelAt), { recursive: true });
   fs.mkdirSync(projects);
   const asked = [];
@@ -264,6 +264,7 @@ async function main() {
   const log = await page.innerText('.make-log');
   check('pressed, it runs `highlevel new` here and shows what each step says', log.includes('$ highlevel new') && log.includes('==> laravel new bookshop --go') && log.includes('could not reach the network'));
   check('and when the kit cannot be made, the folder is as it was', log.includes('Nothing was made: this folder is as it was.') && fs.readdirSync(empty).join() === 'highlevel');
+  check('a step that fails for another reason than a missing program sends nobody to Setup', !(await page.isVisible('.make-app button:has-text("Install it with Setup")')));
   await shot('wizard-7-make-failed');
   await press('Open the project');
   await page.waitForSelector('.home .make-card');

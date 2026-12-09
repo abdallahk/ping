@@ -288,20 +288,18 @@ fn install_hint(program: &str) -> &'static str {
         "npm" | "npx" => "Node.js, with npm: https://nodejs.org/en/download",
         "go" => "Go 1.27 or later: https://go.dev/dl/",
         "cargo" => "Rust, with rustup: https://rustup.rs",
-        "laravel" => "the Laravel CLI: `curl -fsSL https://laravel.com/install.sh | sh`",
+        "laravel" => "the Laravel CLI: `curl -fsSL https://laravel.com/install.sh | sh` (on Windows, in PowerShell: `irm https://laravel.com/install.ps1 | iex`)",
         "pnpm" => "pnpm, which the starter kit's `shadcn add` installs packages with: `npm install -g pnpm`",
         _ => "it",
     }
 }
 
-/// Whether `laravel` is the Laravel CLI that makes Go and Rust apps, not
-/// the older Composer installer of the same name.
+/// Whether the Laravel CLI that makes Go and Rust apps is here, and if not, why.
 fn laravel_cli() -> Result<(), String> {
-    let out = Command::new("laravel").arg("--version").stdin(Stdio::null()).output();
-    match out {
-        Ok(out) if String::from_utf8_lossy(&out.stdout).trim_start().starts_with("Laravel CLI") => Ok(()),
-        Ok(out) => Err(format!("`laravel` here is not the Laravel CLI that makes Go and Rust apps (it says: {})", String::from_utf8_lossy(&out.stdout).trim())),
-        Err(_) => Err("the Laravel CLI is not installed".to_string()),
+    match crate::setup::laravel_cli() {
+        Ok(_) => Ok(()),
+        Err(crate::setup::NoLaravelCli::Missing) => Err("the Laravel CLI is not installed".to_string()),
+        Err(crate::setup::NoLaravelCli::Other { at, said }) => Err(crate::setup::other_laravel(&at, &said)),
     }
 }
 
@@ -498,7 +496,12 @@ fn was_stopped(status: &std::process::ExitStatus) -> bool {
 }
 
 fn program_with(words: &[String], dir: &Path, vars: &[(&str, String)]) -> Outcome {
-    match Command::new(&words[0]).args(&words[1..]).current_dir(dir).envs(vars.iter().map(|(k, v)| (k, v))).status() {
+    // `laravel` is the Laravel CLI wherever it is, ahead of another `laravel` on the PATH.
+    let exe: std::ffi::OsString = match words[0].as_str() {
+        "laravel" => crate::setup::laravel_cli().map(|(at, _)| at.into_os_string()).unwrap_or_else(|_| "laravel".into()),
+        other => other.into(),
+    };
+    match Command::new(&exe).args(&words[1..]).current_dir(dir).envs(vars.iter().map(|(k, v)| (k, v))).status() {
         Ok(status) if status.success() => Outcome::Done,
         Ok(status) if was_stopped(&status) => Outcome::Failed("stopped.".into()),
         Ok(status) => Outcome::Failed(format!("`{}` failed ({status}); its output is above.", words.join(" "))),
@@ -891,8 +894,10 @@ pub fn run(opts: &Options, todo: impl Fn(&Path, &str) -> Vec<String>) -> Result<
         if needed.contains(&"laravel") {
             if let Err(why) = laravel_cli() {
                 return Err(format!(
-                    "{lang} apps are made by the Laravel CLI (`laravel new {} --{lang}`), and {why}. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the {} kit: `{}`. Nothing was made.",
+                    "{lang} apps are made by the Laravel CLI (`laravel new {} --{lang}`), and {why}. Install the Laravel CLI with `{}`: it goes in {}, and Highlevel finds it there even when another `laravel` comes first on your PATH. Or make the app from a copy of the {} kit: `{}`. Nothing was made.",
                     opts.name,
+                    crate::setup::laravel_install(),
+                    if cfg!(windows) { "%USERPROFILE%\\.laravel\\bin" } else { "~/.laravel/bin" },
                     doctor::kit_name(&lang),
                     again(&format!(" --lang {lang} --from <path>{}{}", if opts.pages { "" } else { " --no-pages" }, opts.admin.as_deref().map(|a| format!(" --admin {a}")).unwrap_or_default()))
                 ));

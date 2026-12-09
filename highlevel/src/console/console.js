@@ -767,6 +767,15 @@ function makeTook() {
 }
 
 /// The log's lines, each step's command picked out.
+/// Whether `highlevel new` stopped for want of a program, and so whether
+/// Setup, which installs it, is the way on: `null`, or Setup's address.
+function makeLacks() {
+  const m = S.make;
+  if (m.running || m.ok !== false || m.stopping) return null;
+  const lacks = m.lines.some((l) => /^error: (these programs are needed|\w+ apps are made by the Laravel CLI)/.test(l));
+  return lacks && S.hub && S.hub.mode === 'workspace' ? '/#/setup/tools' : lacks ? '' : null;
+}
+
 function MakeLines() {
   return S.make.lines.map((line) => (/^(==> |\$ )/.test(line) ? h('strong', {}, line + '\n') : line + '\n'));
 }
@@ -825,11 +834,15 @@ function MakeApp(lang, pages) {
     failed && scrolled(log),
     h('p', { class: 'para' }, stopped
       ? 'Stopped before it finished. Make it again to carry on from the step it stopped at.'
+      : failed && makeLacks() !== null
+      ? 'A program it needs is missing; its last lines say which. ' + (makeLacks() ? 'Install it with Setup, then make the app again.' : 'Install it, then make the app again.')
       : failed
       ? 'Its last lines say why. Once that is fixed, make it again: it carries on from the step that stopped.'
       : ['Makes the ' + l.framework + ' app in this folder from the ' + l.kit + ' kit, around these entries: its packages, the code, the database' + (pages ? ' and the pages' : '') + '. It takes a few minutes, and needs ' + (NEEDS[lang] || NEEDS.php) + ': ', code('highlevel doctor'), ' says what is missing.']),
     field('Your email, to sign in with', input(m.admin, (v) => { m.admin = v; }, { type: 'email', placeholder: 'you@example.com', 'aria-label': 'The first admin’s email' }), 'Optional. Made last, as the app’s first admin, with a password shown once at the end.'),
-    h('div', { class: 'actions' }, button(failed ? 'Make the app again' : 'Make the app', startMake, 'primary')),
+    h('div', { class: 'actions' },
+      makeLacks() && button([Icon('Download'), 'Install it with Setup'], () => location.assign(makeLacks()), 'primary'),
+      button(failed ? 'Make the app again' : 'Make the app', startMake, makeLacks() ? '' : 'primary')),
     h('details', { class: 'more' }, h('summary', {}, 'Or in a terminal'),
       h('pre', { class: 'commands' }, 'highlevel new' + (pages ? '' : ' --no-pages')),
       h('p', { class: 'para' }, 'In this folder: the same steps, with the same output. Offline, or from a fork of the kit, add ', code('--from <path>'), ' with a copy of laravel-starter-kits/' + l.kit + '.')));

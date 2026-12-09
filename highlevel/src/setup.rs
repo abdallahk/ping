@@ -35,7 +35,7 @@ pub const TOOLS: [Tool; 11] = [
     Tool { key: "pnpm", name: "pnpm", about: "installs the starter kit's components", need: "", link: "https://pnpm.io/installation" },
     Tool { key: "go", name: "Go", about: "runs Laravel for Go apps", need: "", link: "https://go.dev/dl/" },
     Tool { key: "rust", name: "Rust", about: "runs Laravel for Rust apps", need: "", link: "https://rustup.rs" },
-    Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/docs" },
+    Tool { key: "laravel", name: "Laravel CLI", about: "makes Go and Rust apps", need: "", link: "https://laravel.com/rust/docs/installation" },
     Tool { key: "claude", name: "Claude Code", about: "an agent, signed in with your Claude account", need: "", link: "https://docs.claude.com/en/docs/claude-code/setup" },
     Tool { key: "opencode", name: "OpenCode", about: "an agent, with the model provider you choose", need: "", link: "https://opencode.ai/docs" },
     Tool { key: "grok", name: "Grok Build", about: "an agent, signed in with your Grok account or an xAI API key", need: "", link: "https://docs.x.ai/build/overview" },
@@ -115,6 +115,80 @@ pub fn path() -> OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
 }
 
+/// How the Laravel CLI is installed: its own installer, which puts it in
+/// `~/.laravel/bin`.
+pub const LARAVEL_INSTALL: &str = "curl -fsSL https://laravel.com/install.sh | sh";
+pub const LARAVEL_INSTALL_WINDOWS: &str = "irm https://laravel.com/install.ps1 | iex";
+
+/// The Laravel CLI's installer for this computer.
+pub fn laravel_install() -> &'static str {
+    if cfg!(windows) {
+        LARAVEL_INSTALL_WINDOWS
+    } else {
+        LARAVEL_INSTALL
+    }
+}
+
+/// Why there is no Laravel CLI to make Go and Rust apps with.
+pub enum NoLaravelCli {
+    /// No `laravel` at all.
+    Missing,
+    /// A `laravel` that is another program: where it is, and what it says it is.
+    Other { at: PathBuf, said: String },
+}
+
+/// The Laravel CLI, which makes Go and Rust apps: where it is, and what it
+/// says it is. Herd, php.new and Composer's `laravel/installer` each bring a
+/// `laravel` of their own that makes PHP apps only, and it is often first on
+/// the PATH, ahead of `~/.laravel/bin`; so every `laravel` on it is asked,
+/// and the first that says it is the Laravel CLI is the one.
+pub fn laravel_cli() -> Result<(PathBuf, String), NoLaravelCli> {
+    let names: &[&str] = if cfg!(windows) { &["laravel.exe", "laravel.bat", "laravel.cmd"] } else { &["laravel"] };
+    let mut dirs: Vec<PathBuf> = std::env::split_paths(&path()).collect();
+    if let Some(home) = home() {
+        dirs.push(home.join(".laravel").join("bin"));
+    }
+    let mut asked: Vec<PathBuf> = Vec::new();
+    let mut other = None;
+    for dir in dirs {
+        for name in names {
+            let at = dir.join(name);
+            if !at.is_file() || asked.contains(&at) {
+                continue;
+            }
+            asked.push(at.clone());
+            match output(&at.to_string_lossy(), &["--version"], &[]) {
+                Some(said) if said.trim_start().starts_with("Laravel CLI") => return Ok((at, said.lines().next().unwrap_or("").trim().to_string())),
+                Some(said) if other.is_none() => other = Some((at, said.lines().next().unwrap_or("").trim().to_string())),
+                _ => {}
+            }
+        }
+    }
+    Err(match other {
+        Some((at, said)) => NoLaravelCli::Other { at, said },
+        None => NoLaravelCli::Missing,
+    })
+}
+
+/// A `laravel` that is not the Laravel CLI, in words: where it is and what it is.
+pub fn other_laravel(at: &Path, said: &str) -> String {
+    let at = shown(at);
+    if said.starts_with("Laravel Installer") {
+        format!("the only `laravel` here, at {at}, is Laravel's older installer (it says “{said}”), which makes PHP apps only")
+    } else {
+        format!("the only `laravel` here, at {at}, is not the Laravel CLI (it says “{said}”)")
+    }
+}
+
+/// A path as a person reads it: the home folder as `~`.
+fn shown(at: &Path) -> String {
+    match home().and_then(|home| at.strip_prefix(&home).ok().map(Path::to_path_buf)) {
+        Some(rest) if !cfg!(windows) => format!("~/{}", rest.display()),
+        Some(rest) => format!("%USERPROFILE%\\{}", rest.display()),
+        None => at.display().to_string(),
+    }
+}
+
 /// A version's numbers: `v22.1.0` is [22, 1, 0].
 fn numbers(version: &str) -> Vec<u32> {
     version.trim().trim_start_matches(['v', 'g', 'o']).split(['.', '-', ' ', '+']).map_while(|p| p.parse().ok()).collect()
@@ -171,13 +245,14 @@ fn found(key: &str) -> (Option<String>, Option<String>) {
         "go" => output("go", &["env", "GOVERSION"], &[("GOTOOLCHAIN", "local")]).map(|v| v.trim_start_matches("go").to_string()),
         "rust" => output("cargo", &["--version"], &[]).and_then(|t| word(t, 1)),
         "laravel" => {
-            return match output("laravel", &["--version"], &[]) {
-                Some(said) if said.starts_with("Laravel CLI") => (word(said.clone(), 2).or(Some(said)), None),
-                Some(said) => (
-                    None,
-                    Some(format!("The `laravel` found here is not the Laravel CLI that makes Go and Rust apps: it says “{}”.", said.lines().next().unwrap_or(""))),
-                ),
-                None => (None, None),
+            return match laravel_cli() {
+                Ok((_, said)) => (word(said.clone(), 2).or(Some(said)), None),
+                Err(NoLaravelCli::Other { at, said }) => {
+                    let why = other_laravel(&at, &said);
+                    let why = why[..1].to_uppercase() + &why[1..];
+                    (None, Some(format!("{why}. Install the Laravel CLI beside it: Highlevel finds it in ~/.laravel/bin, wherever the other one is on your PATH.")))
+                }
+                Err(NoLaravelCli::Missing) => (None, None),
             };
         }
         "claude" => output(&Harness::Claude.program(), &["--version"], &[]).and_then(|t| word(t, 0)),
@@ -219,8 +294,8 @@ pub fn recipe(key: &str) -> Option<(String, &'static str)> {
         }
         ("rust", "windows") => ("winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements".to_string(), "rustup, which installs Rust, with winget."),
         ("rust", _) => ("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y".to_string(), "rustup, Rust's own installer, and the stable Rust with it, in your home folder."),
-        ("laravel", "windows") => return None,
-        ("laravel", _) => ("curl -fsSL https://laravel.com/install.sh | sh".to_string(), "The Laravel CLI's own installer."),
+        ("laravel", "windows") => (LARAVEL_INSTALL_WINDOWS.to_string(), "The Laravel CLI's own installer, into %USERPROFILE%\\.laravel\\bin."),
+        ("laravel", _) => (LARAVEL_INSTALL.to_string(), "The Laravel CLI's own installer, into ~/.laravel/bin."),
         ("claude", "windows") => ("irm https://claude.ai/install.ps1 | iex".to_string(), "Claude Code's own installer, in your home folder."),
         ("claude", _) => ("curl -fsSL https://claude.ai/install.sh | bash".to_string(), "Claude Code's own installer, in your home folder."),
         ("opencode", "windows") => return None,

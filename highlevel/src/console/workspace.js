@@ -368,8 +368,9 @@ function ToolRowWs(t, busy) {
     h('div', { class: 'grow' },
       h('div', { class: 'tool-name' }, h('strong', {}, t.name), t.need && h('span', { class: 'muted' }, t.need + ' or later')),
       h('span', { class: 'muted' }, t.about),
+      !t.ok && t.problem && h('p', { class: 'tool-problem' }, About(t.problem)),
       !t.ok && t.install && h('details', { class: 'tool-script' }, h('summary', {}, 'What runs'), h('pre', { class: 'code' }, t.install.script), t.install.note && h('p', { class: 'muted' }, t.install.note))),
-    h('span', { class: 'tool-version' }, t.ok ? t.version : now ? 'Installing' : queued ? 'Waiting' : (t.problem || 'Not installed')),
+    h('span', { class: 'tool-version' }, t.ok ? t.version : now ? 'Installing' : queued ? 'Waiting' : (t.version || 'Not installed')),
     !t.ok && (t.install
       ? button('Install', () => installTools([t.key]), 'small', { disabled: busy })
       : h('a', { class: 'btn small', href: t.link, target: '_blank', rel: 'noreferrer' }, 'How to', Icon('ExternalLink'))));

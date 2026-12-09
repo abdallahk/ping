@@ -11,6 +11,12 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
+## Unreleased
+
+- **The Laravel CLI is found behind an older `laravel`.** Laravel Herd, php.new and Composer's `laravel/installer` each bring a `laravel` that says `Laravel Installer 5.x` and makes PHP apps only, and it is often first on the PATH. `new --lang go|rust` and Setup now ask each `laravel` they find what it is, so they use the Laravel CLI in `~/.laravel/bin` wherever it stands on the PATH. With only the older one, `new` says where it is and what it says, and Setup installs the Laravel CLI beside it, on Windows too.
+- **A missing program leads to Setup.** When making the app stops for want of a program, the console says so and offers Install it with Setup before Make it again, which would stop the same way.
+- **Setup shows what is wrong with a tool in full**, under its name, where it was cut short beside it.
+
 ## 0.2.0 (9 December 2026)
 
 The console becomes the place to start: a work directory of projects, the tools each needs installed from the page, and a studio around each project with the agent beside it. And modules: sixteen features and twenty-five integrations to add to an app, alike in PHP, Go and Rust.

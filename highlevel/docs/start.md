@@ -122,7 +122,7 @@ Each step in 3 prints what it changed, or why it changed nothing:
 
 `doctor` then finds them done. The `apply` in step 4 does not ask for them in its "Next:" lines, nor for the commands `new` runs after it, such as `go mod tidy` and `npm run build`.
 
-Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`). PHP needs pnpm (`npm install -g pnpm`): the starter kit has pnpm's files, so its `shadcn add` installs packages with pnpm. `new` says so before it makes anything, and so it does for any other program a step needs.
+Go and Rust need the Laravel CLI (`curl -fsSL https://laravel.com/install.sh | sh`), which is not the older `laravel` of Herd, php.new or Composer: `new` finds it in `~/.laravel/bin` even when the older one comes first on your PATH (see [Go and Rust](go-and-rust.md#what-you-need)). PHP needs pnpm (`npm install -g pnpm`): the starter kit has pnpm's files, so its `shadcn add` installs packages with pnpm. `new` says so before it makes anything, and so it does for any other program a step needs.
 
 | Option | Meaning |
 | --- | --- |

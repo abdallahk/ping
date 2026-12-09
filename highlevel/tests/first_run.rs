@@ -403,6 +403,43 @@ fn rust_models_are_exported_from_the_first_model_on() {
     assert_eq!(models, "mod highlevel;\nmod user;\n\npub use highlevel::*;\npub use user::{User, UserFactory};\n");
 }
 
+/// Herd, php.new and Composer's installer each put a `laravel` on the PATH
+/// that makes PHP apps only, often ahead of the Laravel CLI's own folder.
+#[cfg(unix)]
+#[test]
+fn new_finds_the_laravel_cli_behind_an_older_laravel() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("new-older-laravel");
+    let bin = fake_bin(&dir, &[TOOLS[1], TOOLS[2], ("cargo", ""), ("laravel", "echo 'Laravel Installer 5.31.1'")]);
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let new = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_highlevel")).arg("-C").arg(&dir).args(["new", name, "--lang", "rust"]).env("PATH", &path).env("HOME", &home).output().unwrap()
+    };
+
+    // With only the older one, nothing is made, and the refusal says which `laravel` it found and what to do.
+    let refused = new("shop");
+    let err = String::from_utf8_lossy(&refused.stderr).to_string();
+    assert_eq!(refused.status.code(), Some(1), "{err}");
+    assert!(err.contains(&format!("the only `laravel` here, at {}/laravel, is Laravel's older installer (it says “Laravel Installer 5.31.1”), which makes PHP apps only", bin.display())), "{err}");
+    assert!(err.contains("Install the Laravel CLI with `curl -fsSL https://laravel.com/install.sh | sh`: it goes in ~/.laravel/bin, and Highlevel finds it there even when another `laravel` comes first on your PATH."), "{err}");
+    assert!(!dir.join("shop").exists());
+
+    // With the Laravel CLI in ~/.laravel/bin, behind the older one on the PATH, that is the one that makes the app.
+    let cli = home.join(".laravel/bin/laravel");
+    fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    let ran = dir.join("cli.log");
+    fs::write(&cli, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Laravel CLI 0.3.0'; exit 0; fi\necho \"$*\" >> '{}'\nexit 1\n", ran.display())).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
+    let tried = new("shop");
+    let out = String::from_utf8_lossy(&tried.stdout).to_string();
+    assert!(out.contains("==> laravel new shop --rust"), "{out}");
+    assert_eq!(fs::read_to_string(&ran).unwrap(), "new shop --rust\n");
+    let calls = fs::read_to_string(dir.join("calls.log")).unwrap_or_default();
+    assert!(!calls.contains("laravel new"), "the older `laravel` makes nothing: {calls}");
+}
+
 #[cfg(unix)]
 fn fake_bin(dir: &Path, programs: &[(&str, &str)]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;

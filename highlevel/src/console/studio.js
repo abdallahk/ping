@@ -529,6 +529,9 @@ function MakingPage() {
   const done = !m.running;
   const ok = done && m.ok === true;
   const finish = () => { sessionStorage.removeItem('highlevel-making'); render(); afterMade(); };
+  // Stopped for want of a program: Setup installs it, and making it again before then stops the same way.
+  const lacks = makeLacks() !== null;
+  const setup = makeLacks();
   const log = h('pre', { class: 'make-log terminal', 'aria-live': 'polite' }, MakeLines());
   requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
   return h('main', { class: 'studio-page making' },
@@ -538,11 +541,14 @@ function MakingPage() {
         h('div', {},
           h('h1', {}, done ? (ok ? name + ' is ready' : m.stopping ? 'Stopped before it finished' : 'The app was not finished') : 'Setting up ' + name),
           h('p', { class: 'muted' }, done
-            ? (ok ? 'The ' + (LANGS[appLang()] || LANGS.php).framework + ' app is made around the entries.' : 'Its last lines say why. Making it again carries on from the step that stopped.')
+            ? (ok ? 'The ' + (LANGS[appLang()] || LANGS.php).framework + ' app is made around the entries.'
+              : lacks ? 'A program it needs is missing; its last lines say which. ' + (setup ? 'Install it with Setup, then make the app again.' : 'Install it, then make the app again.')
+                : 'Its last lines say why. Making it again carries on from the step that stopped.')
             : ['Running ', code(m.command || 'highlevel new'), ' in the project’s folder. It takes a few minutes. ', h('span', { class: 'make-took' }, makeTook())])),
         h('div', { class: 'making-actions' },
           !done && button(m.stopping ? 'Stop now' : 'Stop', stopMake, 'danger'),
-          done && !ok && button('Make it again', startMake, 'primary'),
+          setup && button([Icon('Download'), 'Install it with Setup'], () => location.assign(setup), 'primary'),
+          done && !ok && button('Make it again', startMake, setup ? '' : 'primary'),
           done && button(ok ? [Icon('ArrowRight'), 'Open the project'] : 'Open the project', finish, ok ? 'primary' : ''))),
       h('ol', { class: 'make-steps' }, steps.map((s, i) => {
         const current = i === steps.length - 1 && !done;
@@ -686,8 +692,8 @@ function ToolList(setup, only) {
   const wanted = only ? new Set(setup.stacks.filter((s) => only.includes(s.key)).flatMap((s) => s.needs)) : null;
   return h('ul', { class: 'tools-list' }, setup.tools.filter((t) => !wanted || wanted.has(t.key)).map((t) => h('li', { class: t.ok ? 'ok' : 'missing' },
     h('i', { class: 'tool-state' }, t.ok ? Icon('Check') : Icon('X')),
-    h('div', { class: 'grow' }, h('strong', {}, t.name), h('span', { class: 'muted' }, t.about)),
-    h('span', { class: 'tool-version' }, t.ok ? t.version : t.problem || 'Not installed'))));
+    h('div', { class: 'grow' }, h('strong', {}, t.name), h('span', { class: 'muted' }, t.about), !t.ok && t.problem && h('p', { class: 'tool-problem' }, About(t.problem))),
+    h('span', { class: 'tool-version' }, t.ok || t.version ? t.version : 'Not installed'))));
 }
 
 // ---------------------------------------------------------------- the sections

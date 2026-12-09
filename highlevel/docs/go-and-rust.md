@@ -16,10 +16,12 @@ Highlevel writes the app from the same entries in three languages: PHP on Larave
 | --- | --- | --- |
 | The language | Go 1.27 or later. The kit's `go.mod` asks for 1.27, so an older `go` with `GOTOOLCHAIN=auto` (the default) fetches it by itself. | Rust 1.99. `apply` writes `rust-toolchain.toml`, which pins it, so `rustup` installs it on the first build. |
 | The framework | `go.laravel.com` 0.2.0, which `go mod tidy` fetches | `laravel-rust` 0.2.0, which `cargo` fetches |
-| To make the app with `new` | the Laravel installer: `curl -fsSL https://laravel.com/install.sh \| sh` | the same |
+| To make the app with `new` | the Laravel CLI: `curl -fsSL https://laravel.com/install.sh \| sh`, or on Windows `irm https://laravel.com/install.ps1 \| iex` in PowerShell | the same |
 | The pages | Node.js, as for PHP | the same |
 
 `highlevel doctor` checks each of these, and says what is missing with the command that fixes it.
+
+The Laravel CLI is not the `laravel` that Laravel Herd, php.new and Composer's `laravel/installer` bring: theirs says `Laravel Installer 5.x` and makes PHP apps only. Both can be installed. The Laravel CLI goes in `~/.laravel/bin` (`%USERPROFILE%\.laravel\bin` on Windows), and `new` and Setup ask each `laravel` they find what it is, so they use the Laravel CLI even when the other one comes first on your PATH. In a terminal, `laravel` is whichever comes first: `which -a laravel` lists them.
 
 ## Making the app
 
@@ -30,12 +32,12 @@ highlevel new [<name>] --lang go|rust [--from <path>] [--no-pages]
 ```console
 $ mkdir demo && cd demo
 $ highlevel new --lang go
-error: go apps are made by the Laravel CLI (`laravel new demo --go`), and the Laravel CLI is not installed. Install it with `curl -fsSL https://laravel.com/install.sh | sh`, or make the app from a copy of the go-react kit: `highlevel new --lang go --from <path>`. Nothing was made.
+error: go apps are made by the Laravel CLI (`laravel new demo --go`), and the only `laravel` here, at ~/.config/herd-lite/bin/laravel, is Laravel's older installer (it says “Laravel Installer 5.31.1”), which makes PHP apps only. Install the Laravel CLI with `curl -fsSL https://laravel.com/install.sh | sh`: it goes in ~/.laravel/bin, and Highlevel finds it there even when another `laravel` comes first on your PATH. Or make the app from a copy of the go-react kit: `highlevel new --lang go --from <path>`. Nothing was made.
 ```
 
 `new --lang go` makes the app with `laravel new <name> --go`, and `--lang rust` with `laravel new <name> --rust`, as each kit's README makes it, beside the folder, and moves it in. Then it does what it does for PHP (see [starting](start.md#new)): the kit's components, `npm install`, `highlevel init`, the pages, `apply`, the app key, the migrations (`go mod tidy` first for Go) and `npm run build`.
 
-With `--from`, the kit is copied from a folder on this machine, such as a fork or a copy to work offline, and the Laravel installer is not needed. The language is the kit's, so `--lang` can be left out:
+With `--from`, the kit is copied from a folder on this machine, such as a fork or a copy to work offline, and the Laravel CLI is not needed. The language is the kit's, so `--lang` can be left out:
 
 ```console
 $ mkdir shop && cd shop
