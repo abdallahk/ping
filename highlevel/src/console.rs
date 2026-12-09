@@ -1511,8 +1511,8 @@ pub fn serve_asking(root: &Path, opts: &Options, ask: bool) -> Result<(), String
         let server = std::thread::spawn(move || serving.run());
         let stdin = std::io::stdin();
         let mut input = stdin.lock();
-        let mut out = std::io::stdout();
-        let open = crate::wizard::Ask::new(&mut input, &mut out).yes("\nOpen it in your browser?", true).unwrap_or(false);
+        let mut out = anstream::stdout();
+        let open = crate::wizard::Ask::new(&mut input, &mut out).at_terminal().yes("\nOpen it in your browser?", true).unwrap_or(false);
         if open {
             open_browser(&console.url);
         }

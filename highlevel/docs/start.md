@@ -1,8 +1,9 @@
-# Starting an app: `new`, `init`, `doctor`, `target`
+# Starting an app: `setup`, `new`, `init`, `doctor`, `target`
 
-These commands start the entries, make the app the code is generated into, add Highlevel to an app, and say what the app still needs. For a walk through all of it, see the [tutorial](tutorial.md). For Go and Rust, see [the same app in Go or Rust](go-and-rust.md).
+These commands install what a kind of app needs, start the entries, make the app the code is generated into, add Highlevel to an app, and say what the app still needs. For a walk through all of it, see the [tutorial](tutorial.md). For Go and Rust, see [the same app in Go or Rust](go-and-rust.md).
 
 - [Two ways to start](#two-ways-to-start): the entries first, or the app first.
+- [`highlevel setup`](#setup): what this computer needs to make apps, installed after a yes to each.
 - [`highlevel new`](#new): a new app from its language's starter kit.
 - [`highlevel init`](#init): the `highlevel/` entries, in an empty folder or an app you have.
 - [`highlevel doctor`](#doctor): what the app still needs around its generated code.
@@ -48,6 +49,69 @@ Making the app around the entries in this folder: the starter kit is made in .hi
 ```
 
 **The app first.** In an empty folder, `highlevel new` makes the app at once from the starter kit, ready to run, with its entries and its pages: `--lang go` or `--lang rust` for Go or Rust, PHP otherwise. `highlevel new <name>` makes it in a new folder of that name instead. This needs the language's tools from the start. In an app you already made from a starter kit, `highlevel init` adds the entries to it.
+
+## `setup`
+
+```
+highlevel setup [--stack php|go|rust] [--agent claude|opencode|grok|none] [-y|--yes]
+```
+
+Checks what a kind of app needs on this computer, and installs what is missing, asking before each. It is the console's Setup from the terminal: the same checks, and the same installers. The [install script](../README.md#install) runs it once Highlevel is in place, and it can be run again at any time.
+
+At a terminal it asks which kind of app you will make first, shows each tool that kind needs as here (`✓`) or missing (`✗`), and for each missing one shows the command that would install it and asks `Install it? [Y/n]`. A yes runs the tool's own installer, with each line it prints shown as it comes, then looks for the tool again. A no leaves it, with where to get it by hand. Then it asks which coding agent to install, if any.
+
+```console
+$ highlevel setup
+Highlevel 0.3.0: what this computer needs to make apps.
+
+Each tool is installed by its own installer, into your home folder, and only after a yes. Enter takes the answer in brackets.
+
+Which kind of app will you make first?
+  1  PHP    Laravel: PHP, Composer, Node.js and pnpm
+  2  Go     Laravel for Go: the Laravel CLI, Go and Node.js
+  3  Rust   Laravel for Rust: the Laravel CLI, Rust, a C compiler and Node.js
+  4  Later  nothing now: `highlevel setup` asks again
+Choose 1, 2, 3 or 4 [1]: 2
+
+For Go apps
+  ✗ Laravel CLI: not found on this computer.
+  ✓ Go 1.27.0
+  ✓ Node.js 22.1.0
+
+Laravel CLI
+  The Laravel CLI's own installer, into ~/.laravel/bin.
+  $ curl -fsSL https://laravel.com/install.sh | sh
+Install Laravel CLI? [Y/n]: y
+  | ==> Installing the Laravel CLI
+  | Installed.
+  ✓ Laravel CLI 1.0.0
+
+An agent builds the app with you in the console. It is optional.
+Which agent?
+  1  Claude Code   signed in with your Claude account (recommended)
+  2  OpenCode      with the model provider you choose
+  3  Grok Build    signed in with your Grok account or an xAI API key
+  4  None for now  the console works without one, and Setup adds one later
+Choose 1, 2, 3 or 4 [1]: 4
+
+✓ This computer is ready to make Go apps.
+Next: `highlevel dev` opens the console in your browser, to make your first project.
+```
+
+| Kind of app | What it needs |
+| --- | --- |
+| PHP | PHP 8.3 or later and Composer (installed together), Node.js, pnpm |
+| Go | the Laravel CLI, Go, Node.js |
+| Rust | the Laravel CLI, Rust through rustup, a C compiler, Node.js |
+
+Each tool is installed by its own installer, into your home folder: nothing needs an administrator but a C compiler on Linux, which comes from the system's packages and is named with the command to run. Tools that one installer brings together, as PHP and Composer are, are one question.
+
+- `--stack` names the kind of app, and `--agent` the agent, so that neither is asked.
+- `--yes` takes every `y/n` as yes, and asks nothing: the kind of app is PHP unless `--stack` names another, and no agent is installed unless `--agent` names one. It exits with 1 when something the stack needs is still missing, so a script knows.
+- Away from a terminal, without `--yes`, it installs nothing: alone, it shows how each kind of app stands on this computer; with `--stack`, that kind's tools and the command that would install each missing one.
+- `--json` prints every tool with its version, or with why the one found will not do.
+
+Nothing is installed without a yes, or `--yes`. Ctrl-C stops the questions, and what was installed stays.
 
 ## `new`
 

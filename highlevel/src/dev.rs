@@ -8,7 +8,7 @@
 //! built again as their code changes, and Vite.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, IsTerminal, Read};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,18 +92,7 @@ struct Paint(bool);
 
 impl Paint {
     fn label(&self, label: &str) -> String {
-        if !self.0 {
-            return format!("{label:<6}| ");
-        }
-        let colour = match label {
-            "web" => 36,
-            "queue" => 35,
-            "cron" => 33,
-            "vite" | "app" => 34,
-            "apply" | "db" => 32,
-            _ => 1,
-        };
-        format!("\x1b[{colour}m{label:<6}|\x1b[0m ")
+        crate::term::label(label, self.0)
     }
 }
 
@@ -117,7 +106,7 @@ fn print(line: &str) {
 
 /// One line under a label, as `dev` prints the lines of what it runs.
 pub fn say(label: &str, line: &str) {
-    print(&format!("{}{line}", Paint(std::io::stdout().is_terminal()).label(label)));
+    print(&format!("{}{line}", Paint(crate::term::styled()).label(label)));
 }
 
 /// The lines a command printed, kept as they are copied to the terminal.
@@ -399,7 +388,7 @@ pub fn migration_failed(root: &Path, console: Option<&str>) -> [String; 2] {
 }
 
 pub fn run(root: &Path, dir: &Path, opts: &Options) -> Result<(), String> {
-    let paint = Paint(std::io::stdout().is_terminal());
+    let paint = Paint(crate::term::styled());
     let stopping = Arc::new(AtomicBool::new(false));
     {
         let stopping = stopping.clone();

@@ -14,6 +14,33 @@ macro_rules! said {
     };
 }
 
+/// Every line the CLI prints is painted for a terminal on its way out, and
+/// written as it is anywhere else: `term` says how.
+macro_rules! println {
+    () => {
+        $crate::term::line("")
+    };
+    ($($arg:tt)*) => {
+        $crate::term::line(&format!($($arg)*))
+    };
+}
+
+/// As `println!`, to standard error.
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::term::part(&format!($($arg)*)) };
+}
+macro_rules! eprint {
+    ($($arg:tt)*) => { $crate::term::error_part(&format!($($arg)*)) };
+}
+macro_rules! eprintln {
+    () => {
+        $crate::term::error_line("")
+    };
+    ($($arg:tt)*) => {
+        $crate::term::error_line(&format!($($arg)*))
+    };
+}
+
 mod acp;
 mod app;
 mod attach;
@@ -47,13 +74,14 @@ mod schema;
 mod setup;
 mod source;
 mod stdlib;
+mod term;
 mod textdiff;
 mod ui;
 mod wiring;
 mod wizard;
 
 use app::AppManifest;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, FromArgMatches, Parser, Subcommand};
 use diag::Diagnostic;
 use source::{Files, Source};
 use project::{Action, BodyState, Plan, Project, DIR, VERSION};
@@ -68,7 +96,6 @@ const SPEC_GUIDE: &str = include_str!("../docs/spec.md");
     name = "highlevel",
     version,
     about = "Describe an app as JSON entries; get ordinary Laravel code.",
-    after_help = "Start with `highlevel dev`. Outside a project it opens the console in your browser, where your stack's tools are installed and projects are made; in a project it runs the app with the console beside it. From the terminal instead, `highlevel new <name>` makes an app in a new folder (it asks PHP, Go or Rust, or pass `--lang`), and `highlevel init` writes the entries alone, with no app yet, which `highlevel new` in the same folder later makes the app around. In an app made from a starter kit, `highlevel init` adds Highlevel. Then `highlevel plan` and `highlevel apply`. `highlevel doctor` says what the app still needs. `highlevel deploy` deploys it to Laravel Cloud."
 )]
 struct Cli {
     /// Run as if started in this folder
@@ -179,6 +206,25 @@ enum Cmd {
         /// Only this language (default: every one of the app's targets)
         #[arg(long, value_name = "php|go|rust")]
         lang: Option<String>,
+    },
+    /// Check what a kind of app needs on this computer, and install what is missing, asking before each
+    ///
+    /// PHP apps need PHP, Composer, Node.js and pnpm; Go apps the Laravel
+    /// CLI, Go and Node.js; Rust apps the Laravel CLI, Rust, a C compiler and
+    /// Node.js. Each tool that is missing is installed by its own installer,
+    /// into your home folder, once you answer yes: the same installs as
+    /// Setup in the console. Away from a terminal, and without `--yes`,
+    /// it shows how each kind of app stands and installs nothing.
+    Setup {
+        /// The kind of app to set up for (asked at a terminal)
+        #[arg(long, value_name = "php|go|rust")]
+        stack: Option<String>,
+        /// An agent to install too (asked at a terminal; none with --yes)
+        #[arg(long, value_name = "claude|opencode|grok|none")]
+        agent: Option<String>,
+        /// Ask nothing: install what the stack is missing (PHP's, unless --stack says otherwise)
+        #[arg(short, long)]
+        yes: bool,
     },
     /// The languages the app is generated in
     #[command(subcommand)]
@@ -1249,12 +1295,164 @@ const OK: u8 = 0;
 /// The app's entries are invalid, or the command could not do what was asked.
 const FAILED: u8 = 1;
 
+/// Every command, in the order a project meets them, each with what it does
+/// in a line. `highlevel --help` lists them so; each command's own help says the rest.
+const COMMANDS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Start",
+        &[
+            ("dev", "Open the console in your browser; in a project, run the app too"),
+            ("new", "Make a new app from a starter kit: PHP, Go or Rust"),
+            ("init", "Start Highlevel in this folder, around an app or before one"),
+            ("setup", "Install what this computer needs to make apps, asking before each"),
+            ("doctor", "Say what the app still needs, with the command for each"),
+            ("upgrade", "Move the project to this version of Highlevel"),
+        ],
+    ),
+    (
+        "Describe the app",
+        &[
+            ("add", "Add a model, a field, an endpoint, an action, a page, a module, …"),
+            ("change", "Change something in place"),
+            ("rename", "Rename something everywhere it is named, keeping its data"),
+            ("remove", "Remove something, with what exists only for it"),
+            ("write", "Write an entry file as given, if the app is valid with it"),
+            ("format", "Rewrite the entries in the standard layout"),
+            ("target", "The languages the app is generated in"),
+            ("page", "The app's pages: list them, show one, see the data its blocks read"),
+            ("ui", "The app's own pages and the design tokens they are drawn with"),
+            ("schedule", "Work with schedules"),
+        ],
+    ),
+    (
+        "Generate the code",
+        &[
+            ("check", "Check the entries and report every problem"),
+            ("plan", "Show what apply would change, without changing anything"),
+            ("apply", "Generate code from the entries"),
+            ("diff", "Show how the entries differ from the app as last applied"),
+            ("status", "Show what is built, what can be generated, and what is pending"),
+            ("state", "Check the stored state, and rebuild it if asked"),
+            ("eject", "Take generated files out of Highlevel's hands"),
+        ],
+    ),
+    (
+        "Look things up",
+        &[
+            ("routes", "The API endpoints the app defines"),
+            ("registry", "Models, policies, events, jobs, commands, services, …"),
+            ("functions", "The functions a step can call: the standard ones and the app's own"),
+            ("components", "The components pages are made of, and the props each takes"),
+            ("modules", "Prebuilt features and integrations, added with add module"),
+            ("openapi", "The OpenAPI document of an API version"),
+        ],
+    ),
+    (
+        "Try it",
+        &[
+            ("try", "Dry-run an endpoint, a job, an action, an event or a command"),
+            ("fn", "Run the tests of the app's actions, or call any function"),
+            ("conform", "Hold the running app to every endpoint's dry run"),
+        ],
+    ),
+    (
+        "Run and ship",
+        &[
+            ("console", "Compose the app in the browser, without running it"),
+            ("deploy", "Deploy the app to Laravel Cloud, and see where it is deployed"),
+            ("mcp", "Serve the operations to coding agents over MCP"),
+        ],
+    ),
+];
+
+/// How clap paints what it prints itself: the helps and the errors of the command line.
+fn styles() -> clap::builder::Styles {
+    use anstyle::{AnsiColor, Style};
+    clap::builder::Styles::styled()
+        .header(Style::new().bold())
+        .usage(Style::new().bold())
+        .literal(AnsiColor::Cyan.on_default())
+        .placeholder(Style::new().dimmed())
+        .error(AnsiColor::Red.on_default().bold())
+        .valid(AnsiColor::Green.on_default())
+        .invalid(AnsiColor::Yellow.on_default())
+}
+
+/// What `highlevel --help` prints: the commands under what they are for,
+/// rather than three dozen in a row.
+fn root_help() -> String {
+    use anstyle::{AnsiColor, Style};
+    let head = Style::new().bold();
+    let name = AnsiColor::Cyan.on_default();
+    let wide = COMMANDS.iter().flat_map(|(_, list)| list.iter()).map(|(command, _)| command.len()).max().unwrap_or(0);
+    let mut out = if term::styled() {
+        format!("{}  {}\n\n", term::brand(env!("CARGO_PKG_VERSION")), term::dim("describe an app as JSON entries; get ordinary Laravel code"))
+    } else {
+        String::from("{about}\n\n")
+    };
+    out.push_str("{usage-heading} {usage}\n");
+    for (group, list) in COMMANDS {
+        out.push_str(&format!("\n{head}{group}{head:#}\n"));
+        for (command, does) in *list {
+            out.push_str(&format!("  {name}{command:<wide$}{name:#}  {does}\n"));
+        }
+    }
+    out.push_str(&format!("\n{head}Options{head:#}\n{{options}}\n"));
+    out.push_str(&format!(
+        "\n{name}highlevel dev{name:#} is where to start. {name}highlevel <command> --help{name:#} says everything a command takes.\n"
+    ));
+    out
+}
+
+/// The command line as clap reads it, with its helps painted and the first of them grouped.
+fn command_line() -> clap::Command {
+    use clap::CommandFactory;
+    Cli::command().styles(styles()).help_template(root_help())
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::*;
+
+    #[test]
+    fn the_grouped_help_lists_every_command_once() {
+        let listed: Vec<&str> = COMMANDS.iter().flat_map(|(_, list)| list.iter().map(|(name, _)| *name)).collect();
+        let command = command_line();
+        let real: Vec<&str> = command.get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name()).collect();
+        for name in &real {
+            assert_eq!(listed.iter().filter(|l| l == &name).count(), 1, "`{name}` is listed once in the help");
+        }
+        for name in &listed {
+            assert!(real.contains(name), "`{name}` is in the help, and is no command");
+        }
+        // Each line fits a terminal eighty columns wide.
+        let wide = listed.iter().map(|l| l.len()).max().unwrap();
+        for (_, list) in COMMANDS {
+            for (name, does) in *list {
+                assert!(2 + wide + 2 + does.chars().count() <= 80, "`{name}`: {does}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_help_without_colour_is_plain_text() {
+        let mut command = command_line().color(clap::ColorChoice::Never);
+        let help = command.render_help().to_string();
+        assert!(help.contains("Start\n  dev "), "{help}");
+        assert!(help.contains("\nOptions\n  -C, --project <DIR>"), "{help}");
+        assert!(!help.contains('\x1b'), "{help}");
+    }
+}
+
 fn main() -> ExitCode {
     // `highlevel` alone: where to start, rather than every command.
     if std::env::args_os().len() == 1 {
         return ExitCode::from(start_here());
     }
-    let cli = Cli::parse();
+    let cli = match Cli::from_arg_matches(&command_line().get_matches()) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     // `highlevel routes | head` ends quietly when the reader has enough, as other tools do.
     // `dev` and `console` keep Rust's default: they have processes to stop before
     // they end, and a browser that closes a connection early is not the end of them.
@@ -1268,6 +1466,42 @@ fn main() -> ExitCode {
     ExitCode::from(run(&cli))
 }
 
+/// `setup`: what a kind of app needs on this computer, each missing tool
+/// installed once the answer is yes.
+fn setup_cmd(cli: &Cli, stack: Option<&str>, agent: Option<&str>, yes: bool) -> u8 {
+    if cli.json {
+        let mut tools = setup::tools();
+        tools["ok"] = json!(true);
+        println!("{tools}");
+        return OK;
+    }
+    if let Some(stack) = stack.filter(|s| !["php", "go", "rust"].contains(s)) {
+        return fail(cli, &format!("`{stack}` is not a kind of app. Use php, go or rust."));
+    }
+    if let Some(agent) = agent.filter(|a| !["claude", "opencode", "grok", "none"].contains(a)) {
+        return fail(cli, &format!("`{agent}` is not an agent Setup installs. Use claude, opencode, grok or none."));
+    }
+    let asks = !yes && wizard::terminal();
+    let (mut input, mut out) = (std::io::stdin().lock(), anstream::stdout());
+    let mut ask = wizard::Ask::new(&mut input, &mut out).at_terminal();
+    ask.title(&term::brand(env!("CARGO_PKG_VERSION")), "what this computer needs to make apps");
+    if !asks && !yes && stack.is_none() {
+        setup::standing(&mut ask);
+        return OK;
+    }
+    if asks {
+        ask.say("Each tool is installed by its own installer, into your home folder, and only after a yes. Enter takes the answer in brackets.");
+        ask.say("");
+    }
+    match setup::guide(&mut ask, &setup::Wanted { stack, agent, yes }, asks) {
+        Ok(setup::Guided::Ready | setup::Guided::Later) => OK,
+        // Asked to install without a word, and something is still missing.
+        Ok(setup::Guided::Missing(_)) if yes => FAILED,
+        Ok(setup::Guided::Missing(_)) => OK,
+        Err(wizard::Ended) => fail(cli, "stopped before every question was answered. What was installed stays; `highlevel setup` carries on."),
+    }
+}
+
 /// What `highlevel` alone prints: the first command from where it is run,
 /// in a project or not, and where every command is listed.
 fn start_here() -> u8 {
@@ -1275,7 +1509,11 @@ fn start_here() -> u8 {
     match Project::locate(None) {
         Ok(project) => {
             let root = &project.root;
-            println!("Highlevel {version}, in the project at {}.", root.display());
+            if term::styled() {
+                println!("{}  {}", term::brand(version), term::dim(&format!("in {}", root.display())));
+            } else {
+                println!("Highlevel {version}, in the project at {}.", root.display());
+            }
             println!();
             if doctor::detect(root).is_some() {
                 println!("  highlevel dev       runs the app, with the console beside it");
@@ -1286,11 +1524,16 @@ fn start_here() -> u8 {
             println!("  highlevel status    what is applied, and what has changed since");
         }
         Err(_) => {
-            println!("Highlevel {version}: describe an app as JSON entries; get ordinary Laravel code.");
+            if term::styled() {
+                println!("{}  {}", term::brand(version), term::dim("describe an app as JSON entries; get ordinary Laravel code"));
+            } else {
+                println!("Highlevel {version}: describe an app as JSON entries; get ordinary Laravel code.");
+            }
             println!();
             println!("  highlevel dev        opens the console in your browser: it installs what your stack needs,");
             println!("                       makes your first project, and changes it with you");
-            println!("  highlevel new shop   or, from the terminal, makes an app in ./shop (it asks PHP, Go or Rust)");
+            println!("  highlevel setup      or, from the terminal, installs what your stack needs, asking before each");
+            println!("  highlevel new shop   and makes an app in ./shop (it asks PHP, Go or Rust)");
         }
     }
     println!();
@@ -1399,6 +1642,10 @@ fn pin_first(cli: &Cli) {
 }
 
 fn run(cli: &Cli) -> u8 {
+    // What `--json` prints is data: no line of it is painted.
+    if cli.json {
+        term::data();
+    }
     if let Some(refused) = held(cli) {
         return refused;
     }
@@ -1425,8 +1672,8 @@ fn command(cli: &Cli) -> u8 {
                 let answers = if *yes {
                     wizard::Answers { name: Some(wizard::folder_app_name(&folder)), lang: "php".into(), database: Some("sqlite".into()), pages: true }
                 } else {
-                    let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
-                    match wizard::Ask::new(&mut input, &mut out).for_init(&folder) {
+                    let (mut input, mut out) = (std::io::stdin().lock(), anstream::stdout());
+                    match wizard::Ask::new(&mut input, &mut out).at_terminal().for_init(&folder) {
                         Ok(answers) => answers,
                         Err(wizard::Ended) => return fail(cli, "stopped before every question was answered. Nothing was written."),
                     }
@@ -1439,6 +1686,7 @@ fn command(cli: &Cli) -> u8 {
             init(&root, name.as_deref(), lang.as_deref(), database.as_deref(), *pages)
         }
         Cmd::Doctor { lang } => doctor_cmd(cli, lang.as_deref()),
+        Cmd::Setup { stack, agent, yes } => setup_cmd(cli, stack.as_deref(), agent.as_deref(), *yes),
         Cmd::Target(TargetCmd::Add { lang }) => with(cli, |l| edit_cmd(cli, l, "Added", |ctx| ops::add_target(ctx, lang))),
         Cmd::Target(TargetCmd::Remove { lang }) => with(cli, |l| edit_cmd(cli, l, "Removed", |ctx| ops::remove_target(ctx, lang))),
         Cmd::Check => with(cli, |l| check_cmd(cli, l)),
@@ -2252,8 +2500,8 @@ fn new(cli: &Cli, name: Option<&str>, lang: Option<&str>, from: Option<&Path>, p
     let (mut lang, mut pages) = (lang.map(String::from), pages);
     if ask && (!root.exists() || create::empty(&root)) {
         let shown = if here { "this folder".to_string() } else { root.display().to_string() };
-        let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout());
-        match wizard::Ask::new(&mut input, &mut out).for_new(&shown) {
+        let (mut input, mut out) = (std::io::stdin().lock(), anstream::stdout());
+        match wizard::Ask::new(&mut input, &mut out).at_terminal().for_new(&shown) {
             Ok(answers) => {
                 let named = if here { String::new() } else { format!(" {name}") };
                 println!("The same, without asking: {}\n", answers.command(false).replacen("highlevel new", &format!("highlevel new{named}"), 1));

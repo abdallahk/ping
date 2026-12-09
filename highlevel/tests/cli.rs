@@ -4869,3 +4869,206 @@ fn every_module_is_tested_and_passes() {
         assert!(count >= 2, "{action} has {count} test(s); a module's action has one that works and one that is refused");
     }
 }
+
+/// A stand-in for a tool: a script that says one line, whatever it is asked.
+#[cfg(unix)]
+fn fake_tool(at: &Path, says: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
+    fs::set_permissions(at, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A computer for `highlevel setup` to look at: a home of its own, with Go
+/// and Node.js on the PATH and no Laravel CLI, and a stand-in for the Laravel
+/// CLI's installer that puts one where the real installer does. Gives the
+/// variables to run with, and the file the stand-in leaves when it has run.
+#[cfg(unix)]
+fn a_computer_without_the_laravel_cli(name: &str) -> (PathBuf, Vec<(String, String)>, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("highlevel-test-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let (home, bin) = (dir.join("home"), dir.join("bin"));
+    fs::create_dir_all(&home).unwrap();
+    fake_tool(&bin.join("go"), "go1.27.0");
+    fake_tool(&bin.join("node"), "v22.1.0");
+    let ran = dir.join("installer-ran");
+    let laravel = home.join(".laravel/bin/laravel");
+    let installer = format!(
+        "echo '==> Installing the Laravel CLI'; touch '{ran}'; mkdir -p '{at}'; printf '#!/bin/sh\\necho \"Laravel CLI 1.0.0\"\\n' > '{laravel}'; chmod +x '{laravel}'; echo 'Installed.'",
+        ran = ran.display(),
+        at = laravel.parent().unwrap().display(),
+        laravel = laravel.display(),
+    );
+    let mut vars = vec![
+        ("HOME".to_string(), home.display().to_string()),
+        ("PATH".to_string(), format!("{}:/usr/bin:/bin", bin.display())),
+        ("NO_COLOR".to_string(), "1".to_string()),
+        ("HIGHLEVEL_SETUP_LARAVEL".to_string(), installer),
+    ];
+    // No real installer runs from a test: each other tool's is a stand-in that installs nothing.
+    for key in ["PHP", "COMPOSER", "NODE", "PNPM", "GO", "RUST", "CC", "CLAUDE", "OPENCODE", "GROK"] {
+        vars.push((format!("HIGHLEVEL_SETUP_{key}"), "echo 'a stand-in that installs nothing'; exit 1".to_string()));
+    }
+    (dir, vars, ran)
+}
+
+/// `highlevel setup` away from a terminal: it shows how the computer stands
+/// and installs nothing without `--yes`; with it, each missing tool's
+/// installer is run, its lines shown, and the tool looked for again.
+#[test]
+#[cfg(unix)]
+fn setup_installs_what_a_stack_needs_only_when_told_to() {
+    let (dir, vars, ran) = a_computer_without_the_laravel_cli("setup");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+    // Alone: every kind of app, as it stands. Nothing is asked, nothing installed.
+    let shown = highlevel_with(&dir, &["setup"], &vars);
+    assert_eq!(shown.code, 0, "{}{}", shown.out, shown.err);
+    assert!(shown.out.starts_with(&format!("Highlevel {}: what this computer needs to make apps.\n\nFor PHP apps\n", env!("CARGO_PKG_VERSION"))), "{}", shown.out);
+    assert!(shown.out.contains("For Go apps\n  ✗ Laravel CLI: not found on this computer.\n  ✓ Go 1.27.0\n  ✓ Node.js 22.1.0\n"), "{}", shown.out);
+    assert!(shown.out.contains("For Rust apps\n"), "{}", shown.out);
+    assert!(shown.out.contains("Nothing is installed without a yes"), "{}", shown.out);
+    assert!(!shown.out.contains('\x1b'), "away from a terminal nothing is painted: {}", shown.out);
+    assert!(!ran.exists(), "nothing was installed");
+
+    // A kind named, and no yes: what would be run is shown, and is not run.
+    let named = highlevel_with(&dir, &["setup", "--stack", "go"], &vars);
+    assert_eq!(named.code, 0, "{}{}", named.out, named.err);
+    assert!(named.out.contains("\nLaravel CLI\n  A stand-in for the installer.\n  $ echo '==> Installing the Laravel CLI'"), "{}", named.out);
+    assert!(named.out.contains("  – Not installed. By hand: https://"), "{}", named.out);
+    assert!(named.out.contains("Still needed for Go apps: Laravel CLI.\n"), "{}", named.out);
+    assert!(!ran.exists(), "nothing was installed");
+
+    // `--yes`, and an installer that fails: the tool is still missing, and the command says so to what ran it.
+    let mut failing = vars.clone();
+    failing.retain(|(key, _)| *key != "HIGHLEVEL_SETUP_LARAVEL");
+    failing.push(("HIGHLEVEL_SETUP_LARAVEL", "echo 'curl: (6) Could not resolve host'; exit 1"));
+    let failed = highlevel_with(&dir, &["setup", "--stack", "go", "--yes"], &failing);
+    assert_eq!(failed.code, 1, "{}{}", failed.out, failed.err);
+    assert!(failed.out.contains("  | curl: (6) Could not resolve host\n"), "{}", failed.out);
+    assert!(failed.out.contains("  ✗ The installer ended with an error."), "{}", failed.out);
+    assert!(failed.out.contains("Still needed for Go apps: Laravel CLI.\n"), "{}", failed.out);
+
+    // `--yes`: the installer runs, its lines are shown, and the tool is found where it put it.
+    let installed = highlevel_with(&dir, &["setup", "--stack", "go", "--yes"], &vars);
+    assert_eq!(installed.code, 0, "{}{}", installed.out, installed.err);
+    assert!(installed.out.contains("  | ==> Installing the Laravel CLI\n  | Installed.\n  ✓ Laravel CLI 1.0.0\n"), "{}", installed.out);
+    assert!(installed.out.contains("✓ This computer is ready to make Go apps.\nNext: `highlevel dev`"), "{}", installed.out);
+    assert!(ran.exists(), "the installer ran");
+    // No agent was asked for, and none was installed.
+    assert!(!installed.out.contains("The agent"), "{}", installed.out);
+
+    // Again: everything is here, and nothing is run.
+    fs::remove_file(&ran).unwrap();
+    let again = highlevel_with(&dir, &["setup", "--stack", "go", "--yes"], &vars);
+    assert_eq!(again.code, 0, "{}{}", again.out, again.err);
+    assert!(again.out.contains("  ✓ Laravel CLI 1.0.0\n  ✓ Go 1.27.0\n  ✓ Node.js 22.1.0\n"), "{}", again.out);
+    assert!(!again.out.contains("Installing"), "{}", again.out);
+    assert!(!ran.exists(), "nothing was installed twice");
+
+    // As data, for a script: each tool, and whether it is here.
+    let data = json(&highlevel_with(&dir, &["setup", "--json"], &vars));
+    assert_eq!(data["ok"], true, "{data}");
+    let laravel = data["tools"].as_array().unwrap().iter().find(|t| t["key"] == "laravel").expect("the Laravel CLI is listed");
+    assert_eq!(laravel["version"], "1.0.0", "{laravel}");
+
+    // A kind of app, or an agent, that is none of Setup's is refused before anything runs.
+    let unknown = highlevel_with(&dir, &["setup", "--stack", "java"], &vars);
+    assert_ne!(unknown.code, 0);
+    assert!(unknown.err.contains("php, go or rust"), "{}", unknown.err);
+    let unknown = highlevel_with(&dir, &["setup", "--stack", "go", "--agent", "copilot"], &vars);
+    assert_ne!(unknown.code, 0);
+    assert!(unknown.err.contains("claude, opencode, grok or none"), "{}", unknown.err);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `highlevel setup` at a terminal: it asks which kind of app, then y/n
+/// before each install. A no installs nothing; a yes runs the installer.
+/// The terminal is `script`'s, where the system has it.
+#[test]
+#[cfg(target_os = "linux")]
+fn setup_asks_before_each_install_at_a_terminal() {
+    use std::io::Write;
+    use std::process::Stdio;
+    if Command::new("script").arg("--version").output().map(|o| !o.status.success()).unwrap_or(true) {
+        eprintln!("skipped: no `script` to give a terminal");
+        return;
+    }
+    let (dir, vars, ran) = a_computer_without_the_laravel_cli("setup-asks");
+    let at_terminal = |answers: &str| -> String {
+        let mut child = Command::new("script")
+            .args(["-qec", &format!("'{}' setup", env!("CARGO_BIN_EXE_highlevel")), "/dev/null"])
+            .current_dir(&dir)
+            .envs(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("script runs");
+        child.stdin.take().unwrap().write_all(answers.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&output.stdout).replace('\r', "")
+    };
+
+    // Go, then no to the Laravel CLI, then no agent.
+    let declined = at_terminal("2\nn\n4\n");
+    assert!(declined.contains("Which kind of app will you make first?\n  1  PHP "), "{declined}");
+    assert!(declined.contains("Install Laravel CLI? [Y/n]: "), "{declined}");
+    assert!(declined.contains("– Not installed. By hand: https://"), "{declined}");
+    assert!(declined.contains("Which agent?\n  1  Claude Code "), "{declined}");
+    assert!(declined.contains("Still needed for Go apps: Laravel CLI."), "{declined}");
+    assert!(!ran.exists(), "a no installs nothing");
+
+    // Go, then Enter for the yes in brackets, then no agent.
+    let accepted = at_terminal("go\n\nnone\n");
+    assert!(accepted.contains("  | ==> Installing the Laravel CLI\n  | Installed.\n  ✓ Laravel CLI 1.0.0\n"), "{accepted}");
+    assert!(accepted.contains("✓ This computer is ready to make Go apps."), "{accepted}");
+    assert!(ran.exists(), "a yes runs the installer");
+
+    // Later: nothing is looked for, and nothing asked after.
+    fs::remove_file(&ran).unwrap();
+    let later = at_terminal("4\n");
+    assert!(later.contains("Later: `highlevel setup` asks again"), "{later}");
+    assert!(!later.contains("For Go apps") && !later.contains("Which agent?"), "{later}");
+    assert!(!ran.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What the commands print is painted at a terminal only: in a pipe it is the
+/// plain text scripts and agents read, and `--json` is never painted.
+#[test]
+fn output_is_painted_only_where_a_person_reads_it() {
+    let dir = project("painted");
+    let plain = highlevel(&dir, &["check"]);
+    assert_eq!(plain.code, 0, "{}{}", plain.out, plain.err);
+    assert!(plain.out.starts_with("The app is valid: "), "{}", plain.out);
+    assert!(!plain.out.contains('\x1b'), "{}", plain.out);
+
+    // `CLICOLOR_FORCE` stands for the terminal: the same words, with colour.
+    let painted = highlevel_with(&dir, &["check"], &[("CLICOLOR_FORCE", "1"), ("COLUMNS", "500")]);
+    assert_eq!(painted.code, 0, "{}{}", painted.out, painted.err);
+    assert!(painted.out.contains("\x1b[1;32mThe app is valid\x1b[0m"), "{:?}", painted.out);
+    let mut words = String::new();
+    let mut rest = painted.out.as_str();
+    while let Some(at) = rest.find('\x1b') {
+        words.push_str(&rest[..at]);
+        rest = &rest[at..];
+        rest = &rest[rest.find('m').map(|m| m + 1).unwrap_or(rest.len())..];
+    }
+    words.push_str(rest);
+    assert_eq!(words.trim_start_matches("✓ "), plain.out, "colour is added, and no word changes");
+
+    // `NO_COLOR` wins over it, and data is never painted.
+    let quiet = highlevel_with(&dir, &["check"], &[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]);
+    assert_eq!(quiet.out, plain.out);
+    let data = highlevel_with(&dir, &["--json", "check"], &[("CLICOLOR_FORCE", "1")]);
+    assert!(!data.out.contains('\x1b'), "{}", data.out);
+    assert_eq!(json(&data)["ok"], true);
+
+    // The first help groups the commands, and says so in plain text in a pipe.
+    let help = highlevel(&dir, &["--help"]);
+    assert!(help.out.contains("\nStart\n  dev "), "{}", help.out);
+    assert!(help.out.contains("\nGenerate the code\n  check "), "{}", help.out);
+    assert!(help.out.contains("  setup "), "{}", help.out);
+    assert!(!help.out.contains('\x1b'), "{}", help.out);
+}

@@ -11,6 +11,28 @@ What arrived in each version of Highlevel. The commands themselves are described
 - Two-factor sign-in and passkeys in Go and Rust apps, whose frameworks have neither.
 - Windows, tested. Its binary is built with each release, but Highlevel is not tested on Windows yet: use the Linux binary under WSL.
 
+## 0.3.0 (9 December 2026)
+
+Installing Highlevel goes on to what your first app needs, with a yes or no before each tool, and the command line has a look of its own at a terminal.
+
+- **A project made with 0.2 moves to 0.3 with `highlevel upgrade --apply`.** Highlevel 0.3 reads a project pinned to 0.2 and leaves writing to it until `highlevel upgrade` has shown what 0.3 writes differently from the same entries and `upgrade --apply` has written it and moved the pin to `"0.3"`. See [`docs/change.md`](docs/change.md#upgrade).
+
+### What your first app needs, from the terminal
+
+- **The install scripts go on to the tools your first app needs, and ask `y/n` before each.** Once Highlevel is in place, `install.sh` and `install.ps1` ask which kind of app you will make (PHP, Go or Rust), show which of that kind's tools are here (PHP and Composer, Node.js, pnpm, the Laravel CLI, Go, Rust, a C compiler), and for each one that is missing show the command that would install it and ask `Install it? [Y/n]`. A yes runs the tool's own installer, its lines shown as they come, and looks for the tool again; a no leaves it, with where to get it by hand. Then an agent is offered: Claude Code, OpenCode, Grok Build, or none. Nothing but Highlevel is installed without a yes.
+- **`highlevel setup` is that step, and runs again at any time.** It is the console's Setup from the terminal: the same checks, and the same installers. `--stack php|go|rust` and `--agent claude|opencode|grok|none` answer its two questions; `--yes` takes every `y/n` as yes and exits with 1 if something is still missing; `--json` prints every tool with its version, or with why the one found will not do. Away from a terminal, without `--yes`, it installs nothing and shows how each kind of app stands. See [`docs/start.md`](docs/start.md#setup).
+- **The scripts take the same answers**: `--stack`, `--agent`, `--yes` and `--no-setup` (`-Stack`, `-Agent`, `-Yes` and `-NoSetup` in PowerShell), or `HIGHLEVEL_STACK`, `HIGHLEVEL_AGENT` and `HIGHLEVEL_SETUP=yes|no`. `--no-setup` holds wherever it is given. In a pipeline or CI, where there is nobody to ask, nothing is asked and nothing more is installed. Ctrl-C during the questions leaves Highlevel installed, and the script still says how to put it on your `PATH`.
+- **A release before 0.3.0 installs as before.** The scripts look for `highlevel setup` in the binary they installed, and leave the step out where it is not there.
+
+### The command line's look
+
+- **At a terminal, what the commands print is painted; anywhere else it is the same plain text as before.** Errors are red and warnings yellow, with the place and the help under each set apart. What `plan`, `apply` and `diff` add, change and remove is green, yellow and red, with each file's folders quieter than its name. A step that is done has a green `✓` and what it says of itself is quiet; one that is not has a red `✗` and its fix in full. Commands to run are cyan, without their backticks. Headings are bold. `routes` colours each method, and an endpoint anyone may call stands out. In a pipe, a file, a test or an agent's tool call, and under `--json`, nothing is painted: scripts read what they always have. `NO_COLOR=1` turns the colour off at a terminal too, and `CLICOLOR_FORCE=1` turns it on in a pipe. The colours are your terminal's own sixteen, so they follow its theme.
+- **`highlevel --help` lists the commands under what they are for**: Start, Describe the app, Generate the code, Look things up, Try it, Run and ship, each command with one line that fits eighty columns. Each command's own help says the rest, and now folds at the terminal's width with what runs over set under the words it goes on from.
+- **Long lines fold between words**, each line after the first starting under the text it continues: under a row's second column, after a step's mark. Data and commands to copy are never folded.
+- **`highlevel` alone, `setup`, and the questions of `new` and `init` start with the name and version**, and each question stands apart from the answer before it, with what Enter takes in brackets.
+- **`highlevel modules` lines every summary up in one column**, past the longest name.
+- **`highlevel` outside a project names `highlevel setup`** beside `highlevel dev` and `highlevel new`.
+
 ## 0.2.1 (9 December 2026)
 
 The console speaks ten languages and has a new look. The first run, from installing Highlevel to an app made and signed in to, is reviewed end to end and tested path by path: one command to start with, every missing program named before anything is made, and a making page that says what happened in words.

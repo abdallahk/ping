@@ -45,7 +45,7 @@ The console's nouns are the entries' own: model, job, action, hook (a job starte
 ```console
 $ mkdir ~/Projects && cd ~/Projects
 $ highlevel dev
-Highlevel 0.2.0
+Highlevel 0.3.0
 
 Your projects are kept in /home/ada/Projects.
 Highlevel console: http://127.0.0.1:7878/
@@ -62,7 +62,7 @@ Open it in your browser? [Y/n]:
 2. **An agent**, optional and recommended: Claude Code, OpenCode, Grok Build, or none. Each works through Highlevel's checked operations (see [the agent panel](#the-agent-panel)).
 3. **The tools** the stack and the agent need, as this computer has them: each with the version found, or the button that installs it. Each installer is the tool's official one, into your home folder, with no administrator password; **What runs** shows the command before it runs, and its output is shown line by line as it comes. Tools are installed one after the other. **Check again** looks for them anew, for one installed in another terminal.
 
-The first visit can be skipped (**Open my projects**), and the tools are at **Tools** in the header at any time.
+The first visit can be skipped (**Open my projects**), and the tools are at **Tools** in the header at any time. [`highlevel setup`](start.md#setup) does the same from the terminal, with a yes or no before each install.
 
 **The projects** are listed newest first, each with its stack, its database, whether its app is made, and how many models, pages and jobs it has. **New project** asks for:
 

@@ -18,6 +18,10 @@ highlevel [-C <dir>] [--json] <command>
 | 1 | The entries are invalid, or the command could not do what was asked. Nothing was changed. |
 | 2 | Wrong usage. |
 
+`highlevel` alone says where to start, and `highlevel --help` lists every command under what it is for; `highlevel <command> --help` says everything a command takes.
+
+**At a terminal** what the commands print is painted: errors in red, what `plan` adds, changes and removes in green, yellow and red, each done step with a green `✓`, commands to run in cyan, and long lines folded between words. The colours are your terminal's own sixteen, so they follow its theme. **Anywhere else** (a pipe, a file, a test, an agent) the text is plain, exactly as these docs show it, and `--json` is never painted: scripts read the same text as before. `NO_COLOR=1` turns the colour off at a terminal too, and `CLICOLOR_FORCE=1` turns it on in a pipe.
+
 ## The loop
 
 ```
@@ -34,6 +38,7 @@ In a PHP app, `highlevel dev` runs the last three steps by itself each time an e
 
 **[Starting](start.md)**
 
+- [`setup`](start.md#setup): check what a kind of app needs on this computer (PHP and Composer, Node.js, pnpm, the Laravel CLI, Go, Rust), and install what is missing, asking `y/n` before each.
 - [`new [<name>]`](start.md#new): make the app from its language's starter kit, ready to run: in this folder, or in a new one with a name. At a terminal, with no flags, it asks the language and the pages.
 - [`init`](start.md#init): the `highlevel/` entries, in an empty folder or an app you have. At a terminal, with no flags, it asks the name, the language, the database and the pages.
 - [`doctor`](start.md#doctor): what the app still needs around its generated code.

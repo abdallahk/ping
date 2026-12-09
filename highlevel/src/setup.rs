@@ -653,6 +653,242 @@ impl Setup {
     }
 }
 
+// ------------------------------------------------------------ at a terminal
+
+/// What `highlevel setup` was told on its command line.
+pub struct Wanted<'a> {
+    /// The kind of app to set up for: `php`, `go` or `rust`. None asks.
+    pub stack: Option<&'a str>,
+    /// The agent to install: `claude`, `opencode`, `grok` or `none`. None asks.
+    pub agent: Option<&'a str>,
+    /// Install without asking: every `y/n` is taken as yes.
+    pub yes: bool,
+}
+
+/// How the guide ended.
+#[derive(Debug, PartialEq)]
+pub enum Guided {
+    /// Every tool the stack needs is here.
+    Ready,
+    /// Some are still missing: declined, installed by hand, or an install failed.
+    Missing(Vec<&'static str>),
+    /// Nothing was chosen: later.
+    Later,
+}
+
+/// The agents `setup` offers, as the console's Setup does, with none last.
+const AGENTS: [(&str, &str, &str); 4] = [
+    ("claude", "Claude Code", "signed in with your Claude account (recommended)"),
+    ("opencode", "OpenCode", "with the model provider you choose"),
+    ("grok", "Grok Build", "signed in with your Grok account or an xAI API key"),
+    ("none", "None for now", "the console works without one, and Setup adds one later"),
+];
+
+/// The kinds of app `setup` offers, with later last.
+const KINDS: [(&str, &str, &str); 4] = [
+    ("php", "PHP", "Laravel: PHP, Composer, Node.js and pnpm"),
+    ("go", "Go", "Laravel for Go: the Laravel CLI, Go and Node.js"),
+    ("rust", "Rust", "Laravel for Rust: the Laravel CLI, Rust, a C compiler and Node.js"),
+    ("later", "Later", "nothing now: `highlevel setup` asks again"),
+];
+
+/// A tool as it stands here: its version where it will do, or what is wrong.
+fn stands(tool: &Tool) -> Result<String, String> {
+    let (version, problem) = found(tool.key);
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    match version {
+        Some(have) if !at_least(&have, tool.need) => Err(format!("{name} {have} is installed; {name} {need} or later is needed.", name = tool.name, need = tool.need)),
+        Some(have) => Ok(have),
+        None => Err("not found on this computer.".to_string()),
+    }
+}
+
+/// `PHP 8.4.1`, or the name alone where the tool says no version.
+fn named(tool: &Tool, version: &str) -> String {
+    if version.is_empty() || version == "installed" {
+        tool.name.to_string()
+    } else {
+        format!("{} {version}", tool.name)
+    }
+}
+
+/// `PHP`, `PHP and Composer`, `A, B and C`.
+fn listed(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// Runs a tool's installer, each line it prints shown as it comes, and says
+/// whether the tool is here afterwards. This is the console's own install:
+/// the same command, and the same look for the tool once it ends.
+fn install_shown(ask: &mut crate::wizard::Ask, key: &str) -> Result<(), String> {
+    let setup = Setup::new();
+    setup.install(key)?;
+    let mut after = 0;
+    loop {
+        let log = setup.log(after);
+        for line in log["lines"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            ask.quoted(line);
+        }
+        after = log["next"].as_u64().unwrap_or(after as u64) as usize;
+        if log["running"] != json!(true) {
+            return match (log["ok"].as_bool(), log["still"].as_str()) {
+                (Some(true), _) => Ok(()),
+                (_, Some(still)) => Err(still.to_string()),
+                _ => Err("The installer ended with an error. What it printed above may say why.".to_string()),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// How every kind of app stands on this computer, with nothing asked and
+/// nothing installed: what `setup` shows away from a terminal.
+pub fn standing(ask: &mut crate::wizard::Ask) {
+    forget();
+    for (i, (_, name, _, needs)) in STACKS.iter().filter(|(key, ..)| !key.starts_with("agent")).enumerate() {
+        if i > 0 {
+            ask.gap();
+        }
+        ask.say(&format!("For {name} apps"));
+        for tool in needs.iter().filter_map(|key| TOOLS.iter().find(|t| t.key == *key)) {
+            match stands(tool) {
+                Ok(version) => ask.say(&format!("  ✓ {}", named(tool, &version))),
+                Err(problem) => ask.say(&format!("  ✗ {}: {problem}", tool.name)),
+            }
+        }
+    }
+    ask.gap();
+    ask.say("Nothing is installed without a yes: `highlevel setup` at a terminal asks before each, and `highlevel setup --stack php --yes` asks nothing.");
+}
+
+/// `highlevel setup` at a terminal: what a kind of app needs on this
+/// computer, each tool that is missing installed by its own installer once
+/// the answer to `Install it? [Y/n]` is yes, then an agent if one is wanted.
+/// Nothing is installed without a yes, or `--yes`.
+pub fn guide(ask: &mut crate::wizard::Ask, wanted: &Wanted, asks: bool) -> Result<Guided, crate::wizard::Ended> {
+    forget();
+    let stack = match wanted.stack {
+        Some(stack) => stack.to_string(),
+        None if asks => ask.choose("Which kind of app will you make first?", &KINDS, 0)?,
+        None => "php".to_string(),
+    };
+    if stack == "later" {
+        ask.gap();
+        ask.say("Later: `highlevel setup` asks again, and so does Setup in the console (`highlevel dev`).");
+        return Ok(Guided::Later);
+    }
+    let Some((_, name, _, needs)) = STACKS.iter().find(|(key, ..)| *key == stack) else {
+        ask.say(&format!("error: `{stack}` is not a kind of app. Use php, go or rust."));
+        return Ok(Guided::Missing(Vec::new()));
+    };
+    let mut missing = steps(ask, &format!("For {name} apps"), needs, wanted.yes, asks)?;
+
+    // An agent is optional: asked for at a terminal, or named with `--agent`.
+    let agent = match wanted.agent {
+        Some(agent) => agent.to_string(),
+        None if asks && !wanted.yes => {
+            ask.gap();
+            ask.say("An agent builds the app with you in the console. It is optional.");
+            ask.choose("Which agent?", &AGENTS, 0)?
+        }
+        None => "none".to_string(),
+    };
+    if agent != "none" {
+        match TOOLS.iter().find(|t| t.key == agent && AGENTS.iter().any(|(key, ..)| *key == t.key)) {
+            // An agent that is missing does not keep the stack from being ready.
+            Some(tool) => {
+                steps(ask, "The agent", &[tool.key], wanted.yes, asks)?;
+            }
+            None => ask.say(&format!("error: `{agent}` is not an agent Setup installs. Use claude, opencode, grok or none.")),
+        }
+    }
+
+    missing.retain(|key| TOOLS.iter().find(|t| t.key == *key).is_some_and(|t| stands(t).is_err()));
+    ask.gap();
+    if missing.is_empty() {
+        ask.say(&format!("✓ This computer is ready to make {name} apps."));
+        ask.say("Next: `highlevel dev` opens the console in your browser, to make your first project.");
+        Ok(Guided::Ready)
+    } else {
+        let names: Vec<&str> = missing.iter().filter_map(|key| TOOLS.iter().find(|t| t.key == *key)).map(|t| t.name).collect();
+        ask.say(&format!("Still needed for {name} apps: {}.", listed(&names)));
+        ask.say("Next: `highlevel setup` asks again; Setup in the console (`highlevel dev`) installs them too.");
+        Ok(Guided::Missing(missing))
+    }
+}
+
+/// The tools named, as they stand, and each missing one installed if the
+/// answer is yes. Gives back the ones still missing.
+fn steps(ask: &mut crate::wizard::Ask, heading: &str, needs: &[&'static str], yes: bool, asks: bool) -> Result<Vec<&'static str>, crate::wizard::Ended> {
+    let tools: Vec<&Tool> = needs.iter().filter_map(|key| TOOLS.iter().find(|t| t.key == *key)).collect();
+    ask.gap();
+    ask.say(heading);
+    let mut missing: Vec<&Tool> = Vec::new();
+    for tool in &tools {
+        match stands(tool) {
+            Ok(version) => ask.say(&format!("  ✓ {}", named(tool, &version))),
+            Err(problem) => {
+                ask.say(&format!("  ✗ {}: {problem}", tool.name));
+                missing.push(tool);
+            }
+        }
+    }
+    // One installer may bring several tools: PHP and Composer come together.
+    let mut done: Vec<&'static str> = Vec::new();
+    for tool in &missing {
+        if done.contains(&tool.key) || stands(tool).is_ok() {
+            continue;
+        }
+        let Some((script, note)) = recipe(tool.key) else {
+            ask.gap();
+            ask.say(&format!("{} is installed by hand on this computer: {}", tool.name, tool.link));
+            continue;
+        };
+        let together: Vec<&&Tool> = missing.iter().filter(|other| recipe(other.key).is_some_and(|(s, _)| s == script)).collect();
+        done.extend(together.iter().map(|t| t.key));
+        let names = listed(&together.iter().map(|t| t.name).collect::<Vec<_>>());
+        ask.gap();
+        ask.say(&names);
+        ask.say(&format!("  {note}"));
+        ask.command(&script);
+        let go = if yes {
+            true
+        } else if asks {
+            ask.yes(&format!("Install {names}?"), true)?
+        } else {
+            false
+        };
+        if !go {
+            ask.say(&format!("  – Not installed. By hand: {}", tool.link));
+            continue;
+        }
+        forget();
+        match install_shown(ask, tool.key) {
+            Ok(()) => {
+                forget();
+                for each in &together {
+                    match stands(each) {
+                        Ok(version) => ask.say(&format!("  ✓ {}", named(each, &version))),
+                        Err(problem) => ask.say(&format!("  ✗ {}: {problem}", each.name)),
+                    }
+                }
+            }
+            Err(why) => {
+                ask.say(&format!("  ✗ {why}"));
+                ask.say(&format!("    By hand: {}", tool.link));
+            }
+        }
+    }
+    forget();
+    Ok(tools.iter().filter(|t| stands(t).is_err()).map(|t| t.key).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

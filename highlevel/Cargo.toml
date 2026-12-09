@@ -1,6 +1,6 @@
 [package]
 name = "highlevel"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Describe an app at a high level; generate the Laravel code for it."
 license = "MIT"
@@ -12,7 +12,10 @@ name = "highlevel"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
+# Clap's own, for what the CLI prints itself: colour at a terminal, none in a pipe.
+anstream = "1"
+anstyle = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

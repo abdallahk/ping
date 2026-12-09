@@ -60,21 +60,77 @@ impl Answers {
 pub struct Ask<'a> {
     input: &'a mut dyn BufRead,
     out: &'a mut dyn Write,
+    /// The questions are asked at a terminal that shows colour: see `term`.
+    painted: bool,
+    /// The line before was blank: a few words alone head what follows.
+    after_blank: bool,
 }
 
 impl<'a> Ask<'a> {
     pub fn new(input: &'a mut dyn BufRead, out: &'a mut dyn Write) -> Self {
-        Ask { input, out }
+        Ask { input, out, painted: false, after_blank: false }
     }
 
-    fn say(&mut self, text: &str) {
-        let _ = writeln!(self.out, "{text}");
+    /// At the terminal itself, the questions take its look: what is asked
+    /// stands out, what Enter takes is quieter.
+    pub fn at_terminal(mut self) -> Self {
+        self.painted = crate::term::styled();
+        self
+    }
+
+    pub fn say(&mut self, text: &str) {
+        if self.painted {
+            let look = crate::term::Look { after_blank: self.after_blank, marks: true, ..Default::default() };
+            let _ = writeln!(self.out, "{}", crate::term::folded(text, crate::term::paint(text, &look)));
+        } else {
+            let _ = writeln!(self.out, "{text}");
+        }
+        self.after_blank = text.trim().is_empty();
+    }
+
+    /// A blank line, unless the line before is one already.
+    pub fn gap(&mut self) {
+        if !self.after_blank {
+            self.say("");
+        }
+    }
+
+    /// What a screen of the CLI's own starts with: the name and version, and what the screen is for.
+    pub fn title(&mut self, brand: &str, about: &str) {
+        let line = if self.painted { format!("{brand}  {}", crate::term::dim(about)) } else { format!("{brand}: {about}.") };
+        let _ = writeln!(self.out, "{line}");
+        self.say("");
+    }
+
+    /// A command that would be run, shown before it is: `$ curl … | sh`.
+    pub fn command(&mut self, script: &str) {
+        let line = if self.painted { format!("  {} {}", crate::term::dim("$"), crate::term::code(script)) } else { format!("  $ {script}") };
+        let _ = writeln!(self.out, "{line}");
+        self.after_blank = false;
+    }
+
+    /// A line another program printed, set apart from the guide's own.
+    pub fn quoted(&mut self, line: &str) {
+        let shown = if self.painted { format!("  {} {}", crate::term::dim("│"), crate::term::dim(line)) } else { format!("  | {line}") };
+        let _ = writeln!(self.out, "{shown}");
+        self.after_blank = false;
+    }
+
+    /// A question as it is asked: `Install pnpm? [Y/n]: `, the part in
+    /// brackets being what Enter takes.
+    fn prompt(&self, question: &str, taken: &str) -> String {
+        if self.painted {
+            format!("{}{} {}: ", crate::term::ask(), crate::term::bold(question), crate::term::dim(&format!("[{taken}]")))
+        } else {
+            format!("{question} [{taken}]: ")
+        }
     }
 
     /// One answer, trimmed.
     fn line(&mut self, prompt: &str) -> Result<String, Ended> {
         let _ = write!(self.out, "{prompt}");
         let _ = self.out.flush();
+        self.after_blank = false;
         let mut line = String::new();
         match self.input.read_line(&mut line) {
             Ok(0) | Err(_) => {
@@ -87,16 +143,26 @@ impl<'a> Ask<'a> {
 
     /// One of a few, by its number, its key or its name; Enter takes `default`.
     pub fn choose(&mut self, question: &str, options: &[(&str, &str, &str)], default: usize) -> Result<String, Ended> {
-        self.say(question);
         let width = options.iter().map(|(_, name, _)| name.chars().count()).max().unwrap_or(0);
-        for (i, (_, name, about)) in options.iter().enumerate() {
-            self.say(&format!("  {}  {name:<width$}  {about}", i + 1));
+        if self.painted {
+            // Each question stands apart from the answer before it.
+            self.gap();
+            let _ = writeln!(self.out, "{}", crate::term::bold(question));
+            for (i, (_, name, about)) in options.iter().enumerate() {
+                let _ = writeln!(self.out, "  {}  {name:<width$}  {}", crate::term::code(&(i + 1).to_string()), crate::term::dim(&about.replace('`', "")));
+            }
+        } else {
+            self.say(question);
+            for (i, (_, name, about)) in options.iter().enumerate() {
+                self.say(&format!("  {}  {name:<width$}  {about}", i + 1));
+            }
         }
         let numbers = (1..=options.len()).map(|n| n.to_string()).collect::<Vec<_>>();
         let (last, first) = numbers.split_last().expect("options to choose from");
         let which = format!("{} or {last}", first.join(", "));
         loop {
-            let answer = self.line(&format!("Choose {which} [{}]: ", default + 1))?.to_lowercase();
+            let prompt = self.prompt(&format!("Choose {which}"), &(default + 1).to_string());
+            let answer = self.line(&prompt)?.to_lowercase();
             if answer.is_empty() {
                 return Ok(options[default].0.to_string());
             }
@@ -112,8 +178,14 @@ impl<'a> Ask<'a> {
     /// Yes or no; Enter takes `default`.
     pub fn yes(&mut self, question: &str, default: bool) -> Result<bool, Ended> {
         let shown = if default { "Y/n" } else { "y/N" };
+        // A question may start on a line of its own, after a blank one.
+        let (before, question) = match question.strip_prefix('\n') {
+            Some(rest) => ("\n", rest),
+            None => ("", question),
+        };
+        let prompt = format!("{before}{}", self.prompt(question, shown));
         loop {
-            match self.line(&format!("{question} [{shown}]: "))?.to_lowercase().as_str() {
+            match self.line(&prompt)?.to_lowercase().as_str() {
                 "" => return Ok(default),
                 "y" | "yes" => return Ok(true),
                 "n" | "no" => return Ok(false),
@@ -125,8 +197,9 @@ impl<'a> Ask<'a> {
     /// Some text; Enter takes `default`. `check` turns an answer into the
     /// value, or says what is wrong with it, and the question is asked again.
     pub fn text(&mut self, question: &str, default: &str, check: impl Fn(&str) -> Result<String, String>) -> Result<String, Ended> {
+        let prompt = self.prompt(question, default);
         loop {
-            let answer = self.line(&format!("{question} [{default}]: "))?;
+            let answer = self.line(&prompt)?;
             match check(if answer.is_empty() { default } else { &answer }) {
                 Ok(value) => return Ok(value),
                 Err(why) => self.say(&why),

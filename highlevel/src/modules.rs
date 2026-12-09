@@ -307,6 +307,8 @@ pub fn render(list: &Value) -> String {
     let mut sorted: Vec<&Value> = modules.iter().collect();
     sorted.sort_by_key(|m| (m["type"] != "feature", m["category"].as_str().unwrap_or_default().to_string()));
     let mut kind = "";
+    // Every summary starts in one column, past the longest name.
+    let wide = sorted.iter().map(|m| m["name"].as_str().unwrap_or_default().len()).max().unwrap_or(0).max(10);
     for m in sorted {
         let this_kind = if m["type"] == "feature" { "Features: parts of the app, with their models, pages and tests" } else { "Integrations: actions that speak to a service" };
         if this_kind != kind {
@@ -325,7 +327,7 @@ pub fn render(list: &Value) -> String {
             (Some(true), _) => "  added".to_string(),
             _ => String::new(),
         };
-        out.push_str(&format!("  {:<11} {}{mark}\n", m["name"].as_str().unwrap_or_default(), m["summary"].as_str().unwrap_or_default()));
+        out.push_str(&format!("  {:<wide$}  {}{mark}\n", m["name"].as_str().unwrap_or_default(), m["summary"].as_str().unwrap_or_default()));
     }
     out.push_str("\nAdd one with `highlevel add module <name>`; `highlevel modules <name>` says what it adds and reads.\n");
     out
