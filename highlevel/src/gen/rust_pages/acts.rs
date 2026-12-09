@@ -9,9 +9,10 @@
 use super::super::go::{connection_of, field_rule, input_rule, table_of, GoRule, USER};
 use super::super::pages::{acts, exports, file_name, imports, s, Place};
 use super::super::rust_api::{array, call, comment, input_value, labeled_rules_static, lit, query_of, rules_static};
+use super::super::rust_expr::{assigned, R};
 use super::super::rust_steps::{action_fn, asks_user};
 use super::super::screens::label_column;
-use super::{a_word, allows, allows_each, block_fn, chain, invoke, says, signature, texts, texts_of, Gen};
+use super::{a_word, allows, allows_each, block_fn, invoke, says, signature, texts, texts_of, Gen};
 use crate::app::{ActionInfo, EndpointInfo, ParamInfo};
 use crate::names::{snake, words};
 use crate::pages::{column_of, controller_of, PageInfo};
@@ -110,7 +111,11 @@ impl Gen<'_> {
             self.steps.insert("runs_for".into());
             body.push_str("    runs_for(user.map(|user| user.id));\n");
         }
-        body.push_str(&format!("    let acts = {};\n", chain("Acts::new()", &calls, 4, "let acts = ", ";")));
+        let mut acts = R::call("Acts::new", vec![]);
+        for (name, args) in &calls {
+            acts = acts.method(name.trim_start_matches('.'), args.iter().map(|arg| R::atom(arg.clone())).collect());
+        }
+        body.push_str(&assigned("let acts =", &acts, ";", 4));
         let args = vec!["request".to_string(), "query".into(), format!("&{spec}"), views.to_string(), "&acts".into()];
         body.push_str(&call("", "act_on_rows", &args, ".await", 4));
         let about = format!("What can be done to rows of the {id} table: the ones chosen, or every one that matches, each as its policy allows.");

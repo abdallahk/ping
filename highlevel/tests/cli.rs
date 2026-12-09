@@ -4608,6 +4608,14 @@ fn a_feature_module_is_written_in_go_and_rust() {
     let subscription = read("src/models/subscription_gen.rs");
     assert!(subscription.contains("    #[default]\n    pub trial_ends_at: Moment,\n"), "{subscription}");
     assert!(subscription.contains("    pub current_period_end: Moment,\n"), "{subscription}");
+    // Laid out as rustfmt lays it out, so `cargo fmt` leaves the app as it is.
+    let coupons = read("src/http/handlers/web/coupons.rs");
+    assert!(coupons.contains("    Ok(first_paint(vec![(\"records\", index_records(asked, user).await?)]))\n"), "{coupons}");
+    assert!(
+        coupons.contains("    let shown =\n        Shown::new(show_redemptions_rows).link(\"highlevel.redemptions.show\", may(user, policies::show_redemption));\n"),
+        "{coupons}"
+    );
+    assert!(read("src/http/handlers/web/wallets.rs").contains("    let acts = Acts::new()\n        .action(\n            \"credit\",\n"));
     assert!(!subscription.contains("    #[default]\n    pub current_period_end"), "{subscription}");
     // The conformance host runs each action by its name: a record found by its id, and given back as it.
     let acts = read("tests/highlevel/actions.rs");

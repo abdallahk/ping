@@ -19,6 +19,7 @@
 
 use super::go::{field_rule, relations, table_of, GoRule, HEADER, USER};
 use super::pages::{keys, measure, record_columns, s, table_paths, Place};
+use super::rust_expr::{assigned, statement, R};
 use super::rust_api::{
     ability, array, article, call, comment, either, field_name, kept_files, key_of, lit, lower, query_of, relation_var, rule_rs, rules_fn,
     rules_static, set, uses, version_cmp, SMALL, WIDTH,
@@ -635,7 +636,7 @@ impl<'a> Gen<'a> {
     fn shown(&self, b: &Value, model: &str, rows: &str, can: &[(String, String)], edit: Option<(String, String)>) -> String {
         let mut calls: Vec<(String, Vec<String>)> = Vec::new();
         // Rows that link to the records they point to are shown for the user.
-        let start = if self.for_user.contains(rows) { format!("Shown::for_user({rows}, user)") } else { format!("Shown::new({rows})") };
+        let start = if self.for_user.contains(rows) { R::call("Shown::for_user", vec![R::atom(rows), R::atom("user")]) } else { R::call("Shown::new", vec![R::atom(rows)]) };
         if let Some(link) = b.get("link").and_then(Value::as_str) {
             if has_policy(self.app, model, "show") {
                 calls.push((".link".into(), vec![lit(&format!("highlevel.{}.show", table_name(link))), allows_each(self.app, model, "show", true)]));
@@ -647,7 +648,11 @@ impl<'a> Gen<'a> {
         if let Some((to, values)) = edit {
             calls.push((".edit".into(), vec![lit(&to), allows_each(self.app, model, "update", true), values]));
         }
-        format!("    let shown = {};\n", chain(&start, &calls, 4, "let shown = ", ";"))
+        let mut shown = start;
+        for (name, args) in &calls {
+            shown = shown.method(name.trim_start_matches('.'), args.iter().map(|arg| R::atom(arg.clone())).collect());
+        }
+        assigned("let shown =", &shown, ";", 4)
     }
 
     /// The range a block covers: the page's control, for one that follows it;
@@ -1191,12 +1196,16 @@ impl<'a> Gen<'a> {
 
         if !server.is_empty() {
             let args = params.args();
-            let ids: Vec<String> = server.iter().map(|b| format!("({}, {}({args}).await?)", lit(s(b, "id")), block_fn(place, s(b, "id")))).collect();
-            let list = format!("vec!{}", array(&ids, 4, "    Ok(first_paint(".len() + 4, "))"));
+            let given: Vec<R> = args.split(", ").map(R::atom).collect();
+            let blocks_read: Vec<R> = server
+                .iter()
+                .map(|b| R::call("", vec![R::atom(lit(s(b, "id"))), R::call(block_fn(place, s(b, "id")), given.clone()).awaited()]))
+                .collect();
+            let painted = R::call("Ok", vec![R::call("first_paint", vec![R::Macro("vec".into(), blocks_read)])]);
             let head = signature(&format!("async fn {blocks}"), &params.list("asked user record"), "laravel::Result<Value>");
             self.push(
                 &blocks,
-                format!("\n/// What every block that reads records shows, for the page's first paint.\n{head}\n    Ok(first_paint({list}))\n}}\n"),
+                format!("\n/// What every block that reads records shows, for the page's first paint.\n{head}\n{}}}\n", statement(&painted, "", 4)),
             );
             let cases: String = server.iter().map(|b| format!("        {} => {}({args}).await,\n", lit(s(b, "id")), block_fn(place, s(b, "id")))).collect();
             let mut list = params.list("asked user record");

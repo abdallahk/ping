@@ -163,6 +163,7 @@ impl R {
         match self {
             R::Atom(text) => text.clone(),
             R::Call(f, args) => format!("{f}({})", flat_list(args)),
+            R::Macro(m, args) if m == "vec" => format!("vec![{}]", flat_list(args)),
             R::Macro(m, args) => format!("{m}!({})", flat_list(args)),
             R::Method(x, name, args) => format!("{}.{name}({})", x.flat(), flat_list(args)),
             R::Field(x, name) => format!("{}.{name}", x.flat()),
@@ -255,6 +256,11 @@ fn one_line(text: &str) -> bool {
 
 /// Whether text fits where it goes: its first line in the shape's width,
 /// the others in the line's.
+/// A string literal written on one line: `"…"`, with nothing after its close.
+fn is_one_line_string(text: &str) -> bool {
+    text.len() >= 2 && text.starts_with('"') && text.ends_with('"') && !text.contains('\n')
+}
+
 fn fits(text: String, shape: Shape) -> Option<String> {
     if first_line_width(&text) > shape.width {
         return None;
@@ -298,11 +304,15 @@ pub(super) fn rewrite(r: &R, shape: Shape) -> Option<String> {
 impl Cx {
     fn rewrite(&self, r: &R, shape: Shape) -> Option<String> {
         match r {
+            // A string on one line is kept as it is, however wide, as rustfmt keeps it.
+            R::Atom(text) if is_one_line_string(text) => Some(text.clone()),
             R::Atom(text) => fits(text.clone(), shape),
             R::Call(callee, args) => {
                 fits(callee.clone(), shape)?;
                 self.overflow(callee, args, shape, "(", ")", List::Call)
             }
+            // `vec![…]` is laid out as an array, as rustfmt lays it out.
+            R::Macro(name, args) if name == "vec" => self.overflow("vec!", args, shape, "[", "]", List::Call),
             R::Macro(name, args) => self.overflow(&format!("{name}!"), args, shape, "(", ")", List::Macro),
             R::Array(items) => self.overflow("", items, shape, "[", "]", List::Call),
             R::Method(..) | R::Field(..) | R::Await(..) | R::Try(..) => self.chain(r, shape),
@@ -312,7 +322,8 @@ impl Cx {
             R::Cast(x, ty) => {
                 let lhs = self.rewrite(x, Shape { width: MAX.saturating_sub(shape.used_width()), ..shape })?;
                 let text = format!("{lhs} as {ty}");
-                (one_line(&lhs) && width(&text) <= shape.width).then_some(text)
+                // Over lines, the cast follows the last one where it fits there.
+                if one_line(&lhs) { (width(&text) <= shape.width).then_some(text) } else { fits(text, shape) }
             }
             R::Struct(path, fields) => self.struct_lit(path, fields, shape),
             R::Closure(head, body) => {

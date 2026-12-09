@@ -74,7 +74,7 @@ Then run `php artisan test --filter=HighlevelTest`. While `phpunit.xml` keeps th
 - **Build and test**: `cargo build --all-targets` with warnings as errors, then `cargo test`;
 - **The console in a browser**: `tests/console/walk.js`, with Playwright's Chromium;
 - **A PHP app from `highlevel new`**: `new` run from nothing, with Composer, npm and the kit's own source from the network; `doctor` with nothing left to do; the app's tests; then the example's entries applied to it, its tests, and `conform --lang php`;
-- **Every module, in each language**: `tests/modules/run.sh` once for each of PHP, Go and Rust, side by side: the example with every module added, made from the language's starter kit, then `conform`, which plays each module's action tests too;
+- **Every module, in each language**: `tests/modules/run.sh` once for each of PHP, Go and Rust, side by side: the example with every module added, made from the language's starter kit, held to the language's formatter (Pint, gofmt or rustfmt), then `conform`, which plays each module's action tests too;
 - **End to end on each database**: `tests/e2e/run.sh` once for each of SQLite, PostgreSQL, MySQL and MariaDB, side by side, each with its database and Meilisearch in Docker.
 
 ## Releases

@@ -209,10 +209,11 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version-file: laravel-starter-kits/go-react/go.mod
-      # The version the app's rust-toolchain.toml pins.
+      # The version the app's rust-toolchain.toml pins, with rustfmt to hold
+      # the code to.
       - if: matrix.lang == 'rust'
         name: Rust for the app
-        run: rustup toolchain install 1.99 --profile minimal
+        run: rustup toolchain install 1.99 --profile minimal --component rustfmt
       - name: The example with every module, held to its dry runs
         run: tests/modules/run.sh ${{ matrix.lang }}
 

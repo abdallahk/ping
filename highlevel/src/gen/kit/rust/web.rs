@@ -85,9 +85,10 @@ pub fn error_page(status: u16, message: &str) -> Option<Response> {
     let page = error_page_text(status, message)?;
     let mut response = laravel::axum::http::Response::new(Body::from(page));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
     Some(Response::from_http(response))
 }
 
@@ -104,7 +105,11 @@ fn error_page_text(status: u16, message: &str) -> Option<String> {
         503 => "Service Unavailable",
         _ => return None,
     };
-    let message = if status == 403 && !message.is_empty() { message } else { title };
+    let message = if status == 403 && !message.is_empty() {
+        message
+    } else {
+        title
+    };
     Some(
         ERROR_PAGE
             .replace("{title}", &escape(title))
@@ -730,15 +735,24 @@ mod tests {
     fn an_error_page_is_laravels() {
         let page = |status: u16, said: &str| error_page_text(status, said).unwrap_or_default();
         let refused = page(403, "This action is unauthorized.");
-        assert!(refused.starts_with("<!DOCTYPE html>\n<html lang=\"en\">\n"), "{refused}");
+        assert!(
+            refused.starts_with("<!DOCTYPE html>\n<html lang=\"en\">\n"),
+            "{refused}"
+        );
         assert!(refused.contains("        <title>Forbidden</title>\n"), "{refused}");
-        assert!(refused.contains("                        403                    </h1>\n"), "{refused}");
+        assert!(
+            refused.contains("                        403                    </h1>\n"),
+            "{refused}"
+        );
         assert!(
             refused.contains("                        This action is unauthorized.                    </div>\n"),
             "{refused}"
         );
         let missing = page(404, "No query results for model [Order] 5");
-        assert!(missing.contains("<title>Not Found</title>") && !missing.contains("Order"), "{missing}");
+        assert!(
+            missing.contains("<title>Not Found</title>") && !missing.contains("Order"),
+            "{missing}"
+        );
         assert!(page(403, "<Ada's> & \"Grace\"").contains("&lt;Ada&#039;s&gt; &amp; &quot;Grace&quot;"));
         assert!(page(403, "").contains("                        Forbidden                    </div>"));
         assert!(error_page_text(409, "Order A-1 is not a draft.").is_none());
