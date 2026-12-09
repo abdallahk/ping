@@ -367,6 +367,13 @@ pub fn render_one(m: &Value) -> String {
     if let Some(docs) = m["docs"].as_str() {
         out.push_str(&format!("\nThe service's own documentation: {docs}\n"));
     }
+    let credits = m["credits"].as_array().cloned().unwrap_or_default();
+    if !credits.is_empty() {
+        out.push_str("\nIt follows the design of these packages, with thanks to their authors; none of their code is in it:\n");
+        for c in &credits {
+            out.push_str(&format!("  {:<34} {} licence, {}\n", c["name"].as_str().unwrap_or_default(), c["licence"].as_str().unwrap_or_default(), c["url"].as_str().unwrap_or_default()));
+        }
+    }
     let project = &m["project"];
     out.push_str(&match project["added"].as_bool() {
         Some(true) => format!("\nAdded at {}. `highlevel remove module {}` takes it out.\n", project["version"].as_str().unwrap_or_default(), m["name"].as_str().unwrap_or_default()),
@@ -656,6 +663,18 @@ mod tests {
             let row = format!("| `{}` · {} | {} |", decl.name, decl.category, decl.summary);
             assert!(include_str!("../docs/modules.md").contains(&row), "docs/modules.md's catalogue has no row {row}");
             assert!(decl.files.is_empty(), "{}: the catalogue's manifest lists no files; adding a module does", packed.name);
+            // A feature credits the packages it follows; an integration, the
+            // service's own documentation. Each is named in the docs.
+            if decl.r#type == "feature" {
+                assert!(!decl.credits.is_empty(), "{}: a feature names the packages whose design it follows", packed.name);
+            } else {
+                assert!(decl.docs.as_deref().is_some_and(|d| d.starts_with("https://")), "{}: an integration names its service's documentation", packed.name);
+            }
+            for credit in &decl.credits {
+                assert!(credit.url.starts_with("https://github.com/") && !credit.licence.is_empty(), "{}: {credit:?}", packed.name);
+                let line = format!("[{}]({})", credit.name, credit.url);
+                assert!(include_str!("../docs/modules.md").contains(&line), "docs/modules.md's credits have no {line}");
+            }
             let mut on_disk = Vec::new();
             let mut stack = vec![root.join(packed.name)];
             while let Some(dir) = stack.pop() {

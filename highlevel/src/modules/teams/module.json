@@ -13,5 +13,9 @@
       "about": "Where the app is, for the link in an invitation: https://example.com. Laravel's .env has it already.",
       "secret": false
     }
+  ],
+  "credits": [
+    {"name": "laravel/jetstream", "url": "https://github.com/laravel/jetstream", "licence": "MIT"},
+    {"name": "mpociot/teamwork", "url": "https://github.com/mpociot/teamwork", "licence": "MIT"}
   ]
 }

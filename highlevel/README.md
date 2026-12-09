@@ -36,7 +36,7 @@ cp target/release/highlevel ~/.local/bin/
 highlevel --version
 ```
 
-Highlevel is under the MIT licence ([LICENSE](LICENSE)); the work of others it carries is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Highlevel is under the MIT licence ([LICENSE](LICENSE)); the work of others it carries is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md), and the packages its features follow are credited in [the module docs](docs/modules.md#credits).
 
 ## Three languages
 

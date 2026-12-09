@@ -170,9 +170,23 @@ pub struct ModuleDecl {
     pub settings: Vec<ModuleSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
+    /// The packages whose design a feature follows, credited by name, where
+    /// they are and their licence. None of their code is in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<ModuleCredit>,
     /// The files it wrote, by their path under the module's folder.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, String>,
+}
+
+/// A package a feature follows the design of: `spatie/laravel-activitylog`,
+/// where its code is, and the licence it is under.
+#[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ModuleCredit {
+    pub name: String,
+    pub url: String,
+    pub licence: String,
 }
 
 /// A setting a module reads from `.env` with `secret.get`.

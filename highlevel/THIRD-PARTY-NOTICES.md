@@ -47,3 +47,7 @@ Every mark is its owner's trademark, used to name what it stands for. None of th
 ## Rust crates
 
 The binary is linked with the crates listed in `Cargo.lock`: clap, serde, serde_json, sha2, ctrlc and libc, and the crates they use. Each is under the licence its own source gives, as crates.io serves it.
+
+## The packages the features follow
+
+The features of the module catalogue (`src/modules/`) follow the design of Laravel packages: what each does, and how, such as [spatie/laravel-activitylog](https://github.com/spatie/laravel-activitylog) for the activity log and [bavix/laravel-wallet](https://github.com/bavix/laravel-wallet) for wallets. None of their code is carried: each feature is written from nothing as Highlevel entries. They are credited, with their licences, in [the module docs](docs/modules.md#credits), in each feature's `module.json` and on its page in the console.

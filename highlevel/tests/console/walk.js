@@ -1342,6 +1342,7 @@ async function main() {
   await page.click('.mod-tile[data-module="teams"]');
   await page.waitForSelector('.mod-models');
   check('a feature’s page shows its models with their fields, and what works around them', (await page.locator('.mod-model').count()) === 3 && (await page.innerText('.mod-model[data-model="Team"]')).includes('owner') && /runs daily at 03:00/.test(await page.innerText('.mod-around')));
+  check('and credits the packages it follows, each a link with its licence', (await page.getAttribute('.mod-credits a >> nth=0', 'href')) === 'https://github.com/laravel/jetstream' && /\(MIT\)/.test(await page.innerText('.mod-credits')));
   await page.click('.mod-add');
   await page.waitForSelector('.mod-remove');
   await settled();

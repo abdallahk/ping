@@ -6,5 +6,12 @@
   "type": "feature",
   "category": "Operations",
   "summary": "A record of who did what in the app, kept ninety days, for the admins and for each person's own.",
-  "about": "RecordActivity writes what happened, by whom and to which record: call it from any action or job with a name for what happened, such as `order.paid`, a few words about it and, when it was done to a record, its model and id. Whoever is signed in is who did it; a job or command leaves it empty. The app's admins read the whole log, filtered by who, what and which model, and each person can open their own entries. Entries older than ninety days are cleared every night, and PruneActivity clears any age you ask."
+  "about": "RecordActivity writes what happened, by whom and to which record: call it from any action or job with a name for what happened, such as `order.paid`, a few words about it and, when it was done to a record, its model and id. Whoever is signed in is who did it; a job or command leaves it empty. The app's admins read the whole log, filtered by who, what and which model, and each person can open their own entries. Entries older than ninety days are cleared every night, and PruneActivity clears any age you ask.",
+  "credits": [
+    {
+      "name": "spatie/laravel-activitylog",
+      "url": "https://github.com/spatie/laravel-activitylog",
+      "licence": "MIT"
+    }
+  ]
 }

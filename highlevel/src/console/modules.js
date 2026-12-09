@@ -260,13 +260,27 @@ function ModPage(mod) {
       h('p', { class: 'card-sub' }, 'Once added, its models are the app’s own: a model of yours can belong to one of them, a field can be added to them, and their pages changed like any. Its actions are tried and tested from Functions, beside yours, and generated in every language the app is.'),
       h('div', { class: 'mod-use-acts' },
         added && button([Icon('Database'), 'Open in Models'], () => navigate('models', (modEntries(mod, 'model')[0] || {}).name), 'small'),
-        added && button([Icon('SquareFunction'), 'Open in Functions'], () => navigate('functions'), 'small'))) : h('section', { class: 'card mod-use' },
+        added && button([Icon('SquareFunction'), 'Open in Functions'], () => navigate('functions'), 'small')),
+      ModCredits(mod)) : h('section', { class: 'card mod-use' },
       h('div', { class: 'card-head' }, Icon('Code'), h('h3', {}, 'Calling it')),
       h('p', { class: 'card-sub' }, 'Its actions are the app’s own once added: called from a step like any action, tried from Functions, and tested there with what each sends stood in for, so nothing reaches ', mod.title, ' while you build.'),
       h('div', { class: 'mod-use-acts' },
         mod.docs && h('a', { class: 'btn small', href: mod.docs, target: '_blank', rel: 'noreferrer' }, Icon('BookOpen'), mod.title, '’s documentation'),
         added && button([Icon('SquareFunction'), 'Open in Functions'], () => navigate('functions'), 'small'))),
   ];
+}
+
+/// The packages a feature follows the design of, each a link with its
+/// licence: credited, since none of their code is in it.
+function ModCredits(mod) {
+  const credits = mod.credits || [];
+  if (!credits.length) return null;
+  const parts = [];
+  credits.forEach((c, i) => {
+    if (i) parts.push(i === credits.length - 1 ? ' and ' : ', ');
+    parts.push(h('a', { href: c.url, target: '_blank', rel: 'noreferrer' }, c.name), ' (' + c.licence + ')');
+  });
+  return h('p', { class: 'mod-credits muted' }, Icon('BookOpen'), h('span', {}, 'It follows the design of ', ...parts, '. With thanks to their authors; none of their code is in it.'));
 }
 
 /// What a feature adds besides its actions: its models with their fields,

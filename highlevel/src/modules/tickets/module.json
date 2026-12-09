@@ -6,5 +6,13 @@
   "type": "feature",
   "category": "Support",
   "summary": "A help desk: people open tickets, the admins answer them, and quiet ones close themselves.",
-  "about": "OpenTicket starts a conversation with the app's admins: a subject, what is wrong and how urgent it is. Replies go back and forth with ReplyToTicket; an admin's answer marks the ticket answered and tells whoever opened it by email, and their reply opens it again. Either side closes a ticket with CloseTicket, and a closed one takes no more replies. Each person sees their own tickets and the replies to them through the API's `replies` endpoint; the admins see every one. A ticket answered and left quiet for a week is closed every night, and CloseQuietTickets closes them after any number of days."
+  "about": "OpenTicket starts a conversation with the app's admins: a subject, what is wrong and how urgent it is. Replies go back and forth with ReplyToTicket; an admin's answer marks the ticket answered and tells whoever opened it by email, and their reply opens it again. Either side closes a ticket with CloseTicket, and a closed one takes no more replies. Each person sees their own tickets and the replies to them through the API's `replies` endpoint; the admins see every one. A ticket answered and left quiet for a week is closed every night, and CloseQuietTickets closes them after any number of days.",
+  "credits": [
+    {
+      "name": "coderflex/laravel-ticket",
+      "url": "https://github.com/coderflexx/laravel-ticket",
+      "licence": "MIT"
+    },
+    {"name": "kordy/ticketit", "url": "https://github.com/thekordy/ticketit", "licence": "MIT"}
+  ]
 }

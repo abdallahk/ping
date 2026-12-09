@@ -111,3 +111,23 @@ Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, 
 | `ipinfo` · Location | Tell which country a visitor is in from their IP address. | IpCountry | `IPINFO_TOKEN` |
 | `frankfurter` · Finance | Today's exchange rate between two currencies, and an amount converted with it. | CurrencyRate, CurrencyConvert | nothing |
 | `vat` · Finance | Check that a business's EU VAT number is registered, with the EU's own VIES service. | VatNumberValid | nothing |
+
+## Credits
+
+The features are written from nothing as Highlevel entries, in PHP, Go and Rust alike, and none of these packages' code is in them. What each one does, and how, follows the packages Laravel developers reach for most when they build it themselves, as Packagist counts them. With thanks to their authors.
+
+| Feature | Follows the design of | Licence |
+| --- | --- | --- |
+| `teams` | [laravel/jetstream](https://github.com/laravel/jetstream), [mpociot/teamwork](https://github.com/mpociot/teamwork) | MIT |
+| `activity` | [spatie/laravel-activitylog](https://github.com/spatie/laravel-activitylog) | MIT |
+| `settings` | [spatie/laravel-settings](https://github.com/spatie/laravel-settings) | MIT |
+| `flags` | [laravel/pennant](https://github.com/laravel/pennant) | MIT |
+| `subscriptions` | [laravelcm/laravel-subscriptions](https://github.com/laravelcm/laravel-subscriptions), [rinvex/laravel-subscriptions](https://github.com/rinvex/laravel-subscriptions), [laravel/cashier](https://github.com/laravel/cashier-stripe) | MIT |
+| `wallets` | [bavix/laravel-wallet](https://github.com/bavix/laravel-wallet) | MIT |
+| `comments` | [beyondcode/laravel-comments](https://github.com/beyondcode/laravel-comments) | MIT |
+| `reviews` | [codebyray/laravel-review-rateable](https://github.com/codebyray/laravel-review-rateable), [willvincent/laravel-rateable](https://github.com/willvincent/laravel-rateable) | MIT |
+| `coupons` | [zgabievi/laravel-promocodes](https://github.com/zgabievi/laravel-promocodes), [frittenkeez/laravel-vouchers](https://github.com/FrittenKeeZ/laravel-vouchers) | MIT |
+| `tickets` | [coderflex/laravel-ticket](https://github.com/coderflexx/laravel-ticket), [kordy/ticketit](https://github.com/thekordy/ticketit) | MIT |
+| `bookings` | [laraveljutsu/zap](https://github.com/ludoguenet/laravel-zap), [rinvex/laravel-bookings](https://github.com/rinvex/laravel-bookings) | MIT |
+
+Each feature names them in its `module.json` (`credits`), and `highlevel modules <name>` and its page in the console show them. An integration speaks to its service's own API, as that service's documentation describes it; each names its documentation in `docs`.

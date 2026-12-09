@@ -6,5 +6,12 @@
   "type": "feature",
   "category": "Content",
   "summary": "Comments on any record of the app, with replies, editing, and hiding by the admins.",
-  "about": "AddComment puts the signed-in person's comment on any record of the app, named by its model and id, such as `Post` and `12`, or under another comment as a reply on the same record. CommentsOn gives a record's comments, oldest first and without the hidden ones, and the API's `thread` endpoint serves them to the front end. Each person edits and deletes their own comments; the admins hide any, which keeps it but leaves it out. Whoever wrote a comment is told by email when someone else replies to it."
+  "about": "AddComment puts the signed-in person's comment on any record of the app, named by its model and id, such as `Post` and `12`, or under another comment as a reply on the same record. CommentsOn gives a record's comments, oldest first and without the hidden ones, and the API's `thread` endpoint serves them to the front end. Each person edits and deletes their own comments; the admins hide any, which keeps it but leaves it out. Whoever wrote a comment is told by email when someone else replies to it.",
+  "credits": [
+    {
+      "name": "beyondcode/laravel-comments",
+      "url": "https://github.com/beyondcode/laravel-comments",
+      "licence": "MIT"
+    }
+  ]
 }
