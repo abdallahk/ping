@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "CommentPolicy",
+  "domain": "Comments",
+  "model": "Comment",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:author", "role:admin"],
+    "thread": ["authenticated"],
+    "add": ["authenticated"],
+    "edit": ["owner:author"],
+    "delete": ["owner:author", "role:admin"],
+    "hide": ["role:admin"]
+  }
+}

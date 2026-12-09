@@ -1,0 +1,18 @@
+{
+  "kind": "resource",
+  "name": "CommentResource",
+  "domain": "Comments",
+  "api": "v1",
+  "model": "Comment",
+  "fields": [
+    "id",
+    "author.name",
+    "subject",
+    "subject_id",
+    "reply_to.id",
+    "body",
+    "hidden",
+    "edited_at",
+    "created_at"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "RedemptionController",
+  "domain": "Coupons",
+  "api": "v1",
+  "model": "Redemption",
+  "operations": ["list", "show"],
+  "resource": "RedemptionResource",
+  "filters": ["coupon", "user"],
+  "sorts": ["created_at", "discount"]
+}

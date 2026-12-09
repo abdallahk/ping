@@ -1,0 +1,17 @@
+{
+  "kind": "resource",
+  "name": "BookingResource",
+  "domain": "Bookings",
+  "api": "v1",
+  "model": "Booking",
+  "fields": [
+    "id",
+    "bookable.name",
+    "user.name",
+    "starts_at",
+    "ends_at",
+    "status",
+    "note",
+    "created_at"
+  ]
+}

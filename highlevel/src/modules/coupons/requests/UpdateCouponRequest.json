@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateCouponRequest",
+  "domain": "Coupons",
+  "api": "v1",
+  "model": "Coupon",
+  "operation": "update",
+  "fields": ["description", "percent_off", "amount_off", "ends_at", "max_redemptions", "active"]
+}

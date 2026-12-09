@@ -1,0 +1,53 @@
+{
+  "kind": "action",
+  "name": "HideReview",
+  "domain": "Reviews",
+  "params": [
+    {"name": "review", "type": "Review"}
+  ],
+  "returns": {"type": "Review"},
+  "steps": [
+    {"fail": "This review is hidden already.", "status": 409, "when": "$review.hidden"},
+    {"update": "$review", "set": {"hidden": true}},
+    {"return": "$review"}
+  ],
+  "tests": [
+    {
+      "name": "a hidden review is kept, and left out",
+      "given": {"review": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {"id": 1, "author": 1, "subject": "Product", "subject_id": 12, "rating": 1}
+        ]
+      },
+      "expect": {"returns": {"id": 1, "hidden": true}}
+    },
+    {
+      "name": "once is enough",
+      "given": {"review": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 1,
+            "hidden": true
+          }
+        ]
+      },
+      "expect": {"fails": "This review is hidden already.", "status": 409}
+    }
+  ]
+}

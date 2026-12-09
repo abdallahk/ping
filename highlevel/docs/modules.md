@@ -76,6 +76,11 @@ Each module is tested in the dry run and as the PHPUnit tests of a Laravel app, 
 | `flags` · Operations | Turn a feature on for everyone, for a share of people, or for one person, without a deploy. | Flag, FlagOverride; FlagOnFor, FlagOn, SetFlagFor; the admins' flag pages; the API's `check` endpoint for the front end | — |
 | `subscriptions` · Billing | Plans with a price, a period and a trial; subscriptions that start, renew, change plan, cancel and end. | Plan, Subscription; Subscribe, RenewSubscription, CancelSubscription, ResumeSubscription, SwapPlan, EndSubscriptions; the email when one ends; lapsed subscriptions ended every hour | — |
 | `wallets` · Billing | A balance of credits for each person, with every credit, debit and transfer kept as an entry. | Wallet, WalletEntry; WalletOf, CreditWallet, DebitWallet, SendCredits, MyWallet; the API's `mine` endpoint | — |
+| `comments` · Content | Comments on any record of the app, with replies, editing, and hiding by the admins. | Comment; AddComment, CommentsOn, EditComment, HideComment; the API's `thread` endpoint; the email when someone replies | — |
+| `reviews` · Content | Ratings from one to five with a few words, one a person for each record, and the average. | Review; LeaveReview, ReviewsOf, RatingOf, HideReview; the API's `of` and `rating` endpoints | — |
+| `coupons` · Billing | Codes that take a share or an amount off, with an end date, a limit, and one use a person. | Coupon, Redemption; ValidCoupon, CouponDiscount, PriceWithCoupon, RedeemCoupon; the API's `price` and `redeem` endpoints; the admins' coupon pages | — |
+| `tickets` · Support | A help desk: people open tickets, the admins answer them, and quiet ones close themselves. | Ticket, TicketReply; OpenTicket, ReplyToTicket, CloseTicket, RepliesOn, CloseQuietTickets; the email when an admin answers; quiet tickets closed nightly | — |
+| `bookings` · Scheduling | Book a room, a table or someone's time: no double booking, cancelling, and a reminder the day before. | Bookable, Booking; Book, CancelBooking, TakenBetween, RemindBookings; the API's `taken` endpoint; the reminder email, sent hourly for the next day | — |
 
 ### Integrations
 

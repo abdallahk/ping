@@ -1,0 +1,19 @@
+{
+  "kind": "resource",
+  "name": "CouponResource",
+  "domain": "Coupons",
+  "api": "v1",
+  "model": "Coupon",
+  "fields": [
+    "id",
+    "code",
+    "description",
+    "percent_off",
+    "amount_off",
+    "ends_at",
+    "max_redemptions",
+    "redeemed",
+    "active",
+    "created_at"
+  ]
+}

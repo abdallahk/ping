@@ -1,0 +1,111 @@
+{
+  "kind": "action",
+  "name": "ValidCoupon",
+  "domain": "Coupons",
+  "params": [
+    {"name": "code", "type": "text"}
+  ],
+  "returns": {"type": "Coupon"},
+  "steps": [
+    {"call": "str.upper", "args": [{"call": "str.trim", "args": ["$code"]}], "as": "typed"},
+    {"first": "Coupon", "where": {"code": "$typed"}, "as": "coupon"},
+    {
+      "fail": "There is no such code.",
+      "status": 404,
+      "when": {"call": "is.empty", "args": ["$coupon"]}
+    },
+    {
+      "fail": "This code is switched off.",
+      "status": 410,
+      "when": {"call": "is.not", "args": ["$coupon.active"]}
+    },
+    {
+      "if": {"call": "is.present", "args": ["$coupon.ends_at"]},
+      "then": [
+        {
+          "fail": "This code has ended.",
+          "status": 410,
+          "when": {"call": "date.is_past", "args": ["$coupon.ends_at"]}
+        }
+      ]
+    },
+    {
+      "if": {"call": "is.present", "args": ["$coupon.max_redemptions"]},
+      "then": [
+        {
+          "fail": "This code has been used up.",
+          "status": 410,
+          "when": {"call": "is.at_least", "args": ["$coupon.redeemed", "$coupon.max_redemptions"]}
+        }
+      ]
+    },
+    {"return": "$coupon"}
+  ],
+  "tests": [
+    {
+      "name": "found as it was typed",
+      "given": {"code": "  spring25 "},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ]
+      },
+      "expect": {"returns": {"id": 1, "code": "SPRING25"}}
+    },
+    {
+      "name": "an unknown code",
+      "given": {"code": "WINTER"},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ]
+      },
+      "expect": {"fails": "There is no such code.", "status": 404}
+    },
+    {
+      "name": "a code switched off",
+      "given": {"code": "SPRING25"},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": false}
+        ]
+      },
+      "expect": {"fails": "This code is switched off.", "status": 410}
+    },
+    {
+      "name": "a code that has ended",
+      "given": {"code": "SPRING25"},
+      "now": "2030-06-01 09:00:00",
+      "records": {
+        "Coupon": [
+          {
+            "id": 1,
+            "code": "SPRING25",
+            "percent_off": 25,
+            "redeemed": 0,
+            "active": true,
+            "ends_at": "2030-05-31 23:59:00"
+          }
+        ]
+      },
+      "expect": {"fails": "This code has ended.", "status": 410}
+    },
+    {
+      "name": "a code used as often as it may be",
+      "given": {"code": "SPRING25"},
+      "records": {
+        "Coupon": [
+          {
+            "id": 1,
+            "code": "SPRING25",
+            "percent_off": 25,
+            "redeemed": 100,
+            "active": true,
+            "max_redemptions": 100
+          }
+        ]
+      },
+      "expect": {"fails": "This code has been used up.", "status": 410}
+    }
+  ]
+}

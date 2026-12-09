@@ -1549,6 +1549,7 @@ fn action_class(app: &AppManifest, action: &ActionInfo) -> GenFile {
     let (ns, dir) = home(&action.domain);
     let mut w = Writer::new(app, &action.name);
     w.returns_value = action.returns.is_some();
+    w.returns_places = action.returns.as_ref().filter(|r| r.kind == "money" && !r.list).map(|_| 2);
     let names: Vec<String> = action.params.iter().map(|p| p.name.clone()).collect();
     let steps = handle_body(&mut w, &action.steps, &action.params, action.transaction, &names);
     let import = match w.uses() {

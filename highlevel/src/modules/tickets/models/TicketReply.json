@@ -1,0 +1,11 @@
+{
+  "kind": "model",
+  "name": "TicketReply",
+  "domain": "Support",
+  "fields": [
+    {"name": "ticket", "type": "belongs_to", "model": "Ticket"},
+    {"name": "author", "type": "belongs_to", "model": "User"},
+    {"name": "body", "type": "text"},
+    {"name": "from_staff", "type": "boolean", "default": false}
+  ]
+}

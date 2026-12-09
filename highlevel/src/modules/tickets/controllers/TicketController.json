@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "TicketController",
+  "domain": "Support",
+  "api": "v1",
+  "model": "Ticket",
+  "operations": ["list", "show"],
+  "resource": "TicketResource",
+  "filters": ["requester", "status", "priority"],
+  "sorts": ["last_reply_at", "created_at", "priority"],
+  "endpoints": [
+    {"name": "open", "on": "collection", "action": "OpenTicket"},
+    {"name": "reply", "action": "ReplyToTicket"},
+    {"name": "close", "action": "CloseTicket"},
+    {"name": "replies", "method": "get", "action": "RepliesOn"}
+  ]
+}

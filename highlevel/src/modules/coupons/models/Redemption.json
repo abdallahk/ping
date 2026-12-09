@@ -1,0 +1,11 @@
+{
+  "kind": "model",
+  "name": "Redemption",
+  "domain": "Coupons",
+  "fields": [
+    {"name": "coupon", "type": "belongs_to", "model": "Coupon"},
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "total", "type": "money"},
+    {"name": "discount", "type": "money"}
+  ]
+}

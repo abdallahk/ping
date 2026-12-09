@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "coupons",
+  "title": "Coupons",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Billing",
+  "summary": "Codes that take a share or an amount off, with an end date, a limit, and one use a person.",
+  "about": "A coupon is a code, such as `SPRING25`, that takes a percentage or an amount off a total, until it ends or has been used as many times as it may. ValidCoupon finds the code as it was typed, whatever its case or the spaces around it, and refuses one that is unknown, switched off, ended or used up. CouponDiscount says what a coupon takes off a total, never more than the total, and the API's `price` endpoint gives the price with it, for a checkout to show. RedeemCoupon uses it for the signed-in person, once each, and keeps what it took off. The admins make, change and switch off coupons, and see every redemption."
+}

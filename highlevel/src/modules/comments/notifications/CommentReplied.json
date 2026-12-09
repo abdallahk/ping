@@ -1,0 +1,11 @@
+{
+  "kind": "notification",
+  "name": "CommentReplied",
+  "domain": "Comments",
+  "to": "User",
+  "params": [
+    {"name": "comment", "type": "Comment"}
+  ],
+  "subject": "{comment.author.name} replied to your comment",
+  "lines": ["{comment.author.name} replied to your comment:", "{comment.body}"]
+}

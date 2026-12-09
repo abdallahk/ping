@@ -1,0 +1,194 @@
+{
+  "kind": "action",
+  "name": "ReplyToTicket",
+  "domain": "Support",
+  "params": [
+    {"name": "ticket", "type": "Ticket"},
+    {"name": "body", "type": "text"}
+  ],
+  "returns": {"type": "TicketReply"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {"fail": "Sign in to reply.", "status": 401, "when": {"call": "is.empty", "args": ["$user"]}},
+    {
+      "fail": "This ticket is closed: open a new one.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$ticket.status", "closed"]}
+    },
+    {"call": "str.trim", "args": ["$body"], "as": "said"},
+    {"fail": "Write a reply.", "when": {"call": "is.empty", "args": ["$said"]}},
+    {"call": "is.equal", "args": ["$user.role", "admin"], "as": "staff"},
+    {
+      "create": "TicketReply",
+      "set": {"ticket": "$ticket", "author": "$user", "body": "$said", "from_staff": "$staff"},
+      "as": "reply"
+    },
+    {
+      "update": "$ticket",
+      "set": {"status": "answered", "last_reply_at": {"call": "date.now"}},
+      "when": "$staff"
+    },
+    {
+      "update": "$ticket",
+      "set": {"status": "open", "last_reply_at": {"call": "date.now"}},
+      "when": {"call": "is.not", "args": ["$staff"]}
+    },
+    {
+      "notify": "$ticket.requester",
+      "with": "TicketAnswered",
+      "args": ["$reply"],
+      "when": {
+        "call": "is.both",
+        "args": [
+          "$staff",
+          {
+            "call": "is.not",
+            "args": [
+              {"call": "is.equal", "args": ["$ticket.requester.id", "$user.id"]}
+            ]
+          }
+        ]
+      }
+    },
+    {"return": "$reply"}
+  ],
+  "tests": [
+    {
+      "name": "an admin's answer marks it answered, and tells them",
+      "as": "2",
+      "now": "2030-05-01 10:00:00",
+      "given": {"ticket": 1, "body": "I have sent you a link to set a new one."},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {"ticket": 1, "author": 2, "from_staff": true},
+        "tells": ["TicketAnswered"],
+        "records": {
+          "Ticket": [
+            {"id": 1, "status": "answered", "last_reply_at": "2030-05-01 10:00:00"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "their reply opens it again",
+      "as": "1",
+      "given": {"ticket": 1, "body": "It worked, thank you."},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "answered",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {"author": 1, "from_staff": false},
+        "tells": [],
+        "records": {"Ticket": [{"id": 1, "status": "open"}]}
+      }
+    },
+    {
+      "name": "a closed ticket takes no replies",
+      "as": "1",
+      "given": {"ticket": 1, "body": "One more thing"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "closed",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "This ticket is closed: open a new one.", "status": 409}
+    },
+    {
+      "name": "a reply says something",
+      "as": "1",
+      "given": {"ticket": 1, "body": ""},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "Write a reply."}
+    }
+  ]
+}

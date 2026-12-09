@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "CloseQuietWeekOld",
+  "domain": "Support",
+  "steps": [
+    {"call": "CloseQuietTickets", "args": [7]}
+  ]
+}

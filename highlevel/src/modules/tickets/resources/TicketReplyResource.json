@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "TicketReplyResource",
+  "domain": "Support",
+  "api": "v1",
+  "model": "TicketReply",
+  "fields": ["id", "ticket.id", "author.name", "body", "from_staff", "created_at"]
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "policy",
+  "name": "BookingPolicy",
+  "domain": "Bookings",
+  "model": "Booking",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:user", "role:admin"],
+    "cancel": ["owner:user", "role:admin"]
+  }
+}

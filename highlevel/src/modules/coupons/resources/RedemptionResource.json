@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "RedemptionResource",
+  "domain": "Coupons",
+  "api": "v1",
+  "model": "Redemption",
+  "fields": ["id", "coupon.code", "user.name", "total", "discount", "created_at"]
+}

@@ -46,7 +46,7 @@ const STUDIO_STYLE: &str = include_str!("console/studio.css");
 
 /// The icons the console draws its own controls with: lucide's, read once
 /// as the page loads, so that none waits for a request.
-const UI_ICONS: [&str; 100] = [
+const UI_ICONS: [&str; 103] = [
     "CircleStop", "House", "Database", "Workflow", "Route", "Waypoints", "Palette", "SquareFunction", "Settings", "Sparkles", "Search", "Command", "Network",
     "Table2", "KeyRound", "Link", "Shield", "Webhook", "PanelRightClose", "PanelRightOpen", "History", "Undo2", "Play", "Zap", "Plus",
     "ChevronRight", "ChevronDown", "ChevronsUpDown", "X", "ArrowUp", "Square", "AtSign", "Sun", "Moon", "Monitor", "FileJson", "Bell",
@@ -55,7 +55,7 @@ const UI_ICONS: [&str; 100] = [
     "GitBranch", "Code", "Globe", "BookOpen", "Keyboard", "Box", "Activity", "Download", "Cloud", "Trash2", "Pencil", "ArrowRight", "CornerDownLeft",
     "LayoutGrid", "Blocks", "Volume2", "VolumeX", "ArrowLeftRight", "Paperclip", "FileText", "Image", "FileCode",
     "CloudUpload", "GitCommitHorizontal", "LogIn", "CircleX", "ScrollText", "MapPin", "ArrowDown",
-    "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt",
+    "CreditCard", "MessageSquare", "Megaphone", "ShieldCheck", "NotebookPen", "Coins", "Users", "Puzzle", "Plug", "SlidersHorizontal", "Receipt", "MessagesSquare", "LifeBuoy", "CalendarClock",
 ];
 
 fn icons_script() -> String {

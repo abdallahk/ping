@@ -1,0 +1,8 @@
+{
+  "kind": "job",
+  "name": "SendBookingReminders",
+  "domain": "Bookings",
+  "steps": [
+    {"call": "RemindBookings", "args": []}
+  ]
+}

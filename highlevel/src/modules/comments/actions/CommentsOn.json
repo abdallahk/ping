@@ -1,0 +1,88 @@
+{
+  "kind": "action",
+  "name": "CommentsOn",
+  "domain": "Comments",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "returns": {"type": "Comment", "list": true},
+  "steps": [
+    {
+      "query": "Comment",
+      "where": {"subject": "$subject", "subject_id": "$subject_id", "hidden": false},
+      "sort": "created_at",
+      "as": "comments"
+    },
+    {"return": "$comments"}
+  ],
+  "tests": [
+    {
+      "name": "a record's comments, oldest first, without the hidden",
+      "given": {"subject": "Post", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "Second",
+            "created_at": "2030-05-02 09:00:00"
+          },
+          {
+            "id": 2,
+            "author": 2,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First",
+            "created_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 3,
+            "author": 2,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "Rude",
+            "hidden": true,
+            "created_at": "2030-05-03 09:00:00"
+          },
+          {
+            "id": 4,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 13,
+            "body": "Elsewhere",
+            "created_at": "2030-05-01 08:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 2}, {"id": 1}]}
+    },
+    {
+      "name": "a record no one has commented on has none",
+      "given": {"subject": "Post", "subject_id": 99},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": []}
+    }
+  ]
+}

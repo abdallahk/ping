@@ -1,0 +1,100 @@
+{
+  "kind": "action",
+  "name": "CancelBooking",
+  "domain": "Bookings",
+  "params": [
+    {"name": "booking", "type": "Booking"}
+  ],
+  "returns": {"type": "Booking"},
+  "steps": [
+    {
+      "fail": "This booking is cancelled already.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$booking.status", "cancelled"]}
+    },
+    {
+      "fail": "A booking that has started cannot be cancelled.",
+      "status": 409,
+      "when": {"call": "date.is_past", "args": ["$booking.starts_at"]}
+    },
+    {"update": "$booking", "set": {"status": "cancelled"}},
+    {"return": "$booking"}
+  ],
+  "tests": [
+    {
+      "name": "the time is given back",
+      "now": "2030-05-20 09:00:00",
+      "given": {"booking": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {"returns": {"id": 1, "status": "cancelled"}}
+    },
+    {
+      "name": "not once it has started",
+      "now": "2030-06-01 10:15:00",
+      "given": {"booking": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {"fails": "A booking that has started cannot be cancelled.", "status": 409}
+    },
+    {
+      "name": "once",
+      "now": "2030-05-20 09:00:00",
+      "given": {"booking": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "cancelled"
+          }
+        ]
+      },
+      "expect": {"fails": "This booking is cancelled already.", "status": 409}
+    }
+  ]
+}

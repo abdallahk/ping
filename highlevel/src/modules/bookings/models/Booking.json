@@ -1,0 +1,14 @@
+{
+  "kind": "model",
+  "name": "Booking",
+  "domain": "Bookings",
+  "fields": [
+    {"name": "bookable", "type": "belongs_to", "model": "Bookable"},
+    {"name": "user", "type": "belongs_to", "model": "User"},
+    {"name": "starts_at", "type": "datetime"},
+    {"name": "ends_at", "type": "datetime"},
+    {"name": "status", "type": "enum", "values": ["booked", "cancelled"], "default": "booked"},
+    {"name": "note", "type": "text", "max": 500, "optional": true},
+    {"name": "reminded", "type": "boolean", "default": false}
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "kind": "model",
+  "name": "Ticket",
+  "domain": "Support",
+  "fields": [
+    {"name": "requester", "type": "belongs_to", "model": "User"},
+    {"name": "subject", "type": "text", "max": 150},
+    {"name": "status", "type": "enum", "values": ["open", "answered", "closed"], "default": "open"},
+    {"name": "priority", "type": "enum", "values": ["low", "normal", "urgent"], "default": "normal"},
+    {"name": "last_reply_at", "type": "datetime", "optional": true},
+    {"name": "replies", "type": "has_many", "model": "TicketReply"}
+  ],
+  "searchable": ["subject"]
+}

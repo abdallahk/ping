@@ -1,0 +1,11 @@
+{
+  "kind": "controller",
+  "name": "TicketReplyController",
+  "domain": "Support",
+  "api": "v1",
+  "model": "TicketReply",
+  "operations": ["list", "show"],
+  "resource": "TicketReplyResource",
+  "filters": ["ticket", "author", "from_staff"],
+  "sorts": ["created_at"]
+}

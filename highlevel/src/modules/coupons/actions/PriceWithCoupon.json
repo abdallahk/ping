@@ -1,0 +1,45 @@
+{
+  "kind": "action",
+  "name": "PriceWithCoupon",
+  "domain": "Coupons",
+  "params": [
+    {"name": "code", "type": "text"},
+    {"name": "total", "type": "money"}
+  ],
+  "returns": {"type": "money"},
+  "steps": [
+    {"call": "ValidCoupon", "args": ["$code"], "as": "coupon"},
+    {"call": "CouponDiscount", "args": ["$coupon", "$total"], "as": "discount"},
+    {"return": {"call": "num.subtract", "args": ["$total", "$discount"]}}
+  ],
+  "tests": [
+    {
+      "name": "the price with the code",
+      "given": {"code": "spring25", "total": "80.00"},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ]
+      },
+      "expect": {"returns": "60.00"}
+    },
+    {
+      "name": "not with a code that has ended",
+      "given": {"code": "SPRING25", "total": "80.00"},
+      "now": "2030-06-01 09:00:00",
+      "records": {
+        "Coupon": [
+          {
+            "id": 1,
+            "code": "SPRING25",
+            "percent_off": 25,
+            "redeemed": 0,
+            "active": true,
+            "ends_at": "2030-05-01 00:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "This code has ended.", "status": 410}
+    }
+  ]
+}

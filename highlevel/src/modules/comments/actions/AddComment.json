@@ -1,0 +1,191 @@
+{
+  "kind": "action",
+  "name": "AddComment",
+  "domain": "Comments",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"},
+    {"name": "body", "type": "text"},
+    {"name": "reply_to", "type": "Comment", "optional": true}
+  ],
+  "returns": {"type": "Comment"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {"fail": "Sign in to comment.", "status": 401, "when": {"call": "is.empty", "args": ["$user"]}},
+    {"call": "str.trim", "args": ["$body"], "as": "said"},
+    {"fail": "Write something to comment.", "when": {"call": "is.empty", "args": ["$said"]}},
+    {
+      "fail": "A comment is at most 2000 characters.",
+      "when": {"call": "is.greater", "args": [{"call": "str.length", "args": ["$said"]}, 2000]}
+    },
+    {
+      "if": {"call": "is.present", "args": ["$reply_to"]},
+      "then": [
+        {
+          "fail": "A reply is on the record of the comment it answers.",
+          "when": {
+            "call": "is.either",
+            "args": [
+              {
+                "call": "is.not",
+                "args": [
+                  {"call": "is.equal", "args": ["$reply_to.subject", "$subject"]}
+                ]
+              },
+              {
+                "call": "is.not",
+                "args": [
+                  {"call": "is.equal", "args": ["$reply_to.subject_id", "$subject_id"]}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "create": "Comment",
+      "set": {
+        "author": "$user",
+        "subject": "$subject",
+        "subject_id": "$subject_id",
+        "reply_to": "$reply_to",
+        "body": "$said"
+      },
+      "as": "comment"
+    },
+    {
+      "if": {"call": "is.present", "args": ["$reply_to"]},
+      "then": [
+        {
+          "notify": "$reply_to.author",
+          "with": "CommentReplied",
+          "args": ["$comment"],
+          "when": {
+            "call": "is.not",
+            "args": [
+              {"call": "is.equal", "args": ["$reply_to.author.id", "$user.id"]}
+            ]
+          }
+        }
+      ]
+    },
+    {"return": "$comment"}
+  ],
+  "tests": [
+    {
+      "name": "a comment on a record",
+      "as": "1",
+      "given": {"subject": "Post", "subject_id": 12, "body": "  Lovely piece.  "},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": []
+      },
+      "expect": {
+        "returns": {
+          "author": 1,
+          "subject": "Post",
+          "subject_id": 12,
+          "body": "Lovely piece.",
+          "reply_to": null,
+          "hidden": false
+        },
+        "tells": []
+      }
+    },
+    {
+      "name": "a reply tells the one replied to",
+      "as": "2",
+      "given": {"subject": "Post", "subject_id": 12, "body": "Agreed.", "reply_to": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {"author": 2, "reply_to": 1, "body": "Agreed."},
+        "tells": ["CommentReplied"]
+      }
+    },
+    {
+      "name": "but not when they reply to themselves",
+      "as": "1",
+      "given": {"subject": "Post", "subject_id": 12, "body": "And another thing.", "reply_to": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"author": 1, "reply_to": 1}, "tells": []}
+    },
+    {
+      "name": "a reply is on the same record",
+      "as": "2",
+      "given": {"subject": "Post", "subject_id": 13, "body": "Agreed.", "reply_to": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "fails": "A reply is on the record of the comment it answers.",
+        "records": {"Comment": [{"id": 1}]}
+      }
+    },
+    {
+      "name": "something is said",
+      "as": "1",
+      "given": {"subject": "Post", "subject_id": 12, "body": "   "},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": []
+      },
+      "expect": {"fails": "Write something to comment.", "records": {"Comment": []}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"subject": "Post", "subject_id": 12, "body": "Hello"},
+      "records": {"Comment": []},
+      "expect": {"fails": "Sign in to comment.", "status": 401}
+    }
+  ]
+}

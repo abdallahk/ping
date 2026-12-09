@@ -1,0 +1,80 @@
+{
+  "kind": "action",
+  "name": "CouponDiscount",
+  "domain": "Coupons",
+  "params": [
+    {"name": "coupon", "type": "Coupon"},
+    {"name": "total", "type": "money"}
+  ],
+  "returns": {"type": "money"},
+  "steps": [
+    {"fail": "A total is not below nothing.", "when": {"call": "is.less", "args": ["$total", 0]}},
+    {
+      "if": {"call": "is.present", "args": ["$coupon.percent_off"]},
+      "then": [
+        {
+          "return": {
+            "call": "num.round",
+            "args": [
+              {
+                "call": "num.divide",
+                "args": [
+                  {"call": "num.multiply", "args": ["$total", "$coupon.percent_off"]},
+                  100
+                ]
+              },
+              2
+            ]
+          }
+        }
+      ]
+    },
+    {"return": {"call": "num.min", "args": ["$coupon.amount_off", "$total"]}}
+  ],
+  "tests": [
+    {
+      "name": "a share of the total",
+      "given": {"coupon": 1, "total": "80.00"},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ]
+      },
+      "expect": {"returns": "20.00"}
+    },
+    {
+      "name": "an amount, never more than the total",
+      "given": {"coupon": 2, "total": "6.50"},
+      "records": {
+        "Coupon": [
+          {
+            "id": 2,
+            "code": "TENOFF",
+            "percent_off": null,
+            "redeemed": 0,
+            "active": true,
+            "amount_off": "10.00"
+          }
+        ]
+      },
+      "expect": {"returns": "6.50"}
+    },
+    {
+      "name": "an amount off a larger total",
+      "given": {"coupon": 2, "total": "45.00"},
+      "records": {
+        "Coupon": [
+          {
+            "id": 2,
+            "code": "TENOFF",
+            "percent_off": null,
+            "redeemed": 0,
+            "active": true,
+            "amount_off": "10.00"
+          }
+        ]
+      },
+      "expect": {"returns": "10.00"}
+    }
+  ]
+}

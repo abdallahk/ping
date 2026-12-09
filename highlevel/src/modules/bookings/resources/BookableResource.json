@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "BookableResource",
+  "domain": "Bookings",
+  "api": "v1",
+  "model": "Bookable",
+  "fields": ["id", "name", "description", "capacity", "active"]
+}

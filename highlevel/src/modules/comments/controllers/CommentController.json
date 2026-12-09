@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "CommentController",
+  "domain": "Comments",
+  "api": "v1",
+  "model": "Comment",
+  "operations": ["list", "show", "delete"],
+  "resource": "CommentResource",
+  "filters": ["author", "subject", "hidden"],
+  "sorts": ["created_at"],
+  "endpoints": [
+    {"name": "add", "on": "collection", "action": "AddComment"},
+    {"name": "thread", "on": "collection", "method": "get", "action": "CommentsOn"},
+    {"name": "edit", "action": "EditComment"},
+    {"name": "hide", "action": "HideComment"}
+  ]
+}

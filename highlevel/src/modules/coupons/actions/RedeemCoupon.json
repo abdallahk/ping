@@ -1,0 +1,87 @@
+{
+  "kind": "action",
+  "name": "RedeemCoupon",
+  "domain": "Coupons",
+  "params": [
+    {"name": "code", "type": "text"},
+    {"name": "total", "type": "money"}
+  ],
+  "returns": {"type": "Redemption"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to use a code.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"call": "ValidCoupon", "args": ["$code"], "as": "coupon"},
+    {"count": "Redemption", "where": {"coupon": "$coupon", "user": "$user"}, "as": "used"},
+    {
+      "fail": "You have used this code already.",
+      "status": 409,
+      "when": {"call": "is.greater", "args": ["$used", 0]}
+    },
+    {"call": "CouponDiscount", "args": ["$coupon", "$total"], "as": "discount"},
+    {"update": "$coupon", "set": {"redeemed": {"call": "num.add", "args": ["$coupon.redeemed", 1]}}},
+    {
+      "create": "Redemption",
+      "set": {"coupon": "$coupon", "user": "$user", "total": "$total", "discount": "$discount"},
+      "as": "redemption"
+    },
+    {"return": "$redemption"}
+  ],
+  "tests": [
+    {
+      "name": "used, and counted",
+      "as": "1",
+      "given": {"code": "SPRING25", "total": "80.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ],
+        "Redemption": []
+      },
+      "expect": {
+        "returns": {"coupon": 1, "user": 1, "total": "80.00", "discount": "20.00"},
+        "records": {"Coupon": [{"id": 1, "redeemed": 1}]}
+      }
+    },
+    {
+      "name": "once a person",
+      "as": "1",
+      "given": {"code": "SPRING25", "total": "80.00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 1, "active": true}
+        ],
+        "Redemption": [
+          {"id": 1, "coupon": 1, "user": 1, "total": "40.00", "discount": "10.00"}
+        ]
+      },
+      "expect": {
+        "fails": "You have used this code already.",
+        "status": 409,
+        "records": {"Coupon": [{"id": 1, "redeemed": 1}]}
+      }
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"code": "SPRING25", "total": "80.00"},
+      "records": {
+        "Coupon": [
+          {"id": 1, "code": "SPRING25", "percent_off": 25, "redeemed": 0, "active": true}
+        ],
+        "Redemption": []
+      },
+      "expect": {"fails": "Sign in to use a code.", "status": 401}
+    }
+  ]
+}

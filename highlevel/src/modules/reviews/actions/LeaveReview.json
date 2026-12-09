@@ -1,0 +1,130 @@
+{
+  "kind": "action",
+  "name": "LeaveReview",
+  "domain": "Reviews",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"},
+    {"name": "rating", "type": "integer"},
+    {"name": "body", "type": "text", "optional": true}
+  ],
+  "returns": {"type": "Review"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to leave a review.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {
+      "fail": "A rating is from 1 to 5.",
+      "when": {
+        "call": "is.either",
+        "args": [
+          {"call": "is.less", "args": ["$rating", 1]},
+          {"call": "is.greater", "args": ["$rating", 5]}
+        ]
+      }
+    },
+    {
+      "first": "Review",
+      "where": {"author": "$user", "subject": "$subject", "subject_id": "$subject_id"},
+      "as": "theirs"
+    },
+    {
+      "if": {"call": "is.present", "args": ["$theirs"]},
+      "then": [
+        {"update": "$theirs", "set": {"rating": "$rating", "body": "$body"}},
+        {"return": "$theirs"}
+      ]
+    },
+    {
+      "create": "Review",
+      "set": {
+        "author": "$user",
+        "subject": "$subject",
+        "subject_id": "$subject_id",
+        "rating": "$rating",
+        "body": "$body"
+      },
+      "as": "review"
+    },
+    {"return": "$review"}
+  ],
+  "tests": [
+    {
+      "name": "a rating, with a few words",
+      "as": "1",
+      "given": {
+        "subject": "Product",
+        "subject_id": 12,
+        "rating": 4,
+        "body": "Sturdy, and quick to arrive."
+      },
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": []
+      },
+      "expect": {
+        "returns": {
+          "author": 1,
+          "subject": "Product",
+          "subject_id": 12,
+          "rating": 4,
+          "body": "Sturdy, and quick to arrive.",
+          "hidden": false
+        }
+      }
+    },
+    {
+      "name": "reviewing again changes theirs",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 12, "rating": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 5,
+            "body": "Great"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {"id": 1, "rating": 2, "body": null},
+        "records": {"Review": [{"id": 1, "rating": 2}]}
+      }
+    },
+    {
+      "name": "from one to five",
+      "as": "1",
+      "given": {"subject": "Product", "subject_id": 12, "rating": 6},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": []
+      },
+      "expect": {"fails": "A rating is from 1 to 5.", "records": {"Review": []}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"subject": "Product", "subject_id": 12, "rating": 3},
+      "records": {"Review": []},
+      "expect": {"fails": "Sign in to leave a review.", "status": 401}
+    }
+  ]
+}

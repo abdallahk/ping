@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "TicketReplyPolicy",
+  "domain": "Support",
+  "model": "TicketReply",
+  "rules": {"list": ["role:admin"], "show": ["owner:author", "role:admin"]}
+}

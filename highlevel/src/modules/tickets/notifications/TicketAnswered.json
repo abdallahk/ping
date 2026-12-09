@@ -1,0 +1,15 @@
+{
+  "kind": "notification",
+  "name": "TicketAnswered",
+  "domain": "Support",
+  "to": "User",
+  "params": [
+    {"name": "reply", "type": "TicketReply"}
+  ],
+  "subject": "Re: {reply.ticket.subject}",
+  "lines": [
+    "{reply.author.name} answered your ticket:",
+    "{reply.body}",
+    "Reply to carry on, or close the ticket if this settles it."
+  ]
+}

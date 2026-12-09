@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "BookablePolicy",
+  "domain": "Bookings",
+  "model": "Bookable",
+  "rules": {
+    "list": ["authenticated"],
+    "show": ["authenticated"],
+    "create": ["role:admin"],
+    "update": ["role:admin"],
+    "delete": ["role:admin"],
+    "book": ["authenticated"],
+    "taken": ["authenticated"]
+  }
+}

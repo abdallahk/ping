@@ -1,0 +1,68 @@
+{
+  "kind": "action",
+  "name": "EditComment",
+  "domain": "Comments",
+  "params": [
+    {"name": "comment", "type": "Comment"},
+    {"name": "body", "type": "text"}
+  ],
+  "returns": {"type": "Comment"},
+  "steps": [
+    {"call": "str.trim", "args": ["$body"], "as": "said"},
+    {"fail": "Write something to comment.", "when": {"call": "is.empty", "args": ["$said"]}},
+    {
+      "fail": "A comment is at most 2000 characters.",
+      "when": {"call": "is.greater", "args": [{"call": "str.length", "args": ["$said"]}, 2000]}
+    },
+    {"update": "$comment", "set": {"body": "$said", "edited_at": {"call": "date.now"}}},
+    {"return": "$comment"}
+  ],
+  "tests": [
+    {
+      "name": "the words change, and when is kept",
+      "now": "2030-05-01 10:00:00",
+      "given": {"comment": 1, "body": "First, and edited."},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"body": "First, and edited.", "edited_at": "2030-05-01 10:00:00"}}
+    },
+    {
+      "name": "a comment is not emptied",
+      "given": {"comment": 1, "body": ""},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Comment": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Post",
+            "subject_id": 12,
+            "body": "First!",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "fails": "Write something to comment.",
+        "records": {"Comment": [{"id": 1, "body": "First!"}]}
+      }
+    }
+  ]
+}

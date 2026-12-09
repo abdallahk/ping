@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "ReviewPolicy",
+  "domain": "Reviews",
+  "model": "Review",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:author", "role:admin"],
+    "leave": ["authenticated"],
+    "of": ["authenticated"],
+    "rating": ["authenticated"],
+    "delete": ["owner:author", "role:admin"],
+    "hide": ["role:admin"]
+  }
+}

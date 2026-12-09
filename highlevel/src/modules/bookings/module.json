@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "bookings",
+  "title": "Bookings",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Scheduling",
+  "summary": "Book a room, a table or someone's time: no double booking, cancelling, and a reminder the day before.",
+  "about": "A bookable is anything with times to book, such as a room, a table or a coach's hour, and a capacity: how many bookings it takes at once. Book reserves one for the signed-in person from a start to an end, refusing a time in the past and one that would take more than the capacity. CancelBooking gives the time back until it starts. Each person sees their own bookings and the API's `taken` endpoint gives what is booked of a bookable between two times, for a calendar to draw. Every hour, the people booked in the next day are told by email, once. The admins set the bookables and see every booking."
+}

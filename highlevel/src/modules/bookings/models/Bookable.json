@@ -1,0 +1,12 @@
+{
+  "kind": "model",
+  "name": "Bookable",
+  "domain": "Bookings",
+  "fields": [
+    {"name": "name", "type": "text", "max": 120},
+    {"name": "description", "type": "text", "optional": true},
+    {"name": "capacity", "type": "integer", "default": 1},
+    {"name": "active", "type": "boolean", "default": true},
+    {"name": "bookings", "type": "has_many", "model": "Booking"}
+  ]
+}

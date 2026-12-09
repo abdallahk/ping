@@ -1,0 +1,15 @@
+{
+  "kind": "policy",
+  "name": "CouponPolicy",
+  "domain": "Coupons",
+  "model": "Coupon",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["role:admin"],
+    "create": ["role:admin"],
+    "update": ["role:admin"],
+    "delete": ["role:admin"],
+    "price": ["authenticated"],
+    "redeem": ["authenticated"]
+  }
+}

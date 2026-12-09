@@ -4553,7 +4553,7 @@ fn a_feature_module_is_written_in_go_and_rust() {
         let entries = dir.join("highlevel/app.json");
         let app = fs::read_to_string(&entries).unwrap().replace(r#""targets": ["php"]"#, &format!(r#""targets": ["php", "{lang}"]"#));
         fs::write(&entries, app).unwrap();
-        for module in ["teams", "flags", "activity", "wallets", "subscriptions"] {
+        for module in ["teams", "flags", "activity", "wallets", "subscriptions", "coupons"] {
             let added = highlevel(&dir, &["add", "module", module]);
             assert_eq!(added.code, 0, "{module}: {}{}", added.out, added.err);
         }
@@ -4581,6 +4581,11 @@ fn a_feature_module_is_written_in_go_and_rust() {
     // The signed-in user, who may be nobody, lent where a user must be.
     let my_wallet = read("src/logic/my_wallet.rs");
     assert!(my_wallet.contains("super::wallet_of(&mut user.clone().ok_or_else(|| fail(500, \"Server Error\"))?)"), "{my_wallet}");
+    assert!(my_wallet.contains("    let user = current_user("), "{my_wallet}");
+    // A record handed to another action, which may change it.
+    let price = read("src/logic/price_with_coupon.rs");
+    assert!(price.contains("pub async fn price_with_coupon(code: String, total: Money)"), "{price}");
+    assert!(price.contains("    let mut coupon = super::valid_coupon(code.clone()).await?;\n    let discount = super::coupon_discount(&mut coupon, "), "{price}");
     // What the code does not name is not brought in.
     assert!(!read("src/logic/resume_subscription.rs").contains("use serde_json::Value;"));
     let accept = read("src/logic/accept_invitation.rs");

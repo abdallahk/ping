@@ -1,0 +1,105 @@
+{
+  "kind": "action",
+  "name": "RepliesOn",
+  "domain": "Support",
+  "params": [
+    {"name": "ticket", "type": "Ticket"}
+  ],
+  "returns": {"type": "TicketReply", "list": true},
+  "steps": [
+    {"query": "TicketReply", "where": {"ticket": "$ticket"}, "sort": "created_at", "as": "replies"},
+    {"return": "$replies"}
+  ],
+  "tests": [
+    {
+      "name": "a ticket's replies, in order",
+      "given": {"ticket": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 10:00:00"
+          },
+          {
+            "id": 2,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 3,
+            "ticket": 2,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 2}, {"id": 1}]}
+    },
+    {
+      "name": "none on another ticket",
+      "given": {"ticket": 2},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ],
+        "TicketReply": [
+          {
+            "id": 1,
+            "ticket": 1,
+            "author": 1,
+            "body": "The page says my password is wrong.",
+            "created_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": []}
+    }
+  ]
+}

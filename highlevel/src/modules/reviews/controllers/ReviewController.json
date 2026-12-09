@@ -1,0 +1,17 @@
+{
+  "kind": "controller",
+  "name": "ReviewController",
+  "domain": "Reviews",
+  "api": "v1",
+  "model": "Review",
+  "operations": ["list", "show", "delete"],
+  "resource": "ReviewResource",
+  "filters": ["author", "subject", "rating", "hidden"],
+  "sorts": ["rating", "created_at"],
+  "endpoints": [
+    {"name": "leave", "on": "collection", "action": "LeaveReview"},
+    {"name": "of", "on": "collection", "method": "get", "action": "ReviewsOf"},
+    {"name": "rating", "on": "collection", "method": "get", "action": "RatingOf"},
+    {"name": "hide", "action": "HideReview"}
+  ]
+}

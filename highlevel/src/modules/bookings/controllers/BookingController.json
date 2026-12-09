@@ -1,0 +1,14 @@
+{
+  "kind": "controller",
+  "name": "BookingController",
+  "domain": "Bookings",
+  "api": "v1",
+  "model": "Booking",
+  "operations": ["list", "show"],
+  "resource": "BookingResource",
+  "filters": ["bookable", "user", "status"],
+  "sorts": ["starts_at", "created_at"],
+  "endpoints": [
+    {"name": "cancel", "action": "CancelBooking"}
+  ]
+}

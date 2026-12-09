@@ -1,0 +1,18 @@
+{
+  "kind": "resource",
+  "name": "ReviewResource",
+  "domain": "Reviews",
+  "api": "v1",
+  "model": "Review",
+  "fields": [
+    "id",
+    "author.name",
+    "subject",
+    "subject_id",
+    "rating",
+    "body",
+    "hidden",
+    "created_at",
+    "updated_at"
+  ]
+}

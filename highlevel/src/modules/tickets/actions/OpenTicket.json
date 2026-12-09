@@ -1,0 +1,170 @@
+{
+  "kind": "action",
+  "name": "OpenTicket",
+  "domain": "Support",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "body", "type": "text"},
+    {"name": "priority", "type": "text", "optional": true}
+  ],
+  "returns": {"type": "Ticket"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {
+      "fail": "Sign in to ask for help.",
+      "status": 401,
+      "when": {"call": "is.empty", "args": ["$user"]}
+    },
+    {"call": "str.trim", "args": ["$subject"], "as": "about"},
+    {
+      "fail": "Say in a few words what it is about.",
+      "when": {"call": "is.empty", "args": ["$about"]}
+    },
+    {
+      "fail": "Say what is wrong.",
+      "when": {"call": "is.empty", "args": [{"call": "str.trim", "args": ["$body"]}]}
+    },
+    {
+      "if": {"call": "is.present", "args": ["$priority"]},
+      "then": [
+        {
+          "fail": "A ticket is low, normal or urgent.",
+          "when": {
+            "call": "is.both",
+            "args": [
+              {"call": "is.not", "args": [{"call": "is.equal", "args": ["$priority", "low"]}]},
+              {
+                "call": "is.both",
+                "args": [
+                  {
+                    "call": "is.not",
+                    "args": [
+                      {"call": "is.equal", "args": ["$priority", "normal"]}
+                    ]
+                  },
+                  {
+                    "call": "is.not",
+                    "args": [
+                      {"call": "is.equal", "args": ["$priority", "urgent"]}
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "create": "Ticket",
+      "set": {
+        "requester": "$user",
+        "subject": "$about",
+        "status": "open",
+        "last_reply_at": {"call": "date.now"}
+      },
+      "as": "ticket"
+    },
+    {
+      "update": "$ticket",
+      "set": {"priority": "$priority"},
+      "when": {"call": "is.present", "args": ["$priority"]}
+    },
+    {
+      "create": "TicketReply",
+      "set": {
+        "ticket": "$ticket",
+        "author": "$user",
+        "body": {"call": "str.trim", "args": ["$body"]}
+      }
+    },
+    {"return": "$ticket"}
+  ],
+  "tests": [
+    {
+      "name": "a ticket, with what is wrong as its first message",
+      "as": "1",
+      "now": "2030-05-01 09:00:00",
+      "given": {
+        "subject": " I cannot sign in ",
+        "body": "The page says my password is wrong.",
+        "priority": "urgent"
+      },
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [],
+        "TicketReply": []
+      },
+      "expect": {
+        "returns": {
+          "requester": 1,
+          "subject": "I cannot sign in",
+          "status": "open",
+          "priority": "urgent",
+          "last_reply_at": "2030-05-01 09:00:00"
+        },
+        "records": {
+          "TicketReply": [
+            {
+              "id": 1,
+              "ticket": 1,
+              "author": 1,
+              "body": "The page says my password is wrong.",
+              "from_staff": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "normal, unless it says",
+      "as": "1",
+      "given": {"subject": "A question", "body": "Can I export my data?"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [],
+        "TicketReply": []
+      },
+      "expect": {"returns": {"priority": "normal"}}
+    },
+    {
+      "name": "how urgent is one of three",
+      "as": "1",
+      "given": {"subject": "A question", "body": "Hello", "priority": "now"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [],
+        "TicketReply": []
+      },
+      "expect": {"fails": "A ticket is low, normal or urgent.", "records": {"Ticket": []}}
+    },
+    {
+      "name": "something is wrong",
+      "as": "1",
+      "given": {"subject": "A question", "body": "  "},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": []
+      },
+      "expect": {"fails": "Say what is wrong.", "records": {"Ticket": []}}
+    },
+    {
+      "name": "someone is signed in",
+      "given": {"subject": "A question", "body": "Hello"},
+      "records": {"Ticket": []},
+      "expect": {"fails": "Sign in to ask for help.", "status": 401}
+    }
+  ]
+}

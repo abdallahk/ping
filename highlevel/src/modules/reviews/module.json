@@ -1,0 +1,10 @@
+{
+  "kind": "module",
+  "name": "reviews",
+  "title": "Reviews and ratings",
+  "version": "1.0.0",
+  "type": "feature",
+  "category": "Content",
+  "summary": "Ratings from one to five with a few words, one a person for each record, and the average.",
+  "about": "LeaveReview gives the signed-in person's rating, from one to five, of any record of the app, named by its model and id, such as `Product` and `12`, with a few words if they like. A person has one review of a record: reviewing it again changes theirs. ReviewsOf gives a record's reviews, newest first, and RatingOf their average, to one place, or nothing while there are none; the API's `of` and `rating` endpoints serve both. The admins hide a review, which keeps it but leaves it out of both."
+}

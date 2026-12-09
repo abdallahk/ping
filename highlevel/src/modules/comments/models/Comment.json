@@ -1,0 +1,14 @@
+{
+  "kind": "model",
+  "name": "Comment",
+  "domain": "Comments",
+  "fields": [
+    {"name": "author", "type": "belongs_to", "model": "User"},
+    {"name": "subject", "type": "text", "max": 100},
+    {"name": "subject_id", "type": "integer"},
+    {"name": "reply_to", "type": "belongs_to", "model": "Comment", "optional": true},
+    {"name": "body", "type": "text"},
+    {"name": "hidden", "type": "boolean", "default": false},
+    {"name": "edited_at", "type": "datetime", "optional": true}
+  ]
+}

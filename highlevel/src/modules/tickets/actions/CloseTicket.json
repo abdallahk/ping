@@ -1,0 +1,62 @@
+{
+  "kind": "action",
+  "name": "CloseTicket",
+  "domain": "Support",
+  "params": [
+    {"name": "ticket", "type": "Ticket"}
+  ],
+  "returns": {"type": "Ticket"},
+  "steps": [
+    {
+      "fail": "This ticket is closed already.",
+      "status": 409,
+      "when": {"call": "is.equal", "args": ["$ticket.status", "closed"]}
+    },
+    {"update": "$ticket", "set": {"status": "closed"}},
+    {"return": "$ticket"}
+  ],
+  "tests": [
+    {
+      "name": "closed",
+      "given": {"ticket": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "answered",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": {"id": 1, "status": "closed"}}
+    },
+    {
+      "name": "once",
+      "given": {"ticket": 1},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "closed",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {"fails": "This ticket is closed already.", "status": 409}
+    }
+  ]
+}

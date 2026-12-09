@@ -1,0 +1,85 @@
+{
+  "kind": "action",
+  "name": "CloseQuietTickets",
+  "domain": "Support",
+  "params": [
+    {"name": "days", "type": "integer"}
+  ],
+  "returns": {"type": "integer"},
+  "steps": [
+    {"fail": "Leave a ticket at least a day.", "when": {"call": "is.less", "args": ["$days", 1]}},
+    {
+      "query": "Ticket",
+      "where": {
+        "status": "answered",
+        "last_reply_at": {
+          "lt": {
+            "call": "date.add_days",
+            "args": [
+              {"call": "date.now"},
+              {"call": "num.subtract", "args": [0, "$days"]}
+            ]
+          }
+        }
+      },
+      "as": "quiet"
+    },
+    {"each": "$quiet", "as": "ticket", "do": [{"update": "$ticket", "set": {"status": "closed"}}]},
+    {"return": {"call": "list.count", "args": ["$quiet"]}}
+  ],
+  "tests": [
+    {
+      "name": "answered and quiet for the days asked",
+      "given": {"days": 7},
+      "now": "2030-05-20 02:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com", "role": "admin"}
+        ],
+        "Ticket": [
+          {
+            "id": 1,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "answered",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "answered",
+            "priority": "normal",
+            "last_reply_at": "2030-05-18 09:00:00"
+          },
+          {
+            "id": 3,
+            "requester": 1,
+            "subject": "I cannot sign in",
+            "status": "open",
+            "priority": "normal",
+            "last_reply_at": "2030-05-01 09:00:00"
+          }
+        ]
+      },
+      "expect": {
+        "returns": 1,
+        "records": {
+          "Ticket": [
+            {"id": 1, "status": "closed"},
+            {"id": 2, "status": "answered"},
+            {"id": 3, "status": "open"}
+          ]
+        }
+      }
+    },
+    {
+      "name": "at least a day",
+      "given": {"days": 0},
+      "records": {"Ticket": []},
+      "expect": {"fails": "Leave a ticket at least a day."}
+    }
+  ]
+}

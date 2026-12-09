@@ -1,0 +1,59 @@
+{
+  "kind": "action",
+  "name": "RatingOf",
+  "domain": "Reviews",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "returns": {"type": "decimal", "optional": true},
+  "steps": [
+    {
+      "avg": "Review.rating",
+      "where": {"subject": "$subject", "subject_id": "$subject_id", "hidden": false},
+      "as": "average"
+    },
+    {"return": null, "when": {"call": "is.empty", "args": ["$average"]}},
+    {"return": {"call": "num.round", "args": ["$average", 1]}}
+  ],
+  "tests": [
+    {
+      "name": "the average of the ones shown, to one place",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {"id": 1, "author": 1, "subject": "Product", "subject_id": 12, "rating": 5},
+          {"id": 2, "author": 2, "subject": "Product", "subject_id": 12, "rating": 4},
+          {"id": 3, "author": 3, "subject": "Product", "subject_id": 12, "rating": 4},
+          {
+            "id": 4,
+            "author": 3,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 1,
+            "hidden": true
+          }
+        ]
+      },
+      "expect": {"returns": "4.3"}
+    },
+    {
+      "name": "nothing while there are none",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": []
+      },
+      "expect": {"returns": null}
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "notification",
+  "name": "BookingReminder",
+  "domain": "Bookings",
+  "to": "User",
+  "params": [
+    {"name": "booking", "type": "Booking"}
+  ],
+  "subject": "Tomorrow: {booking.bookable.name}",
+  "lines": [
+    "Hello {booking.user.name},",
+    "This is a reminder of your booking of {booking.bookable.name}, from {booking.starts_at} to {booking.ends_at}.",
+    "If you cannot come, cancel it so someone else can have the time."
+  ]
+}

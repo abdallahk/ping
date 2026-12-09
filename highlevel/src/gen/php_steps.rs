@@ -30,6 +30,9 @@ pub(super) struct Writer<'a> {
     pub in_transaction: bool,
     /// What ending early gives back: `return;` or `return null;`.
     pub returns_value: bool,
+    /// The places an action that gives back money gives it at: `"20.00"`, as
+    /// the dry run, Go and Rust give it, where PHP's arithmetic gives `20`.
+    pub returns_places: Option<u32>,
 }
 
 /// PHP for a written value.
@@ -93,6 +96,7 @@ impl<'a> Writer<'a> {
             imports: BTreeSet::new(),
             in_transaction: false,
             returns_value: false,
+            returns_places: None,
         }
     }
 
@@ -539,7 +543,16 @@ impl<'a> Writer<'a> {
                     vec![send]
                 }
             }
-            Does::Return { value } => vec![format!("return {};", self.arg(value).0)],
+            Does::Return { value } => {
+                let given = self.arg(value).0;
+                match self.returns_places {
+                    Some(places) if given != "null" => {
+                        let decimal = self.class("App\\Highlevel\\Decimal");
+                        vec![format!("return {decimal}::at({given}, {places});")]
+                    }
+                    _ => vec![format!("return {given};")],
+                }
+            }
             Does::Stop => vec![if self.returns_value { "return null;" } else { "return;" }.to_string()],
             Does::Fail { message, status } => {
                 vec![format!("throw new \\Highlevel\\Failed({}, {status});", self.arg(message).0)]
@@ -670,5 +683,25 @@ mod tests {
         // What nothing after it reads is not given a start.
         assert!(!body.contains("$unread = 0;"), "{body}");
         assert!(body.contains("$found?->number"), "{body}");
+    }
+
+    #[test]
+    fn money_an_action_gives_back_is_at_two_places() {
+        let project = crate::project::Project::locate(Some(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/examples/shop")))).unwrap();
+        let (source, diags) = crate::source::load(&project.sources().unwrap());
+        assert!(diags.is_empty(), "{diags:?}");
+        let app = crate::app::from_source(&source).unwrap();
+        let (steps, problems) = crate::logic::parse(&[
+            serde_json::json!({"return": null, "when": {"call": "is.empty", "args": ["$total"]}}),
+            serde_json::json!({"return": "$total"}),
+        ]);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut w = Writer::new(&app, "Price");
+        w.returns_places = Some(2);
+        let body = w.body(&steps, &[], 0);
+        // `20.00`, as the dry run, Go and Rust give it, not PHP's `20`.
+        assert!(body.contains("return Decimal::at($total, 2);"), "{body}");
+        assert!(body.contains("return null;"), "{body}");
+        assert!(w.uses().contains("App\\Highlevel\\Decimal"), "{:?}", w.uses());
     }
 }

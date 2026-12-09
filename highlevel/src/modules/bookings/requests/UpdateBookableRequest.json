@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "UpdateBookableRequest",
+  "domain": "Bookings",
+  "api": "v1",
+  "model": "Bookable",
+  "operation": "update",
+  "fields": ["name", "description", "capacity", "active"]
+}

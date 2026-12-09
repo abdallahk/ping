@@ -1,0 +1,7 @@
+{
+  "kind": "policy",
+  "name": "RedemptionPolicy",
+  "domain": "Coupons",
+  "model": "Redemption",
+  "rules": {"list": ["role:admin"], "show": ["owner:user", "role:admin"]}
+}

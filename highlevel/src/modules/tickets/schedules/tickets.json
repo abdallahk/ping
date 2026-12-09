@@ -1,0 +1,7 @@
+[
+  {
+    "kind": "schedule",
+    "when": "daily at 02:30",
+    "job": "CloseQuietWeekOld"
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "kind": "resource",
+  "name": "TicketResource",
+  "domain": "Support",
+  "api": "v1",
+  "model": "Ticket",
+  "fields": ["id", "requester.name", "subject", "status", "priority", "last_reply_at", "created_at"]
+}

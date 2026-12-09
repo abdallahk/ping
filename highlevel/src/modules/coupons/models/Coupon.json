@@ -1,0 +1,16 @@
+{
+  "kind": "model",
+  "name": "Coupon",
+  "domain": "Coupons",
+  "fields": [
+    {"name": "code", "type": "text", "max": 40, "unique": true},
+    {"name": "description", "type": "text", "max": 200, "optional": true},
+    {"name": "percent_off", "type": "integer", "optional": true},
+    {"name": "amount_off", "type": "money", "optional": true},
+    {"name": "ends_at", "type": "datetime", "optional": true},
+    {"name": "max_redemptions", "type": "integer", "optional": true},
+    {"name": "redeemed", "type": "integer", "default": 0},
+    {"name": "active", "type": "boolean", "default": true},
+    {"name": "redemptions", "type": "has_many", "model": "Redemption"}
+  ]
+}

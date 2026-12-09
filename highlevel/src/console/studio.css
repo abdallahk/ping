@@ -1204,6 +1204,9 @@ button.git-diff-head:hover { background: var(--hover); }
 .mod-mark[data-category="Accounts"] { --mk: #2f6fb0; }
 .mod-mark[data-category="Operations"] { --mk: #52606d; }
 .mod-mark[data-category="Billing"] { --mk: #8f5a12; }
+.mod-mark[data-category="Content"] { --mk: #8a3f9a; }
+.mod-mark[data-category="Support"] { --mk: #c03a2b; }
+.mod-mark[data-category="Scheduling"] { --mk: #1f7a6e; }
 .mod-mark[data-category="Payments"] { --mk: #5b5bd6; }
 .mod-mark[data-category="Messaging"] { --mk: #2b8a8a; }
 .mod-mark[data-category="Marketing"] { --mk: #c2571a; }

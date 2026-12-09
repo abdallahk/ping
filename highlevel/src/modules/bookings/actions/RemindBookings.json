@@ -1,0 +1,121 @@
+{
+  "kind": "action",
+  "name": "RemindBookings",
+  "domain": "Bookings",
+  "params": [],
+  "steps": [
+    {
+      "query": "Booking",
+      "where": {
+        "status": "booked",
+        "reminded": false,
+        "starts_at": {"lt": {"call": "date.add_hours", "args": [{"call": "date.now"}, 24]}},
+        "ends_at": {"gt": {"call": "date.now"}}
+      },
+      "as": "soon"
+    },
+    {
+      "each": "$soon",
+      "as": "booking",
+      "do": [
+        {
+          "if": {
+            "call": "is.not",
+            "args": [
+              {"call": "date.is_past", "args": ["$booking.starts_at"]}
+            ]
+          },
+          "then": [
+            {"notify": "$booking.user", "with": "BookingReminder", "args": ["$booking"]},
+            {"update": "$booking", "set": {"reminded": true}}
+          ]
+        }
+      ]
+    }
+  ],
+  "tests": [
+    {
+      "name": "the people booked in the next day are told, once",
+      "now": "2030-06-01 09:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 15:00:00",
+            "ends_at": "2030-06-01 16:00:00",
+            "status": "booked"
+          },
+          {
+            "id": 2,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 17:00:00",
+            "ends_at": "2030-06-01 18:00:00",
+            "status": "booked",
+            "reminded": true
+          },
+          {
+            "id": 3,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-03 10:00:00",
+            "ends_at": "2030-06-03 11:00:00",
+            "status": "booked"
+          },
+          {
+            "id": 4,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 12:00:00",
+            "ends_at": "2030-06-01 13:00:00",
+            "status": "cancelled"
+          }
+        ]
+      },
+      "expect": {
+        "tells": ["BookingReminder"],
+        "records": {
+          "Booking": [
+            {"id": 1, "reminded": true},
+            {"id": 2, "reminded": true},
+            {"id": 3, "reminded": false},
+            {"id": 4, "reminded": false}
+          ]
+        }
+      }
+    },
+    {
+      "name": "nothing soon, no one told",
+      "now": "2030-05-01 09:00:00",
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {"tells": [], "records": {"Booking": [{"id": 1, "reminded": false}]}}
+    }
+  ]
+}

@@ -27,7 +27,7 @@ use crate::app::{AppManifest, FieldInfo, ServiceInfo, TypeInfo};
 use crate::logic::{Arg, Call, Cond, Does, Part, Set, Sort, Step};
 use crate::names::snake;
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const USER: &str = "User";
 
@@ -353,6 +353,48 @@ fn changed(steps: &[Step], out: &mut BTreeSet<String>) {
     }
 }
 
+/// The names steps hand whole to another action: a record lent to it to
+/// change, so its binding must be one that can be. Each says whether some
+/// action takes it as a record that may be missing, which is lent as the
+/// binding itself; one taken where a record must be is lent as the record
+/// found in it. A list whose items are lent is gone through as one that can
+/// be changed too.
+fn lent(app: &AppManifest, steps: &[Step], out: &mut BTreeMap<String, bool>) {
+    fn call(app: &AppManifest, c: &Call, out: &mut BTreeMap<String, bool>) {
+        if let Some(action) = app.action(&c.function).filter(|_| c.kind == "action") {
+            for (arg, param) in c.args.iter().zip(&action.params) {
+                if let Arg::Ref(path) = arg {
+                    if !path.contains('.') {
+                        let maybe = matches!(Ty::of(&param.ty()), Ty::MaybeRecord(_));
+                        *out.entry(path.clone()).or_default() |= maybe;
+                    }
+                }
+            }
+        }
+        c.args.iter().for_each(|a| nested(app, a, out));
+    }
+    fn nested(app: &AppManifest, arg: &Arg, out: &mut BTreeMap<String, bool>) {
+        match arg {
+            Arg::Call(c) => call(app, c, out),
+            _ => arg.inner().into_iter().for_each(|a| nested(app, a, out)),
+        }
+    }
+    for step in steps {
+        if let Does::Call { call: c, .. } = &step.does {
+            call(app, c, out);
+        }
+        step.args().into_iter().for_each(|a| nested(app, a, out));
+        for (_, inner) in step.blocks() {
+            lent(app, inner, out);
+        }
+        if let Does::Each { list: Arg::Ref(path), item, .. } = &step.does {
+            if out.contains_key(item) && !path.contains('.') {
+                out.entry(path.clone()).or_default();
+            }
+        }
+    }
+}
+
 /// Whether steps ask who the user is.
 pub(super) fn asks_user(steps: &[Step]) -> bool {
     fn arg(a: &Arg) -> bool {
@@ -428,6 +470,9 @@ pub(super) struct Writer<'a> {
     returns: Option<Ty>,
     /// The names its steps change: declared `mut`.
     changed: BTreeSet<String>,
+    /// The records its steps hand whole to another action, and whether one
+    /// takes it as one that may be missing: declared `mut`.
+    lent: BTreeMap<String, bool>,
     /// The depth of the block being written.
     depth: usize,
     /// Lines that come before the statement being written: the relations it reads.
@@ -438,7 +483,9 @@ impl<'a> Writer<'a> {
     pub fn new(app: &'a AppManifest, own: &'a str, returns: Option<Ty>, steps: &[Step], depth: usize) -> Writer<'a> {
         let mut names = BTreeSet::new();
         changed(steps, &mut names);
-        Writer { app, own, scopes: vec![Scope::default()], uses: Vec::new(), returns, changed: names, depth, before: String::new() }
+        let mut handed = BTreeMap::new();
+        lent(app, steps, &mut handed);
+        Writer { app, own, scopes: vec![Scope::default()], uses: Vec::new(), returns, changed: names, lent: handed, depth, before: String::new() }
     }
 
     fn indent(&self) -> usize {
@@ -1634,7 +1681,12 @@ impl<'a> Writer<'a> {
             (_, true) => {
                 let name = name.unwrap_or_default();
                 let rust = self.fresh(name);
-                let mutable = self.changed.contains(name);
+                let mutable = self.changed.contains(name)
+                    || match &ty {
+                        Ty::Record(_) => self.lent.contains_key(name),
+                        Ty::MaybeRecord(_) => self.lent.get(name) == Some(&true),
+                        _ => false,
+                    };
                 if typed {
                     self.types(&ty);
                 }
@@ -1855,10 +1907,10 @@ impl<'a> Writer<'a> {
     }
 
     fn each(&mut self, list_arg: &Arg, item: &str, steps: &[Step]) -> String {
-        let own = matches!(list_arg, Arg::Ref(path) if !path.contains('.') && self.changed.contains(path));
+        let own = matches!(list_arg, Arg::Ref(path) if !path.contains('.') && (self.changed.contains(path) || self.lent.contains_key(path)));
         let list = self.expr(list_arg);
         let used = steps.iter().any(|s| mentions(s, item));
-        let mutated = self.changed.contains(item);
+        let mutated = self.changed.contains(item) || self.lent.contains_key(item);
         let mut lines = std::mem::take(&mut self.before);
         self.open();
         let (head, source) = match &list.ty {

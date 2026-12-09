@@ -1,0 +1,225 @@
+{
+  "kind": "action",
+  "name": "Book",
+  "domain": "Bookings",
+  "params": [
+    {"name": "bookable", "type": "Bookable"},
+    {"name": "starts_at", "type": "datetime"},
+    {"name": "ends_at", "type": "datetime"},
+    {"name": "note", "type": "text", "optional": true}
+  ],
+  "returns": {"type": "Booking"},
+  "steps": [
+    {"call": "auth.user", "args": [], "as": "user"},
+    {"fail": "Sign in to book.", "status": 401, "when": {"call": "is.empty", "args": ["$user"]}},
+    {
+      "fail": "This cannot be booked now.",
+      "status": 410,
+      "when": {"call": "is.not", "args": ["$bookable.active"]}
+    },
+    {
+      "fail": "A booking ends after it starts.",
+      "when": {
+        "call": "is.at_most",
+        "args": [
+          {"call": "date.timestamp", "args": ["$ends_at"]},
+          {"call": "date.timestamp", "args": ["$starts_at"]}
+        ]
+      }
+    },
+    {"fail": "That time has passed.", "when": {"call": "date.is_past", "args": ["$starts_at"]}},
+    {
+      "count": "Booking",
+      "where": {
+        "bookable": "$bookable",
+        "status": "booked",
+        "starts_at": {"lt": "$ends_at"},
+        "ends_at": {"gt": "$starts_at"}
+      },
+      "as": "overlapping"
+    },
+    {
+      "fail": "That time is taken.",
+      "status": 409,
+      "when": {"call": "is.at_least", "args": ["$overlapping", "$bookable.capacity"]}
+    },
+    {
+      "create": "Booking",
+      "set": {
+        "bookable": "$bookable",
+        "user": "$user",
+        "starts_at": "$starts_at",
+        "ends_at": "$ends_at",
+        "note": "$note"
+      },
+      "as": "booking"
+    },
+    {"return": "$booking"}
+  ],
+  "tests": [
+    {
+      "name": "a free time is booked",
+      "as": "1",
+      "now": "2030-05-20 09:00:00",
+      "given": {
+        "bookable": 1,
+        "starts_at": "2030-06-01 11:00:00",
+        "ends_at": "2030-06-01 12:00:00",
+        "note": "Reading group"
+      },
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {
+        "returns": {
+          "bookable": 1,
+          "user": 1,
+          "status": "booked",
+          "starts_at": "2030-06-01 11:00:00",
+          "note": "Reading group"
+        }
+      }
+    },
+    {
+      "name": "not a time that overlaps one already booked",
+      "as": "1",
+      "now": "2030-05-20 09:00:00",
+      "given": {"bookable": 1, "starts_at": "2030-06-01 10:30:00", "ends_at": "2030-06-01 11:30:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {"fails": "That time is taken.", "status": 409, "records": {"Booking": [{"id": 1}]}}
+    },
+    {
+      "name": "as many at once as it takes",
+      "as": "1",
+      "now": "2030-05-20 09:00:00",
+      "given": {"bookable": 2, "starts_at": "2030-06-01 10:00:00", "ends_at": "2030-06-01 11:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true},
+          {"id": 2, "name": "Court", "capacity": 2, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 2,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "booked"
+          }
+        ]
+      },
+      "expect": {"returns": {"bookable": 2, "user": 1}}
+    },
+    {
+      "name": "a cancelled booking frees its time",
+      "as": "1",
+      "now": "2030-05-20 09:00:00",
+      "given": {"bookable": 1, "starts_at": "2030-06-01 10:00:00", "ends_at": "2030-06-01 11:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": [
+          {
+            "id": 1,
+            "bookable": 1,
+            "user": 2,
+            "starts_at": "2030-06-01 10:00:00",
+            "ends_at": "2030-06-01 11:00:00",
+            "status": "cancelled"
+          }
+        ]
+      },
+      "expect": {"returns": {"bookable": 1, "user": 1, "status": "booked"}}
+    },
+    {
+      "name": "not in the past",
+      "as": "1",
+      "now": "2030-06-02 09:00:00",
+      "given": {"bookable": 1, "starts_at": "2030-06-01 10:00:00", "ends_at": "2030-06-01 11:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": []
+      },
+      "expect": {"fails": "That time has passed.", "records": {"Booking": []}}
+    },
+    {
+      "name": "it ends after it starts",
+      "as": "1",
+      "now": "2030-05-20 09:00:00",
+      "given": {"bookable": 1, "starts_at": "2030-06-01 11:00:00", "ends_at": "2030-06-01 10:00:00"},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"}
+        ],
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": []
+      },
+      "expect": {"fails": "A booking ends after it starts."}
+    },
+    {
+      "name": "someone is signed in",
+      "now": "2030-05-20 09:00:00",
+      "given": {"bookable": 1, "starts_at": "2030-06-01 11:00:00", "ends_at": "2030-06-01 12:00:00"},
+      "records": {
+        "Bookable": [
+          {"id": 1, "name": "Library", "capacity": 1, "active": true}
+        ],
+        "Booking": []
+      },
+      "expect": {"fails": "Sign in to book.", "status": 401}
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "kind": "request",
+  "name": "StoreBookableRequest",
+  "domain": "Bookings",
+  "api": "v1",
+  "model": "Bookable",
+  "operation": "create",
+  "fields": ["name", "description", "capacity", "active"]
+}

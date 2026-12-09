@@ -1,0 +1,14 @@
+{
+  "kind": "policy",
+  "name": "TicketPolicy",
+  "domain": "Support",
+  "model": "Ticket",
+  "rules": {
+    "list": ["role:admin"],
+    "show": ["owner:requester", "role:admin"],
+    "open": ["authenticated"],
+    "reply": ["owner:requester", "role:admin"],
+    "close": ["owner:requester", "role:admin"],
+    "replies": ["owner:requester", "role:admin"]
+  }
+}

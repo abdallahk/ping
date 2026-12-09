@@ -1,0 +1,17 @@
+{
+  "kind": "request",
+  "name": "StoreCouponRequest",
+  "domain": "Coupons",
+  "api": "v1",
+  "model": "Coupon",
+  "operation": "create",
+  "fields": [
+    "code",
+    "description",
+    "percent_off",
+    "amount_off",
+    "ends_at",
+    "max_redemptions",
+    "active"
+  ]
+}

@@ -1,0 +1,83 @@
+{
+  "kind": "action",
+  "name": "ReviewsOf",
+  "domain": "Reviews",
+  "params": [
+    {"name": "subject", "type": "text"},
+    {"name": "subject_id", "type": "integer"}
+  ],
+  "returns": {"type": "Review", "list": true},
+  "steps": [
+    {
+      "query": "Review",
+      "where": {"subject": "$subject", "subject_id": "$subject_id", "hidden": false},
+      "sort": "-created_at",
+      "as": "reviews"
+    },
+    {"return": "$reviews"}
+  ],
+  "tests": [
+    {
+      "name": "a record's reviews, newest first, without the hidden",
+      "given": {"subject": "Product", "subject_id": 12},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {
+            "id": 1,
+            "author": 1,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 5,
+            "created_at": "2030-05-01 09:00:00"
+          },
+          {
+            "id": 2,
+            "author": 2,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 3,
+            "created_at": "2030-05-03 09:00:00"
+          },
+          {
+            "id": 3,
+            "author": 3,
+            "subject": "Product",
+            "subject_id": 12,
+            "rating": 1,
+            "hidden": true,
+            "created_at": "2030-05-04 09:00:00"
+          },
+          {
+            "id": 4,
+            "author": 3,
+            "subject": "Product",
+            "subject_id": 13,
+            "rating": 4,
+            "created_at": "2030-05-02 09:00:00"
+          }
+        ]
+      },
+      "expect": {"returns": [{"id": 2}, {"id": 1}]}
+    },
+    {
+      "name": "none yet",
+      "given": {"subject": "Product", "subject_id": 99},
+      "records": {
+        "User": [
+          {"id": 1, "name": "Ada", "email": "ada@example.com"},
+          {"id": 2, "name": "Grace", "email": "grace@example.com"},
+          {"id": 3, "name": "Linus", "email": "linus@example.com"}
+        ],
+        "Review": [
+          {"id": 1, "author": 1, "subject": "Product", "subject_id": 12, "rating": 5}
+        ]
+      },
+      "expect": {"returns": []}
+    }
+  ]
+}
